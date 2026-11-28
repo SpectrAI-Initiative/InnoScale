@@ -8,6 +8,13 @@
       "when": 1795537125781,
       "tag": "0000_init_mysql",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1795651200000,
+      "tag": "0018_oidc_identity",
+      "breakpoints": true
     }
   ]
 }

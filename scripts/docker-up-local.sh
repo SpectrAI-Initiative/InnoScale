@@ -120,7 +120,12 @@ assert_http_ready() {
   exit 1
 }
 
-if [[ -f "$sealed_file" ]]; then
+if [[ "${INNOSCALE_LOCAL_ENV_ONLY:-false}" == "true" && ! -f "$env_file" ]]; then
+  echo "Local env file is required when INNOSCALE_LOCAL_ENV_ONLY=true." >&2
+  exit 1
+fi
+
+if [[ -f "$sealed_file" && "${INNOSCALE_LOCAL_ENV_ONLY:-false}" != "true" ]]; then
   bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
 fi
 
@@ -134,6 +139,23 @@ PUBLISH_PORT=3000
 HOST_WORKSPACE_PATH=./workspace
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
+# Optional OneID application configuration (not Tencent Cloud account API keys).
+AUTH_OIDC_PROVIDER=oidc
+AUTH_OIDC_ENABLED=false
+AUTH_OIDC_ISSUER=
+AUTH_OIDC_CLIENT_ID=
+AUTH_OIDC_CLIENT_SECRET=
+AUTH_OIDC_REDIRECT_URI=
+AUTH_OIDC_ALLOW_HTTP=false
+# Leave the four URLs empty to use OIDC discovery. Tencent OneID has no discovery
+# document, so fill in authorize, token and jwks (userinfo if email is not a token claim).
+AUTH_OIDC_AUTHORIZE_URL=
+AUTH_OIDC_TOKEN_URL=
+AUTH_OIDC_JWKS_URL=
+AUTH_OIDC_USERINFO_URL=
+AUTH_OIDC_SCOPE=
+AUTH_OIDC_REQUIRE_NONCE=true
+AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
 AUTH_SINGLE_ADMIN=false
 AUTH_COOKIE_SECURE=false
 AUTH_SECRET=${secret}
@@ -168,11 +190,20 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   bash "$root/scripts/docker-build-base.sh"
 fi
 
+compose_files=(-f docker-compose.yml -f docker-compose.local.yml)
+if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
+  if [[ ! -s "$root/deploy/tls-local/fullchain.pem" ]]; then
+    echo "Run 'bash scripts/local-tls.sh' before INNOSCALE_LOCAL_HTTPS=true." >&2
+    exit 1
+  fi
+  compose_files+=(-f docker-compose.https.local.yml)
+  echo "Local HTTPS enabled: https://localhost:8443"
+fi
+
 echo "==> building and starting app container (host MySQL)"
 docker compose \
   --env-file "$env_file" \
-  -f docker-compose.yml \
-  -f docker-compose.local.yml \
+  "${compose_files[@]}" \
   up -d --build --no-deps innoscale "$@"
 
 echo "==> verifying services"

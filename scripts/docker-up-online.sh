@@ -23,6 +23,20 @@ PUBLISH_PORT=3000
 HOST_WORKSPACE_PATH=/data/innoscale/research
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
+AUTH_OIDC_PROVIDER=oidc
+AUTH_OIDC_ENABLED=false
+AUTH_OIDC_ISSUER=
+AUTH_OIDC_CLIENT_ID=
+AUTH_OIDC_CLIENT_SECRET=
+AUTH_OIDC_REDIRECT_URI=
+AUTH_OIDC_ALLOW_HTTP=false
+AUTH_OIDC_AUTHORIZE_URL=
+AUTH_OIDC_TOKEN_URL=
+AUTH_OIDC_JWKS_URL=
+AUTH_OIDC_USERINFO_URL=
+AUTH_OIDC_SCOPE=
+AUTH_OIDC_REQUIRE_NONCE=true
+AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
 AUTH_SINGLE_ADMIN=true
 AUTH_COOKIE_SECURE=false
 AUTH_SECRET=${secret}
@@ -48,8 +62,18 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   bash "$root/scripts/docker-build-base.sh"
 fi
 
+# Once TLS material exists the Nginx front has to stay in every start. Running the
+# HTTP-only profile would tear down HTTPS and re-publish the app port on the VM net.
+compose_files=(-f docker-compose.yml -f docker-compose.online.yml)
+if [[ -s "$root/deploy/tls/fullchain.pem" && -s "$root/deploy/tls/privkey.pem" ]]; then
+  compose_files+=(-f docker-compose.https.yml)
+  echo "TLS material found in deploy/tls: including the HTTPS overlay."
+else
+  echo "No TLS material in deploy/tls: starting HTTP-only." >&2
+fi
+
 exec docker compose \
   --env-file "$env_file" \
-  -f docker-compose.yml \
-  -f docker-compose.online.yml \
+  "${compose_files[@]}" \
   up -d --build "$@"
+

@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { OidcLogin } from "@/components/auth/oidc-login";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   buildAuthPageHref,
@@ -106,6 +107,7 @@ export default function RegisterPage() {
     <main className="ib-auth">
       <div className="au-card">
         <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">Innoscale</span></div>
+        <OidcLogin />
         <form onSubmit={handleSubmit} style={{ width: "100%" }}>
           <div className="au-field">
             <label className="au-lb" htmlFor="name">昵称</label>

@@ -609,3 +609,23 @@ export const deepResearchExecutionRecords = mysqlTable("deep_research_execution_
   index("dr_exec_records_status_idx").on(table.status),
   index("dr_exec_records_node_idx").on(table.nodeId),
 ]);
+
+// OIDC identities are keyed by a SHA-256 digest of the exact issuer/subject pair.
+export const oidcIdentities = mysqlTable("oidc_identities", {
+  id: varchar("id", { length: 43 }).primaryKey(),
+  userId: id("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  issuer: longtext("issuer").notNull(),
+  subject: varchar("subject", { length: 255 }).notNull(),
+  createdAt: ts("created_at").notNull(),
+}, (table) => [index("oidc_identity_user_idx").on(table.userId)]);
+
+export const oidcTransactions = mysqlTable("oidc_transactions", {
+  stateHash: varchar("state_hash", { length: 43 }).primaryKey(),
+  bindingHash: varchar("binding_hash", { length: 43 }).notNull(),
+  nonce: varchar("nonce", { length: 43 }).notNull(),
+  verifier: varchar("verifier", { length: 43 }).notNull(),
+  returnTo: longtext("return_to").notNull(),
+  expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+}, (table) => [index("oidc_transaction_expiry_idx").on(table.expiresAt)]);
