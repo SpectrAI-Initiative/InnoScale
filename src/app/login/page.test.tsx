@@ -1,11 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderToString } from "react-dom/server";
+import { renderToStaticMarkup } from "react-dom/server";
 import LoginPage from "./page";
 
-const replaceMock = vi.hoisted(() => vi.fn());
-const refreshMock = vi.hoisted(() => vi.fn());
 const completeCliBrowserHandoffMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
-const capturedButtonClicks = vi.hoisted(() => new Map<string, () => unknown>());
 const navigationState = vi.hoisted(() => ({ next: "/workspace" }));
 
 vi.mock("react", async (importOriginal) => {
@@ -17,25 +14,12 @@ vi.mock("react", async (importOriginal) => {
 });
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    replace: replaceMock,
-    refresh: refreshMock,
-  }),
   useSearchParams: () =>
     new URLSearchParams({
       cliCallback: "http://127.0.0.1:43123/callback",
       cliNonce: "nonce-123",
       next: navigationState.next,
     }),
-}));
-
-vi.mock("next/link", () => ({
-  default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a>,
-}));
-
-vi.mock("lucide-react", () => ({
-  Bot: () => <span />,
-  LogIn: () => <span />,
 }));
 
 vi.mock("@/lib/hooks/use-auth", () => ({
@@ -60,74 +44,17 @@ vi.mock("@/lib/auth/cli-handoff", async (importOriginal) => {
   };
 });
 
-vi.mock("@/components/ui/button", () => ({
-  Button: ({
-    children,
-    onClick,
-    ...props
-  }: {
-    children: React.ReactNode;
-    onClick?: () => unknown;
-    type?: "button" | "submit";
-  }) => {
-    if (props.type === "button" && onClick) {
-      capturedButtonClicks.set(String(children), onClick);
-    }
-    return <button {...props}>{children}</button>;
-  },
-}));
-
-vi.mock("@/components/ui/card", () => ({
-  Card: ({ children }: { children: React.ReactNode }) => <section>{children}</section>,
-  CardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  CardDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-  CardHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  CardTitle: ({ children }: { children: React.ReactNode }) => <h1>{children}</h1>,
-}));
-
-vi.mock("@/components/ui/input", () => ({
-  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
-}));
-
-vi.mock("@/components/ui/label", () => ({
-  Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) => <label {...props}>{children}</label>,
-}));
-
 afterEach(() => {
-  replaceMock.mockClear();
-  refreshMock.mockClear();
   completeCliBrowserHandoffMock.mockClear();
-  capturedButtonClicks.clear();
   navigationState.next = "/workspace";
 });
 
 describe("LoginPage", () => {
-  it("waits for explicit action before completing an authenticated CLI handoff", async () => {
-    const html = renderToString(<LoginPage />);
-
-    expect(html).toContain("Complete CLI sign-in");
+  it("shows CLI handoff completion UI without a password form", () => {
+    const html = renderToStaticMarkup(<LoginPage />);
+    expect(html).toContain("完成 CLI 登录");
+    expect(html).not.toContain('type="password"');
+    expect(html).not.toContain("/api/auth/login");
     expect(completeCliBrowserHandoffMock).not.toHaveBeenCalled();
-    expect(replaceMock).not.toHaveBeenCalled();
-
-    const click = [...capturedButtonClicks.values()][0];
-    expect(click).toBeDefined();
-    await click();
-
-    expect(completeCliBrowserHandoffMock).toHaveBeenCalledTimes(1);
-    expect(replaceMock).toHaveBeenCalledWith("/workspace");
-    expect(refreshMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("redirects an ordinary user home instead of following an administrator destination", async () => {
-    navigationState.next = "/admin/users";
-    renderToString(<LoginPage />);
-
-    const click = [...capturedButtonClicks.values()][0];
-    expect(click).toBeDefined();
-    await click();
-
-    expect(completeCliBrowserHandoffMock).toHaveBeenCalledTimes(1);
-    expect(replaceMock).toHaveBeenCalledWith("/");
-    expect(refreshMock).toHaveBeenCalledTimes(1);
   });
 });

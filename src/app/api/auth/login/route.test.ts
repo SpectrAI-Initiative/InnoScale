@@ -21,10 +21,18 @@ describe("POST /api/auth/login", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    const response = await POST(request);
+    const response = await POST();
     const body = await response.json();
 
     expect(response.status).toBe(403);
     expect(body.error).toBe("Authentication is disabled");
+  });
+
+  it("rejects password login permanently", async () => {
+    delete process.env.AUTH_MODE;
+    const response = await POST();
+    const body = await response.json();
+    expect(response.status).toBe(403);
+    expect(body.error).toMatch(/identity provider/i);
   });
 });

@@ -6,7 +6,6 @@ import { attachAuthCookies, createAuthSession } from "../server";
 import { isAuthDisabled } from "../mode";
 import { resolveRoleAwareRedirectPath } from "../redirect-policy";
 import { resolveSafeRedirectPath } from "../cli-handoff";
-import { isSingleAdminMode } from "../policy";
 
 function noCache(response: NextResponse) {
   response.headers.set("Cache-Control", "no-store");
@@ -27,7 +26,7 @@ export async function startOidc(request: NextRequest) {
   const unavailable = () => redirectTo("/login?oidc_unavailable=1");
   try {
     const config = getOidcConfig();
-    if (!config || isAuthDisabled() || isSingleAdminMode()) return unavailable();
+    if (!config || isAuthDisabled()) return unavailable();
     if (!process.env.AUTH_SECRET || process.env.AUTH_SECRET.length < 32) throw new Error("Strong AUTH_SECRET required");
     const metadata = await resolveMetadata(config);
     const state = randomValue();
@@ -54,7 +53,7 @@ export async function callbackOidc(request: NextRequest) {
   let secure = true;
   try {
     const config = getOidcConfig();
-    if (!config || isAuthDisabled() || isSingleAdminMode()) throw new Error("OIDC unavailable");
+    if (!config || isAuthDisabled()) throw new Error("OIDC unavailable");
     secure = config.redirectUri.startsWith("https:");
     const params = request.nextUrl.searchParams;
     const state = params.get("state");

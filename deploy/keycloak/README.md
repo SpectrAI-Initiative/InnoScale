@@ -1,10 +1,19 @@
 # Keycloak deployment files
 
-- compose.yml: isolated local stack, MySQL identity storage and SQLite business storage.
-- init.py: generates private local secrets and initial realm configuration.
-- smoke.py: end-to-end SMTP registration, reset and logout acceptance.
-- The Compose build uses the repository Dockerfile. Any Dockerfile.local is ignored scratch.
-- runtime/: generated private data; excluded from Git and Docker build contexts.
+Runtime identity is the Tencent Cloud Keycloak stack (daily / prod CVMs). The
+application no longer starts Keycloak or identity MySQL locally. Browsers reach
+Keycloak through the app Nginx gateway at same-origin `/auth` (upstream Keycloak
+stays on `:8280` root paths; `KC_HOSTNAME` includes the `/auth` frontend path).
+See `docs/keycloak-local.md` and the architecture diagrams in
+`docs/开发说明.md` / `docs/用户与部署说明.md`.
 
-See ../../docs/keycloak-local.md. All app changes use the existing OIDC protocol;
-no Keycloak forks or source modifications, no business MySQL migration.
+These files remain as reference / offline salvage only:
+
+- `compose.identity.yml`: Keycloak + Mailpit; database is external
+- `compose.yml`: legacy local stack
+- `init.py` / `smoke.py`: realm helpers for a salvage stack
+- `themes/innoscale`: login theme used on the cloud CVMs
+- `runtime/`: generated private data; excluded from Git and Docker contexts
+
+App env uses `AUTH_OIDC_*` only. Do not put `KC_DB_*` into
+`config/secrets/docker.*.env`.

@@ -14,8 +14,8 @@ import {
 
 type RemoteConfig = {
   baseUrl: string;
-  email: string;
-  password: string;
+  /** Pre-issued application session Cookie header value (not a password). */
+  cookie: string;
   workspaceId: string;
 };
 
@@ -25,8 +25,7 @@ let cachedCwd = "";
 
 export function shouldUseRemoteAgent(): boolean {
   return Boolean(
-    process.env.REMOTE_AGENT_EMAIL &&
-      process.env.REMOTE_AGENT_PASSWORD &&
+    process.env.REMOTE_AGENT_COOKIE?.trim() &&
       process.env.REMOTE_AGENT_WORKSPACE_ID,
   );
 }
@@ -180,39 +179,22 @@ export async function generateViaRemoteModel(params: {
 }
 
 function getRemoteConfig(): RemoteConfig | null {
-  const email = process.env.REMOTE_AGENT_EMAIL;
-  const password = process.env.REMOTE_AGENT_PASSWORD;
+  const cookie = process.env.REMOTE_AGENT_COOKIE?.trim();
   const workspaceId = process.env.REMOTE_AGENT_WORKSPACE_ID;
-  if (!email || !password || !workspaceId) return null;
+  if (!cookie || !workspaceId) return null;
   return {
     baseUrl: (process.env.REMOTE_AGENT_BASE_URL || "http://innoscale.cn").replace(/\/$/, ""),
-    email,
-    password,
+    cookie,
     workspaceId,
   };
 }
 
 async function login(cfg: RemoteConfig): Promise<string> {
-  const res = await fetch(`${cfg.baseUrl}/api/auth/login`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: cfg.email, password: cfg.password }),
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`远程登录失败（HTTP ${res.status}）`);
-  }
-
-  const rawCookies =
-    typeof res.headers.getSetCookie === "function"
-      ? res.headers.getSetCookie()
-      : [res.headers.get("set-cookie") || ""];
-  const cookie = rawCookies
-    .map((item) => item.split(";")[0].trim())
-    .filter(Boolean)
-    .join("; ");
+  // Password login was removed; operators must supply a fresh session Cookie
+  // obtained after Keycloak browser login (for local verification only).
+  const cookie = cfg.cookie;
   if (!cookie) {
-    throw new Error("远程登录未返回会话 Cookie");
+    throw new Error("REMOTE_AGENT_COOKIE is required (password login is disabled)");
   }
 
   cachedCookie = cookie;

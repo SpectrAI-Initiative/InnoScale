@@ -9,6 +9,7 @@ import { UserRound, SlidersHorizontal, LifeBuoy, ChevronRight, LogOut, RefreshCw
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useFontSize } from "@/lib/hooks/use-font-size";
 import { FONT_OPTIONS, useFontFamily } from "@/lib/hooks/use-font-family";
+import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import { ConversationStyleSettings, SubscriptionSettings, UsageSettings } from "./settings-extras";
 
 const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "support@innoscale.ai";
@@ -31,20 +32,14 @@ function formatTime(iso?: string | null) {
 export function SettingsView({ onBack }: { onBack: () => void }) {
   const t = useTranslations("shell");
   const { user } = useAuthUser();
-  const router = useRouter();
-  const [section, setSection] = useState<"account" | "general" | "style" | "subscription" | "usage" | "support">("account");
-  const [pending, setPending] = useState(false);
+  const [section, setSection] = useState<"account" | "general" | "style" | "subscription" | "usage" | "support">("account");  const [pending, setPending] = useState(false);
 
   const logout = async () => {
     setPending(true);
     try {
-      const res = await fetch("/api/auth/logout", { method: "POST" });
-      if (!res.ok) throw new Error(t("logoutFailed"));
-      router.replace("/login");
-      router.refresh();
+      await logoutThroughIdentityProvider();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("logoutFailed"));
-    } finally {
       setPending(false);
     }
   };

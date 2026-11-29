@@ -1,77 +1,48 @@
-# Local Keycloak integration
+# Keycloak（云上身份服务）
 
-Start: `./scripts/keycloak-local.sh`.
+用户注册与口令只存在于腾讯云上的 Keycloak。InnoScale 应用只做 OIDC 回调后的影子用户与应用会话。
 
-- Application: http://localhost:3200/login
-- Identity administration: http://localhost:8280/admin/
-- Captured registration/reset emails: http://localhost:8025
-- Admin username: admin. Password: KC_ADMIN_PASSWORD in deploy/keycloak/runtime/local.env.
+本地 `docker-up-local` **不再**启动 Keycloak、Mailpit 或本机身份 MySQL。`scripts/keycloak-local.ps1` / `.sh` 已退役。
 
-Business data stays in SQLite on its own persistent volume. Keycloak stores its
-own schema and credentials in MySQL 8.0 on a different volume. Do not merge the
-MySQL business branch to use this setup. No Keycloak source changes are required.
+## 两套环境
 
-Registration and password recovery happen on Keycloak pages. Passwords require
-at least 12 characters. Registration requires clicking the emailed verification
-link. Mailpit captures SMTP messages locally and does not deliver to real inboxes.
-Logout revokes the application session and redirects to Keycloak's confirmation
-page to terminate the browser SSO session. Complete the confirmation to sign out.
-Existing local emails are not automatically linked to external identities.
+| | daily（本地联调） | prod（线上） |
+|------|------------------|--------------|
+| Keycloak 上游 | `http://101.35.141.189:8280` | `http://81.68.171.226:8280` |
+| 浏览器 issuer | `http://127.0.0.1:3000/auth/realms/innoscale` | `http://122.51.68.243:3000/auth/realms/innoscale`（有域名后改为 `https://innoscale.cn/auth/...`） |
+| OIDC client | `innoscale-daily` | `innoscale-prod` |
+| 应用 env | `config/secrets/docker.local.env` | `config/secrets/docker.online.env` |
+| 身份 MySQL | 独立云实例 `cdb-975u56lk` | 独立云实例 `cdb-appsw0so` |
 
-The local applications share a network namespace solely to make the localhost
-issuer consistent for browser and server. Production uses stable HTTPS hostnames.
-Compose builds with the repository Dockerfile; no private workstation images are required. Local runtime secrets
-are ignored by Git and Docker; do not commit or publish them.
+浏览器经本机 / 线上 **Nginx gateway** 访问同域 `/auth`；Nginx 去掉 `/auth` 前缀后反代到 Keycloak 根路径。应用兑 token / 拉 JWKS **直连**上游 `:8280`（`AUTH_OIDC_TOKEN_URL` / `AUTH_OIDC_JWKS_URL`）。
 
-Changing the generated realm JSON does not update an already imported realm.
-Use the admin console for existing realms; never delete volumes to update production.
+应用 env **只**配置 `AUTH_OIDC_*`。`KC_DB_*` 属于 Keycloak 容器自己。
 
-Cloud handoff: configure KC_DB=mysql, KC_DB_URL, KC_DB_USERNAME, KC_DB_PASSWORD for
-the dedicated MySQL database; use private connectivity and validated TLS appropriate
-to the provider. In addition, production needs HTTPS, real SMTP credentials and
-sender-domain configuration, backups and production-mode Keycloak. Connecting a
-cloud database alone does not configure email delivery or public DNS.
+凭据在本机桌面 `innoscale-keycloak-daily-prod.txt`（勿提交）。`AUTH_OIDC_CLIENT_SECRET` 经 SSM 物化。
 
-Application interfaces remain /api/auth/oidc/config, /start, /callback,
-/api/auth/me and POST /api/auth/logout. Logout may return logoutUrl; Web clients
-must navigate there. Never embed the confidential OIDC client secret in an App.
-The later business database merge must adapt only the OIDC repository/storage
-interface; Keycloak's database and schema remain independently managed by Keycloak.
+## 本地应用怎么接
 
-## Acceptance evidence (2026-11-27)
+1. 密封配置：`AUTH_OIDC_ISSUER` / `AUTHORIZE_URL` 为同域 `/auth`；`TOKEN_URL` / `JWKS_URL` 直连 daily IP。
+2. `docker-up-local`：校验 daily 业务 MySQL + 上游 Keycloak discovery → 启 **应用 + gateway**。
+3. 打开 http://127.0.0.1:3000/login，地址栏应进入 `http://127.0.0.1:3000/auth/realms/...`，不应出现 Keycloak 公网 IP。
 
-The real HTTP/SMTP smoke test passed: registration, emailed verification link,
-password creation, authenticated application access, reset email, password update,
-old-password rejection, new-password login, application logout, Keycloak confirmation
-logout, and rejection of legacy credential endpoints in managed mode.
-Run `python3 deploy/keycloak/smoke.py` to repeat with a fresh synthetic account.
-The test does not use an administrator to mark emails verified.
+daily redirect 仍为 `http://127.0.0.1:3000/api/auth/oidc/callback`。注册验证邮件目前在 daily CVM 本机 Mailpit（需 SSH 看 `:8025`），尚未接真实 SMTP——**个人邮箱收不到信**。本地注册与取验证链接的完整步骤见 [开发说明](./开发说明.md) §7。
 
-119 test files / 707 tests passed. Type checking passed. Lint has no errors and
-19 existing warnings. Production build and standalone verification passed.
-No graphical-browser or native mobile-client acceptance is claimed by these checks.
+## 线上应用怎么接
 
-The database-facing business adapter and schema were not modified. The main integration
-contract additions are AUTH_OIDC_PROVIDER, config.managed, and logout.logoutUrl.
-Password credentials remain exclusively at Keycloak for newly registered users.
-Existing local accounts need an explicit, separately authorized linking procedure;
-matching email alone never grants ownership of an existing business account.
+`docker.online.env`：issuer/authorize 用应用入口 origin + `/auth`；token/jwks 直连 prod Keycloak。无 TLS 时挂 `docker-compose.gateway.online.yml`；有 `deploy/tls/` 时改用 HTTPS overlay（`innoscale.conf` 同样反代 `/auth`）。证书与域名就绪后，把 Keycloak `KC_HOSTNAME` 与 `AUTH_OIDC_*` 一并换成 `https://innoscale.cn/auth`，并设 `AUTH_OIDC_ALLOW_HTTP=false`。
 
-The final stack was removed/recreated without deleting volumes. SQLite user IDs
-matched exactly before/after, MySQL retained its identity users, and the complete
-email registration/reset/logout smoke test passed again after restart.
+### prod 真实发信（腾讯云 SES）
 
+- 已验证发信域名是 **`mail.innoscale.cn`**（apex `innoscale.cn` 未做 SES 身份，不能直接用 `noreply@innoscale.cn`）。
+- 发信地址：`accounts@mail.innoscale.cn`。
+- SMTP：`gz-smtp.qcloudmail.com:465`（SSL）；SMTP 密码在桌面 `innoscale-keycloak-daily-prod.txt` 的 `[ses-prod]`，勿提交仓库。
+- prod Keycloak 容器需 `JAVA_OPTS_APPEND=-Djdk.tls.client.protocols=TLSv1.2`（SES 与默认 TLS1.3 不兼容）。
+- daily 仍用 Mailpit；不要把 SES 密码写进 Git / `config/secrets`。
 
-## Server-side navigation and frontend boundary
+## 运维注意
 
-In managed mode the request proxy redirects /login and /register to OIDC before
-rendering existing frontend pages. No current uncommitted frontend component
-changes are needed. Registration selects Keycloak's registrations endpoint.
-The existing frontend logout POST + /login navigation is preserved: an HttpOnly,
-short-lived marker routes that navigation through provider logout. Callback errors
-return a fixed 503 response instead of causing an infinite sign-in redirect loop.
-Earlier commits in this branch still contain OneID UI additions and brand renaming;
-these are historical changes, not new changes in this integration.
-
-The synthetic SMTP acceptance test refuses to run unless the live realm uses
-Mailpit. Never send example.test synthetic recipients through real SMTP.
+- Keycloak `KC_HOSTNAME` 必须是浏览器可见的 frontend URL（含 `/auth` 路径），例如 daily：`http://127.0.0.1:3000/auth`。
+- 已导入 realm 不会在重启时被 `--import-realm` 覆盖。
+- 不要把腾讯云账号 API Secret 当成 OIDC client secret。
+- `deploy/keycloak/` 仅参考；日常以云上 CVM Compose 为准。

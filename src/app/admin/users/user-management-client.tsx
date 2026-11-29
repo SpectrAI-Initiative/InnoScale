@@ -1,17 +1,15 @@
 "use client";
 
-import { FormEvent, useState } from "react";
 import useSWR from "swr";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { fetcher } from "@/lib/fetcher";
 import type { PublicUser } from "@/types/auth";
+import { useState } from "react";
 
 export function UserManagementClient() {
   const { data, mutate, isLoading } = useSWR<{
@@ -21,10 +19,6 @@ export function UserManagementClient() {
     "/api/admin/users",
     fetcher,
   );
-  const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
-  const [password, setPassword] = useState("");
-  const [role, setRole] = useState<"admin" | "user">("user");
   const [error, setError] = useState("");
   const singleAdmin = data?.singleAdmin ?? false;
 
@@ -37,33 +31,11 @@ export function UserManagementClient() {
         ...(init.headers || {}),
       },
     });
-    const data = await res.json().catch(() => ({}));
+    const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || "Request failed");
+      throw new Error(payload.error || "Request failed");
     }
-    return data;
-  }
-
-  async function createUser(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError("");
-    try {
-      await request("/api/admin/users", {
-        method: "POST",
-        body: JSON.stringify(
-          singleAdmin
-            ? { email, name, password }
-            : { email, name, password, role },
-        ),
-      });
-      setEmail("");
-      setName("");
-      setPassword("");
-      setRole("user");
-      mutate();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create user");
-    }
+    return payload;
   }
 
   async function updateUser(userId: string, updates: Record<string, unknown>) {
@@ -77,12 +49,6 @@ export function UserManagementClient() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update user");
     }
-  }
-
-  async function resetPassword(userId: string) {
-    const nextPassword = window.prompt("New password, at least 8 characters");
-    if (!nextPassword) return;
-    await updateUser(userId, { password: nextPassword });
   }
 
   async function deleteUser(userId: string) {
@@ -110,57 +76,17 @@ export function UserManagementClient() {
         <div>
           <h1 className="text-2xl font-semibold">User management</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Manage local accounts, roles, status, and passwords.
+            Accounts are created in Keycloak. Here you only manage business roles and access.
           </p>
         </div>
 
         <Card>
           <CardHeader>
-            <CardTitle>Create user</CardTitle>
+            <CardTitle>Identity provider</CardTitle>
             <CardDescription>
-              {singleAdmin
-                ? "Create an ordinary user account. The administrator role is fixed."
-                : "Admins can create accounts in addition to open registration."}
+              Register and reset passwords in Keycloak. First successful OIDC login creates the local business user.
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <form
-              className={singleAdmin
-                ? "grid gap-4 md:grid-cols-[1fr_1fr_1fr_auto]"
-                : "grid gap-4 md:grid-cols-[1fr_1fr_1fr_140px_auto]"}
-              onSubmit={createUser}
-            >
-              <div className="space-y-2">
-                <Label htmlFor="new-email">Email</Label>
-                <Input id="new-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="new-name">Name</Label>
-                <Input id="new-name" value={name} onChange={(e) => setName(e.target.value)} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="new-password">Password</Label>
-                <Input id="new-password" type="password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required />
-              </div>
-              {!singleAdmin && (
-                <div className="space-y-2">
-                  <Label>Role</Label>
-                  <Select value={role} onValueChange={(value) => setRole(value as "admin" | "user")}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="user">User</SelectItem>
-                      <SelectItem value="admin">Admin</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              <div className="flex items-end">
-                <Button type="submit">Create</Button>
-              </div>
-            </form>
-          </CardContent>
         </Card>
 
         {error && <p className="text-sm text-destructive">{error}</p>}
@@ -222,19 +148,14 @@ export function UserManagementClient() {
                         {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}
                       </td>
                       <td className="py-3 text-right">
-                        <div className="flex justify-end gap-2">
-                          <Button variant="outline" size="sm" onClick={() => resetPassword(user.id)}>
-                            Reset password
-                          </Button>
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={singleAdmin && user.role === "admin"}
-                            onClick={() => deleteUser(user.id)}
-                          >
-                            Delete
-                          </Button>
-                        </div>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          disabled={singleAdmin && user.role === "admin"}
+                          onClick={() => deleteUser(user.id)}
+                        >
+                          Delete
+                        </Button>
                       </td>
                     </tr>
                   ))}

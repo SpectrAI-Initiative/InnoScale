@@ -159,7 +159,7 @@ async function begin(scenario = "ok", next = "/") {
   return { callback, state, binding, response };
 }
 
-describe("OneID local end-to-end flow", () => {
+describe("OIDC local end-to-end flow", () => {
   it("creates a regular user and a local session, rejecting password login", async () => {
     const flow = await begin();
     const response = await flow.callback();
@@ -264,28 +264,28 @@ describe("OneID local end-to-end flow", () => {
     }
   });
 
-  it("requires secure remote endpoints and explicit configuration", () => {
-    expect(() => validateEndpoint("http://example.com/token", true)).toThrow();
+  it("requires secure remote endpoints unless AUTH_OIDC_ALLOW_HTTP is on", () => {
+    expect(validateEndpoint("http://example.com/token", true).protocol).toBe("http:");
     expect(() => validateEndpoint("https://user:pass@example.com", false)).toThrow();
     expect(() => validateEndpoint("http://localhost:4000", false)).toThrow();
     expect(getOidcConfig()?.issuer).toBe(issuer);
   });
 });
 
-describe("OneID explicit endpoint mode", () => {
-  let portal: Record<string, string>;
+describe("explicit endpoint mode", () => {
+  let endpoints: Record<string, string>;
   let saved: Record<string, string | undefined>;
 
   beforeAll(() => {
     discoveryDisabled = true;
-    portal = {
+    endpoints = {
       AUTH_OIDC_AUTHORIZE_URL: `${issuer}/oauth2/authorize`,
       AUTH_OIDC_TOKEN_URL: `${issuer}/oauth2/token`,
       AUTH_OIDC_JWKS_URL: `${issuer}/oauth2/jwks`,
       AUTH_OIDC_USERINFO_URL: `${issuer}/oauth2/userinfo`,
     };
     saved = {};
-    for (const [key, value] of Object.entries(portal)) {
+    for (const [key, value] of Object.entries(endpoints)) {
       saved[key] = process.env[key];
       process.env[key] = value;
     }
@@ -294,7 +294,7 @@ describe("OneID explicit endpoint mode", () => {
   afterAll(() => {
     discoveryDisabled = false;
     delete process.env.AUTH_OIDC_SCOPE;
-    for (const key of Object.keys(portal)) {
+    for (const key of Object.keys(endpoints)) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
@@ -340,7 +340,7 @@ describe("OneID explicit endpoint mode", () => {
 
     process.env.AUTH_OIDC_TOKEN_URL = "http://evil.example/token";
     expect(() => getOidcConfig()).toThrow(/require HTTPS/);
-    process.env.AUTH_OIDC_TOKEN_URL = portal.AUTH_OIDC_TOKEN_URL;
+    process.env.AUTH_OIDC_TOKEN_URL = endpoints.AUTH_OIDC_TOKEN_URL;
 
     process.env.AUTH_OIDC_SCOPE = "openid profile email";
     expect(getOidcConfig()?.scope).toBe("openid profile email");

@@ -12,16 +12,17 @@ export interface OidcConfig {
 
 export function validateEndpoint(value: string, allowHttp: boolean): URL {
   const url = new URL(value);
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (url.username || url.password || url.hash ||
-      (url.protocol !== "https:" && !(allowHttp && loopback && url.protocol === "http:"))) {
-    throw new Error("OIDC endpoints require HTTPS (HTTP is allowed only for explicit loopback testing)");
+      (url.protocol !== "https:" && !(allowHttp && url.protocol === "http:"))) {
+    throw new Error(
+      "OIDC endpoints require HTTPS (set AUTH_OIDC_ALLOW_HTTP=true only for temporary HTTP issuers)",
+    );
   }
   return url;
 }
 
-// Tencent OneID publishes no discovery document, so its endpoints are configured
-// explicitly. Standard providers are still supported through OIDC discovery.
+// Explicit authorize, token and jwks URLs skip discovery. Leave all three unset
+// when the issuer publishes a discovery document.
 function readEndpoints(allowHttp: boolean): OidcConfig["endpoints"] {
   const raw = [process.env.AUTH_OIDC_AUTHORIZE_URL, process.env.AUTH_OIDC_TOKEN_URL,
     process.env.AUTH_OIDC_JWKS_URL].map((value) => value?.trim() ?? "");
@@ -73,8 +74,17 @@ export function getOidcConfig(): OidcConfig | null {
   return { ...config, endpoints };
 }
 
-// Keycloak mode delegates all public credential management to the identity provider.
-export const isKeycloakMode = () => process.env.AUTH_OIDC_ENABLED === "true" && process.env.AUTH_OIDC_PROVIDER === "keycloak";
+/**
+ * Managed identity: credentials live in Keycloak. Default provider is keycloak
+ * whenever OIDC is enabled; legacy AUTH_OIDC_PROVIDER=oidc (optional button +
+ * local passwords) is no longer a supported product mode.
+ */
+export function isKeycloakMode(): boolean {
+  if (process.env.AUTH_OIDC_ENABLED !== "true") return false;
+  const provider = (process.env.AUTH_OIDC_PROVIDER || "keycloak").trim().toLowerCase();
+  return provider === "keycloak";
+}
+
 export function keycloakLogoutUrl(): string | null {
   if (!isKeycloakMode()) return null;
   const config = getOidcConfig();

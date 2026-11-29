@@ -1,5 +1,5 @@
-# Local debug. Browser on this machine only: http://127.0.0.1:3000
-# Default: app uses host MySQL via host.docker.internal (see scripts/docker-up-local.*).
+# Local debug. Browser entry is the gateway overlay on http://127.0.0.1:3000
+# (docker-compose.gateway.local.yml overrides these ports so Nginx owns 3000).
 # Optional Compose MySQL: docker compose --profile compose-mysql ... up mysql
 services:
   innoscale:

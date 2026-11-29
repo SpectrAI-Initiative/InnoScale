@@ -99,7 +99,7 @@ export async function exchange(config: OidcConfig, code: string, tx: Transaction
   let email = emailClaim(payload.email);
   let verified = payload.email_verified === true || payload.email_verified === "true";
   let name = typeof payload.name === "string" ? payload.name : undefined;
-  // OneID returns the profile from /userinfo rather than in the ID token. An email
+  // Read the profile from /userinfo when the ID token has no email. An email
   // claim already present in the ID token stays authoritative.
   if (!email && typeof tokens.access_token === "string") {
     const claims = await userInfo(config, metadata, tokens.access_token, payload.sub);

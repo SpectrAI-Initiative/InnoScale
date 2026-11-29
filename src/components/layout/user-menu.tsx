@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Shield, LogOut, UserCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,15 +12,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAuthUser } from "@/lib/hooks/use-auth";
+import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 
 export function UserMenu() {
-  const router = useRouter();
   const { user, isAuthDisabled } = useAuthUser();
 
   async function logout() {
-    await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
-    router.replace("/login");
-    router.refresh();
+    await logoutThroughIdentityProvider();
   }
 
   if (!user) {

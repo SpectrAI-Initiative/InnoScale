@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local entrypoint on Ubuntu.
-# Ensures host MySQL is up, then builds/starts the app container.
-# Does NOT start the Compose MySQL image.
+# Uses cloud daily MySQL + cloud daily Keycloak; builds/starts app + Nginx gateway.
+# Browser stays on http://127.0.0.1:3000; /auth is proxied to daily Keycloak.
+# Does NOT start host MySQL, Compose MySQL, or local Keycloak.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,7 +12,13 @@ export COMPOSE_PROJECT_NAME=innoscale
 
 env_file="$root/.env.docker.local"
 sealed_file="$root/config/secrets/docker.local.env"
-default_db_url='mysql://innoscale:innoscale-local@host.docker.internal:3306/innoscale'
+default_oidc_issuer='http://127.0.0.1:3000/auth/realms/innoscale'
+default_oidc_authorize_url='http://127.0.0.1:3000/auth/realms/innoscale/protocol/openid-connect/auth'
+default_oidc_token_url='http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/token'
+default_oidc_jwks_url='http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/certs'
+default_oidc_userinfo_url='http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/userinfo'
+default_oidc_upstream_discovery='http://101.35.141.189:8280/realms/innoscale/.well-known/openid-configuration'
+default_oidc_client_id='innoscale-daily'
 
 read_env_value() {
   local key="$1"
@@ -50,46 +57,83 @@ tcp_ready() {
   (echo >/dev/tcp/"$host"/"$port") >/dev/null 2>&1
 }
 
-ensure_database_url() {
-  local current
-  current="$(read_env_value DATABASE_URL || true)"
-  if [[ -z "${current}" || "${current}" != mysql://* || "${current}" =~ @mysql(:|/|\?) ]]; then
-    set_env_value DATABASE_URL "$default_db_url"
-    echo "[ok] DATABASE_URL -> host MySQL via host.docker.internal"
-    return
+assert_database_ready() {
+  local url
+  url="$(read_env_value DATABASE_URL || true)"
+  if [[ -z "$url" || "$url" == ssm:* ]]; then
+    echo "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first." >&2
+    exit 1
   fi
-  echo "[ok] DATABASE_URL kept: $current"
+  if [[ "$url" != mysql://* ]]; then
+    echo "DATABASE_URL must be a mysql://... cloud daily connection string." >&2
+    exit 1
+  fi
+  if [[ "$url" =~ @(host\.docker\.internal|127\.0\.0\.1|localhost)[:/] ]]; then
+    echo "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance." >&2
+    exit 1
+  fi
+  echo "==> checking cloud daily MySQL"
+  python3 "$root/scripts/assert-mysql-url.py" "$url"
 }
 
-ensure_host_mysql() {
-  if tcp_ready 127.0.0.1 3306; then
-    echo "[ok] host MySQL already listening on 127.0.0.1:3306"
-    return
-  fi
+needs_same_origin_oidc() {
+  local issuer="$1"
+  [[ -z "$issuer" ]] && return 0
+  [[ "$issuer" == *localhost:8280* || "$issuer" == *127.0.0.1:8280* ]] && return 0
+  [[ "$issuer" == *101.35.141.189:8280* ]] && return 0
+  return 1
+}
 
-  echo "[..] host MySQL not listening; trying to start local service"
-  if command -v systemctl >/dev/null 2>&1; then
-    for unit in mysql mysqld mariadb; do
-      if systemctl list-unit-files "$unit.service" >/dev/null 2>&1; then
-        sudo systemctl start "$unit" || true
-        break
-      fi
-    done
+ensure_cloud_oidc() {
+  local issuer client_id
+  issuer="$(read_env_value AUTH_OIDC_ISSUER || true)"
+  client_id="$(read_env_value AUTH_OIDC_CLIENT_ID || true)"
+  if needs_same_origin_oidc "$issuer"; then
+    set_env_value AUTH_OIDC_ISSUER "$default_oidc_issuer"
+    set_env_value AUTH_OIDC_AUTHORIZE_URL "$default_oidc_authorize_url"
+    set_env_value AUTH_OIDC_TOKEN_URL "$default_oidc_token_url"
+    set_env_value AUTH_OIDC_JWKS_URL "$default_oidc_jwks_url"
+    set_env_value AUTH_OIDC_USERINFO_URL "$default_oidc_userinfo_url"
+    issuer="$default_oidc_issuer"
+    echo "[ok] AUTH_OIDC_* -> same-origin /auth + upstream token/jwks"
+  else
+    echo "[ok] AUTH_OIDC_ISSUER kept: $issuer"
   fi
+  if [[ -z "$client_id" || "$client_id" == "innoscale-local" ]]; then
+    set_env_value AUTH_OIDC_CLIENT_ID "$default_oidc_client_id"
+    echo "[ok] AUTH_OIDC_CLIENT_ID -> $default_oidc_client_id"
+  fi
+  # App no longer runs Keycloak; clear leftover local identity-db keys if present.
+  local key
+  for key in KC_DB KC_DB_URL KC_DB_USERNAME KC_DB_PASSWORD; do
+    if grep -qE "^${key}=" "$env_file" 2>/dev/null; then
+      set_env_value "$key" ""
+    fi
+  done
+}
 
-  local i
-  for i in $(seq 1 45); do
-    if tcp_ready 127.0.0.1 3306; then
-      echo "[ok] host MySQL is listening on 127.0.0.1:3306"
+assert_oidc_issuer_ready() {
+  local token_url discovery
+  token_url="$(read_env_value AUTH_OIDC_TOKEN_URL || true)"
+  discovery="$default_oidc_upstream_discovery"
+  if [[ "$token_url" =~ ^(https?://[^/]+/realms/[^/]+)/ ]]; then
+    discovery="${BASH_REMATCH[1]}/.well-known/openid-configuration"
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsS -o /dev/null --connect-timeout 10 "$discovery"; then
+      echo "[ok] cloud Keycloak ready: $discovery"
       return
     fi
-    sleep 1
-  done
-
-  cat <<EOF >&2
-Host MySQL is not running on 127.0.0.1:3306.
-Install/start MySQL 8 on the host, then re-run ./scripts/docker-up-local.sh.
-EOF
+  elif command -v wget >/dev/null 2>&1; then
+    if wget -q -O /dev/null --timeout=10 "$discovery"; then
+      echo "[ok] cloud Keycloak ready: $discovery"
+      return
+    fi
+  else
+    echo "[warn] curl/wget missing; skip Keycloak reachability check ($discovery)"
+    return
+  fi
+  echo "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak." >&2
   exit 1
 }
 
@@ -139,20 +183,18 @@ PUBLISH_PORT=3000
 HOST_WORKSPACE_PATH=./workspace
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
-# Optional OneID application configuration (not Tencent Cloud account API keys).
-AUTH_OIDC_PROVIDER=oidc
-AUTH_OIDC_ENABLED=false
-AUTH_OIDC_ISSUER=
-AUTH_OIDC_CLIENT_ID=
+# Keycloak OIDC against the cloud daily IdP. Application client settings only.
+AUTH_OIDC_PROVIDER=keycloak
+AUTH_OIDC_ENABLED=true
+AUTH_OIDC_ISSUER=${default_oidc_issuer}
+AUTH_OIDC_CLIENT_ID=${default_oidc_client_id}
 AUTH_OIDC_CLIENT_SECRET=
-AUTH_OIDC_REDIRECT_URI=
-AUTH_OIDC_ALLOW_HTTP=false
-# Leave the four URLs empty to use OIDC discovery. Tencent OneID has no discovery
-# document, so fill in authorize, token and jwks (userinfo if email is not a token claim).
-AUTH_OIDC_AUTHORIZE_URL=
-AUTH_OIDC_TOKEN_URL=
-AUTH_OIDC_JWKS_URL=
-AUTH_OIDC_USERINFO_URL=
+AUTH_OIDC_REDIRECT_URI=http://127.0.0.1:3000/api/auth/oidc/callback
+AUTH_OIDC_ALLOW_HTTP=true
+AUTH_OIDC_AUTHORIZE_URL=${default_oidc_authorize_url}
+AUTH_OIDC_TOKEN_URL=${default_oidc_token_url}
+AUTH_OIDC_JWKS_URL=${default_oidc_jwks_url}
+AUTH_OIDC_USERINFO_URL=${default_oidc_userinfo_url}
 AUTH_OIDC_SCOPE=
 AUTH_OIDC_REQUIRE_NONCE=true
 AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
@@ -163,21 +205,24 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-DATABASE_URL=${default_db_url}
+# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+DATABASE_URL=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.local"
 fi
 
-# Materialize overwrites the runtime env file; re-assert host MySQL URL afterwards.
-ensure_database_url
+# Materialize overwrites the runtime env file; re-assert cloud OIDC afterwards.
+ensure_cloud_oidc
 
 host_path="$(read_env_value HOST_WORKSPACE_PATH || true)"
 host_path="${host_path:-./workspace}"
 mkdir -p "$host_path"
 
 echo "==> checking dependencies"
-ensure_host_mysql
+assert_database_ready
+echo "==> checking cloud daily Keycloak"
+assert_oidc_issuer_ready
 publish_port="$(read_env_value PUBLISH_PORT || true)"
 publish_port="${publish_port:-3000}"
 
@@ -190,27 +235,30 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   bash "$root/scripts/docker-build-base.sh"
 fi
 
-compose_files=(-f docker-compose.yml -f docker-compose.local.yml)
+compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
 if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
   if [[ ! -s "$root/deploy/tls-local/fullchain.pem" ]]; then
     echo "Run 'bash scripts/local-tls.sh' before INNOSCALE_LOCAL_HTTPS=true." >&2
     exit 1
   fi
   compose_files+=(-f docker-compose.https.local.yml)
-  echo "Local HTTPS enabled: https://localhost:8443"
+  echo "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:${publish_port} via gateway)"
 fi
 
-echo "==> building and starting app container (host MySQL)"
+echo "==> building and starting app + gateway (cloud daily MySQL, same-origin /auth)"
 docker compose \
   --env-file "$env_file" \
   "${compose_files[@]}" \
-  up -d --build --no-deps innoscale "$@"
+  up -d --build "$@"
 
 echo "==> verifying services"
-if ! tcp_ready 127.0.0.1 3306; then
-  echo "Verification failed: host MySQL is not listening on 127.0.0.1:3306" >&2
-  exit 1
-fi
-echo "[ok] host MySQL :3306"
 assert_http_ready "$publish_port"
+if command -v curl >/dev/null 2>&1; then
+  if curl -fsS -o /dev/null --connect-timeout 10 \
+    "http://127.0.0.1:${publish_port}/auth/realms/innoscale/.well-known/openid-configuration"; then
+    echo "[ok] same-origin /auth ready via gateway"
+  else
+    echo "[warn] gateway /auth probe failed; check deploy/nginx/gateway.local.conf and daily Keycloak" >&2
+  fi
+fi
 echo "http://127.0.0.1:${publish_port}"

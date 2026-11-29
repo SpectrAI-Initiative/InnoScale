@@ -1,7 +1,11 @@
 # Local entrypoint on Windows.
-# Ensures host MySQL is up, then builds/starts the app container.
-# Does NOT start the Compose MySQL image.
+# Uses cloud daily MySQL + cloud daily Keycloak; builds/starts app + Nginx gateway.
+# Browser stays on http://127.0.0.1:3000; /auth is proxied to daily Keycloak.
+# Does NOT start host MySQL, Compose MySQL, or local Keycloak.
 $ErrorActionPreference = "Stop"
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $Root
 # Keep container/image names on product brand, not the host folder name.
@@ -9,7 +13,13 @@ $env:COMPOSE_PROJECT_NAME = "innoscale"
 
 $EnvFile = Join-Path $Root ".env.docker.local"
 $SealedFile = Join-Path $Root "config\secrets\docker.local.env"
-$DefaultDbUrl = "mysql://innoscale:innoscale-local@host.docker.internal:3306/innoscale"
+$DefaultOidcIssuer = "http://127.0.0.1:3000/auth/realms/innoscale"
+$DefaultOidcAuthorizeUrl = "http://127.0.0.1:3000/auth/realms/innoscale/protocol/openid-connect/auth"
+$DefaultOidcTokenUrl = "http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/token"
+$DefaultOidcJwksUrl = "http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/certs"
+$DefaultOidcUserinfoUrl = "http://101.35.141.189:8280/realms/innoscale/protocol/openid-connect/userinfo"
+$DefaultOidcUpstreamDiscovery = "http://101.35.141.189:8280/realms/innoscale/.well-known/openid-configuration"
+$DefaultOidcClientId = "innoscale-daily"
 $PublishPort = 3000
 
 function Read-EnvMap([string]$Path) {
@@ -55,72 +65,76 @@ function Test-TcpPort([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1000) {
   }
 }
 
-function Resolve-LocalMysqld {
-  if ($env:LOCAL_MYSQL_HOME) {
-    $candidate = Join-Path $env:LOCAL_MYSQL_HOME "bin\mysqld.exe"
-    if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
+function Assert-DatabaseReady {
+  $map = Read-EnvMap $EnvFile
+  $url = [string]$map["DATABASE_URL"]
+  if ([string]::IsNullOrWhiteSpace($url) -or $url.StartsWith("ssm:")) {
+    throw "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first."
   }
-  $runtimeMatches = @(Get-ChildItem -Path (Join-Path $Root ".runtime\mysql") -Filter "mysqld.exe" -Recurse -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match '\\bin\\mysqld\.exe$' } |
-    Sort-Object FullName -Descending)
-  if ($runtimeMatches.Count -gt 0) { return $runtimeMatches[0].FullName }
-  $cmd = Get-Command mysqld.exe -ErrorAction SilentlyContinue
-  if ($cmd) { return $cmd.Source }
-  return $null
+  if ($url -notmatch '^mysql://') {
+    throw "DATABASE_URL must be a mysql://... cloud daily connection string."
+  }
+  if ($url -match '@(host\.docker\.internal|127\.0\.0\.1|localhost)[:/]') {
+    throw "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance."
+  }
+  Write-Host "==> checking cloud daily MySQL"
+  & python (Join-Path $PSScriptRoot "assert-mysql-url.py") $url
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-function Ensure-HostMySql {
-  if (Test-TcpPort "127.0.0.1" 3306 800) {
-    Write-Host "[ok] host MySQL already listening on 127.0.0.1:3306"
-    return
-  }
+function Test-NeedsSameOriginOidc([string]$Issuer) {
+  if ([string]::IsNullOrWhiteSpace($Issuer)) { return $true }
+  if ($Issuer -match 'localhost:8280|127\.0\.0\.1:8280') { return $true }
+  # Legacy direct-to-Keycloak-IP issuer (with or without /auth).
+  if ($Issuer -match '101\.35\.141\.189:8280') { return $true }
+  return $false
+}
 
-  $mysqld = Resolve-LocalMysqld
-  if (-not $mysqld) {
-    throw @"
-Host MySQL is not running on 127.0.0.1:3306, and no local mysqld was found.
-Install/start MySQL 8 on the host, or set LOCAL_MYSQL_HOME to the MySQL install root
-(example: D:\InnoClaw\.runtime\mysql\mysql-8.0.28-winx64), then re-run this script.
-"@
-  }
-
-  $basedir = Split-Path (Split-Path $mysqld -Parent) -Parent
-  $ini = Join-Path $basedir "my.ini"
-  $args = @()
-  if (Test-Path $ini) {
-    $args = @("--defaults-file=$ini", "--console")
+function Ensure-CloudOidc {
+  $map = Read-EnvMap $EnvFile
+  $issuer = [string]$map["AUTH_OIDC_ISSUER"]
+  $clientId = [string]$map["AUTH_OIDC_CLIENT_ID"]
+  if (Test-NeedsSameOriginOidc $issuer) {
+    Set-EnvValue $EnvFile "AUTH_OIDC_ISSUER" $DefaultOidcIssuer
+    Set-EnvValue $EnvFile "AUTH_OIDC_AUTHORIZE_URL" $DefaultOidcAuthorizeUrl
+    Set-EnvValue $EnvFile "AUTH_OIDC_TOKEN_URL" $DefaultOidcTokenUrl
+    Set-EnvValue $EnvFile "AUTH_OIDC_JWKS_URL" $DefaultOidcJwksUrl
+    Set-EnvValue $EnvFile "AUTH_OIDC_USERINFO_URL" $DefaultOidcUserinfoUrl
+    $issuer = $DefaultOidcIssuer
+    Write-Host "[ok] AUTH_OIDC_* -> same-origin /auth + upstream token/jwks"
   } else {
-    $args = @("--basedir=$basedir", "--datadir=$(Join-Path $basedir 'data')", "--port=3306", "--bind-address=0.0.0.0", "--console")
+    Write-Host "[ok] AUTH_OIDC_ISSUER kept: $issuer"
   }
+  if ([string]::IsNullOrWhiteSpace($clientId) -or $clientId -eq "innoscale-local") {
+    Set-EnvValue $EnvFile "AUTH_OIDC_CLIENT_ID" $DefaultOidcClientId
+    Write-Host "[ok] AUTH_OIDC_CLIENT_ID -> $DefaultOidcClientId"
+  }
+  # App no longer runs Keycloak; drop leftover local identity-db keys if present.
+  foreach ($key in @("KC_DB", "KC_DB_URL", "KC_DB_USERNAME", "KC_DB_PASSWORD")) {
+    if ($map.ContainsKey($key)) {
+      Set-EnvValue $EnvFile $key ""
+    }
+  }
+}
 
-  Write-Host "[..] starting host MySQL: $mysqld"
-  Start-Process -FilePath $mysqld -ArgumentList $args -WindowStyle Hidden | Out-Null
-
-  $deadline = (Get-Date).AddSeconds(45)
-  while ((Get-Date) -lt $deadline) {
-    if (Test-TcpPort "127.0.0.1" 3306 800) {
-      Write-Host "[ok] host MySQL is listening on 127.0.0.1:3306"
+function Assert-OidcIssuerReady {
+  $map = Read-EnvMap $EnvFile
+  $tokenUrl = [string]$map["AUTH_OIDC_TOKEN_URL"]
+  # Probe upstream Keycloak directly (gateway is not up yet).
+  $discovery = $DefaultOidcUpstreamDiscovery
+  if (-not [string]::IsNullOrWhiteSpace($tokenUrl) -and $tokenUrl -match '^(https?://[^/]+/realms/[^/]+)/') {
+    $discovery = $Matches[1] + "/.well-known/openid-configuration"
+  }
+  try {
+    $resp = Invoke-WebRequest -Uri $discovery -UseBasicParsing -TimeoutSec 10
+    if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) {
+      Write-Host "[ok] cloud Keycloak ready: $discovery"
       return
     }
-    Start-Sleep -Seconds 1
+  } catch {
+    throw "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak."
   }
-  throw "Started mysqld but 127.0.0.1:3306 never became ready."
-}
-
-function Ensure-DatabaseUrl {
-  $map = Read-EnvMap $EnvFile
-  $current = [string]$map["DATABASE_URL"]
-  $needsHost =
-    [string]::IsNullOrWhiteSpace($current) -or
-    ($current -match '@mysql(?::|/|\?)') -or
-    ($current -notmatch '^mysql://')
-
-  if ($needsHost) {
-    Set-EnvValue $EnvFile "DATABASE_URL" $DefaultDbUrl
-    Write-Host "[ok] DATABASE_URL -> host MySQL via host.docker.internal"
-  } else {
-    Write-Host "[ok] DATABASE_URL kept: $current"
-  }
+  throw "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak."
 }
 
 function Get-PublishPort {
@@ -149,7 +163,11 @@ function Assert-HttpReady([int]$Port) {
   throw "App did not become ready at $url"
 }
 
-if (Test-Path $SealedFile) {
+if ($env:INNOSCALE_LOCAL_ENV_ONLY -eq "true" -and -not (Test-Path $EnvFile)) {
+  throw "Local env file is required when INNOSCALE_LOCAL_ENV_ONLY=true."
+}
+
+if ((Test-Path $SealedFile) -and $env:INNOSCALE_LOCAL_ENV_ONLY -ne "true") {
   & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
 }
 
@@ -165,20 +183,18 @@ PUBLISH_PORT=3000
 HOST_WORKSPACE_PATH=./workspace
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
-# Optional OneID application configuration (not Tencent Cloud account API keys).
-AUTH_OIDC_PROVIDER=oidc
-AUTH_OIDC_ENABLED=false
-AUTH_OIDC_ISSUER=
-AUTH_OIDC_CLIENT_ID=
+# Keycloak OIDC against the cloud daily IdP. Application client settings only.
+AUTH_OIDC_PROVIDER=keycloak
+AUTH_OIDC_ENABLED=true
+AUTH_OIDC_ISSUER=$DefaultOidcIssuer
+AUTH_OIDC_CLIENT_ID=$DefaultOidcClientId
 AUTH_OIDC_CLIENT_SECRET=
-AUTH_OIDC_REDIRECT_URI=
-AUTH_OIDC_ALLOW_HTTP=false
-# Leave the four URLs empty to use OIDC discovery. Tencent OneID has no discovery
-# document, so fill in authorize, token and jwks (userinfo if email is not a token claim).
-AUTH_OIDC_AUTHORIZE_URL=
-AUTH_OIDC_TOKEN_URL=
-AUTH_OIDC_JWKS_URL=
-AUTH_OIDC_USERINFO_URL=
+AUTH_OIDC_REDIRECT_URI=http://127.0.0.1:3000/api/auth/oidc/callback
+AUTH_OIDC_ALLOW_HTTP=true
+AUTH_OIDC_AUTHORIZE_URL=$DefaultOidcAuthorizeUrl
+AUTH_OIDC_TOKEN_URL=$DefaultOidcTokenUrl
+AUTH_OIDC_JWKS_URL=$DefaultOidcJwksUrl
+AUTH_OIDC_USERINFO_URL=$DefaultOidcUserinfoUrl
 AUTH_OIDC_SCOPE=
 AUTH_OIDC_REQUIRE_NONCE=true
 AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
@@ -189,15 +205,16 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-DATABASE_URL=$DefaultDbUrl
+# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+DATABASE_URL=
 "@
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [System.IO.File]::WriteAllText($EnvFile, $text.Trim() + "`n", $utf8)
   Write-Host "Created .env.docker.local"
 }
 
-# Materialize overwrites the runtime env file; re-assert host MySQL URL afterwards.
-Ensure-DatabaseUrl
+# Materialize overwrites the runtime env file; re-assert cloud OIDC afterwards.
+Ensure-CloudOidc
 
 $hostPath = "./workspace"
 $map = Read-EnvMap $EnvFile
@@ -210,7 +227,9 @@ if (-not [System.IO.Path]::IsPathRooted($hostPath)) {
 New-Item -ItemType Directory -Force -Path $hostPath | Out-Null
 
 Write-Host "==> checking dependencies"
-Ensure-HostMySql
+Assert-DatabaseReady
+Write-Host "==> checking cloud daily Keycloak"
+Assert-OidcIssuerReady
 $PublishPort = Get-PublishPort
 
 # Prefer not leaving a Compose MySQL running for this project.
@@ -225,14 +244,32 @@ if (-not $baseExists) {
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-Write-Host "==> building and starting app container (host MySQL)"
-docker compose --env-file $EnvFile -f docker-compose.yml -f docker-compose.local.yml up -d --build --no-deps innoscale @args
+$composeFiles = @(
+  "-f", "docker-compose.yml",
+  "-f", "docker-compose.local.yml",
+  "-f", "docker-compose.gateway.local.yml"
+)
+if ($env:INNOSCALE_LOCAL_HTTPS -eq "true") {
+  $tlsCert = Join-Path $Root "deploy\tls-local\fullchain.pem"
+  if (-not (Test-Path $tlsCert) -or (Get-Item $tlsCert).Length -eq 0) {
+    throw "Run scripts/local-tls.sh before INNOSCALE_LOCAL_HTTPS=true."
+  }
+  $composeFiles += @("-f", "docker-compose.https.local.yml")
+  Write-Host "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:$PublishPort via gateway)"
+}
+
+Write-Host "==> building and starting app + gateway (cloud daily MySQL, same-origin /auth)"
+docker compose --env-file $EnvFile @composeFiles up -d --build @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> verifying services"
-if (-not (Test-TcpPort "127.0.0.1" 3306 800)) {
-  throw "Verification failed: host MySQL is not listening on 127.0.0.1:3306"
-}
-Write-Host "[ok] host MySQL :3306"
 Assert-HttpReady $PublishPort
+try {
+  $authProbe = Invoke-WebRequest -Uri "http://127.0.0.1:$PublishPort/auth/realms/innoscale/.well-known/openid-configuration" -UseBasicParsing -TimeoutSec 10
+  if ($authProbe.StatusCode -ge 200 -and $authProbe.StatusCode -lt 300) {
+    Write-Host "[ok] same-origin /auth ready via gateway"
+  }
+} catch {
+  Write-Host "[warn] gateway /auth probe failed; check deploy/nginx/gateway.local.conf and daily Keycloak"
+}
 Write-Host "http://127.0.0.1:$PublishPort"

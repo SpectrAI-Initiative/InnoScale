@@ -19,7 +19,9 @@ Node.js `24+` (`package.json` `engines`). Use `npm`. The database is MySQL 8 thr
 - App runs only via Docker. Local entry: `scripts/docker-up-local.ps1` / `scripts/docker-up-local.sh`. Online entry: `scripts/docker-up-online.sh`.
 - Start scripts set `COMPOSE_PROJECT_NAME=innoscale` so image/container names stay on brand even if the host folder is still named something else.
 - App image builds `FROM innoscale-base:24.04-node24.22.3` (`Dockerfile.base`). Build or refresh the base with `scripts/docker-build-base.ps1` / `scripts/docker-build-base.sh`. Start scripts build the base automatically when it is missing. Override with `BASE_IMAGE` / `INNOSCALE_BASE_IMAGE`.
-- Compose service is `innoscale`; local default DB is `mysql://innoscale:innoscale-local@host.docker.internal:3306/innoscale`.
+- **Cloud topology:** workstation/online CVM runs the `innoscale` app container plus an Nginx gateway (same-origin `/auth` → Keycloak). Business MySQL and Keycloak (plus Keycloak’s own MySQL) live on Tencent Cloud as separate daily / prod stacks. Architecture diagrams: `docs/开发说明.md`, `docs/用户与部署说明.md`.
+- App env sets `DATABASE_URL` + `AUTH_OIDC_*` only (no `KC_DB_*`). Browser issuer is same-origin `/auth/realms/...`; token/jwks hit Keycloak upstream directly. Local → daily MySQL / daily Keycloak. Online → prod MySQL / prod Keycloak. Prod still may serve live data from database `innoclaw` until cutover to pre-created `innoscale`.
+- `docker-up-local` / `docker-up-online` call `scripts/assert-mysql-url.py` (and check upstream OIDC discovery) before `compose up` with the gateway overlay. They do not start host MySQL or local Keycloak (`keycloak-local.*` is retired).
 - Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` or plaintext cloud API keys.
 - CLI plugin path is `plugins/innoscale-cli` (bin `innoscale`). Auth cookies are `INNOSCALE_session*`.
 

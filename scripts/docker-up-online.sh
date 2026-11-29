@@ -23,24 +23,26 @@ PUBLISH_PORT=3000
 HOST_WORKSPACE_PATH=/data/innoscale/research
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
-AUTH_OIDC_PROVIDER=oidc
-AUTH_OIDC_ENABLED=false
-AUTH_OIDC_ISSUER=
-AUTH_OIDC_CLIENT_ID=
+AUTH_OIDC_PROVIDER=keycloak
+AUTH_OIDC_ENABLED=true
+AUTH_OIDC_ISSUER=http://122.51.68.243:3000/auth/realms/innoscale
+AUTH_OIDC_CLIENT_ID=innoscale-prod
 AUTH_OIDC_CLIENT_SECRET=
-AUTH_OIDC_REDIRECT_URI=
-AUTH_OIDC_ALLOW_HTTP=false
-AUTH_OIDC_AUTHORIZE_URL=
-AUTH_OIDC_TOKEN_URL=
-AUTH_OIDC_JWKS_URL=
-AUTH_OIDC_USERINFO_URL=
+AUTH_OIDC_REDIRECT_URI=http://122.51.68.243:3000/api/auth/oidc/callback
+# Keycloak 尚未挂 HTTPS 时允许 HTTP issuer；证书就绪后改为 false，并把 ISSUER / REDIRECT 换成域名。
+AUTH_OIDC_ALLOW_HTTP=true
+AUTH_OIDC_AUTHORIZE_URL=http://122.51.68.243:3000/auth/realms/innoscale/protocol/openid-connect/auth
+AUTH_OIDC_TOKEN_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/token
+AUTH_OIDC_JWKS_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/certs
+AUTH_OIDC_USERINFO_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/userinfo
 AUTH_OIDC_SCOPE=
 AUTH_OIDC_REQUIRE_NONCE=true
 AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
-AUTH_SINGLE_ADMIN=true
+AUTH_SINGLE_ADMIN=false
 AUTH_COOKIE_SECURE=false
 AUTH_SECRET=${secret}
-# 必填：腾讯云 MySQL 的内网连接串（同 VPC）。例：mysql://user:password@10.0.0.10:3306/innoscale
+# 必填：腾讯云业务 MySQL 内网连接串。发版切换到 innoscale 库前勿改现网连接。
+# 身份库由独立的 prod Keycloak CVM 使用，不写进本应用 env。
 DATABASE_URL=
 DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
@@ -48,12 +50,55 @@ LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
 EOF
   chmod 600 "$env_file"
-  echo "Created .env.docker.online — set DATABASE_URL and DEEPSEEK_API_KEY before starting."
+  echo "Created .env.docker.online — set DATABASE_URL, DEEPSEEK_API_KEY, AUTH_OIDC_CLIENT_SECRET before starting."
 fi
 
-host_path="$(awk -F= '$1=="HOST_WORKSPACE_PATH" { value=$2 } END { print value }' "$env_file")"
+read_env_value() {
+  local key="$1"
+  awk -F= -v k="$key" '$1==k { print substr($0, index($0,"=")+1); found=1 } END { if (!found) exit 0 }' "$env_file" 2>/dev/null || true
+}
+
+assert_database_ready() {
+  local url
+  url="$(read_env_value DATABASE_URL || true)"
+  if [[ -z "$url" || "$url" == ssm:* ]]; then
+    echo "DATABASE_URL is missing in .env.docker.online. Set the business MySQL URL before starting." >&2
+    exit 1
+  fi
+  if [[ "$url" != mysql://* ]]; then
+    echo "DATABASE_URL must be a mysql://... connection string." >&2
+    exit 1
+  fi
+  echo "==> checking business MySQL"
+  python3 "$root/scripts/assert-mysql-url.py" "$url"
+}
+
+assert_oidc_issuer_ready() {
+  local token_url discovery
+  token_url="$(read_env_value AUTH_OIDC_TOKEN_URL || true)"
+  discovery="http://81.68.171.226:8280/realms/innoscale/.well-known/openid-configuration"
+  if [[ "$token_url" =~ ^(https?://[^/]+/realms/[^/]+)/ ]]; then
+    discovery="${BASH_REMATCH[1]}/.well-known/openid-configuration"
+  fi
+  echo "==> checking cloud prod Keycloak"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS -o /dev/null --connect-timeout 10 "$discovery"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O /dev/null --timeout=10 "$discovery"
+  else
+    echo "[warn] curl/wget missing; skip Keycloak reachability check ($discovery)"
+    return
+  fi
+  echo "[ok] cloud Keycloak ready: $discovery"
+}
+
+host_path="$(read_env_value HOST_WORKSPACE_PATH || true)"
 host_path="${host_path:-/data/innoscale/research}"
 mkdir -p "$host_path"
+
+echo "==> checking dependencies"
+assert_database_ready
+assert_oidc_issuer_ready
 
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
 export BASE_IMAGE="$base_image"
@@ -62,14 +107,15 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   bash "$root/scripts/docker-build-base.sh"
 fi
 
-# Once TLS material exists the Nginx front has to stay in every start. Running the
-# HTTP-only profile would tear down HTTPS and re-publish the app port on the VM net.
+# Once TLS material exists the HTTPS Nginx front has to stay in every start.
+# Otherwise use the HTTP gateway so /auth stays same-origin on :3000.
 compose_files=(-f docker-compose.yml -f docker-compose.online.yml)
 if [[ -s "$root/deploy/tls/fullchain.pem" && -s "$root/deploy/tls/privkey.pem" ]]; then
   compose_files+=(-f docker-compose.https.yml)
-  echo "TLS material found in deploy/tls: including the HTTPS overlay."
+  echo "TLS material found in deploy/tls: including the HTTPS overlay (same-origin /auth)."
 else
-  echo "No TLS material in deploy/tls: starting HTTP-only." >&2
+  compose_files+=(-f docker-compose.gateway.online.yml)
+  echo "No TLS material in deploy/tls: starting HTTP gateway (same-origin /auth on :3000)." >&2
 fi
 
 exec docker compose \

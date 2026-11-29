@@ -45,6 +45,7 @@ yarn-error.log*
 history/
 
 # runtime state
+/.runtime/
 /data/
 /backups/
 /logs/
