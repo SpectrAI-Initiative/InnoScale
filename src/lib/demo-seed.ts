@@ -1,10 +1,10 @@
 /**
  * 本地验证专用：首次进入工作空间时灌入演示数据。
- * - Agent 会话与消息存 localStorage（换浏览器也会各自 seed 一份）
+ * - Agent 会话与消息先写入 localStorage，登录后由 COS 按用户回源；演示模式仍只 seed 本机
  * - Deep Research 会话走 /api/deep-research/sessions（SQLite，带幂等标题检查）
  * 用 workspace 级标记保证只 seed 一次；用户之后的新建/删除不会被覆盖。
  */
-import type { AgentSession } from "./hooks/use-agent-sessions";
+import type { AgentSession } from "./agent/agent-history-client";
 
 const SEED_FLAG = "ib-demo-seeded:v1";
 const DR_SEED_FLAG = "ib-demo-dr-seeded:v1";

@@ -1,6 +1,5 @@
 "use client";
 
-import { useRef } from "react";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { migrateBrandStorageKeys, migrateLegacyUserStorage } from "@/lib/user-storage-migration";
 
@@ -17,15 +16,11 @@ export function useStorageScope() {
   const userId = user?.id ?? (isAuthDisabled ? "anonymous" : null);
   const scope = userId ? `u:${userId}` : null;
 
-  // 旧版无归属数据必须在任何消费者「渲染期初始化」之前同步迁移完成。
-  // useAgentSessions 在渲染期就会写入 scoped key（而非 useEffect），若迁移
-  // 放到 useEffect 里会晚于该写入，导致目标已存在、旧数据被丢弃。
+  // 旧版无归属数据必须在会话 hydrate 读取 localStorage 之前同步迁移完成。
   // 这里在 scope 就绪时同步执行；migrateLegacyUserStorage 自带全局幂等标记。
   // 品牌键改名不依赖登录态，尽早执行。
   migrateBrandStorageKeys();
-  const migratedRef = useRef<string | null>(null);
-  if (scope && !isLoading && migratedRef.current !== scope) {
-    migratedRef.current = scope;
+  if (scope && !isLoading) {
     migrateLegacyUserStorage(scope);
   }
 

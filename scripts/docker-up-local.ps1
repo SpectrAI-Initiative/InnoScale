@@ -207,6 +207,11 @@ LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
 # Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+COS_BUCKET=
+COS_REGION=ap-shanghai
+COS_KEY_PREFIX=agent
+COS_SECRET_ID=
+COS_SECRET_KEY=
 "@
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [System.IO.File]::WriteAllText($EnvFile, $text.Trim() + "`n", $utf8)
@@ -237,10 +242,18 @@ docker compose --env-file $EnvFile -f docker-compose.yml -f docker-compose.local
 
 $BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BASE_IMAGE) { $env:INNOSCALE_BASE_IMAGE } else { "innoscale-base:24.04-node24.22.3" }
 $env:BASE_IMAGE = $BaseImage
+$DepsImage = if ($env:DEPS_IMAGE) { $env:DEPS_IMAGE } elseif ($env:INNOSCALE_DEPS_IMAGE) { $env:INNOSCALE_DEPS_IMAGE } else { "innoscale-deps:24.04-node24.22.3" }
+$env:DEPS_IMAGE = $DepsImage
 $baseExists = docker image inspect $BaseImage 2>$null
 if (-not $baseExists) {
   Write-Host "==> base image missing, building $BaseImage"
   & (Join-Path $PSScriptRoot "docker-build-base.ps1")
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+$depsExists = docker image inspect $DepsImage 2>$null
+if (-not $depsExists) {
+  Write-Host "==> deps image missing, building $DepsImage (skips npm ci in app build)"
+  & (Join-Path $PSScriptRoot "docker-build-deps.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

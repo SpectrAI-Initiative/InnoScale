@@ -18,20 +18,20 @@ if [[ ! -f "$sealed_file" && ! -f "$env_file" ]]; then
   cat > "$env_file" <<EOF
 # 线上 Docker。只改这一个文件。
 # 启动：./scripts/docker-up-online.sh
-# 浏览器：http://<虚拟机IP>:3000
-PUBLISH_PORT=3000
+# 浏览器：http://innoscale.cn（HTTPS 就绪后为 https://innoscale.cn）
+PUBLISH_PORT=80
 HOST_WORKSPACE_PATH=/data/innoscale/research
 WORKSPACE_ROOTS=/research
 AUTH_MODE=local
 AUTH_OIDC_PROVIDER=keycloak
 AUTH_OIDC_ENABLED=true
-AUTH_OIDC_ISSUER=http://122.51.68.243:3000/auth/realms/innoscale
+AUTH_OIDC_ISSUER=http://innoscale.cn/auth/realms/innoscale
 AUTH_OIDC_CLIENT_ID=innoscale-prod
 AUTH_OIDC_CLIENT_SECRET=
-AUTH_OIDC_REDIRECT_URI=http://122.51.68.243:3000/api/auth/oidc/callback
-# Keycloak 尚未挂 HTTPS 时允许 HTTP issuer；证书就绪后改为 false，并把 ISSUER / REDIRECT 换成域名。
+AUTH_OIDC_REDIRECT_URI=http://innoscale.cn/api/auth/oidc/callback
+# Keycloak 尚未挂 HTTPS 时允许 HTTP issuer；证书就绪后改为 false，并把 ISSUER / REDIRECT 换成 https://innoscale.cn。
 AUTH_OIDC_ALLOW_HTTP=true
-AUTH_OIDC_AUTHORIZE_URL=http://122.51.68.243:3000/auth/realms/innoscale/protocol/openid-connect/auth
+AUTH_OIDC_AUTHORIZE_URL=http://innoscale.cn/auth/realms/innoscale/protocol/openid-connect/auth
 AUTH_OIDC_TOKEN_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/token
 AUTH_OIDC_JWKS_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/certs
 AUTH_OIDC_USERINFO_URL=http://81.68.171.226:8280/realms/innoscale/protocol/openid-connect/userinfo
@@ -41,13 +41,18 @@ AUTH_OIDC_REQUIRE_EMAIL_VERIFIED=true
 AUTH_SINGLE_ADMIN=false
 AUTH_COOKIE_SECURE=false
 AUTH_SECRET=${secret}
-# 必填：腾讯云业务 MySQL 内网连接串。发版切换到 innoscale 库前勿改现网连接。
+# 必填：腾讯云业务 MySQL 内网连接串（库 innoscale）。
 # 身份库由独立的 prod Keycloak CVM 使用，不写进本应用 env。
 DATABASE_URL=
 DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
+COS_BUCKET=
+COS_REGION=ap-shanghai
+COS_KEY_PREFIX=agent
+COS_SECRET_ID=
+COS_SECRET_KEY=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.online — set DATABASE_URL, DEEPSEEK_API_KEY, AUTH_OIDC_CLIENT_SECRET before starting."
@@ -102,20 +107,26 @@ assert_oidc_issuer_ready
 
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
 export BASE_IMAGE="$base_image"
+deps_image="${DEPS_IMAGE:-${INNOSCALE_DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}}"
+export DEPS_IMAGE="$deps_image"
 if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   echo "==> base image missing, building $base_image"
   bash "$root/scripts/docker-build-base.sh"
 fi
+if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
+  echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
+  bash "$root/scripts/docker-build-deps.sh"
+fi
 
 # Once TLS material exists the HTTPS Nginx front has to stay in every start.
-# Otherwise use the HTTP gateway so /auth stays same-origin on :3000.
+# Otherwise use the HTTP gateway so /auth stays same-origin on the published port.
 compose_files=(-f docker-compose.yml -f docker-compose.online.yml)
 if [[ -s "$root/deploy/tls/fullchain.pem" && -s "$root/deploy/tls/privkey.pem" ]]; then
   compose_files+=(-f docker-compose.https.yml)
   echo "TLS material found in deploy/tls: including the HTTPS overlay (same-origin /auth)."
 else
   compose_files+=(-f docker-compose.gateway.online.yml)
-  echo "No TLS material in deploy/tls: starting HTTP gateway (same-origin /auth on :3000)." >&2
+  echo "No TLS material in deploy/tls: starting HTTP gateway (same-origin /auth on :${PUBLISH_PORT:-80})." >&2
 fi
 
 exec docker compose \

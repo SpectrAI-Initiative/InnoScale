@@ -7,7 +7,7 @@ keycloak-local.sh is retired.
 Identity is the Tencent Cloud Keycloak stack:
   daily browser issuer  http://127.0.0.1:3000/auth/realms/innoscale  (client innoscale-daily)
   daily upstream        http://101.35.141.189:8280/realms/innoscale
-  prod  browser issuer  http://122.51.68.243:3000/auth/realms/innoscale  (client innoscale-prod)
+  prod  browser issuer  http://innoscale.cn/auth/realms/innoscale  (client innoscale-prod)
   prod  upstream        http://81.68.171.226:8280/realms/innoscale
 
 Local app startup: ./scripts/docker-up-local.sh

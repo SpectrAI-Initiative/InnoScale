@@ -68,7 +68,7 @@ describe("ensureOwnedK8sJob", () => {
   it("rejects resources without matching ownership", () => {
     expect(() =>
       ensureOwnedK8sJob({ metadata: { labels: {} } }, "hash-1"),
-    ).toThrow(/not owned by innoscale/);
+    ).toThrow(/not owned by InnoScale/i);
   });
 
   it("rejects resources without a matching full hash annotation", () => {

@@ -207,6 +207,11 @@ LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
 # Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+COS_BUCKET=
+COS_REGION=ap-shanghai
+COS_KEY_PREFIX=agent
+COS_SECRET_ID=
+COS_SECRET_KEY=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.local"
@@ -230,9 +235,15 @@ docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.lo
 
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
 export BASE_IMAGE="$base_image"
+deps_image="${DEPS_IMAGE:-${INNOSCALE_DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}}"
+export DEPS_IMAGE="$deps_image"
 if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   echo "==> base image missing, building $base_image"
   bash "$root/scripts/docker-build-base.sh"
+fi
+if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
+  echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
+  bash "$root/scripts/docker-build-deps.sh"
 fi
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)

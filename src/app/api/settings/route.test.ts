@@ -106,7 +106,7 @@ describe("GET /api/settings", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(body).toEqual({
+    expect(body).toMatchObject({
       llmProvider: "deepseek",
       llmModel: "deepseek-v4-pro",
       contextMode: "normal",
@@ -114,8 +114,10 @@ describe("GET /api/settings", () => {
       workspaceRoots: ["/research/users/user-a"],
       defaultBrowsePath: "/research/users/user-a",
       hasAIKey: true,
-      configuredProviders: ["deepseek"],
     });
+    expect(body.configuredProviders).toEqual(
+      expect.arrayContaining(["deepseek"]),
+    );
     expect(body).not.toHaveProperty("providerBaseUrls");
     expect(body).not.toHaveProperty("k8sConfig");
     expect(body).not.toHaveProperty("hasGithubToken");

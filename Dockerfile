@@ -1,24 +1,12 @@
-# App image. Expects a prebuilt base with Ubuntu + Node + build tools + tini:
-#   .\scripts\docker-build-base.ps1
-#   ./scripts/docker-build-base.sh
+# App image. Reuses a prebuilt deps image (base + node_modules) so builds skip npm ci:
+#   .\scripts\docker-build-deps.ps1   /  ./scripts/docker-build-deps.sh
+#   (that script builds base first if missing)
+# Override with DEPS_IMAGE=... / BASE_IMAGE=...
+ARG DEPS_IMAGE=innoscale-deps:24.04-node24.22.3
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
-ARG NPM_REGISTRY=https://registry.npmmirror.com
-# Prebuilt binaries for the optional `canvas` package (GitHub releases are unreliable from mainland China).
-ARG CANVAS_BINARY_HOST=https://registry.npmmirror.com/-/binary/canvas
 
-# ── Stage 1: Install dependencies ──────────────────────────────────
-FROM ${BASE_IMAGE} AS deps
-
-ARG NPM_REGISTRY
-ARG CANVAS_BINARY_HOST
-
-WORKDIR /app
-
-COPY package.json package-lock.json ./
-RUN npm config set registry "${NPM_REGISTRY}" && \
-    npm_config_nodedir=/usr/local npm_config_canvas_binary_host="${CANVAS_BINARY_HOST}" npm ci && \
-    test -f node_modules/canvas/build/Release/canvas.node && \
-    npm install --no-save drizzle-kit
+# ── Stage 1: Prebuilt dependencies (no npm ci here) ────────────────
+FROM ${DEPS_IMAGE} AS deps
 
 # ── Stage 2: Build the application ────────────────────────────────
 FROM ${BASE_IMAGE} AS builder

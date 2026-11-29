@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 
@@ -29,24 +29,29 @@ const STYLE_PRESETS = [
   },
 ];
 
-export function ConversationStyleSettings() {
-  const [text, setText] = useState("");
-  const [saved, setSaved] = useState("");
-  const [activePreset, setActivePreset] = useState<string | null>(null);
+function readConversationStyle(): {
+  text: string;
+  preset: string | null;
+} {
+  if (typeof window === "undefined") {
+    return { text: "", preset: null };
+  }
+  try {
+    const value = window.localStorage.getItem(STYLE_STORAGE_KEY) || "";
+    const match = value
+      ? STYLE_PRESETS.find((preset) => preset.text === value)
+      : undefined;
+    return { text: value, preset: match?.id ?? null };
+  } catch {
+    return { text: "", preset: null };
+  }
+}
 
-  useEffect(() => {
-    try {
-      const value = window.localStorage.getItem(STYLE_STORAGE_KEY) || "";
-      setText(value);
-      setSaved(value);
-      if (value) {
-        const match = STYLE_PRESETS.find((preset) => preset.text === value);
-        setActivePreset(match?.id ?? null);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+export function ConversationStyleSettings() {
+  const [initial] = useState(readConversationStyle);
+  const [text, setText] = useState(initial.text);
+  const [saved, setSaved] = useState(initial.text);
+  const [activePreset, setActivePreset] = useState<string | null>(initial.preset);
 
   const save = () => {
     const value = text.trim();

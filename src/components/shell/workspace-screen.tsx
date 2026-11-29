@@ -37,7 +37,15 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
   const { workspaces, mutate: mutateWorkspaces } = useWorkspaces();
   const { scope, ready, isAuthDisabled } = useStorageScope();
-  const { sessions, activeSessionId, setActiveSessionId, createSession, closeSession, renameSession } = useAgentSessions(workspace.id);
+  const {
+    sessions,
+    activeSessionId,
+    setActiveSessionId,
+    createSession,
+    closeSession,
+    renameSession,
+    hydrated,
+  } = useAgentSessions(workspace.id);
   const { sessions: researchSessions, mutate: mutateResearchSessions } = useDeepResearchSessions(workspace.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -122,17 +130,24 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onRenameSession={(session) => {
           const name = window.prompt(t("renamePrompt"), session.name);
           if (!name?.trim()) return;
-          renameSession(session.id, name.trim());
+          void renameSession(session.id, name.trim());
           toast.success(t("renamed"));
         }}
         onDeleteSession={(session) => {
           if (sessions.length <= 1) { toast.error(t("keepOneSession")); return; }
           if (!confirm(t("deleteSession", { name: session.name }))) return;
-          closeSession(session.id);
+          void closeSession(session.id);
           go(closePreview({ ...surface, view: "agent" }));
           toast.success(t("deleted"));
         }}
-        onCreateSession={() => { const created = createSession(); setActiveSessionId(created.id); go({ ...surface, view: "agent", previewPath: null }); toast.success(t("sessionCreated")); }}
+        onCreateSession={() => {
+          void (async () => {
+            const created = await createSession();
+            setActiveSessionId(created.id);
+            go({ ...surface, view: "agent", previewPath: null });
+            toast.success(t("sessionCreated"));
+          })();
+        }}
         onSelectResearch={(sessionId) => go(surfaceFromResearchFocus(surface, { sessionId, intake: false }))}
         onCreateResearch={() => go(surfaceFromResearchFocus(surface, { sessionId: null, intake: true }))}
         onRenameResearch={(session) => {
@@ -195,7 +210,10 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         </header>
 
         <div className="viewbody">
-          {surface.view === "agent" && activeSession && (
+          {surface.view === "agent" && !hydrated && (
+            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">加载对话…</div>
+          )}
+          {surface.view === "agent" && hydrated && activeSession && (
             <AgentPanel
               presentation="shell"
               workspaceId={workspace.id}
@@ -207,7 +225,13 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               seedInput={seedInput}
               onSeedInputConsumed={consumeSeed}
               onOpenFile={(path) => go(openPreview(surface, path))}
-              onNewSession={() => { const created = createSession(); setActiveSessionId(created.id); go({ ...surface, view: "agent", previewPath: null }); }}
+              onNewSession={() => {
+                void (async () => {
+                  const created = await createSession();
+                  setActiveSessionId(created.id);
+                  go({ ...surface, view: "agent", previewPath: null });
+                })();
+              }}
             />
           )}
           {surface.view === "skills" && <SkillsView workspaceId={workspace.id} />}

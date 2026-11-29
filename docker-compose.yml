@@ -3,10 +3,9 @@ services:
     build:
       context: .
       args:
-        # Prebuild with: .\scripts\docker-build-base.ps1  or  ./scripts/docker-build-base.sh
+        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if needed)
+        DEPS_IMAGE: ${DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}
         BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
-        NPM_REGISTRY: https://registry.npmmirror.com
-        CANVAS_BINARY_HOST: https://registry.npmmirror.com/-/binary/canvas
     # Ports and env_file live in the profile override:
     #   docker-compose.local.yml  -> .env.docker.local
     #   docker-compose.online.yml -> .env.docker.online

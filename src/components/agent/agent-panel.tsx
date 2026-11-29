@@ -61,6 +61,12 @@ import {
   extractImageFilesFromClipboard,
   stripFilePartsForStorage,
 } from "@/lib/ai/message-attachments";
+import {
+  fetchAgentSession,
+  hydrateMessages,
+  persistAgentMessages,
+} from "@/lib/agent/agent-history-client";
+import { sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
 import { ImageAttachmentGrid } from "@/components/ui/image-attachment-grid";
 import {
   BUILTIN_COMMANDS,
@@ -405,57 +411,90 @@ export function AgentPanel({
 
   const { messages, sendMessage, setMessages, stop, status, error: chatError } = useChat({ transport });
 
-  // --- Message persistence via localStorage ---
+  // --- Message persistence: COS is source of truth, localStorage is stream cache ---
   const storageKey = scopeKey(scopePrefix, `agent-messages:${workspaceId}:${sessionId}`);
   // Counter-based gate: incremented on restore, decremented in the save effect
   // that sees the restored messages. Avoids save-during-restore race.
   const restoreGenRef = useRef(0);
+  const hydratingRef = useRef(true);
 
-  // Restore messages from localStorage on mount / workspace change / mode change
-  useEffect(() => {
-    restoreGenRef.current++;
-    let restored: UIMessage[] = [];
+  function readLocalMessages(): UIMessage[] {
     try {
       const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as UIMessage[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          restored = scrubStuckToolParts(parsed);
-        }
-      }
+      if (!saved) return [];
+      const parsed = JSON.parse(saved) as UIMessage[];
+      return Array.isArray(parsed) ? sanitizeStoredMessages(parsed) : [];
     } catch {
-      // ignore corrupt data; fall back to empty conversation
+      return [];
     }
-    // Always set messages for this storageKey, even if nothing was restored
-    setMessages(restored);
-  }, [storageKey, setMessages]);
+  }
 
-  // Save messages to localStorage on meaningful changes.
-  // Skip during restore (counter-gated) and during streaming (too frequent).
-  // Persist when streaming completes (status === "ready") or when messages change while idle.
-  useEffect(() => {
-    if (restoreGenRef.current > 0) {
-      // This render was triggered by the restore above — skip, then clear the gate
-      restoreGenRef.current--;
-      return;
-    }
-    // Don't persist mid-stream — wait for completion
-    if (status === "streaming" || status === "submitted") return;
+  function writeLocalMessages(next: UIMessage[]) {
     try {
-      if (messages.length === 0) {
+      if (next.length === 0) {
         localStorage.removeItem(storageKey);
       } else {
         localStorage.setItem(
           storageKey,
-          JSON.stringify(stripFilePartsForStorage(messages)),
+          JSON.stringify(stripFilePartsForStorage(sanitizeStoredMessages(next))),
         );
       }
-      // Notify same-tab listeners (StorageEvent only fires cross-tab)
       window.dispatchEvent(new CustomEvent("agent-messages-updated", { detail: { key: storageKey } }));
     } catch {
-      // storage full or unavailable — silently ignore
+      // storage full or unavailable
     }
-  }, [messages, storageKey, status]);
+  }
+
+  // Restore from local cache immediately, then reconcile with COS for this user.
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    hydratingRef.current = true;
+    restoreGenRef.current++;
+    const local = readLocalMessages();
+    setMessages(local.length > 0 ? scrubStuckToolParts(local) : []);
+
+    void (async () => {
+      try {
+        if (agentStreamManager.isActive(`${workspaceId}:${sessionId}`)) {
+          hydratingRef.current = false;
+          return;
+        }
+        const remote = await fetchAgentSession(workspaceId, sessionId);
+        if (cancelled) return;
+        const { messages: merged, shouldPersist } = hydrateMessages(remote.messages, local);
+        restoreGenRef.current++;
+        setMessages(merged.length > 0 ? scrubStuckToolParts(merged) : []);
+        writeLocalMessages(merged);
+        if (shouldPersist) {
+          void persistAgentMessages(workspaceId, sessionId, merged);
+        }
+      } catch {
+        // COS unreachable: keep the local cache so this browser still works.
+      } finally {
+        if (!cancelled) hydratingRef.current = false;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey, workspaceId, sessionId, setMessages]);
+
+  // Save to local cache always; flush to COS when idle so other browsers can echo.
+  useEffect(() => {
+    if (hydratingRef.current) return;
+    if (restoreGenRef.current > 0) {
+      restoreGenRef.current--;
+      return;
+    }
+    if (status === "streaming" || status === "submitted") return;
+    const toSave = stripFilePartsForStorage(sanitizeStoredMessages(messages));
+    writeLocalMessages(toSave);
+    void persistAgentMessages(workspaceId, sessionId, toSave, {
+      replace: toSave.length === 0,
+    });
+  }, [messages, storageKey, status, workspaceId, sessionId]);
 
   // Force-save messages to localStorage on unmount, even during streaming.
   // This ensures the latest state is persisted when navigating away.
@@ -463,9 +502,6 @@ export function AgentPanel({
   messagesRef.current = messages;
   useEffect(() => {
     return () => {
-      // On unmount, persist the current messages regardless of streaming state.
-      // If the background stream manager is still active, save raw messages
-      // (do NOT scrub tool parts — the agent is still working in the background).
       const msgs = messagesRef.current;
       if (msgs.length > 0) {
         try {
@@ -475,10 +511,13 @@ export function AgentPanel({
             storageKey,
             JSON.stringify(stripFilePartsForStorage(toSave)),
           );
+          if (!bgActive) {
+            void persistAgentMessages(workspaceId, sessionId, toSave);
+          }
         } catch { /* ignore */ }
       }
     };
-  }, [storageKey]);
+  }, [storageKey, workspaceId, sessionId]);
 
   // On mount: if the background stream manager is still active, subscribe
   // to its updates so messages appear in real-time.  When the stream
@@ -514,8 +553,10 @@ export function AgentPanel({
           if (saved) {
             const parsed = JSON.parse(saved) as UIMessage[];
             if (Array.isArray(parsed) && parsed.length > 0) {
+              const cleaned = scrubStuckToolParts(sanitizeStoredMessages(parsed));
               restoreGenRef.current++;
-              setMessages(scrubStuckToolParts(parsed));
+              setMessages(cleaned);
+              void persistAgentMessages(workspaceId, sessionId, cleaned);
             }
           }
         } catch { /* ignore */ }
@@ -524,7 +565,7 @@ export function AgentPanel({
     );
 
     return unsub;
-  }, [streamKey, storageKey, setMessages]);
+  }, [streamKey, storageKey, setMessages, workspaceId, sessionId]);
 
   // --- Auto-continue: automatically continue when task is incomplete ---
   const prevStatusRef = useRef(status);
