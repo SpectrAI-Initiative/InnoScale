@@ -1,20 +1,18 @@
 services:
-  innobuddy:
+  innoscale:
     build:
       context: .
       args:
-        # Ubuntu Server 24.04 LTS 64-bit (Noble amd64) via a domestic mirror.
-        UBUNTU_IMAGE: docker.m.daocloud.io/library/ubuntu:24.04
-        NODE_VERSION: "24.22.3"
-        NODE_DIST_URL: https://cdn.npmmirror.com/binaries/node
-        APT_MIRROR: mirrors.aliyun.com
-        NPM_REGISTRY: https://registry.npmmirror.com
+        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if needed)
+        DEPS_IMAGE: ${DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}
+        BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
     # Ports and env_file live in the profile override:
     #   docker-compose.local.yml  -> .env.docker.local
     #   docker-compose.online.yml -> .env.docker.online
     volumes:
-      # Persistent data: SQLite DB, HF datasets, embeddings
-      - innobuddy-data:/app/data
+      # Persistent local files: HF datasets and other runtime data.
+      # Relational data lives in MySQL (DATABASE_URL in the active env file).
+      - innoscale-data:/app/data
       # Mount your research directories here.
       # Must match the paths listed in WORKSPACE_ROOTS.
       # Example: expose ~/research as /research inside the container,
@@ -23,4 +21,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  innobuddy-data:
+  innoscale-data:

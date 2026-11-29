@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, count, eq } from "drizzle-orm";
-import { nanoid } from "nanoid";
 import { db } from "@/lib/db";
 import {
   hfDatasets,
@@ -13,7 +12,6 @@ import {
 import { requireAdmin } from "@/lib/auth/server";
 import { getSingleAdminState } from "@/lib/auth/admin-policy";
 import { isAuthDisabled } from "@/lib/auth/mode";
-import { hashPassword } from "@/lib/auth/password";
 import { isSingleAdminMode } from "@/lib/auth/policy";
 import { jsonError } from "@/lib/api-errors";
 
@@ -116,46 +114,10 @@ export async function POST(request: NextRequest) {
     return policyError;
   }
 
-  try {
-    const body = await request.json();
-    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    const password = typeof body.password === "string" ? body.password : "";
-    const singleAdmin = isSingleAdminMode();
-    if (singleAdmin && body.role !== undefined && body.role !== "user") {
-      return jsonError("Single-administrator mode only permits user accounts", 400);
-    }
-    const role = singleAdmin
-      ? "user"
-      : body.role === "admin"
-        ? "admin"
-        : "user";
-
-    if (!email || !password) {
-      return jsonError("Missing email or password", 400);
-    }
-    if (password.length < 8) {
-      return jsonError("Password must be at least 8 characters", 400);
-    }
-
-    const now = new Date().toISOString();
-    await db.insert(users).values({
-      id: nanoid(),
-      email,
-      name: name || email.split("@")[0] || "User",
-      passwordHash: hashPassword(password),
-      role,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    return NextResponse.json({ success: true }, { status: 201 });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to create user";
-    const status = message.includes("UNIQUE") ? 409 : 500;
-    return jsonError(status === 409 ? "Email is already registered" : message, status);
-  }
+  return jsonError(
+    "Local user creation is disabled. Accounts are provisioned by Keycloak on first sign-in.",
+    403,
+  );
 }
 
 export async function PATCH(request: NextRequest) {
@@ -208,16 +170,13 @@ export async function PATCH(request: NextRequest) {
   if (typeof body.isActive === "boolean") {
     updates.isActive = body.isActive;
   }
-  if (typeof body.password === "string" && body.password.length > 0) {
-    if (body.password.length < 8) {
-      return jsonError("Password must be at least 8 characters", 400);
-    }
-    updates.passwordHash = hashPassword(body.password);
+  if (Object.prototype.hasOwnProperty.call(body, "password")) {
+    return jsonError("Password changes are managed in Keycloak, not in InnoScale.", 403);
   }
 
   await db.update(users).set(updates).where(eq(users.id, userId));
 
-  if (body.isActive === false || updates.passwordHash) {
+  if (body.isActive === false) {
     await db
       .update(userSessions)
       .set({ revokedAt: new Date().toISOString() })

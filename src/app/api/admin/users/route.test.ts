@@ -70,7 +70,7 @@ function adminAuth(): AuthContext {
   return {
     user: {
       id: "admin-id",
-      email: "admin@innobuddy.local",
+      email: "admin@innoscale.local",
       name: "Administrator",
       role: "admin",
       isActive: true,
@@ -173,28 +173,17 @@ describe("/api/admin/users single-admin policy", () => {
     });
   });
 
-  it("creates ordinary users when role is omitted", async () => {
+  it("rejects local user creation in favor of Keycloak provisioning", async () => {
     const response = await POST(request("POST", {
       email: "new@example.com",
       name: "New User",
       password: "password123",
     }));
 
-    expect(response.status).toBe(201);
-    expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({
-      email: "new@example.com",
-      role: "user",
-    }));
-  });
-
-  it("rejects creating a second administrator", async () => {
-    const response = await POST(request("POST", {
-      email: "other-admin@example.com",
-      password: "password123",
-      role: "admin",
-    }));
-
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Local user creation is disabled. Accounts are provisioned by Keycloak on first sign-in.",
+    });
     expect(mocks.insertValues).not.toHaveBeenCalled();
   });
 
@@ -233,17 +222,18 @@ describe("/api/admin/users single-admin policy", () => {
     }));
   });
 
-  it("allows resetting an ordinary user's password and revokes sessions", async () => {
+  it("rejects password resets; credentials stay in Keycloak", async () => {
     const response = await PATCH(request("PATCH", {
       userId: "user-id",
       password: "new-password-123",
     }));
 
-    expect(response.status).toBe(200);
-    expect(mocks.hashPassword).toHaveBeenCalledWith("new-password-123");
-    expect(mocks.updateSet).toHaveBeenCalledWith(expect.objectContaining({
-      revokedAt: expect.any(String),
-    }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Password changes are managed in Keycloak, not in InnoScale.",
+    });
+    expect(mocks.hashPassword).not.toHaveBeenCalled();
+    expect(mocks.updateSet).not.toHaveBeenCalled();
   });
 
   it("rejects deleting the sole administrator", async () => {

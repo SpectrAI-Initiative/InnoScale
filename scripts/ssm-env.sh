@@ -10,7 +10,7 @@ input_file="${2:-}"
 output_file="${3:-}"
 secret_name="${4:-}"
 region="${SSM_REGION:-ap-shanghai}"
-secret_names=" AUTH_SECRET DEEPSEEK_API_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY "
+secret_names=" AUTH_OIDC_CLIENT_SECRET AUTH_SECRET COS_BUCKET COS_SECRET_ID COS_SECRET_KEY DATABASE_URL DEEPSEEK_API_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY "
 
 if [[ "$command_name" != "publish" && "$command_name" != "materialize" ]]; then
   echo "usage: $0 publish|materialize INPUT OUTPUT [SECRET_NAME]" >&2
@@ -161,10 +161,10 @@ done < "$input_file"
 json+="}"
 [[ $published -gt 0 ]] || { echo "No secret values to publish." >&2; exit 1; }
 version="v1"
-payload="$(printf '{"SecretName":"%s","VersionId":"%s","Description":"Innobuddy docker secrets","EncryptType":1,"SecretString":%s}' "$secret_name" "$version" "$(printf '%s' "$json" | sed 's/\\/\\\\/g; s/"/\\"/g')")"
+payload="$(printf '{"SecretName":"%s","VersionId":"%s","Description":"InnoScale docker secrets","EncryptType":1,"SecretString":"%s"}' "$secret_name" "$version" "$(printf '%s' "$json" | sed 's/\\/\\\\/g; s/"/\\"/g')")"
 if ! ssm_call CreateSecret "$payload" >/dev/null; then
   version="v$(date +%s)"
-  payload="$(printf '{"SecretName":"%s","VersionId":"%s","SecretString":%s}' "$secret_name" "$version" "$(printf '%s' "$json" | sed 's/\\/\\\\/g; s/"/\\"/g')")"
+  payload="$(printf '{"SecretName":"%s","VersionId":"%s","SecretString":"%s"}' "$secret_name" "$version" "$(printf '%s' "$json" | sed 's/\\/\\\\/g; s/"/\\"/g')")"
   ssm_call PutSecretValue "$payload" >/dev/null
 fi
 {

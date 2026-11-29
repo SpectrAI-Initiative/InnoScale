@@ -1,200 +1,113 @@
-"use client";
+﻿"use client";
 
-import { FormEvent, useEffect, useState } from "react";
-import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { Bot, LogIn } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
-  buildAuthPageHref,
   completeCliBrowserHandoff,
   parseCliHandoffParams,
 } from "@/lib/auth/cli-handoff";
 import { resolveRoleAwareRedirectPath } from "@/lib/auth/redirect-policy";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 
-function resolvePostLoginPath(
-  next: string | null,
-  role: "admin" | "user",
-): string {
-  const fallback = role === "admin" ? "/admin/users" : "/";
-  return resolveRoleAwareRedirectPath(next, role, fallback);
+const BRAND_LOGO =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3QgeD0iMCIgeT0iMCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNi43MiIgcnk9IjYuNzIiIGZpbGw9IiMxNTFDMkYiLz48cmVjdCB4PSI3LjA1IiB5PSI2LjU1IiB3aWR0aD0iMi42MiIgaGVpZ2h0PSIxMC45IiByeD0iMS4zMSIgZmlsbD0iI0ZGRkZGRiIvPjxwYXRoIGQ9Ik0xMC4zIDYuNTVoMy41YTMuMDUgMy4wNSAwIDAgMSAwIDUuOUgxMC4zeiIgZmlsbD0iI0ZGRkZGRiIvPjxwYXRoIGQ9Ik0xMC4zIDEyLjloMy4yYTIuOSAyLjkgMCAwIDEgMCA1LjZIMTAuM3oiIGZpbGw9IiNGRkZGRkYiLz48Y2lyY2xlIGN4PSIxMC42IiBjeT0iMTAuMTUiIHI9IjEuNiIgZmlsbD0iIzRBNUNGNSIvPjwvc3ZnPg==";
+
+function resolvePostLoginPath(next: string | null, role: "admin" | "user"): string {
+  return resolveRoleAwareRedirectPath(next, role, "/");
+}
+
+function identityStartHref(searchParams: URLSearchParams) {
+  const params = new URLSearchParams();
+  const next = searchParams.get("next");
+  if (next) params.set("next", next);
+  if (searchParams.has("cliCallback")) {
+    params.set("next", `/login?${searchParams.toString()}`);
+  }
+  const query = params.toString();
+  return `/api/auth/oidc/start${query ? `?${query}` : ""}`;
 }
 
 export default function LoginPage() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { user, isLoading, isAuthDisabled } = useAuthUser();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
   const [cliHandoffLoading, setCliHandoffLoading] = useState(false);
-  const registerHref = buildAuthPageHref("/register", searchParams);
+  const redirectingRef = useRef(false);
   const cliHandoff = parseCliHandoffParams(searchParams);
+  const oidcError = searchParams.get("oidc_error");
+  const oidcUnavailable = searchParams.get("oidc_unavailable");
 
   useEffect(() => {
+    if (redirectingRef.current) return;
     if (isAuthDisabled) {
-      router.replace("/");
-      router.refresh();
+      window.location.replace("/");
       return;
     }
-
-    if (isLoading || !user) {
+    if (isLoading) return;
+    if (user && !cliHandoff) {
+      window.location.replace(resolvePostLoginPath(searchParams.get("next"), user.role));
       return;
     }
-
-    if (cliHandoff) {
-      return;
+    if (user && cliHandoff) return;
+    if (!oidcError && !oidcUnavailable) {
+      redirectingRef.current = true;
+      window.location.replace(identityStartHref(searchParams));
     }
-
-    router.replace(resolvePostLoginPath(searchParams.get("next"), user.role));
-    router.refresh();
-  }, [cliHandoff, isAuthDisabled, isLoading, router, searchParams, user]);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setLoading(true);
-    setError("");
-
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(data.error || "Login failed");
-        return;
-      }
-
-      await completeCliBrowserHandoff(searchParams);
-      router.replace(resolvePostLoginPath(
-        searchParams.get("next"),
-        data.user?.role === "admin" ? "admin" : "user",
-      ));
-      router.refresh();
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "Login failed");
-    } finally {
-      setLoading(false);
-    }
-  }
+  }, [cliHandoff, isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, user]);
 
   async function handleCliHandoffClick() {
     setCliHandoffLoading(true);
     setError("");
-
     try {
       await completeCliBrowserHandoff(searchParams);
-      router.replace(resolvePostLoginPath(
-        searchParams.get("next"),
-        user?.role === "admin" ? "admin" : "user",
-      ));
-      router.refresh();
+      redirectingRef.current = true;
+      window.location.replace(resolvePostLoginPath(searchParams.get("next"), user?.role === "admin" ? "admin" : "user"));
     } catch (handoffError) {
-      setError(handoffError instanceof Error ? handoffError.message : "CLI sign-in failed");
+      setError(handoffError instanceof Error ? handoffError.message : "CLI 登录失败");
     } finally {
       setCliHandoffLoading(false);
     }
   }
 
   if (isAuthDisabled) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-4">
-        <p className="text-sm text-muted-foreground">Authentication is disabled. Redirecting...</p>
-      </main>
-    );
+    return <main className="ib-auth"><p className="ib-auth-redirect">认证已关闭，正在跳转…</p></main>;
   }
-
   if (user && !cliHandoff) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-4">
-        <p className="text-sm text-muted-foreground">Redirecting...</p>
-      </main>
-    );
+    return <main className="ib-auth"><p className="ib-auth-redirect">正在跳转…</p></main>;
   }
 
   if (user && cliHandoff) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-4">
-        <Card className="w-full max-w-md border-border/70 shadow-lg">
-          <CardHeader className="space-y-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Bot className="h-5 w-5" />
-            </div>
-            <div>
-              <CardTitle className="text-2xl">Complete CLI sign-in</CardTitle>
-              <CardDescription>Authorize the CLI to use your current browser session.</CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button className="w-full gap-2" type="button" disabled={cliHandoffLoading} onClick={handleCliHandoffClick}>
-              <LogIn className="h-4 w-4" />
-              {cliHandoffLoading ? "Completing..." : "Complete CLI sign-in"}
-            </Button>
-          </CardContent>
-        </Card>
+      <main className="ib-auth">
+        <div className="au-card au-card-cli">
+          <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">Innoscale</span></div>
+          <h1 className="au-title">完成 CLI 登录</h1>
+          <p className="au-sub">授权 CLI 使用你当前的浏览器会话。</p>
+          {error && <p className="au-err" role="alert">{error}</p>}
+          <button className="au-btn" type="button" disabled={cliHandoffLoading} onClick={handleCliHandoffClick}>
+            {cliHandoffLoading ? "正在完成…" : "完成 CLI 登录"}
+          </button>
+        </div>
       </main>
     );
   }
 
-  return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md border-border/70 shadow-lg">
-        <CardHeader className="space-y-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Bot className="h-5 w-5" />
-          </div>
-          <div>
-            <CardTitle className="text-2xl">Sign in to Innobuddy</CardTitle>
-            <CardDescription>Use your local account to continue.</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                required
-              />
-            </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button className="w-full gap-2" type="submit" disabled={loading}>
-              <LogIn className="h-4 w-4" />
-              {loading ? "Signing in..." : "Sign in"}
-            </Button>
-          </form>
-          <p className="mt-5 text-center text-sm text-muted-foreground">
-            No account yet?{" "}
-            <Link className="font-medium text-primary hover:underline" href={registerHref}>
-              Create one
-            </Link>
+  if (oidcUnavailable || oidcError) {
+    return (
+      <main className="ib-auth">
+        <div className="au-card">
+          <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">Innoscale</span></div>
+          <h1 className="au-title">身份服务不可用</h1>
+          <p className="au-sub">
+            {oidcUnavailable
+              ? "Keycloak / OIDC 尚未正确配置，无法完成登录或注册。"
+              : "身份登录失败。请重试，或联系管理员检查 Keycloak 配置。"}
           </p>
-        </CardContent>
-      </Card>
-    </main>
-  );
+          <a className="au-btn" href={identityStartHref(searchParams)}>重试登录</a>
+        </div>
+      </main>
+    );
+  }
+
+  return <main className="ib-auth"><p className="ib-auth-redirect">正在前往身份服务…</p></main>;
 }

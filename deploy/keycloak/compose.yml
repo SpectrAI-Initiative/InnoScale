@@ -1,0 +1,55 @@
+name: innoscale-keycloak-sqlite-local
+services:
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports: ['127.0.0.1:8025:8025']
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: [start-dev, --import-realm, --http-port=8280]
+    ports: ['127.0.0.1:8280:8280', '127.0.0.1:3200:3000']
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - './runtime/realm.json:/opt/keycloak/data/import/realm.json:ro'
+      - './themes/innoscale:/opt/keycloak/themes/innoscale:ro'
+    environment:
+      KC_DB: ${KC_DB:-mysql}
+      KC_DB_URL: ${KC_DB_URL:?Set KC_DB_URL to an external MySQL database, not a Compose service}
+      KC_DB_USERNAME: ${KC_DB_USERNAME:?Set KC_DB_USERNAME}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?Set KC_DB_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?Run init.py}
+      KC_HOSTNAME: http://localhost:8280
+    depends_on:
+      mailpit: {condition: service_started}
+  app:
+    image: innoscale-keycloak-sqlite:local
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    platform: linux/amd64
+    network_mode: service:keycloak
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: /app/data/innoscale.db
+      AUTH_MODE: local
+      AUTH_SINGLE_ADMIN: 'false'
+      AUTH_SECRET: ${AUTH_SECRET}
+      AUTH_COOKIE_SECURE: 'false'
+      AUTH_OIDC_PROVIDER: keycloak
+      AUTH_OIDC_ENABLED: 'true'
+      AUTH_OIDC_ISSUER: http://localhost:8280/realms/innoscale
+      AUTH_OIDC_CLIENT_ID: innoscale-local
+      AUTH_OIDC_CLIENT_SECRET: ${OIDC_SECRET}
+      AUTH_OIDC_REDIRECT_URI: http://localhost:3200/api/auth/oidc/callback
+      AUTH_OIDC_ALLOW_HTTP: 'true'
+      AUTH_OIDC_SCOPE: openid profile email
+      AUTH_OIDC_REQUIRE_NONCE: 'true'
+      AUTH_OIDC_REQUIRE_EMAIL_VERIFIED: 'true'
+      WORKSPACE_ROOTS: /research
+    volumes: [business-data:/app/data, research:/research]
+    depends_on: [keycloak]
+volumes:
+  business-data:
+  research:

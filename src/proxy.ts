@@ -1,3 +1,4 @@
+import { keycloakNavigation } from "@/lib/auth/oidc/navigation";
 import { NextRequest, NextResponse } from "next/server";
 import {
   AUTH_SESSION_COOKIE,
@@ -11,7 +12,7 @@ function getSigningSecret(): string {
   return (
     process.env.AUTH_SECRET ||
     process.env.NEXTAUTH_SECRET ||
-    "innobuddy-development-secret"
+    "innoscale-development-secret"
   );
 }
 
@@ -61,6 +62,10 @@ export async function proxy(request: NextRequest) {
   const authDisabled = isAuthDisabled();
 
   const hasSession = authDisabled ? false : await hasValidSessionMarker(request);
+  if (!authDisabled && !hasSession) {
+    const identityNavigation = keycloakNavigation(request);
+    if (identityNavigation) return identityNavigation;
+  }
   const action = getAuthMiddlewareAction({
     pathname,
     authDisabled,

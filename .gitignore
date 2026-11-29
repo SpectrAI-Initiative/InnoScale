@@ -45,6 +45,7 @@ yarn-error.log*
 history/
 
 # runtime state
+/.runtime/
 /data/
 /backups/
 /logs/
@@ -66,3 +67,12 @@ config/k8s-job-profiles.local.json
 reference/
 batch-test-logs/
 .worktrees/
+
+# TLS private material and local cloud credentials
+/deploy/tls/
+/deploy/tls-local/
+SecretKey.csv
+
+/deploy/keycloak/runtime/
+
+/deploy/keycloak/Dockerfile.local
