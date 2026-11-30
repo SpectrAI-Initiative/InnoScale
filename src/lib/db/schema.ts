@@ -629,3 +629,56 @@ export const oidcTransactions = mysqlTable("oidc_transactions", {
   returnTo: longtext("return_to").notNull(),
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
 }, (table) => [index("oidc_transaction_expiry_idx").on(table.expiresAt)]);
+
+// ============================================================
+// SANDBOX BROKER (apps/api/src/broker)
+//
+// One row per sandbox instance; an agent session has at most one live row.
+// No foreign keys on purpose: instance and event rows are the audit and
+// core-hour record and must outlive deleted users, workspaces and sessions.
+// ============================================================
+export const sandboxInstances = mysqlTable("sandbox_instances", {
+  id: id("id").primaryKey(),
+  userId: id("user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  /** Product agent session id (control-plane session mapping key). */
+  sessionId: id("session_id").notNull(),
+  provider: varchar("provider", { length: 32 }).notNull(),
+  providerRef: varchar("provider_ref", { length: 191 }),
+  tier: varchar("tier", { length: 32 }).notNull(),
+  cpu: int("cpu").notNull(),
+  memoryMib: int("memory_mib").notNull(),
+  diskGib: int("disk_gib").notNull(),
+  runtimePin: varchar("runtime_pin", { length: 128 }),
+  endpoint: varchar("endpoint", { length: 512 }),
+  status: varchar("status", { length: 32 }).notNull(),
+  statusDetail: longtext("status_detail"),
+  lastCheckpointId: varchar("last_checkpoint_id", { length: 191 }),
+  lastActiveAt: ts("last_active_at").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  readyAt: ts("ready_at"),
+  releasedAt: ts("released_at"),
+  releaseReason: varchar("release_reason", { length: 32 }),
+}, (table) => [
+  index("sandbox_instances_user_status_idx").on(table.userId, table.status),
+  index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),
+  index("sandbox_instances_status_active_idx").on(table.status, table.lastActiveAt),
+]);
+
+export const sandboxEvents = mysqlTable("sandbox_events", {
+  id: id("id").primaryKey(),
+  instanceId: id("instance_id"),
+  userId: id("user_id"),
+  sessionId: id("session_id"),
+  type: varchar("type", { length: 64 }).notNull(),
+  /** cpu × seconds for a finished run segment; null for other events. */
+  coreSeconds: bigint("core_seconds", { mode: "number" }),
+  /** JSON object */
+  detail: longtext("detail"),
+  createdAt: ts("created_at").notNull(),
+}, (table) => [
+  index("sandbox_events_instance_idx").on(table.instanceId),
+  index("sandbox_events_user_created_idx").on(table.userId, table.createdAt),
+  index("sandbox_events_created_idx").on(table.createdAt),
+]);

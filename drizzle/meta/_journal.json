@@ -15,6 +15,13 @@
       "when": 1795651200000,
       "tag": "0018_oidc_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796055798118,
+      "tag": "0002_sandbox_broker",
+      "breakpoints": true
     }
   ]
 }
