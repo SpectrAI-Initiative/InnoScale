@@ -1,0 +1,108 @@
+# Sandbox Broker（沙箱分配）
+
+负责人：Xiao-Youth。需求来源：`InnoScale-OpenCode-Runtime改造需求.md` §4.5 / §6.4，`InnoScale-Sandbox弹性扩容需求.md` §3 / §6 / §8。
+
+一句话：**按 Agent 会话要沙箱、限额、回收；把 OpenCode Runtime 镜像跑进去并交出内网地址。** Broker 不代理 OpenCode 流量，不写 L1 对话，不注入 L3 记忆，不判断 Billing 资格。
+
+## 控制面怎么用
+
+```ts
+import { createBrokerFromEnv } from "./broker";
+import { getPool } from "../../../src/lib/db"; // 共享 mysql2 连接池
+
+const broker = createBrokerFromEnv(getPool());
+
+// Billing 资格通过之后才调用（OpenCode 需求 §4.6）
+const sandbox = await broker.ensure({
+  userId, workspaceId, sessionId,       // sessionId = 产品会话 id
+  workspacePath: workspace.folderPath,  // L0，provider 自己映射挂载源
+  runtimeEnv: { INNOSCALE_RELAY_TOKEN: relayToken }, // 只允许短时中继凭证
+});
+// sandbox.endpoint → Gateway 代理目标；sandbox.runtimePin → 会话映射表
+
+await broker.markBusy(sessionId);  // 一轮开始（busy 不会被空闲回收）
+await broker.markIdle(sessionId);  // 一轮结束，空闲计时从此开始
+await broker.touch(sessionId);     // 有流量时顺延空闲期限
+await broker.release({ sessionId, reason: "user", userId });
+
+// 定时任务（建议每分钟）
+await broker.reapIdle();   // 超过空闲 TTL：checkpoint → pause（或销毁）
+await broker.reconcile();  // 清理孤儿实例；实例消失的记录标 failed 释放名额
+```
+
+`ensure` 的语义：
+
+| 情况 | 结果 |
+|---|---|
+| 该会话已有运行中的沙箱 | 复用（`reused: true`）；实例已死则自动换一台，不返回失效地址 |
+| 该会话的沙箱已暂停 | 恢复同一台（`runtimeStatus: "resumed"`），需要占一个名额 |
+| 新会话，用户已有 2 台活跃 | `SandboxQuotaExceededError`（429），带 `activeSessionIds` |
+| 平台总数到上限 | `SandboxCapacityError`（503） |
+| 近期创建失败率 > 5% | `SandboxCircuitOpenError`（503，带 `retryAfterSec`） |
+| 会话属于另一个用户 | `SandboxOwnershipError`（403） |
+| 有 checkpoint 且恢复失败 | 仍返回可用沙箱，`runtimeStatus: "degraded"`，不报 500 |
+
+所有错误都继承 `SandboxError`，带 `httpStatus` 和 `code`，路由层直接映射。
+
+同一会话在多个 app 实例上同时 ensure，只会建一台；同一用户的配额用 MySQL `GET_LOCK` 按用户串行判断，多实例下也成立（见 `mysql-store.integration.test.ts`）。
+
+## 状态
+
+`creating → bound ⇄ busy → paused → terminated`，失败为 `failed`。`creating / bound / busy` 计入配额，`paused` 不计入。
+
+## 回收与 checkpoint（L2）
+
+`release` / `pause` 前先调用 `CheckpointHooks.checkpoint`。checkpoint 失败时**保留实例**并抛 `SandboxCheckpointError`（409），除非 `force: true`（管理员强制回收）。没有配置 hooks 时记 `checkpoint_skipped` 事件后照常回收——checkpoint 的实现（导出 OpenCode SQLite + 清单到 COS）在后续波次接入。
+
+`onBeforeRelease` 在 checkpoint 成功之后、实例消失之前调用，给控制面做 L3 记忆晋升用；它失败只记日志，不阻止回收。
+
+## 数据
+
+- `sandbox_instances`：每台沙箱一行，含规格、pin、endpoint、状态、最近活跃时间。
+- `sandbox_events`：审计；`released` / `paused` / `marked_failed` 事件带 `core_seconds`（核数 × 运行秒数），`metering()` 按用户汇总核时。
+
+两张表都不加外键：审计和核时记录要比用户、工作区、会话活得久。
+
+## Provider
+
+| `SANDBOX_PROVIDER` | 状态 | 用途 |
+|---|---|---|
+| `docker` | 已实现 | 本地 / 开发联调；每台沙箱一个容器。必须同时设 `SANDBOX_DOCKER_ALLOWED=true`，**线上禁止** |
+| `ags` | 未实现（波次 3） | 腾讯云 Agent 沙箱，默认方案 |
+| `cvm` | 未实现 | AGS 不够用时的回退，同一接口 |
+
+测试和控制面 mock 可用 `FakeSandboxProvider` + `MemorySandboxStore`。
+
+Docker provider 的容器：`--cpus 4 --memory 8192m`，标签 `innoscale.sandbox.*`，丢弃全部 capability 后只加回文件属主/切换用户所需的几项，`no-new-privileges`，工作区 bind 到 `/workspace`。磁盘 10 GiB 限制需要 overlay2 + xfs pquota，用 `SANDBOX_DOCKER_DISK_QUOTA=true` 开启。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `SANDBOX_MODE` | `off` | `off` \| `remote`。`local_exec` 被拒绝（工具不能跑在应用机上） |
+| `SANDBOX_PROVIDER` | `ags` | `docker` \| `ags` \| `cvm` |
+| `SANDBOX_MAX_PER_USER` | `2` | 限免期上限 2，配置更大会启动失败 |
+| `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
+| `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
+| `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
+| `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 周期 checkpoint（尚未实现，0 = 只在回收时） |
+| `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出 |
+| `SANDBOX_RUNTIME_PIN` | 从 tag 推出 | 覆盖 pin |
+| `SANDBOX_RUNTIME_PORT` | `4096` | 镜像内 OpenCode 监听端口（以 uanu2002 的 pin 说明为准） |
+| `SANDBOX_RUNTIME_COMMAND` | 镜像默认 | 覆盖启动命令 |
+| `SANDBOX_RUNTIME_HEALTH_PATH` | `/` | 健康检查路径，任何 < 500 的响应算就绪 |
+| `SANDBOX_BREAKER_*` | 300s / 20 次 / 60s | 熔断窗口、最少样本、冷却 |
+| `SANDBOX_DOCKER_ALLOWED` | `false` | 允许 docker provider（只在本地 env 模板里设） |
+| `SANDBOX_DOCKER_NETWORK` | `innoscale-sandbox` | 容器加入的网络 |
+| `SANDBOX_DOCKER_ENDPOINT` | `network` | `network`：直连容器 IP；`published`：发布到 127.0.0.1（Docker Desktop） |
+| `SANDBOX_DOCKER_PATH_MAP` | 空 | `/research=/data/innoscale/research`，把工作区路径映射成宿主机挂载源；不在映射内的路径拒绝挂载 |
+| `SANDBOX_DOCKER_DISK_QUOTA` | `false` | 加 `--storage-opt size=10G` |
+
+这些变量目前只有 Broker 读取，控制面接入（`apps/api` 启动时创建 Broker）之后，再按 AGENTS.md 写进 `docs/开发说明.md` 和启动脚本生成的 env 模板。
+
+## 尚未完成
+
+- AGS provider、CVM provider
+- checkpoint / restore 的实际实现（OpenCode SQLite 导出 → COS）
+- 周期 checkpoint、管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
+- 真 Docker 环境下的端到端验证（I8 联调）

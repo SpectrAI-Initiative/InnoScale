@@ -1,0 +1,132 @@
+import { describe, expect, it, vi } from "vitest";
+import { SandboxConfigError, SandboxProviderError } from "../errors";
+import { GENERAL_TIER } from "../tiers";
+import type { ProviderCreateInput } from "../types";
+import { DockerSandboxProvider, type DockerRunner } from "./docker";
+
+const baseConfig = {
+  network: "innoscale-sandbox",
+  endpointMode: "network" as const,
+  pathMap: [{ from: "/research", to: "/data/innoscale/research" }],
+  enforceDiskQuota: false,
+};
+
+function input(extra: Partial<ProviderCreateInput> = {}): ProviderCreateInput {
+  return {
+    sandboxId: "sbx_abc",
+    userId: "u1",
+    sessionId: "s1",
+    workspaceId: "w1",
+    workspacePath: "/research/u1/proj",
+    tier: GENERAL_TIER,
+    runtime: { pinId: "v1", image: "innoscale-opencode-runtime:v1", port: 4096, healthPath: "/" },
+    env: { INNOSCALE_RELAY_TOKEN: "t" },
+    ...extra,
+  };
+}
+
+/** Fake `docker` that answers the calls the provider makes. */
+function fakeDocker(overrides: Partial<Record<string, (args: string[]) => string>> = {}) {
+  const calls: string[][] = [];
+  const run: DockerRunner = async (args) => {
+    calls.push(args);
+    const handler = overrides[args[0]];
+    if (handler) return handler(args);
+    switch (args[0]) {
+      case "network":
+        return "[]";
+      case "run":
+        return "containerid\n";
+      case "inspect":
+        return args.includes("{{.State.Running}}") ? "true\n" : "172.30.0.5\n";
+      case "port":
+        return "127.0.0.1:49153\n";
+      default:
+        return "";
+    }
+  };
+  return { run, calls };
+}
+
+describe("DockerSandboxProvider", () => {
+  it("starts one labelled, resource-limited container with the workspace bind-mounted", async () => {
+    const docker = fakeDocker();
+    const probe = vi.fn(async () => true);
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe });
+
+    const instance = await provider.create(input());
+
+    expect(instance).toEqual({ providerRef: "innoscale-sbx_abc", endpoint: "http://172.30.0.5:4096" });
+    const runArgs = docker.calls.find((c) => c[0] === "run")!;
+    const flag = (name: string) => runArgs[runArgs.indexOf(name) + 1];
+    expect(flag("--cpus")).toBe("4");
+    expect(flag("--memory")).toBe("8192m");
+    expect(flag("--network")).toBe("innoscale-sandbox");
+    expect(flag("--mount")).toBe("type=bind,source=/data/innoscale/research/u1/proj,target=/workspace");
+    expect(runArgs).toContain("innoscale.sandbox.id=sbx_abc");
+    expect(runArgs).toContain("INNOSCALE_RELAY_TOKEN=t");
+    expect(runArgs).toContain("no-new-privileges");
+    expect(runArgs.at(-1)).toBe("innoscale-opencode-runtime:v1");
+    expect(probe).toHaveBeenCalledWith("http://172.30.0.5:4096/", undefined);
+  });
+
+  it("adds the 10 GiB disk quota when enabled", async () => {
+    const docker = fakeDocker();
+    const provider = new DockerSandboxProvider({ config: { ...baseConfig, enforceDiskQuota: true }, run: docker.run, probe: async () => true });
+    await provider.create(input());
+    const runArgs = docker.calls.find((c) => c[0] === "run")!;
+    expect(runArgs[runArgs.indexOf("--storage-opt") + 1]).toBe("size=10G");
+  });
+
+  it("publishes the port on loopback in published mode", async () => {
+    const docker = fakeDocker();
+    const provider = new DockerSandboxProvider({ config: { ...baseConfig, endpointMode: "published" }, run: docker.run, probe: async () => true });
+    const instance = await provider.create(input());
+    expect(instance.endpoint).toBe("http://127.0.0.1:49153");
+    expect(docker.calls.find((c) => c[0] === "run")).toContain("127.0.0.1::4096");
+  });
+
+  it("refuses workspace paths outside the path map or with ..", async () => {
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: fakeDocker().run, probe: async () => true });
+    await expect(provider.create(input({ workspacePath: "/etc" }))).rejects.toBeInstanceOf(SandboxConfigError);
+    expect(() => provider.hostPathFor("/research/../etc")).toThrow(SandboxConfigError);
+    expect(provider.hostPathFor("/research/u1/a")).toBe("/data/innoscale/research/u1/a");
+    expect(() => provider.hostPathFor("/researchers/x")).toThrow(SandboxConfigError);
+  });
+
+  it("removes the container when the runtime never becomes healthy", async () => {
+    const docker = fakeDocker();
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe: async () => false, healthIntervalMs: 1 });
+    const controller = new AbortController();
+    const pending = provider.create(input(), controller.signal);
+    setTimeout(() => controller.abort(), 20);
+
+    await expect(pending).rejects.toBeInstanceOf(SandboxProviderError);
+    expect(docker.calls).toContainEqual(["rm", "--force", "--volumes", "innoscale-sbx_abc"]);
+  });
+
+  it("treats destroying a missing container as done", async () => {
+    const docker = fakeDocker({
+      rm: () => {
+        throw new Error("docker rm failed: Error: No such container: innoscale-sbx_x");
+      },
+    });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
+    await expect(provider.destroy("innoscale-sbx_x")).resolves.toBeUndefined();
+  });
+
+  it("lists labelled containers for reconciliation", async () => {
+    const docker = fakeDocker({ ps: () => "innoscale-sbx_a\trunning\tsbx_a\ninnoscale-sbx_b\texited\t\n" });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
+    await expect(provider.list()).resolves.toEqual([
+      { providerRef: "innoscale-sbx_a", running: true, sandboxId: "sbx_a" },
+      { providerRef: "innoscale-sbx_b", running: false, sandboxId: null },
+    ]);
+  });
+
+  it("reports a stopped container as not alive", async () => {
+    const docker = fakeDocker({ inspect: () => "false\n" });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe: async () => true });
+    await expect(provider.isAlive("innoscale-sbx_a", "http://x:4096")).resolves.toBe(false);
+  });
+});

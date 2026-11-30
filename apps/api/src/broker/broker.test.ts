@@ -1,0 +1,397 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SandboxBroker, type BrokerDeps } from "./broker";
+import { readBrokerConfig } from "./config";
+import {
+  SandboxCapacityError,
+  SandboxCheckpointError,
+  SandboxCircuitOpenError,
+  SandboxConfigError,
+  SandboxDisabledError,
+  SandboxNotFoundError,
+  SandboxOwnershipError,
+  SandboxProviderError,
+  SandboxQuotaExceededError,
+} from "./errors";
+import { FakeSandboxProvider } from "./providers/fake";
+import { MemorySandboxStore } from "./store";
+import type { CheckpointHooks, EnsureInput } from "./types";
+
+const BASE_ENV = {
+  SANDBOX_MODE: "remote",
+  SANDBOX_PROVIDER: "docker",
+  SANDBOX_DOCKER_ALLOWED: "true",
+  SANDBOX_RUNTIME_IMAGE: "innoscale-opencode-runtime:v2.4.2-test",
+  SANDBOX_IDLE_TTL_SEC: "600",
+  SANDBOX_BREAKER_MIN_SAMPLES: "4",
+};
+
+function setup(
+  env: Record<string, string> = {},
+  deps: Partial<BrokerDeps> = {},
+  provider = new FakeSandboxProvider(),
+) {
+  let clock = Date.parse("2026-12-01T00:00:00.000Z");
+  const store = new MemorySandboxStore();
+  const config = readBrokerConfig({ ...BASE_ENV, ...env });
+  const broker = new SandboxBroker({
+    config,
+    store,
+    provider,
+    now: () => new Date(clock),
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    ...deps,
+  });
+  return {
+    broker,
+    store,
+    provider,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+function req(userId: string, sessionId: string, extra: Partial<EnsureInput> = {}): EnsureInput {
+  return { userId, sessionId, workspaceId: `ws-${userId}`, workspacePath: `/research/${userId}/proj`, ...extra };
+}
+
+const eventTypes = (store: MemorySandboxStore) => store.events.map((e) => e.type);
+
+describe("SandboxBroker.ensure", () => {
+  it("creates a general 4C/8GiB/10GiB sandbox with the configured runtime pin", async () => {
+    const { broker, provider, store } = setup();
+    const result = await broker.ensure(req("u1", "s1"));
+
+    expect(result).toMatchObject({ status: "bound", reused: false, runtimeStatus: "fresh", runtimePin: "v2.4.2-test" });
+    expect(result.endpoint).toMatch(/^http:\/\//);
+    expect(provider.created[0].tier).toMatchObject({ id: "general", cpu: 4, memoryMiB: 8192, diskGiB: 10 });
+    expect(provider.created[0].workspacePath).toBe("/research/u1/proj");
+    const record = await store.get(result.sandboxId);
+    expect(record).toMatchObject({ userId: "u1", sessionId: "s1", cpu: 4, provider: "docker" });
+    expect(eventTypes(store)).toEqual(["create_requested", "created"]);
+  });
+
+  it("reuses the same sandbox for the same session (F3)", async () => {
+    const { broker, provider } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    const second = await broker.ensure(req("u1", "s1"));
+
+    expect(second.sandboxId).toBe(first.sandboxId);
+    expect(second.reused).toBe(true);
+    expect(provider.created).toHaveLength(1);
+  });
+
+  it("rejects the third concurrent session of a user with 429 and keeps the first two (F4)", async () => {
+    const { broker, store } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+
+    const third = broker.ensure(req("u1", "s3"));
+    await expect(third).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+    await expect(third).rejects.toMatchObject({ httpStatus: 429, code: "sandbox_quota_exceeded", activeSessionIds: ["s1", "s2"] });
+
+    // The two running sessions keep working.
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ reused: true });
+    await expect(broker.ensure(req("u1", "s2"))).resolves.toMatchObject({ reused: true });
+    expect(eventTypes(store)).toContain("quota_rejected");
+  });
+
+  it("frees the slot after release so a new session can start", async () => {
+    const { broker } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    await broker.release({ sessionId: "s1", reason: "user" });
+
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false });
+  });
+
+  it("counts quota per user, not globally", async () => {
+    const { broker } = setup();
+    await broker.ensure(req("u1", "a1"));
+    await broker.ensure(req("u1", "a2"));
+    await expect(broker.ensure(req("u2", "b1"))).resolves.toMatchObject({ status: "bound" });
+  });
+
+  it("lets exactly two of three simultaneous new sessions through", async () => {
+    const { broker, provider } = setup();
+    provider.createDelayMs = 20;
+    const results = await Promise.allSettled([
+      broker.ensure(req("u1", "s1")),
+      broker.ensure(req("u1", "s2")),
+      broker.ensure(req("u1", "s3")),
+    ]);
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(SandboxQuotaExceededError);
+  });
+
+  it("creates only one sandbox when the same session is ensured twice at once", async () => {
+    const { broker, provider } = setup();
+    provider.createDelayMs = 20;
+    const [a, b] = await Promise.all([broker.ensure(req("u1", "s1")), broker.ensure(req("u1", "s1"))]);
+
+    expect(a.sandboxId).toBe(b.sandboxId);
+    expect(provider.created).toHaveLength(1);
+  });
+
+  it("refuses a session that is bound to another user (tenant isolation)", async () => {
+    const { broker } = setup();
+    await broker.ensure(req("u1", "shared"));
+    await expect(broker.ensure(req("u2", "shared"))).rejects.toBeInstanceOf(SandboxOwnershipError);
+  });
+
+  it("returns 503 when the platform-wide cap is reached", async () => {
+    const { broker } = setup({ SANDBOX_MAX_INSTANCES: "2" });
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u2", "s2"));
+    await expect(broker.ensure(req("u3", "s3"))).rejects.toBeInstanceOf(SandboxCapacityError);
+  });
+
+  it("marks a failed create as failed and frees its slot", async () => {
+    const { broker, provider, store } = setup();
+    provider.failNext = 1;
+
+    await expect(broker.ensure(req("u1", "s1"))).rejects.toBeInstanceOf(SandboxProviderError);
+    expect([...store.records.values()][0].status).toBe("failed");
+    expect(eventTypes(store)).toContain("create_failed");
+
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ status: "bound" });
+  });
+
+  it("times out a create that hangs, without leaving a reserved slot", async () => {
+    const { broker, provider, store } = setup({ SANDBOX_CREATE_TIMEOUT_SEC: "5" });
+    provider.hang = true;
+    vi.useFakeTimers();
+    try {
+      const pending = broker.ensure(req("u1", "s1"));
+      const assertion = expect(pending).rejects.toThrow(/did not become ready within 5s/);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await store.countByStatus(["creating", "bound", "busy"], "u1")).toBe(0);
+  });
+
+  it("opens the circuit after repeated create failures and returns 503 quickly", async () => {
+    const { broker, provider, store, advance } = setup();
+    provider.failNext = 4;
+    for (let i = 0; i < 4; i += 1) {
+      await expect(broker.ensure(req(`u${i}`, `s${i}`))).rejects.toBeInstanceOf(SandboxProviderError);
+    }
+    const created = provider.created.length;
+
+    await expect(broker.ensure(req("u9", "s9"))).rejects.toBeInstanceOf(SandboxCircuitOpenError);
+    expect(provider.created).toHaveLength(created);
+    expect(eventTypes(store)).toContain("circuit_open");
+
+    advance(61_000);
+    await expect(broker.ensure(req("u9", "s9"))).resolves.toMatchObject({ status: "bound" });
+  });
+
+  it("replaces a sandbox whose runtime died instead of returning a dead endpoint", async () => {
+    const { broker, provider, store } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    provider.kill((await store.get(first.sandboxId))!.providerRef!);
+
+    const second = await broker.ensure(req("u1", "s1"));
+    expect(second.sandboxId).not.toBe(first.sandboxId);
+    expect((await store.get(first.sandboxId))!.status).toBe("failed");
+  });
+
+  it("refuses long-lived platform secrets in the runtime env", async () => {
+    const { broker, provider } = setup();
+    await expect(
+      broker.ensure(req("u1", "s1", { runtimeEnv: { DEEPSEEK_API_KEY: "sk-x" } })),
+    ).rejects.toBeInstanceOf(SandboxConfigError);
+    await expect(
+      broker.ensure(req("u1", "s1", { runtimeEnv: { COS_SECRET_ID: "x" } })),
+    ).rejects.toBeInstanceOf(SandboxConfigError);
+    await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_TOKEN: "short-lived", TZ: "UTC" } }));
+    expect(provider.created[0].env).toEqual({ INNOSCALE_RELAY_TOKEN: "short-lived", TZ: "UTC" });
+  });
+
+  it("is disabled when SANDBOX_MODE=off", async () => {
+    const { broker } = setup({ SANDBOX_MODE: "off" });
+    await expect(broker.ensure(req("u1", "s1"))).rejects.toBeInstanceOf(SandboxDisabledError);
+  });
+});
+
+describe("SandboxBroker.release and pause", () => {
+  it("records checkpoint_skipped when no checkpoint hooks are configured, then destroys", async () => {
+    const { broker, provider, store } = setup();
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    const providerRef = (await store.get(sandboxId))!.providerRef!;
+
+    await expect(broker.release({ sessionId: "s1", reason: "user" })).resolves.toMatchObject({ status: "terminated" });
+    expect(provider.destroyed).toContain(providerRef);
+    expect((await store.get(sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "user" });
+    expect(eventTypes(store)).toEqual(expect.arrayContaining(["checkpoint_skipped", "released"]));
+  });
+
+  it("checkpoints before releasing and stores the checkpoint id (F5)", async () => {
+    const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => ({ checkpointId: "cp-1" })) };
+    const { broker, store } = setup({}, { checkpoints: hooks });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.release({ sessionId: "s1", reason: "admin_reclaim" })).resolves.toMatchObject({ checkpointId: "cp-1" });
+    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim" }));
+    expect((await store.get(sandboxId))!.lastCheckpointId).toBe("cp-1");
+  });
+
+  it("keeps the sandbox when the checkpoint fails, unless forced", async () => {
+    const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => { throw new Error("cos down"); }) };
+    const { broker, provider, store } = setup({}, { checkpoints: hooks });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.release({ sessionId: "s1", reason: "idle_ttl" })).rejects.toBeInstanceOf(SandboxCheckpointError);
+    expect((await store.get(sandboxId))!.status).toBe("bound");
+    expect(provider.destroyed).toHaveLength(0);
+
+    await expect(broker.release({ sessionId: "s1", reason: "admin_reclaim", force: true })).resolves.toMatchObject({ status: "terminated" });
+  });
+
+  it("runs the before-release hook but never lets it block the release", async () => {
+    const onBeforeRelease = vi.fn(async () => { throw new Error("memory store unavailable"); });
+    const { broker } = setup({}, { onBeforeRelease });
+    await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.release({ sessionId: "s1", reason: "user" })).resolves.toMatchObject({ status: "terminated" });
+    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user");
+  });
+
+  it("does not let a user release another user's sandbox", async () => {
+    const { broker } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.release({ sessionId: "s1", userId: "u2", reason: "user" })).rejects.toBeInstanceOf(SandboxNotFoundError);
+  });
+
+  it("pauses without counting against the quota and resumes the same sandbox", async () => {
+    const { broker, provider } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+
+    // Paused s1 does not hold a slot.
+    await broker.ensure(req("u1", "s3"));
+    await broker.release({ sessionId: "s3", reason: "user" });
+
+    const resumed = await broker.ensure(req("u1", "s1"));
+    expect(resumed).toMatchObject({ sandboxId: first.sandboxId, runtimeStatus: "resumed" });
+    expect(provider.created.filter((c) => c.sessionId === "s1")).toHaveLength(1);
+  });
+
+  it("restores the latest checkpoint into a new sandbox, or reports degraded", async () => {
+    const restore = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = {
+      checkpoint: async () => ({ checkpointId: "cp-9" }),
+      latest: async () => "cp-9",
+      restore,
+    };
+    const { broker } = setup({}, { checkpoints: hooks }, new FakeSandboxProvider("docker", false));
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ runtimeStatus: "restored", checkpointId: "cp-9" });
+
+    await broker.release({ sessionId: "s1", reason: "user" });
+    restore.mockRejectedValueOnce(new Error("corrupt checkpoint"));
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ runtimeStatus: "degraded", status: "bound" });
+  });
+});
+
+describe("SandboxBroker maintenance", () => {
+  it("reclaims idle sandboxes after the TTL but not busy ones", async () => {
+    const { broker, store, advance } = setup({}, {}, new FakeSandboxProvider("docker", false));
+    const idle = await broker.ensure(req("u1", "s1"));
+    const busy = await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s2");
+
+    advance(601_000);
+    const summary = await broker.reapIdle();
+
+    expect(summary.released).toEqual([idle.sandboxId]);
+    expect((await store.get(idle.sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "idle_ttl" });
+    expect((await store.get(busy.sandboxId))!.status).toBe("busy");
+  });
+
+  it("pauses idle sandboxes when the provider supports it", async () => {
+    const { broker, store, advance } = setup();
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+    expect((await store.get(sandboxId))!.status).toBe("paused");
+  });
+
+  it("touch pushes the idle deadline out", async () => {
+    const { broker, advance } = setup({}, {}, new FakeSandboxProvider("docker", false));
+    await broker.ensure(req("u1", "s1"));
+    advance(500_000);
+    await broker.touch("s1");
+    advance(200_000);
+    expect((await broker.reapIdle()).released).toEqual([]);
+  });
+
+  it("destroys orphan instances and frees slots whose instance vanished (P8)", async () => {
+    const { broker, provider, store } = setup();
+    const kept = await broker.ensure(req("u1", "s1"));
+    const vanished = await broker.ensure(req("u1", "s2"));
+    const vanishedRef = (await store.get(vanished.sandboxId))!.providerRef!;
+    provider.instances.delete(vanishedRef);
+    provider.instances.set("stray-1", { sandboxId: "sbx_unknown", running: true, input: provider.created[0] });
+
+    const summary = await broker.reconcile();
+
+    expect(summary.orphansDestroyed).toEqual(["stray-1"]);
+    expect(summary.markedFailed).toEqual([vanished.sandboxId]);
+    expect((await store.get(kept.sandboxId))!.status).toBe("bound");
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ status: "bound" });
+  });
+
+  it("meters core-seconds from ready to release", async () => {
+    const { broker, advance } = setup();
+    await broker.ensure(req("u1", "s1"));
+    advance(3_600_000);
+    await broker.release({ sessionId: "s1", reason: "user" });
+
+    await expect(broker.metering({ userId: "u1" })).resolves.toEqual([
+      { userId: "u1", coreSeconds: 4 * 3600, coreHours: 4 },
+    ]);
+  });
+
+  it("reports the watermark", async () => {
+    const { broker } = setup({ SANDBOX_MAX_INSTANCES: "50" });
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u2", "s2"));
+    await broker.markBusy("s2");
+    await expect(broker.watermark()).resolves.toMatchObject({
+      active: 2,
+      byStatus: { bound: 1, busy: 1 },
+      maxInstances: 50,
+      maxPerUser: 2,
+      breakerOpen: false,
+    });
+  });
+});
+
+describe("store and lock behaviour", () => {
+  let store: MemorySandboxStore;
+  beforeEach(() => {
+    store = new MemorySandboxStore();
+  });
+
+  it("serialises work per user", async () => {
+    const order: string[] = [];
+    await Promise.all([
+      store.withUserLock("u1", async () => {
+        order.push("a:start");
+        await new Promise((r) => setTimeout(r, 10));
+        order.push("a:end");
+      }),
+      store.withUserLock("u1", async () => {
+        order.push("b:start");
+        order.push("b:end");
+      }),
+    ]);
+    expect(order).toEqual(["a:start", "a:end", "b:start", "b:end"]);
+  });
+});

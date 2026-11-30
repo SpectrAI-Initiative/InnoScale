@@ -1,0 +1,172 @@
+import { z } from "zod";
+import { SandboxConfigError } from "./errors";
+import type { ProviderName, RuntimeImage, SandboxTierId } from "./types";
+
+/** 限免期硬顶（Sandbox 需求 §3.5）。Config may lower it, never raise it. */
+export const FREE_PERIOD_MAX_PER_USER = 2;
+
+export type SandboxMode = "off" | "remote";
+
+export interface DockerProviderConfig {
+  /** Docker network the runtime containers join. */
+  network: string;
+  /** "network": control plane reaches the container IP (Linux host or same network).
+   *  "published": publish the runtime port on 127.0.0.1 (Docker Desktop). */
+  endpointMode: "network" | "published";
+  /** Map from workspace path prefix (as stored) to host mount source. */
+  pathMap: Array<{ from: string; to: string }>;
+  /** Pass --storage-opt size=…G (needs overlay2 on xfs with pquota). */
+  enforceDiskQuota: boolean;
+}
+
+export interface BrokerConfig {
+  mode: SandboxMode;
+  provider: ProviderName;
+  defaultTier: SandboxTierId;
+  maxPerUser: number;
+  maxInstances: number;
+  idleTtlSec: number;
+  checkpointIntervalSec: number;
+  createTimeoutSec: number;
+  runtime: RuntimeImage;
+  breaker: { windowSec: number; minSamples: number; failureRate: number; cooldownSec: number };
+  docker: DockerProviderConfig;
+}
+
+const bool = z
+  .enum(["true", "false", "1", "0"])
+  .optional()
+  .transform((v) => v === "true" || v === "1");
+const int = (def: number, min: number) =>
+  z.coerce.number().int().min(min).optional().transform((v) => v ?? def);
+
+const envSchema = z.object({
+  SANDBOX_MODE: z.enum(["off", "remote", "local_exec"]).optional().default("off"),
+  SANDBOX_PROVIDER: z.enum(["docker", "ags", "cvm"]).optional().default("ags"),
+  SANDBOX_DEFAULT_TIER: z.enum(["general"]).optional().default("general"),
+  SANDBOX_MAX_PER_USER: int(FREE_PERIOD_MAX_PER_USER, 1),
+  SANDBOX_MAX_INSTANCES: int(20, 1),
+  SANDBOX_IDLE_TTL_SEC: int(1800, 60),
+  SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
+  SANDBOX_CREATE_TIMEOUT_SEC: int(90, 5),
+  SANDBOX_RUNTIME_IMAGE: z.string().trim().min(1).optional(),
+  SANDBOX_RUNTIME_PIN: z.string().trim().min(1).optional(),
+  SANDBOX_RUNTIME_PORT: int(4096, 1),
+  SANDBOX_RUNTIME_COMMAND: z.string().trim().optional(),
+  SANDBOX_RUNTIME_HEALTH_PATH: z.string().trim().optional().default("/"),
+  SANDBOX_BREAKER_WINDOW_SEC: int(300, 10),
+  SANDBOX_BREAKER_MIN_SAMPLES: int(20, 1),
+  SANDBOX_BREAKER_COOLDOWN_SEC: int(60, 1),
+  SANDBOX_DOCKER_ALLOWED: bool,
+  SANDBOX_DOCKER_NETWORK: z.string().trim().optional().default("innoscale-sandbox"),
+  SANDBOX_DOCKER_ENDPOINT: z.enum(["network", "published"]).optional().default("network"),
+  SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
+  SANDBOX_DOCKER_DISK_QUOTA: bool,
+});
+
+function parsePathMap(raw: string): Array<{ from: string; to: string }> {
+  if (!raw) return [];
+  return raw.split(",").map((pair) => {
+    const [from, to] = pair.split("=").map((s) => s?.trim());
+    if (!from?.startsWith("/") || !to?.startsWith("/")) {
+      throw new SandboxConfigError(
+        `SANDBOX_DOCKER_PATH_MAP entry "${pair}" must look like /container/path=/host/path`,
+      );
+    }
+    return { from: from.replace(/\/+$/, ""), to: to.replace(/\/+$/, "") };
+  });
+}
+
+export type EnvSource = Record<string, string | undefined>;
+
+export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new SandboxConfigError(`Invalid sandbox config ${issue.path.join(".")}: ${issue.message}`);
+  }
+  const e = parsed.data;
+
+  if (e.SANDBOX_MODE === "local_exec") {
+    // Sandbox 需求 §4.5 / §10.6: local_exec means "run tools on the app host".
+    // The OpenCode runtime always runs in a sandbox, so this mode has no meaning here.
+    throw new SandboxConfigError(
+      'SANDBOX_MODE=local_exec is not supported; use SANDBOX_MODE=remote with SANDBOX_PROVIDER=docker for local work',
+    );
+  }
+  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER) {
+    throw new SandboxConfigError(
+      `SANDBOX_MAX_PER_USER cannot exceed ${FREE_PERIOD_MAX_PER_USER} during the free period`,
+    );
+  }
+  if (e.SANDBOX_MODE === "remote" && e.SANDBOX_PROVIDER === "docker" && !e.SANDBOX_DOCKER_ALLOWED) {
+    // The docker provider runs sandboxes on the app host: fine for local/dev,
+    // forbidden online. Only the local env template sets this flag.
+    throw new SandboxConfigError(
+      "SANDBOX_PROVIDER=docker needs SANDBOX_DOCKER_ALLOWED=true and must not be used online",
+    );
+  }
+  if (e.SANDBOX_MODE === "remote" && !e.SANDBOX_RUNTIME_IMAGE) {
+    throw new SandboxConfigError("SANDBOX_RUNTIME_IMAGE is required when SANDBOX_MODE=remote");
+  }
+
+  return {
+    mode: e.SANDBOX_MODE,
+    provider: e.SANDBOX_PROVIDER,
+    defaultTier: e.SANDBOX_DEFAULT_TIER,
+    maxPerUser: e.SANDBOX_MAX_PER_USER,
+    maxInstances: e.SANDBOX_MAX_INSTANCES,
+    idleTtlSec: e.SANDBOX_IDLE_TTL_SEC,
+    checkpointIntervalSec: e.SANDBOX_CHECKPOINT_INTERVAL_SEC,
+    createTimeoutSec: e.SANDBOX_CREATE_TIMEOUT_SEC,
+    runtime: {
+      pinId: e.SANDBOX_RUNTIME_PIN ?? pinFromImage(e.SANDBOX_RUNTIME_IMAGE),
+      image: e.SANDBOX_RUNTIME_IMAGE ?? "",
+      port: e.SANDBOX_RUNTIME_PORT,
+      command: e.SANDBOX_RUNTIME_COMMAND ? e.SANDBOX_RUNTIME_COMMAND.split(/\s+/) : undefined,
+      healthPath: e.SANDBOX_RUNTIME_HEALTH_PATH.startsWith("/")
+        ? e.SANDBOX_RUNTIME_HEALTH_PATH
+        : `/${e.SANDBOX_RUNTIME_HEALTH_PATH}`,
+    },
+    breaker: {
+      windowSec: e.SANDBOX_BREAKER_WINDOW_SEC,
+      minSamples: e.SANDBOX_BREAKER_MIN_SAMPLES,
+      failureRate: 0.05,
+      cooldownSec: e.SANDBOX_BREAKER_COOLDOWN_SEC,
+    },
+    docker: {
+      network: e.SANDBOX_DOCKER_NETWORK,
+      endpointMode: e.SANDBOX_DOCKER_ENDPOINT,
+      pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
+      enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
+    },
+  };
+}
+
+/** `innoscale-opencode-runtime:<pinId>` → `<pinId>` (OpenCode 需求 §6.4.6). */
+export function pinFromImage(image: string | undefined): string | null {
+  if (!image) return null;
+  const match = /^(?:.*\/)?innoscale-opencode-runtime:([^@\s]+)$/.exec(image);
+  return match ? match[1] : null;
+}
+
+/**
+ * Sandbox 需求 §5.7 / OpenCode 需求 §2.3: no long-lived platform secrets in a
+ * sandbox. Short-lived relay credentials must use the INNOSCALE_RELAY_ prefix.
+ */
+export function assertRuntimeEnvAllowed(env: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
+      throw new SandboxConfigError(`Invalid runtime env name "${key}"`);
+    }
+    const secretLike = /(API_KEY|SECRET|PASSWORD|TOKEN|PRIVATE_KEY)$/.test(key) || /^(TENCENTCLOUD_|COS_|AUTH_|DATABASE_)/.test(key);
+    if (secretLike && !key.startsWith("INNOSCALE_RELAY_")) {
+      throw new SandboxConfigError(
+        `Runtime env "${key}" looks like a platform secret; only short-lived INNOSCALE_RELAY_* credentials may enter a sandbox`,
+      );
+    }
+    out[key] = value;
+  }
+  return out;
+}
