@@ -66,6 +66,7 @@ describe("DockerSandboxProvider", () => {
     expect(runArgs).toContain("innoscale.sandbox.id=sbx_abc");
     expect(runArgs).toContain("INNOSCALE_RELAY_TOKEN=t");
     expect(runArgs).toContain("no-new-privileges");
+    expect(runArgs).toContain("--init");
     expect(runArgs.at(-1)).toBe("innoscale-opencode-runtime:v1");
     expect(probe).toHaveBeenCalledWith("http://172.30.0.5:4096/", undefined);
   });

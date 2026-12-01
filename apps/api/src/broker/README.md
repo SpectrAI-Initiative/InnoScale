@@ -73,7 +73,16 @@ await broker.reconcile();  // 清理孤儿实例；实例消失的记录标 fail
 
 测试和控制面 mock 可用 `FakeSandboxProvider` + `MemorySandboxStore`。
 
-Docker provider 的容器：`--cpus 4 --memory 8192m`，标签 `innoscale.sandbox.*`，丢弃全部 capability 后只加回文件属主/切换用户所需的几项，`no-new-privileges`，工作区 bind 到 `/workspace`。磁盘 10 GiB 限制需要 overlay2 + xfs pquota，用 `SANDBOX_DOCKER_DISK_QUOTA=true` 开启。
+真 Docker 端到端测试（默认跳过；需要本机 Docker、当前用户在 `docker` 组、`TEST_DATABASE_URL` 指向测试库）：
+
+```bash
+SANDBOX_DOCKER_E2E=1 TEST_DATABASE_URL=mysql://user:pw@127.0.0.1:3306/innoscale_test \
+  npx vitest run apps/api/src/broker/providers/docker.e2e.test.ts
+```
+
+用 `busybox` 的 HTTP 服务顶替 OpenCode 镜像，验证：4C/8GiB 限制与 init 进程、只挂本会话工作区、复用、第 3 个会话 429、实例被杀后自动替换、暂停让出名额再恢复同一台、清理孤儿容器、全部释放后不留容器。运行前要求本机没有其他 `innoscale.sandbox` 容器。
+
+Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale.sandbox.*`，丢弃全部 capability 后只加回文件属主/切换用户所需的几项，`no-new-privileges`，工作区 bind 到 `/workspace`。磁盘 10 GiB 限制需要 overlay2 + xfs pquota，用 `SANDBOX_DOCKER_DISK_QUOTA=true` 开启。
 
 ## 环境变量
 
@@ -105,4 +114,4 @@ Docker provider 的容器：`--cpus 4 --memory 8192m`，标签 `innoscale.sandbo
 - AGS provider、CVM provider
 - checkpoint / restore 的实际实现（OpenCode SQLite 导出 → COS）
 - 周期 checkpoint、管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
-- 真 Docker 环境下的端到端验证（I8 联调）
+- 换成 uanu2002 的真 OpenCode 镜像后的 I8 联调（Docker 端到端已用 busybox 顶替镜像验证过）

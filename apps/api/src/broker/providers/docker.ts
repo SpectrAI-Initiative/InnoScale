@@ -103,6 +103,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--label", `${LABEL}.user=${input.userId}`,
       "--label", `${LABEL}.session=${input.sessionId}`,
       "--label", `${LABEL}.pin=${input.runtime.pinId ?? "unknown"}`,
+      // PID 1 forwards stop signals and reaps zombies left by agent shell commands.
+      "--init",
       "--network", this.config.network,
       "--cpus", String(input.tier.cpu),
       "--memory", `${input.tier.memoryMiB}m`,
