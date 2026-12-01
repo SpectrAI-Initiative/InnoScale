@@ -441,14 +441,16 @@ export class SandboxBroker {
     return this.result(updated ?? record, false, degraded ? "degraded" : "restored", checkpointId, notes);
   }
 
-  private result(
+  private async result(
     record: SandboxRecord,
     reused: boolean,
     runtimeStatus: EnsureResult["runtimeStatus"],
     checkpointId: string | null = record.lastCheckpointId,
     restoreNotes: string[] = [],
-  ): EnsureResult {
+  ): Promise<EnsureResult> {
     if (!record.endpoint) throw new SandboxProviderError("Sandbox has no endpoint");
+    const endpointHeaders =
+      record.providerRef && this.provider.accessHeaders ? await this.provider.accessHeaders(record.providerRef) : {};
     return {
       sandboxId: record.id,
       status: record.status,
@@ -458,10 +460,24 @@ export class SandboxBroker {
       runtimeStatus,
       checkpointId,
       restoreNotes,
+      endpointHeaders,
     };
   }
 
   /* ------------------------------------------------------- activity */
+
+  /**
+   * Fresh auth headers for a session's runtime endpoint (AGS tokens expire).
+   * The Gateway calls this when the runtime answers 401/403.
+   */
+  async endpointHeaders(sessionId: string, userId?: string): Promise<Record<string, string>> {
+    const record = await this.store.findLiveBySession(sessionId);
+    if (!record || (userId && record.userId !== userId) || !ACTIVE_STATUSES.includes(record.status)) {
+      throw new SandboxNotFoundError();
+    }
+    if (!record.providerRef || !this.provider.accessHeaders) return {};
+    return this.provider.accessHeaders(record.providerRef);
+  }
 
   /** Gateway: a turn started. Busy sandboxes are never reaped as idle. */
   async markBusy(sessionId: string): Promise<void> {

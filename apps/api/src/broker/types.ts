@@ -132,6 +132,12 @@ export interface EnsureResult {
   checkpointId: string | null;
   /** Why the runtime is degraded, or what was not restored. Empty otherwise. */
   restoreNotes: string[];
+  /**
+   * Headers the Gateway must add to every request to `endpoint` (AGS access
+   * token). Empty for the docker provider. They expire: on 401/403 call
+   * broker.endpointHeaders(sessionId) for fresh ones.
+   */
+  endpointHeaders: Record<string, string>;
 }
 
 export interface ReleaseInput {
@@ -196,6 +202,8 @@ export interface SandboxProvider {
   isAlive(providerRef: string, endpoint: string | null): Promise<boolean>;
   pause?(providerRef: string): Promise<void>;
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
+  /** Auth headers for the runtime endpoint (AGS tokens); absent means none needed. */
+  accessHeaders?(providerRef: string): Promise<Record<string, string>>;
   /** Run a command inside the sandbox (checkpoint export / restore checks). */
   exec?(
     providerRef: string,

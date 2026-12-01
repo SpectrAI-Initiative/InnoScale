@@ -7,6 +7,7 @@ import { readBrokerConfig, type BrokerConfig, type EnvSource } from "./config";
 import { SandboxConfigError } from "./errors";
 import { MysqlSandboxStore } from "./mysql-store";
 import { DockerSandboxProvider } from "./providers/docker";
+import { AgsSandboxProvider } from "./providers/ags";
 import type { CheckpointHooks, SandboxProvider, SandboxRecord } from "./types";
 
 export * from "./types";
@@ -18,19 +19,29 @@ export { MemorySandboxStore, type SandboxStore } from "./store";
 export { MysqlSandboxStore } from "./mysql-store";
 export { FakeSandboxProvider } from "./providers/fake";
 export { DockerSandboxProvider } from "./providers/docker";
+export { AgsSandboxProvider, buildAgsToolSpec } from "./providers/ags";
 export { RuntimeCheckpoints, type CheckpointManifest, type SessionDescription } from "./checkpoint/runtime-checkpoints";
 export { CosBlobStore, MemoryBlobStore, type BlobStore } from "./checkpoint/blob-store";
 export { startBrokerMaintenance, type MaintenanceHandle, type MaintenanceOptions } from "./maintenance";
 
-export function createProvider(config: BrokerConfig): SandboxProvider {
+export function createProvider(config: BrokerConfig, env: EnvSource = process.env): SandboxProvider {
   switch (config.provider) {
     case "docker":
       return new DockerSandboxProvider({ config: config.docker });
-    case "ags":
+    case "ags": {
+      // Control-plane credentials (SSM); never passed into a sandbox.
+      const secretId = env.TENCENTCLOUD_SECRET_ID?.trim();
+      const secretKey = env.TENCENTCLOUD_SECRET_KEY?.trim();
+      if (!secretId || !secretKey) {
+        throw new SandboxConfigError("SANDBOX_PROVIDER=ags needs TENCENTCLOUD_SECRET_ID and TENCENTCLOUD_SECRET_KEY");
+      }
+      if (config.ags.pathMap.length === 0) {
+        throw new SandboxConfigError("SANDBOX_PROVIDER=ags needs SANDBOX_AGS_PATH_MAP (workspace path → SubPath in the workspace mount)");
+      }
+      return new AgsSandboxProvider({ config: config.ags, credentials: { secretId, secretKey } });
+    }
     case "cvm":
-      throw new SandboxConfigError(
-        `SANDBOX_PROVIDER=${config.provider} is not implemented yet; use docker for local work`,
-      );
+      throw new SandboxConfigError("SANDBOX_PROVIDER=cvm is not implemented; it is the fallback if AGS falls short");
   }
 }
 
@@ -42,6 +53,13 @@ export function createCheckpoints(
   describeSession?: (record: SandboxRecord) => Promise<SessionDescription>,
 ): CheckpointHooks | undefined {
   if (config.checkpoints === "off") return undefined;
+  if (!provider.exec) {
+    if (config.checkpoints === "cos") {
+      throw new SandboxConfigError(`SANDBOX_CHECKPOINTS=cos is not available with SANDBOX_PROVIDER=${provider.name} yet`);
+    }
+    console.warn(`[sandbox-broker] checkpoints are off: provider ${provider.name} cannot run commands in a sandbox yet`);
+    return undefined;
+  }
   const cos = readCosConfig(env);
   if (!cos) {
     if (config.checkpoints === "cos") {
@@ -70,7 +88,7 @@ export function createBrokerFromEnv(
   env: EnvSource = process.env,
 ): SandboxBroker {
   const config = readBrokerConfig(env);
-  const provider = createProvider(config);
+  const provider = createProvider(config, env);
   const { describeSession, ...rest } = overrides;
   return new SandboxBroker({
     ...rest,

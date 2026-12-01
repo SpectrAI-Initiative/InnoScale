@@ -85,7 +85,7 @@ const maintenance = startBrokerMaintenance(broker); // 每 60s 一轮，每 5 �
 | `SANDBOX_PROVIDER` | 状态 | 用途 |
 |---|---|---|
 | `docker` | 已实现 | 本地 / 开发联调；每台沙箱一个容器。必须同时设 `SANDBOX_DOCKER_ALLOWED=true`，**线上禁止** |
-| `ags` | 未实现（波次 3） | 腾讯云 Agent 沙箱，默认方案 |
+| `ags` | 已实现控制面调用，**未在真实实例上跑过** | 腾讯云 Agent 沙箱，线上默认方案（见下节） |
 | `cvm` | 未实现 | AGS 不够用时的回退，同一接口 |
 
 测试和控制面 mock 可用 `FakeSandboxProvider` + `MemorySandboxStore`。
@@ -100,6 +100,23 @@ SANDBOX_DOCKER_E2E=1 TEST_DATABASE_URL=mysql://user:pw@127.0.0.1:3306/innoscale_
 用 `busybox` 的 HTTP 服务顶替 OpenCode 镜像，验证：4C/8GiB 限制与 init 进程、只挂本会话工作区、复用、第 3 个会话 429、实例被杀后自动替换、暂停让出名额再恢复同一台、清理孤儿容器、全部释放后不留容器。运行前要求本机没有其他 `innoscale.sandbox` 容器。
 
 Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale.sandbox.*`，丢弃全部 capability 后只加回文件属主/切换用户所需的几项，`no-new-privileges`，工作区 bind 到 `/workspace`。磁盘 10 GiB 限制需要 overlay2 + xfs pquota，用 `SANDBOX_DOCKER_DISK_QUOTA=true` 开启。
+
+## AGS provider
+
+`providers/ags.ts`。直接用腾讯云 API 3.0 签名调用（`providers/tencent-api.ts`，与 `scripts/ssm-env.sh` 同一套签名），不在共享的 `package.json` 里加 SDK。签名和只读接口（`DescribeSandboxToolList` / `DescribeQuotaOverview` / `DescribeSandboxInstanceList`）已对真实账号验证通过。
+
+模型：
+- 每个环境一个**沙箱工具**（模板），由运维一次性创建，内容用 `buildAgsToolSpec()` 生成：runtime 镜像、4C/8Gi/10Gi、端口与健康检查、网络、名为 `workspace` 的存储挂载（COS 或 CFS），不开特权。
+- 每台沙箱是从该工具启动的一个实例：`ClientToken = sandboxId`（重试不会多起一台），`MountOptions.SubPath` 把工作区缩到本会话目录（`SANDBOX_AGS_PATH_MAP`），元数据带 `innoscale-sandbox-id`。对账只处理带这个元数据的实例，不碰账号里别人的实例。
+- 访问地址 `https://{port}-{instanceId}.{region}.tencentags.com`，请求头 `X-Access-Token`。`ensure` 的结果里有 `endpointHeaders`，**Gateway 每个请求都要带上**；过期（401/403）时调 `broker.endpointHeaders(sessionId)` 换新的。
+- 暂停用只保留磁盘的暂停（`Memory: false`）。
+
+账号当前配额（2026-12-01 查询）：实例 50、CPU 50 核、内存 100 GiB、暂停实例 20、工具 10。按 4C/8G，**同时最多 12 台沙箱**，即最多 6 个用户各开满 2 台；超过要提额（Sandbox 需求 §6.3）。
+
+还需要在真实实例上确认的（文档没写清楚）：
+1. `AcquireSandboxInstanceToken` 返回的 `TrafficToken` 是否就是访问普通端口用的 token（代码先用它，没有再退回 `Token`）。
+2. 自定义镜像里是否自动有 envd（49983 端口，E2B 协议）。有了它才能在沙箱里执行命令 → AGS 上的 checkpoint；在此之前 AGS 上 checkpoint 自动关闭（`SANDBOX_CHECKPOINTS=cos` 会启动失败）。
+3. 有没有 VPC 内网访问域名；目前只知道公网域名。
 
 ## 网络隔离（docker provider）
 
@@ -153,6 +170,13 @@ networks:
 | `SANDBOX_RUNTIME_PORT` | `4096` | 镜像内 OpenCode 监听端口（以 uanu2002 的 pin 说明为准） |
 | `SANDBOX_RUNTIME_COMMAND` | 镜像默认 | 覆盖启动命令 |
 | `SANDBOX_RUNTIME_HEALTH_PATH` | `/` | 健康检查路径，任何 < 500 的响应算就绪 |
+| `SANDBOX_AGS_TOOL_NAME` | — | `ags` 时必填：本环境的沙箱工具名 |
+| `SANDBOX_AGS_REGION` | `ap-shanghai` | |
+| `SANDBOX_AGS_DOMAIN` | `{region}.tencentags.com` | 数据面域名 |
+| `SANDBOX_AGS_INSTANCE_TIMEOUT` | `24h` | AGS 自动回收时限（最长 24h）；正常由 Broker 的空闲回收先动手 |
+| `SANDBOX_AGS_WORKSPACE_MOUNT` | `workspace` | 工具里存工作区的挂载名 |
+| `SANDBOX_AGS_PATH_MAP` | — | `ags` 时必填：`/research=/workspaces`，工作区路径 → 挂载内 SubPath |
+| `TENCENTCLOUD_SECRET_ID` / `_KEY` | — | `ags` 时必填，控制面用（SSM 物化），**不会进沙箱** |
 | `SANDBOX_BREAKER_*` | 300s / 20 次 / 60s | 熔断窗口、最少样本、冷却 |
 | `SANDBOX_DOCKER_ALLOWED` | `false` | 允许 docker provider（只在本地 env 模板里设） |
 | `SANDBOX_DOCKER_NETWORK` | `innoscale-sandbox` | 容器加入的网络 |
@@ -165,7 +189,8 @@ networks:
 
 ## 尚未完成
 
-- AGS provider、CVM provider
+- AGS：在真实实例上跑通（上面 3 个待确认项），以及经 envd 的 exec → AGS 上的 checkpoint
+- CVM provider（AGS 不够用时才做）
 - 用真实 COS 桶跑一次 checkpoint（目前在 Docker 上用内存存储验证；COS 读写用模拟请求测过签名和二进制往返）
 - 管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
 - 换成 uanu2002 的真 OpenCode 镜像后的 I8 联调（Docker 端到端已用 busybox 顶替镜像验证过）

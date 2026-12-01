@@ -213,6 +213,16 @@ describe("SandboxBroker.ensure", () => {
     expect(provider.created[0].env).toEqual({ INNOSCALE_RELAY_TOKEN: "short-lived", TZ: "UTC" });
   });
 
+  it("returns the provider's endpoint auth headers and refreshes them on request", async () => {
+    const provider = new FakeSandboxProvider();
+    let n = 0;
+    (provider as unknown as { accessHeaders: () => Promise<Record<string, string>> }).accessHeaders = async () => ({ "X-Access-Token": `t${++n}` });
+    const { broker } = setup({}, {}, provider);
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ endpointHeaders: { "X-Access-Token": "t1" } });
+    await expect(broker.endpointHeaders("s1", "u1")).resolves.toEqual({ "X-Access-Token": "t2" });
+    await expect(broker.endpointHeaders("s1", "u2")).rejects.toBeInstanceOf(SandboxNotFoundError);
+  });
+
   it("is disabled when SANDBOX_MODE=off", async () => {
     const { broker } = setup({ SANDBOX_MODE: "off" });
     await expect(broker.ensure(req("u1", "s1"))).rejects.toBeInstanceOf(SandboxDisabledError);

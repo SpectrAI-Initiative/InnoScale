@@ -25,6 +25,15 @@ export interface DockerProviderConfig {
   isolation: "required" | "off";
 }
 
+export interface AgsConfig {
+  region: string;
+  toolName: string;
+  domain: string;
+  instanceTimeout: string;
+  workspaceMount: string;
+  pathMap: Array<{ from: string; to: string }>;
+}
+
 export interface BrokerConfig {
   mode: SandboxMode;
   /** auto: on when COS is configured; cos: required; off: release records checkpoint_skipped. */
@@ -41,6 +50,7 @@ export interface BrokerConfig {
   runtime: RuntimeImage;
   breaker: { windowSec: number; minSamples: number; failureRate: number; cooldownSec: number };
   docker: DockerProviderConfig;
+  ags: AgsConfig;
 }
 
 const bool = z
@@ -75,15 +85,21 @@ const envSchema = z.object({
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
+  SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
+  SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
+  SANDBOX_AGS_DOMAIN: z.string().trim().optional(),
+  SANDBOX_AGS_INSTANCE_TIMEOUT: z.string().trim().regex(/^\d+[smh]$/).optional().default("24h"),
+  SANDBOX_AGS_WORKSPACE_MOUNT: z.string().trim().optional().default("workspace"),
+  SANDBOX_AGS_PATH_MAP: z.string().trim().optional().default(""),
 });
 
-function parsePathMap(raw: string): Array<{ from: string; to: string }> {
+function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ from: string; to: string }> {
   if (!raw) return [];
   return raw.split(",").map((pair) => {
     const [from, to] = pair.split("=").map((s) => s?.trim());
     if (!from?.startsWith("/") || !to?.startsWith("/")) {
       throw new SandboxConfigError(
-        `SANDBOX_DOCKER_PATH_MAP entry "${pair}" must look like /container/path=/host/path`,
+        `${name} entry "${pair}" must look like /stored/path=/target/path`,
       );
     }
     return { from: from.replace(/\/+$/, ""), to: to.replace(/\/+$/, "") };
@@ -118,6 +134,9 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     throw new SandboxConfigError(
       "SANDBOX_PROVIDER=docker needs SANDBOX_DOCKER_ALLOWED=true and must not be used online",
     );
+  }
+  if (e.SANDBOX_MODE === "remote" && e.SANDBOX_PROVIDER === "ags" && !e.SANDBOX_AGS_TOOL_NAME) {
+    throw new SandboxConfigError("SANDBOX_AGS_TOOL_NAME is required when SANDBOX_PROVIDER=ags");
   }
   if (e.SANDBOX_MODE === "remote" && !e.SANDBOX_RUNTIME_IMAGE) {
     throw new SandboxConfigError("SANDBOX_RUNTIME_IMAGE is required when SANDBOX_MODE=remote");
@@ -164,6 +183,14 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
       enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
       isolation: e.SANDBOX_DOCKER_ISOLATION,
+    },
+    ags: {
+      region: e.SANDBOX_AGS_REGION,
+      toolName: e.SANDBOX_AGS_TOOL_NAME,
+      domain: e.SANDBOX_AGS_DOMAIN || `${e.SANDBOX_AGS_REGION}.tencentags.com`,
+      instanceTimeout: e.SANDBOX_AGS_INSTANCE_TIMEOUT,
+      workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
+      pathMap: parsePathMap(e.SANDBOX_AGS_PATH_MAP, "SANDBOX_AGS_PATH_MAP"),
     },
   };
 }
