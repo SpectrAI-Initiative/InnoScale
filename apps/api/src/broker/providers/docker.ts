@@ -187,10 +187,40 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   private async ensureNetwork(signal?: AbortSignal): Promise<void> {
     if (this.networkReady) return;
+    let options: { icc?: string; isolated?: string } | null = null;
     try {
-      await this.run(["network", "inspect", this.config.network], signal);
+      const raw = await this.run(
+        [
+          "network", "inspect", "--format",
+          '{"icc":"{{index .Options "com.docker.network.bridge.enable_icc"}}","isolated":"{{index .Labels "innoscale.sandbox.isolated"}}"}',
+          this.config.network,
+        ],
+        signal,
+      );
+      options = JSON.parse(raw.trim());
     } catch {
-      await this.run(["network", "create", "--label", `${LABEL}=1`, this.config.network], signal);
+      options = null;
+    }
+
+    if (this.config.isolation === "required") {
+      if (!options || options.icc !== "false" || options.isolated !== "1") {
+        throw new SandboxConfigError(
+          `Docker network "${this.config.network}" is not an isolated sandbox network. ` +
+            "Run apps/api/src/broker/host/sandbox-network.sh as root on the Docker host " +
+            "(or set SANDBOX_DOCKER_ISOLATION=off for local tests only).",
+        );
+      }
+    } else if (!options) {
+      // Tests / laptops without root: still keep sandboxes from talking to each other.
+      await this.run(
+        [
+          "network", "create",
+          "--opt", "com.docker.network.bridge.enable_icc=false",
+          "--label", `${LABEL}=1`,
+          this.config.network,
+        ],
+        signal,
+      );
     }
     this.networkReady = true;
   }

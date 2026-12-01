@@ -70,7 +70,8 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
       SANDBOX_RUNTIME_IMAGE: IMAGE,
       SANDBOX_RUNTIME_PIN: "e2e-stand-in",
       SANDBOX_RUNTIME_COMMAND: "httpd -f -p 4096 -h /workspace",
-      SANDBOX_DOCKER_NETWORK: "innoscale-sandbox-e2e",
+      SANDBOX_DOCKER_NETWORK: process.env.SANDBOX_DOCKER_NETWORK ?? "innoscale-sandbox-e2e",
+      SANDBOX_DOCKER_ISOLATION: process.env.SANDBOX_DOCKER_ISOLATION ?? "off",
       SANDBOX_DOCKER_PATH_MAP: `/research=${root}/research`,
       SANDBOX_CREATE_TIMEOUT_SEC: "60",
     });
@@ -85,7 +86,7 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
   afterAll(async () => {
     for (const id of sandboxContainers()) docker("rm", "-f", id);
     try {
-      docker("network", "rm", "innoscale-sandbox-e2e");
+      if (!process.env.SANDBOX_DOCKER_NETWORK) docker("network", "rm", "innoscale-sandbox-e2e");
     } catch {
       // already gone
     }
@@ -112,6 +113,11 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     expect(sandboxContainers()).toHaveLength(2);
     const other = await broker.ensure(req("u2", "s9", "projC"));
     expect((await get(`${other.endpoint}/c.txt`)).text).toBe("u2 secret");
+    // Sandboxes cannot reach each other over the network (icc off).
+    const otherIp = new URL(other.endpoint).hostname;
+    expect(() =>
+      docker("exec", `innoscale-${s1.sandboxId}`, "wget", "-q", "-T", "3", "-O", "-", `http://${otherIp}:4096/c.txt`),
+    ).toThrow();
   }, 120_000);
 
   it("replaces a runtime that was killed instead of returning its endpoint", async () => {

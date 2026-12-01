@@ -9,6 +9,7 @@ const baseConfig = {
   endpointMode: "network" as const,
   pathMap: [{ from: "/research", to: "/data/innoscale/research" }],
   enforceDiskQuota: false,
+  isolation: "required" as const,
 };
 
 function input(extra: Partial<ProviderCreateInput> = {}): ProviderCreateInput {
@@ -34,7 +35,7 @@ function fakeDocker(overrides: Partial<Record<string, (args: string[]) => string
     if (handler) return handler(args);
     switch (args[0]) {
       case "network":
-        return "[]";
+        return '{"icc":"false","isolated":"1"}';
       case "run":
         return "containerid\n";
       case "inspect":
@@ -114,6 +115,27 @@ describe("DockerSandboxProvider", () => {
     });
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
     await expect(provider.destroy("innoscale-sbx_x")).resolves.toBeUndefined();
+  });
+
+  it("refuses a network that was not prepared by sandbox-network.sh", async () => {
+    const docker = fakeDocker({ network: () => '{"icc":"true","isolated":""}' });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe: async () => true });
+    await expect(provider.create(input())).rejects.toThrow(/not an isolated sandbox network/);
+    expect(docker.calls.some((c) => c[0] === "run")).toBe(false);
+  });
+
+  it("creates an icc-off network when isolation is off and the network is missing", async () => {
+    const docker = fakeDocker({
+      network: (args) => {
+        if (args[1] === "inspect") throw new Error("No such network");
+        return "id\n";
+      },
+    });
+    const provider = new DockerSandboxProvider({ config: { ...baseConfig, isolation: "off" }, run: docker.run, probe: async () => true });
+    await provider.create(input());
+    expect(docker.calls).toContainEqual([
+      "network", "create", "--opt", "com.docker.network.bridge.enable_icc=false", "--label", "innoscale.sandbox=1", "innoscale-sandbox",
+    ]);
   });
 
   it("lists labelled containers for reconciliation", async () => {

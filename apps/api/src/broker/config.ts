@@ -17,6 +17,12 @@ export interface DockerProviderConfig {
   pathMap: Array<{ from: string; to: string }>;
   /** Pass --storage-opt size=…G (needs overlay2 on xfs with pquota). */
   enforceDiskQuota: boolean;
+  /**
+   * "required": the network must have been prepared by host/sandbox-network.sh
+   * (icc off + host firewall). "off": create a plain icc-off network when missing
+   * (tests and laptops without root); sandboxes can still reach internal networks.
+   */
+  isolation: "required" | "off";
 }
 
 export interface BrokerConfig {
@@ -62,6 +68,7 @@ const envSchema = z.object({
   SANDBOX_DOCKER_ENDPOINT: z.enum(["network", "published"]).optional().default("network"),
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
+  SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
 });
 
 function parsePathMap(raw: string): Array<{ from: string; to: string }> {
@@ -139,6 +146,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       endpointMode: e.SANDBOX_DOCKER_ENDPOINT,
       pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
       enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
+      isolation: e.SANDBOX_DOCKER_ISOLATION,
     },
   };
 }

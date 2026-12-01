@@ -84,6 +84,40 @@ SANDBOX_DOCKER_E2E=1 TEST_DATABASE_URL=mysql://user:pw@127.0.0.1:3306/innoscale_
 
 Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale.sandbox.*`，丢弃全部 capability 后只加回文件属主/切换用户所需的几项，`no-new-privileges`，工作区 bind 到 `/workspace`。磁盘 10 GiB 限制需要 overlay2 + xfs pquota，用 `SANDBOX_DOCKER_DISK_QUOTA=true` 开启。
 
+## 网络隔离（docker provider）
+
+Sandbox 需求 §7：沙箱只能访问公网和控制面的中继端口，访问不到云元数据服务（169.254.x）、内网（10/8、172.16/12、192.168/16、100.64/10）、宿主机本身和其他沙箱。
+
+做法分两层：
+
+1. **专用 Docker 网络**：关闭同网容器互访（`enable_icc=false`）；沙箱 IP 只从 `10.250.0.128/25` 分配，控制面容器用池外的固定 IP `10.250.0.2`。沙箱去掉了全部 capability，改不了自己的 IP，冒充不了控制面。
+2. **宿主机防火墙**：`host/sandbox-network.sh` 在 `DOCKER-USER` 和 `INPUT` 链上加规则。需要 root，**开机后和 Docker 重启后都要再跑一次**（iptables 规则不随重启保留）。
+
+```bash
+sudo apps/api/src/broker/host/sandbox-network.sh           # 建网络 + 装规则（可重复执行）
+sudo apps/api/src/broker/host/sandbox-network.sh --check   # 规则在不在
+sudo apps/api/src/broker/host/sandbox-network.sh --verify  # 起临时沙箱实际探测一遍
+sudo apps/api/src/broker/host/sandbox-network.sh --down    # 拆掉
+```
+
+脚本参数：`SANDBOX_DOCKER_SUBNET`（默认 `10.250.0.0/24`，不能和 VPC 重叠）、`SANDBOX_DOCKER_IP_RANGE`、`SANDBOX_DOCKER_CONTROL_IP`、`SANDBOX_DOCKER_CONTROL_PORTS`（沙箱可访问的控制面端口，默认 `8787`）、`SANDBOX_DOCKER_HOST_PORTS`（沙箱可访问的宿主机端口，默认无，仅开发用）、`SANDBOX_EGRESS=internet|none`。
+
+Broker 默认 `SANDBOX_DOCKER_ISOLATION=required`：网络不是这个脚本建的就拒绝起沙箱。没有 root 的笔记本和测试可设 `off`，此时只自动建一个关闭互访的网络，**不挡内网和元数据**，线上不能用。
+
+控制面跑在容器里时，Compose 要让它以 `10.250.0.2` 加入这个外部网络（共享 compose 文件，需要 contract PR）：
+
+```yaml
+services:
+  innoscale:
+    networks:
+      default: {}
+      innoscale-sandbox:
+        ipv4_address: 10.250.0.2
+networks:
+  innoscale-sandbox:
+    external: true
+```
+
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
@@ -106,6 +140,7 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 | `SANDBOX_DOCKER_ENDPOINT` | `network` | `network`：直连容器 IP；`published`：发布到 127.0.0.1（Docker Desktop） |
 | `SANDBOX_DOCKER_PATH_MAP` | 空 | `/research=/data/innoscale/research`，把工作区路径映射成宿主机挂载源；不在映射内的路径拒绝挂载 |
 | `SANDBOX_DOCKER_DISK_QUOTA` | `false` | 加 `--storage-opt size=10G` |
+| `SANDBOX_DOCKER_ISOLATION` | `required` | `required`：网络必须由 `host/sandbox-network.sh` 建好；`off`：仅测试 |
 
 这些变量目前只有 Broker 读取，控制面接入（`apps/api` 启动时创建 Broker）之后，再按 AGENTS.md 写进 `docs/开发说明.md` 和启动脚本生成的 env 模板。
 
