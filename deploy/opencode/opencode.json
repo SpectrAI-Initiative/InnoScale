@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "innoscale/deepseek-v4.1-flash",
+  "default_agent": "build",
+  "update": "disable",
+  "share": "disabled",
+  "providers": {
+    "innoscale": {
+      "name": "InnoScale",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "env": ["INNOSCALE_RELAY_KEY"],
+      "settings": {
+        "baseURL": "{env:INNOSCALE_RELAY_BASE_URL}",
+        "apiKey": "{env:INNOSCALE_RELAY_KEY}",
+        "timeout": 600000
+      },
+      "models": {
+        "deepseek-v4.1-flash": {
+          "name": "DeepSeek V4.1 Flash",
+          "limit": { "context": 1000000 }
+        },
+        "deepseek-v4-pro": {
+          "name": "DeepSeek V4 Pro",
+          "limit": { "context": 1000000 }
+        }
+      }
+    }
+  },
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "question", "resource": "*", "effect": "deny" }
+  ]
+}

@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { and, count, eq, gt, isNull } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/lib/db";
 import {
@@ -19,20 +19,15 @@ import {
   AUTH_SESSION_REFRESH_DAYS,
   AUTH_SESSION_SIGNATURE_COOKIE,
 } from "./constants";
-import { ANONYMOUS_AUTH_CONTEXT, isAuthDisabled } from "./mode";
+import { isAuthDisabled } from "./mode";
 import { shouldUseSecureAuthCookies } from "./policy";
-import type { PublicUser } from "@/types/auth";
+import type { AuthContext, AuthRole, PublicUser } from "@/types/auth";
+import { getAuthContextFromToken, toPublicUser } from "./session-context";
+import { createRawSessionToken, hashSessionToken } from "./session-token";
 
-export type AuthRole = "admin" | "user";
+export { createRawSessionToken, hashSessionToken } from "./session-token";
 
-export interface AuthContext {
-  user: PublicUser;
-  session: {
-    id: string;
-    expiresAt: string;
-  };
-  token: string;
-}
+export type { AuthContext, AuthRole } from "@/types/auth";
 
 function sessionDurationMs(): number {
   return AUTH_SESSION_DAYS * 24 * 60 * 60 * 1000;
@@ -46,25 +41,8 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-function toPublicUser(user: typeof users.$inferSelect): PublicUser {
-  return {
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-    isActive: user.isActive,
-    lastLoginAt: user.lastLoginAt,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
-  };
-}
-
-export function normalizeUserEmail(email: string): string {
+export function normalizeUserEmail(email: string) {
   return normalizeEmail(email);
-}
-
-export function hashSessionToken(token: string): string {
-  return crypto.createHash("sha256").update(token).digest("base64url");
 }
 
 function getSessionSigningSecret(): string {
@@ -84,10 +62,6 @@ export function signSessionToken(token: string): string {
 
 export function verifySessionSignature(token: string, signature: string): boolean {
   return signSessionToken(token) === signature;
-}
-
-export function createRawSessionToken(): string {
-  return crypto.randomBytes(32).toString("base64url");
 }
 
 export function getSessionExpiresAt(): string {
@@ -216,57 +190,13 @@ function getTokenFromRequest(request: NextRequest): string | null {
 }
 
 export async function getAuthContext(request?: NextRequest): Promise<AuthContext | null> {
+  // Disabled-auth mode must not touch cookies() outside a request scope.
   if (isAuthDisabled()) {
-    return ANONYMOUS_AUTH_CONTEXT;
+    return getAuthContextFromToken(null);
   }
 
   const token = request ? getTokenFromRequest(request) : await getTokenFromCookies();
-  if (!token) {
-    return null;
-  }
-
-  const now = new Date().toISOString();
-  const [row] = await db
-    .select({
-      session: userSessions,
-      user: users,
-    })
-    .from(userSessions)
-    .innerJoin(users, eq(userSessions.userId, users.id))
-    .where(
-      and(
-        eq(userSessions.tokenHash, hashSessionToken(token)),
-        isNull(userSessions.revokedAt),
-        gt(userSessions.expiresAt, now),
-        eq(users.isActive, true),
-      ),
-    )
-    .limit(1);
-
-  if (!row) {
-    return null;
-  }
-
-  const lastSeenAt = row.session.lastSeenAt;
-  const shouldTouch =
-    !lastSeenAt ||
-    Date.now() - new Date(lastSeenAt).getTime() > 10 * 60 * 1000;
-
-  if (shouldTouch) {
-    await db
-      .update(userSessions)
-      .set({ lastSeenAt: now })
-      .where(eq(userSessions.id, row.session.id));
-  }
-
-  return {
-    user: toPublicUser(row.user),
-    session: {
-      id: row.session.id,
-      expiresAt: row.session.expiresAt,
-    },
-    token,
-  };
+  return getAuthContextFromToken(token);
 }
 
 export async function refreshAuthSessionIfNeeded(

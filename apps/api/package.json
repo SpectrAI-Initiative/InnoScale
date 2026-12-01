@@ -1,0 +1,32 @@
+{
+  "name": "@innoscale/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "InnoScale control plane: agent runtime bridge, model relay and session mapping. Runs without Next.js.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ai": "^6.0.177",
+    "drizzle-orm": "^0.45.2",
+    "fastify": "^5.0.0",
+    "mysql2": "^3.24.6",
+    "nanoid": "^5.1.11",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25",
+    "tsup": "^8",
+    "tsx": "^4",
+    "typescript": "6.0.2",
+    "vitest": "^4.1.5"
+  }
+}

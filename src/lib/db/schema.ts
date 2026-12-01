@@ -629,3 +629,33 @@ export const oidcTransactions = mysqlTable("oidc_transactions", {
   returnTo: longtext("return_to").notNull(),
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
 }, (table) => [index("oidc_transaction_expiry_idx").on(table.expiresAt)]);
+
+// ============================================================
+// AGENT RUNTIME (control plane)
+// One InnoScale agent session bound to one session in a runtime such as OpenCode.
+// Written only by apps/api; MySQL is the authority, never process memory.
+// ============================================================
+export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
+  id: id("id").primaryKey(),
+  // `sessionCreatedAt` of the InnoScale agent session: the UI sends no session id,
+  // only this value, so it is the product-side key of the mapping.
+  productSessionKey: varchar("product_session_key", { length: 191 }).notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  ownerUserId: id("owner_user_id").notNull(),
+  runtime: varchar("runtime", { length: 32 }).notNull(),
+  opencodeSessionId: varchar("opencode_session_id", { length: 191 }).notNull(),
+  // Which instance runs the session ("sidecar-local" until the Broker exists).
+  runtimeId: varchar("runtime_id", { length: 191 }).notNull(),
+  runtimePin: varchar("runtime_pin", { length: 64 }).notNull(),
+  // Prompts this runtime session has consumed; compared with the UI history to detect divergence.
+  turnCount: int("turn_count").notNull().default(0),
+  // `durable.seq` of the last consumed runtime event, kept as text to avoid overflow.
+  lastEventSeq: varchar("last_event_seq", { length: 64 }).notNull().default("0"),
+  state: varchar("state", { length: 32 }).notNull(),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+}, (table) => [
+  uniqueIndex("agent_runtime_sessions_key_uq")
+    .on(table.workspaceId, table.ownerUserId, table.productSessionKey),
+  index("agent_runtime_sessions_session_idx").on(table.opencodeSessionId),
+]);

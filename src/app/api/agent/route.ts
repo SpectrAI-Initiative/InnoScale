@@ -12,8 +12,16 @@ import { parseSkillRow } from "@/lib/db/skills-utils";
 import { ensureProjectDefaultSkills } from "@/lib/db/default-skills";
 import { requirePathAccess, requireSkillAccess, requireWorkspaceAccess } from "@/lib/auth/ownership";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
+import { isOpencodeRuntime } from "@/lib/agent-runtime";
+import { forwardToAgentBridge } from "@/lib/agent/agent-bridge-handoff";
 
 export async function POST(req: NextRequest) {
+  // AGENT_RUNTIME=opencode: the control plane (apps/api) runs the turn.
+  // This route only hands the request over; everything below is the legacy loop.
+  if (isOpencodeRuntime()) {
+    return forwardToAgentBridge(req);
+  }
+
   try {
     await ensureProjectDefaultSkills();
 

@@ -15,6 +15,13 @@
       "when": 1795651200000,
       "tag": "0018_oidc_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796112211758,
+      "tag": "0002_agent_runtime_sessions",
+      "breakpoints": true
     }
   ]
 }

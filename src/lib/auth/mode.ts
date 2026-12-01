@@ -1,4 +1,4 @@
-import type { AuthContext } from "./server";
+import type { AuthContext } from "@/types/auth";
 
 export type AuthMode = "local" | "disabled";
 

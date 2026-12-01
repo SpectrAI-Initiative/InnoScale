@@ -21,6 +21,10 @@
 # production
 /build
 
+# control plane (apps/*) build output and local installs
+/apps/*/node_modules/
+/apps/*/dist/
+
 # misc
 .DS_Store
 *.pem

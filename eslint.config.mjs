@@ -30,6 +30,8 @@ const eslintConfig = defineConfig([
     "docs/_build/**",
     // Generated administrator CLI output
     ".admin-cli/**",
+    // Control plane build output
+    "apps/*/dist/**",
     // Local Sphinx virtual environment
     ".venv-docs/**",
   ]),

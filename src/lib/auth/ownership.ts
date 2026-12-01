@@ -2,10 +2,12 @@ import { and, eq, isNull, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { deepResearchSessions, experimentRuns, hfDatasets, notes, scheduledTasks, skills, workspaces } from "@/lib/db/schema";
-import { canonicalizePath, isPathWithinRoot } from "@/lib/files/canonical-path";
 import { forbiddenResponse, requireAuth, type AuthContext } from "./server";
 import { isAuthDisabled } from "./mode";
 import { resolveProvisioningPath } from "./workspace-roots";
+import { checkWorkspacePathsAccess, findOwnedWorkspace, ownedWorkspaceFilter } from "./workspace-access";
+
+export { ownedWorkspaceFilter } from "./workspace-access";
 
 export function getOwnerUserIdForWrite(auth: AuthContext): string | null {
   return isAuthDisabled() ? null : auth.user.id;
@@ -17,14 +19,6 @@ export function canAccessOwner(auth: AuthContext, ownerUserId: string | null): b
   }
 
   return ownerUserId === auth.user.id;
-}
-
-export function ownedWorkspaceFilter(auth: AuthContext) {
-  if (isAuthDisabled() || auth.user.role === "admin") {
-    return undefined;
-  }
-
-  return eq(workspaces.ownerUserId, auth.user.id);
 }
 
 export function ownedDatasetFilter(auth: AuthContext) {
@@ -60,11 +54,7 @@ export async function requireWorkspaceAccess(
     return auth;
   }
 
-  const [workspace] = await db
-    .select()
-    .from(workspaces)
-    .where(and(eq(workspaces.id, workspaceId), ownedWorkspaceFilter(auth)))
-    .limit(1);
+  const workspace = await findOwnedWorkspace(auth, workspaceId);
 
   if (!workspace) {
     return forbiddenResponse("Workspace access denied");
@@ -227,33 +217,13 @@ export async function requireWorkspacePathsAccess(
     return auth;
   }
 
-  let canonicalPaths: string[];
-  try {
-    canonicalPaths = targetPaths.map(canonicalizePath);
-  } catch {
+  const check = await checkWorkspacePathsAccess(auth, targetPaths);
+
+  if (!check.ok) {
     return forbiddenResponse("Path access denied");
   }
 
-  const rows = await db
-    .select({ folderPath: workspaces.folderPath })
-    .from(workspaces)
-    .where(ownedWorkspaceFilter(auth));
-
-  const allowed = canonicalPaths.every((targetPath) =>
-    rows.some((row) => {
-      try {
-        return isPathWithinRoot(targetPath, canonicalizePath(row.folderPath));
-      } catch {
-        return false;
-      }
-    }),
-  );
-
-  if (!allowed) {
-    return forbiddenResponse("Path access denied");
-  }
-
-  return { auth, canonicalPaths };
+  return { auth, canonicalPaths: check.canonicalPaths };
 }
 
 export async function requireWorkspaceProvisioningPathsAccess(

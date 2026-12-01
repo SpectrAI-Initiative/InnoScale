@@ -13,6 +13,13 @@ services:
     ports:
       - "127.0.0.1:${PUBLISH_PORT:-3000}:3000"
 
+  # Control plane ("opencode" profile): same env file as the app.
+  api:
+    env_file:
+      - .env.docker.local
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   mysql:
     profiles: ["compose-mysql"]
     image: ${MYSQL_IMAGE:-docker.1ms.run/library/mysql:8.0}

@@ -20,5 +20,42 @@ services:
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
     restart: unless-stopped
 
+  # Control plane (apps/api): model relay + agent runtime bridge.
+  # 8787 is compose-internal only; the app hands /api/agent over to it.
+  # Opt-in with the "opencode" profile together with AGENT_RUNTIME=opencode.
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
+    volumes:
+      # Same workspace mount as the app so path checks resolve identically.
+      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+    profiles: ["opencode"]
+    restart: unless-stopped
+
+  # OpenCode runtime sidecar. Pinned upstream version, never published to the
+  # host. Shares the workspace mount and keeps its SQLite on a named volume.
+  opencode:
+    build:
+      context: .
+      dockerfile: deploy/opencode/Dockerfile
+      args:
+        OPENCODE_IMAGE: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}
+      INNOSCALE_RELAY_KEY: ${RELAY_KEY:-}
+      INNOSCALE_RELAY_BASE_URL: http://api:8787/relay/v1
+      OPENCODE_CONFIG: /etc/opencode/opencode.json
+    volumes:
+      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+      - innoscale-opencode-data:/var/lib/opencode
+      - ./deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
+    profiles: ["opencode"]
+    restart: unless-stopped
+
 volumes:
   innoscale-data:
+  innoscale-opencode-data:

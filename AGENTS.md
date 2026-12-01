@@ -36,6 +36,8 @@ Product code and the runbook:
 - `public/` shipped static assets
 - `site/` homepage images
 - `Dockerfile` / `Dockerfile.base` app and reusable base images
+- `apps/api/` control plane (Fastify) for the agent runtime: never imports `next`
+- `deploy/opencode/` OpenCode runtime image and config
 - `plugins/innoscale-cli/` local CLI plugin
 
 Scratch. Do not import these into shipped code:
@@ -102,6 +104,17 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 - Deep-research roles, doctrine, workflow policy, and UI assumptions stay aligned across `src/lib/deep-research/`, `src/app/api/deep-research/`, and `src/components/deep-research/`.
 - Remote execution and cluster operations stay auditable and behind an explicit config or approval gate.
 - Surface failures. Do not add a silent fallback when provider or orchestration branching changes.
+
+## Agent Runtime
+
+`AGENT_RUNTIME=legacy|opencode` selects the engine behind `POST /api/agent` (`src/lib/agent-runtime.ts`). Unset means `legacy`; any other value is an error, never a silent engine switch. Production stays `legacy`.
+
+- `legacy`: the in-process AI SDK loop in `src/app/api/agent/route.ts`.
+- `opencode`: the route hands the request to the control plane (`apps/api`), which runs the turn on OpenCode 2.1.4. The frontend is unchanged, so `apps/api/src/bridge` translates OpenCode events into the UI message stream. That translator is temporary; it is deleted when the official OpenCode app is embedded.
+- `apps/api` must not import `next`. Reuse the transport-free modules under `src/lib` (`auth/session-context.ts`, `auth/session-token.ts`, `auth/workspace-access.ts`, `db`, `storage/agent-history.ts`). When a helper is bound to `NextRequest` / `NextResponse`, extract the pure core and keep the Next wrapper's signature.
+- Runtime sessions live in MySQL (`agent_runtime_sessions`), keyed by the product session. Resolve session ids and directories from the authenticated mapping, never from the client.
+- The chat UI sends "continue" when a reply ends on a tool call and treats a browser disconnect as "stop": every reply must end on text, and a disconnect must call `interrupt`.
+- Validate with `npm --prefix apps/api run typecheck && npm --prefix apps/api test` in addition to the root commands. Runtime facts and local setup are in `docs/开发说明.md`, section「Agent 运行时：OpenCode」.
 
 ## Layout And Tests
 

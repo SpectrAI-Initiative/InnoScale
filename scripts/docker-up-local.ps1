@@ -175,6 +175,12 @@ if (-not (Test-Path $SealedFile) -and -not (Test-Path $EnvFile)) {
   $bytes = New-Object byte[] 32
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $secret = [Convert]::ToBase64String($bytes)
+  $hex24 = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex24)
+  $opencodePassword = [BitConverter]::ToString($hex24).Replace("-", "").ToLowerInvariant()
+  $hex32 = New-Object byte[] 32
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex32)
+  $relayKey = [BitConverter]::ToString($hex32).Replace("-", "").ToLowerInvariant()
   $text = @"
 # 本地 Docker。只改这一个文件。
 # 启动：.\scripts\docker-up-local.ps1
@@ -212,6 +218,11 @@ COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
+# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
+AGENT_RUNTIME=legacy
+# 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
+OPENCODE_PASSWORD=$opencodePassword
+RELAY_KEY=$relayKey
 "@
   $utf8 = New-Object System.Text.UTF8Encoding $false
   [System.IO.File]::WriteAllText($EnvFile, $text.Trim() + "`n", $utf8)
@@ -255,6 +266,14 @@ if (-not $depsExists) {
   Write-Host "==> deps image missing, building $DepsImage (skips npm ci in app build)"
   & (Join-Path $PSScriptRoot "docker-build-deps.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+# AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
+$agentRuntime = Read-EnvMap $EnvFile
+if ($agentRuntime["AGENT_RUNTIME"] -eq "opencode") {
+  $profiles = @($env:COMPOSE_PROFILES -split "," | Where-Object { $_ }) + @("opencode")
+  $env:COMPOSE_PROFILES = ($profiles | Select-Object -Unique) -join ","
+  Write-Host "Agent runtime: opencode (starting api + opencode sidecar)"
 }
 
 $composeFiles = @(

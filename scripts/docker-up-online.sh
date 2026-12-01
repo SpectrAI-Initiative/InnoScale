@@ -53,6 +53,9 @@ COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
+# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4。
+# 启用 opencode 前：补齐 OPENCODE_PASSWORD 与 RELAY_KEY，并以 COMPOSE_PROFILES=opencode 启动（见 docs/开发说明.md）。
+AGENT_RUNTIME=legacy
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.online — set DATABASE_URL, DEEPSEEK_API_KEY, AUTH_OIDC_CLIENT_SECRET before starting."

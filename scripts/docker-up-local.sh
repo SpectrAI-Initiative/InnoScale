@@ -175,6 +175,8 @@ fi
 
 if [[ ! -f "$sealed_file" && ! -f "$env_file" ]]; then
   secret="$(openssl rand -base64 32 | tr -d '\n')"
+  opencode_password="$(openssl rand -hex 24)"
+  relay_key="$(openssl rand -hex 32)"
   cat > "$env_file" <<EOF
 # 本地 Docker。只改这一个文件。
 # 启动：./scripts/docker-up-local.sh
@@ -212,6 +214,11 @@ COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
+# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
+AGENT_RUNTIME=legacy
+# 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
+OPENCODE_PASSWORD=${opencode_password}
+RELAY_KEY=${relay_key}
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.local"
@@ -244,6 +251,13 @@ fi
 if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
   echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
   bash "$root/scripts/docker-build-deps.sh"
+fi
+
+# AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
+agent_runtime="$(read_env_value AGENT_RUNTIME || true)"
+if [[ "${agent_runtime,,}" == "opencode" ]]; then
+  export COMPOSE_PROFILES="${COMPOSE_PROFILES:+${COMPOSE_PROFILES},}opencode"
+  echo "Agent runtime: opencode (starting api + opencode sidecar)"
 fi
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
