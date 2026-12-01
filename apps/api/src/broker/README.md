@@ -25,9 +25,10 @@ await broker.markIdle(sessionId);  // 一轮结束，空闲计时从此开始
 await broker.touch(sessionId);     // 有流量时顺延空闲期限
 await broker.release({ sessionId, reason: "user", userId });
 
-// 定时任务（建议每分钟）
-await broker.reapIdle();   // 超过空闲 TTL：checkpoint → pause（或销毁）
-await broker.reconcile();  // 清理孤儿实例；实例消失的记录标 failed 释放名额
+// 后台维护：控制面启动时调一次，关闭时 stop()
+const maintenance = startBrokerMaintenance(broker); // 每 60s 一轮，每 5 轮对账一次
+// 一轮 = 周期 checkpoint → 空闲回收（checkpoint → pause 或销毁）→ 清理孤儿实例
+// 多个 app 实例都可以启动它：MySQL 锁保证同一时刻只有一个实例在跑
 ```
 
 `ensure` 的语义：
@@ -128,7 +129,7 @@ networks:
 | `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
 | `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
-| `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 周期 checkpoint（尚未实现，0 = 只在回收时） |
+| `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 空闲（bound）沙箱的周期 checkpoint 间隔；0 = 只在回收前做。busy 的不做 |
 | `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出 |
 | `SANDBOX_RUNTIME_PIN` | 从 tag 推出 | 覆盖 pin |
 | `SANDBOX_RUNTIME_PORT` | `4096` | 镜像内 OpenCode 监听端口（以 uanu2002 的 pin 说明为准） |
@@ -148,5 +149,5 @@ networks:
 
 - AGS provider、CVM provider
 - checkpoint / restore 的实际实现（OpenCode SQLite 导出 → COS）
-- 周期 checkpoint、管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
+- 管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
 - 换成 uanu2002 的真 OpenCode 镜像后的 I8 联调（Docker 端到端已用 busybox 顶替镜像验证过）

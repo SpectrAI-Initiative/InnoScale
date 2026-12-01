@@ -113,6 +113,19 @@ describeMysql("MysqlSandboxStore (MySQL)", () => {
     expect(cloud.created).toHaveLength(1);
   });
 
+  it("lets one maintenance pass hold the global lock across instances", async () => {
+    const a = newBroker();
+    const b = newBroker();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const held = a.store.tryGlobalLock("maintenance", () => gate);
+    await new Promise((r) => setTimeout(r, 50));
+    await expect(b.broker.runMaintenance()).resolves.toEqual({ ran: false });
+    release();
+    await expect(held).resolves.toMatchObject({ ran: true });
+    await expect(b.broker.runMaintenance()).resolves.toMatchObject({ ran: true });
+  });
+
   it("filters metering by user and period", async () => {
     let clock = Date.parse("2026-12-01T00:00:00.000Z");
     const { broker, store } = newBroker(new FakeSandboxProvider(), () => new Date(clock));

@@ -43,6 +43,7 @@ function toRecord(row: Row): SandboxRecord {
     status: row.status as SandboxStatus,
     statusDetail: row.statusDetail,
     lastCheckpointId: row.lastCheckpointId,
+    lastCheckpointAt: row.lastCheckpointAt,
     lastActiveAt: row.lastActiveAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -86,6 +87,22 @@ export class MysqlSandboxStore implements SandboxStore {
         return await fn();
       } finally {
         await connection.query("SELECT RELEASE_LOCK(?)", [name]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
+  async tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    const lockName = `innoscale_sbx_${name}`.slice(0, 64);
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, 0) AS acquired", [lockName]);
+      if (rows[0]?.acquired !== 1) return { ran: false };
+      try {
+        return { ran: true, value: await fn() };
+      } finally {
+        await connection.query("SELECT RELEASE_LOCK(?)", [lockName]);
       }
     } finally {
       connection.release();

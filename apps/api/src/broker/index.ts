@@ -15,6 +15,7 @@ export { MemorySandboxStore, type SandboxStore } from "./store";
 export { MysqlSandboxStore } from "./mysql-store";
 export { FakeSandboxProvider } from "./providers/fake";
 export { DockerSandboxProvider } from "./providers/docker";
+export { startBrokerMaintenance, type MaintenanceHandle, type MaintenanceOptions } from "./maintenance";
 
 export function createProvider(config: BrokerConfig): SandboxProvider {
   switch (config.provider) {

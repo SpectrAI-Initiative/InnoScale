@@ -13,6 +13,11 @@ export type SandboxPatch = Partial<
 export interface SandboxStore {
   /** Serialise quota decisions for one user across processes. */
   withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T>;
+  /**
+   * Run fn only if no other process holds the named lock right now
+   * (e.g. one maintenance pass across all app instances).
+   */
+  tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
   insert(record: SandboxRecord): Promise<void>;
   update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null>;
   get(id: string): Promise<SandboxRecord | null>;
@@ -43,6 +48,18 @@ export class MemorySandboxStore implements SandboxStore {
       return await run;
     } finally {
       if (this.locks.get(userId) === settled) this.locks.delete(userId);
+    }
+  }
+
+  private readonly globalLocks = new Set<string>();
+
+  async tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    if (this.globalLocks.has(name)) return { ran: false };
+    this.globalLocks.add(name);
+    try {
+      return { ran: true, value: await fn() };
+    } finally {
+      this.globalLocks.delete(name);
     }
   }
 

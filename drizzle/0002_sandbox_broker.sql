@@ -26,6 +26,7 @@ CREATE TABLE `sandbox_instances` (
 	`status` varchar(32) NOT NULL,
 	`status_detail` longtext,
 	`last_checkpoint_id` varchar(191),
+	`last_checkpoint_at` varchar(40),
 	`last_active_at` varchar(40) NOT NULL,
 	`created_at` varchar(40) NOT NULL,
 	`updated_at` varchar(40) NOT NULL,

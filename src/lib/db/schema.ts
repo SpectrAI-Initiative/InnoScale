@@ -654,6 +654,7 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
   status: varchar("status", { length: 32 }).notNull(),
   statusDetail: longtext("status_detail"),
   lastCheckpointId: varchar("last_checkpoint_id", { length: 191 }),
+  lastCheckpointAt: ts("last_checkpoint_at"),
   lastActiveAt: ts("last_active_at").notNull(),
   createdAt: ts("created_at").notNull(),
   updatedAt: ts("updated_at").notNull(),

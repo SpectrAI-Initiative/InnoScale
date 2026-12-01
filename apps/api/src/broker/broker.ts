@@ -212,6 +212,7 @@ export class SandboxBroker {
         status: "creating",
         statusDetail: null,
         lastCheckpointId: null,
+        lastCheckpointAt: null,
         lastActiveAt: nowIso,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -489,6 +490,7 @@ export class SandboxBroker {
       releasedAt: nowIso,
       releaseReason: input.reason,
       lastCheckpointId: checkpointId ?? record.lastCheckpointId,
+      lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
       updatedAt: nowIso,
     });
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
@@ -512,6 +514,7 @@ export class SandboxBroker {
       status: "paused",
       endpoint: null,
       lastCheckpointId: checkpointId ?? record.lastCheckpointId,
+      lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
       updatedAt: nowIso,
     });
     await this.event("paused", record.id, record.userId, record.sessionId, { reason: input.reason }, this.coreSeconds(record, nowIso));
@@ -526,7 +529,8 @@ export class SandboxBroker {
     }
     try {
       const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "user" });
-      await this.store.update(record.id, { lastCheckpointId: checkpointId, updatedAt: this.now().toISOString() });
+      const nowIso = this.now().toISOString();
+      await this.store.update(record.id, { lastCheckpointId: checkpointId, lastCheckpointAt: nowIso, updatedAt: nowIso });
       await this.event("checkpoint_ok", record.id, record.userId, record.sessionId, { checkpointId, reason: "user" });
       return { checkpointId };
     } catch (error) {
@@ -667,6 +671,75 @@ export class SandboxBroker {
       }
     }
     return summary;
+  }
+
+  /**
+   * Checkpoint idle (bound) sandboxes whose last checkpoint is older than
+   * SANDBOX_CHECKPOINT_INTERVAL_SEC. Busy sandboxes are skipped: their runtime
+   * state is changing mid-turn. Disabled when the interval is 0.
+   */
+  async periodicCheckpoints(): Promise<{ checkpointed: string[]; failed: string[] }> {
+    const summary = { checkpointed: [] as string[], failed: [] as string[] };
+    const interval = this.config.checkpointIntervalSec;
+    const hooks = this.checkpoints;
+    if (!interval || !hooks) return summary;
+    const cutoff = this.now().getTime() - interval * 1000;
+
+    for (const record of await this.store.list(["bound"])) {
+      const last = Date.parse(record.lastCheckpointAt ?? record.readyAt ?? record.createdAt);
+      if (last >= cutoff || !record.providerRef) continue;
+      try {
+        const { checkpointId } = await hooks.checkpoint({ record, reason: "periodic" });
+        const nowIso = this.now().toISOString();
+        await this.store.update(record.id, { lastCheckpointId: checkpointId, lastCheckpointAt: nowIso });
+        await this.event("checkpoint_ok", record.id, record.userId, record.sessionId, { checkpointId, reason: "periodic" });
+        summary.checkpointed.push(record.id);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await this.event("checkpoint_failed", record.id, record.userId, record.sessionId, {
+          phase: "checkpoint",
+          reason: "periodic",
+          error: message.slice(0, 500),
+        });
+        this.log.warn("periodic checkpoint failed", { sandboxId: record.id, message });
+        summary.failed.push(record.id);
+      }
+    }
+    return summary;
+  }
+
+  /**
+   * One maintenance pass: periodic checkpoints, idle reclaim and (optionally)
+   * orphan reconciliation. Only one app instance runs a pass at a time;
+   * the others return `{ ran: false }`.
+   */
+  async runMaintenance(options: { reconcile?: boolean } = {}): Promise<
+    | { ran: false }
+    | { ran: true; checkpoints: { checkpointed: string[]; failed: string[] }; reap: ReapSummary; reconcile: ReconcileSummary | null }
+  > {
+    const result = await this.store.tryGlobalLock("maintenance", async () => {
+      const checkpoints = await this.periodicCheckpoints();
+      const reap = await this.reapIdle();
+      const reconcile = options.reconcile ? await this.reconcile() : null;
+      return { checkpoints, reap, reconcile };
+    });
+    if (!result.ran) return { ran: false };
+    const { checkpoints, reap, reconcile } = result.value;
+    const changed =
+      checkpoints.checkpointed.length + checkpoints.failed.length + reap.released.length + reap.failed.length +
+      reap.staleCreatesFailed.length + (reconcile ? reconcile.orphansDestroyed.length + reconcile.markedFailed.length : 0);
+    if (changed > 0) {
+      await this.event("maintenance", null, null, null, {
+        checkpointed: checkpoints.checkpointed.length,
+        checkpointFailed: checkpoints.failed,
+        reclaimed: reap.released.length,
+        reclaimFailed: reap.failed,
+        staleCreates: reap.staleCreatesFailed.length,
+        orphansDestroyed: reconcile?.orphansDestroyed.length ?? 0,
+        markedFailed: reconcile?.markedFailed.length ?? 0,
+      });
+    }
+    return { ran: true, checkpoints, reap, reconcile };
   }
 
   private async markFailed(record: SandboxRecord, why: string): Promise<void> {

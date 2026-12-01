@@ -60,6 +60,7 @@ export interface SandboxRecord {
   status: SandboxStatus;
   statusDetail: string | null;
   lastCheckpointId: string | null;
+  lastCheckpointAt: string | null;
   lastActiveAt: string;
   createdAt: string;
   updatedAt: string;
@@ -86,7 +87,8 @@ export type SandboxEventType =
   | "released"
   | "release_failed"
   | "orphan_destroyed"
-  | "marked_failed";
+  | "marked_failed"
+  | "maintenance";
 
 export interface SandboxEvent {
   id: string;
