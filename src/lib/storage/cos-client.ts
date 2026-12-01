@@ -147,3 +147,50 @@ export async function deleteObject(config: CosConfig, key: string): Promise<void
   }
   await response.arrayBuffer().catch(() => undefined);
 }
+
+/** Binary download (e.g. sandbox checkpoint archives). Returns null when the object does not exist. */
+export async function getObjectBytes(config: CosConfig, key: string): Promise<Buffer | null> {
+  const { host, pathname, href } = objectUrl(config, key);
+  const signed: SignedHeaders = { host };
+  const response = await fetch(href, {
+    method: "GET",
+    headers: { Authorization: authorization(config, "GET", pathname, signed) },
+  });
+  if (response.status === 404) {
+    await response.arrayBuffer().catch(() => undefined);
+    return null;
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new CosHttpError(response.status, detail.slice(0, 400) || `COS GET ${response.status}`);
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/** Binary upload with an explicit content type. */
+export async function putObjectBytes(
+  config: CosConfig,
+  key: string,
+  body: Uint8Array,
+  contentType = "application/octet-stream",
+): Promise<string | null> {
+  const { host, pathname, href } = objectUrl(config, key);
+  const signed: SignedHeaders = { host, "content-type": contentType };
+  // fetch() wants an ArrayBuffer-backed view; Buffers may sit on a shared pool.
+  const bytes = new Uint8Array(body.byteLength);
+  bytes.set(body);
+  const response = await fetch(href, {
+    method: "PUT",
+    headers: {
+      "Content-Type": contentType,
+      Authorization: authorization(config, "PUT", pathname, signed),
+    },
+    body: bytes,
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new CosHttpError(response.status, detail.slice(0, 400) || `COS PUT ${response.status}`);
+  }
+  await response.arrayBuffer().catch(() => undefined);
+  return etagFrom(response.headers);
+}

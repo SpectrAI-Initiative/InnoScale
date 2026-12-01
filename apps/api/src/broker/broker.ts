@@ -20,6 +20,7 @@ import {
   type CheckpointHooks,
   type EnsureInput,
   type EnsureResult,
+  type LoadedCheckpoint,
   type ReleaseInput,
   type ReleaseReason,
   type ReleaseResult,
@@ -288,6 +289,9 @@ export class SandboxBroker {
     const controller = new AbortController();
     const timeoutMs = this.config.createTimeoutSec * 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // L2: fetch the session's latest checkpoint first, so its runtime state is
+    // in place before the runtime starts.
+    const loaded = await this.loadCheckpoint(record);
 
     try {
       const instance = await Promise.race([
@@ -301,6 +305,7 @@ export class SandboxBroker {
             tier,
             runtime: this.config.runtime,
             env,
+            initialState: loaded.checkpoint?.state ?? undefined,
           },
           controller.signal,
         ),
@@ -329,7 +334,7 @@ export class SandboxBroker {
         durationMs: this.now().getTime() - started,
         providerRef: instance.providerRef,
       });
-      return this.restoreIfAny(ready);
+      return this.finishRestore(ready, loaded);
     } catch (error) {
       clearTimeout(timer);
       const { opened } = this.breaker.record(false);
@@ -383,31 +388,57 @@ export class SandboxBroker {
     }
   }
 
-  private async restoreIfAny(record: SandboxRecord): Promise<EnsureResult> {
-    const hooks = this.checkpoints;
-    if (!hooks?.latest || !hooks.restore) return this.result(record, false, "fresh");
-
-    let checkpointId: string | null = null;
+  private async loadCheckpoint(
+    record: SandboxRecord,
+  ): Promise<{ checkpoint: LoadedCheckpoint | null; error: string | null }> {
+    if (!this.checkpoints?.load) return { checkpoint: null, error: null };
     try {
-      checkpointId = await hooks.latest(record.sessionId);
-      if (!checkpointId) return this.result(record, false, "fresh");
-      await hooks.restore({ record, checkpointId });
-      const updated = await this.store.update(record.id, { lastCheckpointId: checkpointId });
-      return this.result(updated ?? record, false, "restored", checkpointId);
-    } catch (error) {
-      // Sandbox 需求 §5.3.3: restore failure → degraded, never a 500.
-      const message = error instanceof Error ? error.message : String(error);
-      this.log.warn("checkpoint restore failed; continuing degraded", { sandboxId: record.id, message });
-      const updated = await this.store.update(record.id, {
-        statusDetail: `restore_failed: ${message}`.slice(0, 500),
+      const checkpoint = await this.checkpoints.load({
+        userId: record.userId,
+        workspaceId: record.workspaceId,
+        sessionId: record.sessionId,
       });
+      return { checkpoint, error: null };
+    } catch (error) {
+      return { checkpoint: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** Sandbox 需求 §5.3.3: a failed restore yields a usable but degraded sandbox, never a 500. */
+  private async finishRestore(
+    record: SandboxRecord,
+    loaded: { checkpoint: LoadedCheckpoint | null; error: string | null },
+  ): Promise<EnsureResult> {
+    const { checkpoint } = loaded;
+    if (!checkpoint && !loaded.error) return this.result(record, false, "fresh");
+
+    let notes: string[] = [];
+    if (loaded.error) {
+      notes = [`The last checkpoint could not be loaded: ${loaded.error}`];
+    } else if (checkpoint && this.checkpoints?.verify) {
+      try {
+        const check = await this.checkpoints.verify({ record, checkpoint });
+        if (!check.ok) notes = check.notes.length ? check.notes : ["The restored working state is incomplete"];
+      } catch (error) {
+        notes = [`The restored working state could not be checked: ${error instanceof Error ? error.message : error}`];
+      }
+    }
+
+    const checkpointId = checkpoint?.checkpointId ?? null;
+    const degraded = notes.length > 0;
+    const updated = await this.store.update(record.id, {
+      lastCheckpointId: checkpointId ?? record.lastCheckpointId,
+      statusDetail: degraded ? `restore_degraded: ${notes.join("; ")}`.slice(0, 1000) : null,
+    });
+    if (degraded) {
+      this.log.warn("sandbox restored in degraded state", { sandboxId: record.id, checkpointId, notes });
       await this.event("checkpoint_failed", record.id, record.userId, record.sessionId, {
         phase: "restore",
         checkpointId,
-        error: message.slice(0, 500),
+        notes,
       });
-      return this.result(updated ?? record, false, "degraded", checkpointId);
     }
+    return this.result(updated ?? record, false, degraded ? "degraded" : "restored", checkpointId, notes);
   }
 
   private result(
@@ -415,6 +446,7 @@ export class SandboxBroker {
     reused: boolean,
     runtimeStatus: EnsureResult["runtimeStatus"],
     checkpointId: string | null = record.lastCheckpointId,
+    restoreNotes: string[] = [],
   ): EnsureResult {
     if (!record.endpoint) throw new SandboxProviderError("Sandbox has no endpoint");
     return {
@@ -425,6 +457,7 @@ export class SandboxBroker {
       reused,
       runtimeStatus,
       checkpointId,
+      restoreNotes,
     };
   }
 

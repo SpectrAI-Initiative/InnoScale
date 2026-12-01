@@ -130,6 +130,8 @@ export interface EnsureResult {
   /** "restored" when a checkpoint was applied, "degraded" when restore failed */
   runtimeStatus: "fresh" | "resumed" | "restored" | "degraded";
   checkpointId: string | null;
+  /** Why the runtime is degraded, or what was not restored. Empty otherwise. */
+  restoreNotes: string[];
 }
 
 export interface ReleaseInput {
@@ -167,6 +169,8 @@ export interface ProviderCreateInput {
   tier: SandboxTier;
   runtime: RuntimeImage;
   env: Record<string, string>;
+  /** Uncompressed tar of runtime state (paths relative to /) to place before the runtime starts. */
+  initialState?: Buffer;
 }
 
 export interface ProviderInstance {
@@ -192,6 +196,12 @@ export interface SandboxProvider {
   isAlive(providerRef: string, endpoint: string | null): Promise<boolean>;
   pause?(providerRef: string): Promise<void>;
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
+  /** Run a command inside the sandbox (checkpoint export / restore checks). */
+  exec?(
+    providerRef: string,
+    command: string[],
+    options?: { input?: Buffer; timeoutMs?: number },
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }>;
 }
 
 /* ---------- checkpoint (L2) ---------- */
@@ -201,19 +211,34 @@ export interface CheckpointContext {
   reason: "pre_reclaim" | "user" | "periodic" | "crash_best_effort";
 }
 
-export interface RestoreContext {
-  record: SandboxRecord;
+export interface CheckpointTarget {
+  userId: string;
+  workspaceId: string;
+  sessionId: string;
+}
+
+export interface LoadedCheckpoint {
   checkpointId: string;
+  /** Uncompressed tar of runtime state, placed into the new sandbox before start. */
+  state: Buffer | null;
+  manifest: unknown;
+}
+
+export interface RestoreCheck {
+  ok: boolean;
+  /** Human-readable reasons when not ok (e.g. "3 workspace files from the checkpoint are missing"). */
+  notes: string[];
 }
 
 /**
- * L2 checkpoint hooks. The broker decides *when* (before reclaim, on demand);
- * the implementation decides *what* (OpenCode SQLite export + manifest → COS).
- * Wired in a later wave; until then release records `checkpoint_skipped`.
+ * L2 checkpoint hooks. The broker decides *when* (before reclaim, periodic,
+ * on demand) and wires restore into ensure; the implementation decides
+ * *what* (see checkpoint/runtime-checkpoints.ts).
  */
 export interface CheckpointHooks {
   checkpoint(ctx: CheckpointContext): Promise<{ checkpointId: string }>;
-  restore?(ctx: RestoreContext): Promise<void>;
-  /** Latest checkpoint for a session, if any. */
-  latest?(sessionId: string): Promise<string | null>;
+  /** Latest checkpoint of a session, or null when there is none. */
+  load?(target: CheckpointTarget): Promise<LoadedCheckpoint | null>;
+  /** After the new sandbox is ready: is the restored working state usable? */
+  verify?(ctx: { record: SandboxRecord; checkpoint: LoadedCheckpoint }): Promise<RestoreCheck>;
 }

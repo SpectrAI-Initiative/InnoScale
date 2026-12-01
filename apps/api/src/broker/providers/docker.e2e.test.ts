@@ -12,6 +12,8 @@ import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SandboxBroker } from "../broker";
+import { MemoryBlobStore } from "../checkpoint/blob-store";
+import { RuntimeCheckpoints } from "../checkpoint/runtime-checkpoints";
 import { readBrokerConfig } from "../config";
 import { SandboxQuotaExceededError } from "../errors";
 import { MysqlSandboxStore } from "../mysql-store";
@@ -33,6 +35,7 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
   let root: string;
   let pool: mysql.Pool;
   let broker: SandboxBroker;
+  let config: ReturnType<typeof readBrokerConfig>;
   let s1: EnsureResult;
   let s2: EnsureResult;
   const req = (userId: string, sessionId: string, project: string) => ({
@@ -63,7 +66,7 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     pool = mysql.createPool({ uri: url.toString(), connectionLimit: 5 });
     await migrate(drizzle(pool), { migrationsFolder: path.resolve(__dirname, "../../../../../drizzle") });
 
-    const config = readBrokerConfig({
+    config = readBrokerConfig({
       SANDBOX_MODE: "remote",
       SANDBOX_PROVIDER: "docker",
       SANDBOX_DOCKER_ALLOWED: "true",
@@ -143,4 +146,50 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     const metering = await broker.metering({});
     expect(metering.map((m) => m.userId).sort()).toEqual(["u1", "u2"]);
   }, 120_000);
+
+  it("checkpoints on release and restores runtime state into the next sandbox (L2)", async () => {
+    const provider = new DockerSandboxProvider({ config: config.docker });
+    const blobs = new MemoryBlobStore();
+    const withCheckpoints = new SandboxBroker({
+      config,
+      store: new MysqlSandboxStore(pool),
+      provider,
+      checkpoints: new RuntimeCheckpoints({ provider, blobs, keyPrefix: "agent", statePaths: ["/state"] }),
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    const session = req("u3", "cp-s1", "projA");
+    fs.mkdirSync(path.join(root, "research/u3/projA/src"), { recursive: true });
+    fs.writeFileSync(path.join(root, "research/u3/projA/src/main.py"), "print(1)\n");
+    fs.writeFileSync(path.join(root, "research/u3/projA/requirements.txt"), "numpy\n");
+    fs.chmodSync(path.join(root, "research/u3"), 0o777);
+
+    const first = await withCheckpoints.ensure(session);
+    expect(first.runtimeStatus).toBe("fresh");
+    docker("exec", `innoscale-${first.sandboxId}`, "sh", "-c", "mkdir -p /state && echo 'turn 7 of the plan' > /state/db.sqlite");
+
+    const released = await withCheckpoints.release({ sessionId: "cp-s1", reason: "idle_ttl" });
+    expect(released.checkpointId).toMatch(/^cp_/);
+    const manifestKey = [...blobs.objects.keys()].find((k) => k.endsWith("manifest.json"))!;
+    expect(manifestKey).toBe(`agent/u3/projA/runtime/cp-s1/checkpoints/${released.checkpointId}/manifest.json`);
+    const manifest = JSON.parse(blobs.objects.get(manifestKey)!.body.toString());
+    expect(manifest.artifactManifest.files.map((f: { path: string }) => f.path).sort()).toEqual(["requirements.txt", "src/main.py"]);
+    expect(manifest.dependencyManifest.lockfiles[0].path).toBe("requirements.txt");
+    expect(manifest.runtimeState.paths).toEqual(["/state"]);
+
+    // New sandbox for the same session: state is back before the runtime starts.
+    const second = await withCheckpoints.ensure(session);
+    expect(second).toMatchObject({ runtimeStatus: "restored", checkpointId: released.checkpointId, restoreNotes: [] });
+    expect(second.sandboxId).not.toBe(first.sandboxId);
+    expect(docker("exec", `innoscale-${second.sandboxId}`, "cat", "/state/db.sqlite")).toBe("turn 7 of the plan");
+
+    // A workspace file vanished between checkpoint and restore: usable but degraded.
+    await withCheckpoints.release({ sessionId: "cp-s1", reason: "user" });
+    fs.rmSync(path.join(root, "research/u3/projA/src/main.py"));
+    const third = await withCheckpoints.ensure(session);
+    expect(third.status).toBe("bound");
+    expect(third.runtimeStatus).toBe("degraded");
+    expect(third.restoreNotes.join(" ")).toMatch(/src\/main.py/);
+    await withCheckpoints.release({ sessionId: "cp-s1", reason: "user" });
+    expect(sandboxContainers()).toEqual([]);
+  }, 180_000);
 });

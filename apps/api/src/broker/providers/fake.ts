@@ -16,6 +16,8 @@ export class FakeSandboxProvider implements SandboxProvider {
   readonly instances = new Map<string, { sandboxId: string; running: boolean; input: ProviderCreateInput }>();
   readonly created: ProviderCreateInput[] = [];
   readonly destroyed: string[] = [];
+  /** Set in tests that need commands inside the sandbox (checkpoints). */
+  exec?: SandboxProvider["exec"];
   failNext = 0;
   hang = false;
   createDelayMs = 0;

@@ -53,7 +53,23 @@ const maintenance = startBrokerMaintenance(broker); // 每 60s 一轮，每 5 �
 
 ## 回收与 checkpoint（L2）
 
-`release` / `pause` 前先调用 `CheckpointHooks.checkpoint`。checkpoint 失败时**保留实例**并抛 `SandboxCheckpointError`（409），除非 `force: true`（管理员强制回收）。没有配置 hooks 时记 `checkpoint_skipped` 事件后照常回收——checkpoint 的实现（导出 OpenCode SQLite + 清单到 COS）在后续波次接入。
+`release` / `pause` 前先做 checkpoint。checkpoint 失败时**保留实例**并抛 `SandboxCheckpointError`（409），除非 `force: true`（管理员强制回收）。没有配置 checkpoint 时记 `checkpoint_skipped` 事件后照常回收。
+
+实现在 `checkpoint/runtime-checkpoints.ts`，存到本环境的 COS 桶（复用 `COS_*` 配置，daily / prod 各写各的）：
+
+```
+{COS_KEY_PREFIX}/{userId}/{workspaceId}/runtime/{sessionId}/checkpoints/{id}/manifest.json
+{COS_KEY_PREFIX}/{userId}/{workspaceId}/runtime/{sessionId}/checkpoints/{id}/state.tar.gz
+{COS_KEY_PREFIX}/{userId}/{workspaceId}/runtime/{sessionId}/latest.json   ← 最后写，半成品不会被读到
+```
+
+`manifest.json` 按 Sandbox 需求 §5.3.1：会话/用户/工作区/来源实例/pin、`cwd`、`envAllowlist`（只记变量名）、工作区文件清单（路径/大小/mtime，最多 5000 个，跳过 `.git`、`node_modules`、`.venv` 等）、依赖清单（锁文件 sha256 + `pip freeze`）、`openTasks`、`memoryStoreEtag`、运行时状态路径与大小、原因、时间。`state.tar.gz` 是 `SANDBOX_RUNTIME_STATE_PATHS` 指定目录（OpenCode 的 SQLite 所在目录）的打包。全量 stdout、平台密钥不进 checkpoint。
+
+恢复：`ensure` 新建沙箱时先取最新 checkpoint，**在 runtime 启动前**把状态文件放回（docker：`create` → `cp` → `start`），就绪后核对工作区文件和状态文件还在不在。缺了东西或读不到 checkpoint → 仍返回可用沙箱，`runtimeStatus: "degraded"`，原因在 `restoreNotes`。
+
+装在沙箱系统盘里、工作区外面的依赖（`pip install` 到镜像里的包）**不会自动重装**：清单里有记录，由 Agent 按需重装。
+
+控制面可以传 `describeSession(record)`，提供 `openTasks`、`memoryStoreEtag`（L3 版本）、`cwd`，会写进 manifest。
 
 `onBeforeRelease` 在 checkpoint 成功之后、实例消失之前调用，给控制面做 L3 记忆晋升用；它失败只记日志，不阻止回收。
 
@@ -129,6 +145,8 @@ networks:
 | `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
 | `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
+| `SANDBOX_CHECKPOINTS` | `auto` | `auto`：配了 `COS_*` 就开；`cos`：必须开（没配 COS 启动失败）；`off`：不做 |
+| `SANDBOX_RUNTIME_STATE_PATHS` | 空 | 沙箱内要随 checkpoint 保存的绝对路径，逗号分隔（OpenCode SQLite 所在目录，**等 uanu2002 确认**） |
 | `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 空闲（bound）沙箱的周期 checkpoint 间隔；0 = 只在回收前做。busy 的不做 |
 | `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出 |
 | `SANDBOX_RUNTIME_PIN` | 从 tag 推出 | 覆盖 pin |
@@ -148,6 +166,6 @@ networks:
 ## 尚未完成
 
 - AGS provider、CVM provider
-- checkpoint / restore 的实际实现（OpenCode SQLite 导出 → COS）
+- 用真实 COS 桶跑一次 checkpoint（目前在 Docker 上用内存存储验证；COS 读写用模拟请求测过签名和二进制往返）
 - 管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
 - 换成 uanu2002 的真 OpenCode 镜像后的 I8 联调（Docker 端到端已用 busybox 顶替镜像验证过）

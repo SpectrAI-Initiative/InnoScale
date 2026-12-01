@@ -36,7 +36,7 @@ function fakeDocker(overrides: Partial<Record<string, (args: string[]) => string
     switch (args[0]) {
       case "network":
         return '{"icc":"false","isolated":"1"}';
-      case "run":
+      case "create":
         return "containerid\n";
       case "inspect":
         return args.includes("{{.State.Running}}") ? "true\n" : "172.30.0.5\n";
@@ -58,7 +58,7 @@ describe("DockerSandboxProvider", () => {
     const instance = await provider.create(input());
 
     expect(instance).toEqual({ providerRef: "innoscale-sbx_abc", endpoint: "http://172.30.0.5:4096" });
-    const runArgs = docker.calls.find((c) => c[0] === "run")!;
+    const runArgs = docker.calls.find((c) => c[0] === "create")!;
     const flag = (name: string) => runArgs[runArgs.indexOf(name) + 1];
     expect(flag("--cpus")).toBe("4");
     expect(flag("--memory")).toBe("8192m");
@@ -72,11 +72,50 @@ describe("DockerSandboxProvider", () => {
     expect(probe).toHaveBeenCalledWith("http://172.30.0.5:4096/", undefined);
   });
 
+  it("places restored runtime state before starting the container", async () => {
+    const docker = fakeDocker();
+    const binaryCalls: Array<{ args: string[]; input?: Buffer }> = [];
+    const runBinary = vi.fn(async (args: string[], options?: { input?: Buffer }) => {
+      binaryCalls.push({ args, input: options?.input });
+      return { stdout: Buffer.alloc(0), stderr: "", exitCode: 0 };
+    });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, runBinary, probe: async () => true });
+    const state = Buffer.from("tar");
+
+    await provider.create(input({ initialState: state }));
+
+    expect(binaryCalls).toEqual([{ args: ["cp", "-", "innoscale-sbx_abc:/"], input: state }]);
+    const order = docker.calls.map((c) => c[0]);
+    expect(order.indexOf("create")).toBeLessThan(order.indexOf("start"));
+    // cp happened between create and start: start is issued only after runBinary resolved.
+    expect(runBinary).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails the create and removes the container when the state copy fails", async () => {
+    const docker = fakeDocker();
+    const runBinary = vi.fn(async () => ({ stdout: Buffer.alloc(0), stderr: "no space left", exitCode: 1 }));
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, runBinary, probe: async () => true });
+    await expect(provider.create(input({ initialState: Buffer.from("x") }))).rejects.toThrow(/no space left/);
+    expect(docker.calls.some((c) => c[0] === "start")).toBe(false);
+    expect(docker.calls).toContainEqual(["rm", "--force", "--volumes", "innoscale-sbx_abc"]);
+  });
+
+  it("runs commands inside the sandbox with binary-safe output", async () => {
+    const runBinary = vi.fn(async () => ({ stdout: Buffer.from([0, 255]), stderr: "", exitCode: 0 }));
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: fakeDocker().run, runBinary });
+    const result = await provider.exec("innoscale-sbx_abc", ["sh", "-c", "true"], { input: Buffer.from("in") });
+    expect(result.stdout).toEqual(Buffer.from([0, 255]));
+    expect(runBinary).toHaveBeenCalledWith(
+      ["exec", "--interactive", "innoscale-sbx_abc", "sh", "-c", "true"],
+      { input: Buffer.from("in"), timeoutMs: 120_000 },
+    );
+  });
+
   it("adds the 10 GiB disk quota when enabled", async () => {
     const docker = fakeDocker();
     const provider = new DockerSandboxProvider({ config: { ...baseConfig, enforceDiskQuota: true }, run: docker.run, probe: async () => true });
     await provider.create(input());
-    const runArgs = docker.calls.find((c) => c[0] === "run")!;
+    const runArgs = docker.calls.find((c) => c[0] === "create")!;
     expect(runArgs[runArgs.indexOf("--storage-opt") + 1]).toBe("size=10G");
   });
 
@@ -85,7 +124,7 @@ describe("DockerSandboxProvider", () => {
     const provider = new DockerSandboxProvider({ config: { ...baseConfig, endpointMode: "published" }, run: docker.run, probe: async () => true });
     const instance = await provider.create(input());
     expect(instance.endpoint).toBe("http://127.0.0.1:49153");
-    expect(docker.calls.find((c) => c[0] === "run")).toContain("127.0.0.1::4096");
+    expect(docker.calls.find((c) => c[0] === "create")).toContain("127.0.0.1::4096");
   });
 
   it("refuses workspace paths outside the path map or with ..", async () => {
@@ -121,7 +160,7 @@ describe("DockerSandboxProvider", () => {
     const docker = fakeDocker({ network: () => '{"icc":"true","isolated":""}' });
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe: async () => true });
     await expect(provider.create(input())).rejects.toThrow(/not an isolated sandbox network/);
-    expect(docker.calls.some((c) => c[0] === "run")).toBe(false);
+    expect(docker.calls.some((c) => c[0] === "create")).toBe(false);
   });
 
   it("creates an icc-off network when isolation is off and the network is missing", async () => {

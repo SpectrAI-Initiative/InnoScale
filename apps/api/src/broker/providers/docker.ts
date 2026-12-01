@@ -1,4 +1,4 @@
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
 import path from "path";
 import type { DockerProviderConfig } from "../config";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
@@ -25,6 +25,37 @@ export const defaultDockerRunner: DockerRunner = (args, signal) =>
     });
   });
 
+/** Binary-safe docker call with optional stdin (docker cp -, docker exec -i). */
+export type DockerBinaryRunner = (
+  args: string[],
+  options?: { input?: Buffer; signal?: AbortSignal; timeoutMs?: number },
+) => Promise<{ stdout: Buffer; stderr: string; exitCode: number }>;
+
+export const defaultDockerBinaryRunner: DockerBinaryRunner = (args, options = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("docker", args, { signal: options.signal, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    let err = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (options.timeoutMs) {
+      timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
+    }
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (err.length < 8192) err += chunk.toString();
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(out), stderr: err, exitCode: code ?? -1 });
+    });
+    child.stdin.on("error", () => undefined); // process may exit before reading stdin
+    child.stdin.end(options.input ?? undefined);
+  });
+
 export type HealthProbe = (url: string, signal?: AbortSignal) => Promise<boolean>;
 
 /** Any HTTP answer below 500 means the runtime is listening. */
@@ -44,6 +75,7 @@ const CONTAINER_WORKDIR = "/workspace";
 export interface DockerProviderOptions {
   config: DockerProviderConfig;
   run?: DockerRunner;
+  runBinary?: DockerBinaryRunner;
   probe?: HealthProbe;
   healthIntervalMs?: number;
 }
@@ -56,6 +88,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   readonly name = "docker" as const;
   private readonly config: DockerProviderConfig;
   private readonly run: DockerRunner;
+  private readonly runBinary: DockerBinaryRunner;
   private readonly probe: HealthProbe;
   private readonly healthIntervalMs: number;
   private networkReady = false;
@@ -63,6 +96,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   constructor(options: DockerProviderOptions) {
     this.config = options.config;
     this.run = options.run ?? defaultDockerRunner;
+    this.runBinary = options.runBinary ?? defaultDockerBinaryRunner;
     this.probe = options.probe ?? defaultHealthProbe;
     this.healthIntervalMs = options.healthIntervalMs ?? 500;
   }
@@ -95,8 +129,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const name = this.containerName(input.sandboxId);
     const args = [
-      "run",
-      "--detach",
+      "create",
       "--name", name,
       "--label", `${LABEL}=1`,
       "--label", `${LABEL}.id=${input.sandboxId}`,
@@ -128,6 +161,13 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     try {
       await this.run(args, signal);
+      if (input.initialState) {
+        // Restore runtime state (L2) before the runtime starts, so it never
+        // opens a database that is being replaced underneath it.
+        const copied = await this.runBinary(["cp", "-", `${name}:/`], { input: input.initialState, signal });
+        if (copied.exitCode !== 0) throw new Error(`docker cp of runtime state failed: ${copied.stderr.trim()}`);
+      }
+      await this.run(["start", name], signal);
       const endpoint = await this.endpointFor(name, input.runtime.port, signal);
       await this.waitHealthy(`${endpoint}${input.runtime.healthPath}`, signal);
       return { providerRef: name, endpoint };
@@ -171,6 +211,15 @@ export class DockerSandboxProvider implements SandboxProvider {
       return false;
     }
     return endpoint ? this.probe(endpoint) : true;
+  }
+
+  async exec(
+    providerRef: string,
+    command: string[],
+    options: { input?: Buffer; timeoutMs?: number } = {},
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+    const args = ["exec", ...(options.input ? ["--interactive"] : []), providerRef, ...command];
+    return this.runBinary(args, { input: options.input, timeoutMs: options.timeoutMs ?? 120_000 });
   }
 
   async pause(providerRef: string): Promise<void> {

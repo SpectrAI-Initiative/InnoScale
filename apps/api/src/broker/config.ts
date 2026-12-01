@@ -27,6 +27,10 @@ export interface DockerProviderConfig {
 
 export interface BrokerConfig {
   mode: SandboxMode;
+  /** auto: on when COS is configured; cos: required; off: release records checkpoint_skipped. */
+  checkpoints: "auto" | "cos" | "off";
+  /** Absolute paths inside the sandbox holding runtime state (OpenCode SQLite …). */
+  runtimeStatePaths: string[];
   provider: ProviderName;
   defaultTier: SandboxTierId;
   maxPerUser: number;
@@ -54,6 +58,8 @@ const envSchema = z.object({
   SANDBOX_MAX_INSTANCES: int(20, 1),
   SANDBOX_IDLE_TTL_SEC: int(1800, 60),
   SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
+  SANDBOX_CHECKPOINTS: z.enum(["auto", "cos", "off"]).optional().default("auto"),
+  SANDBOX_RUNTIME_STATE_PATHS: z.string().trim().optional().default(""),
   SANDBOX_CREATE_TIMEOUT_SEC: int(90, 5),
   SANDBOX_RUNTIME_IMAGE: z.string().trim().min(1).optional(),
   SANDBOX_RUNTIME_PIN: z.string().trim().min(1).optional(),
@@ -117,8 +123,19 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     throw new SandboxConfigError("SANDBOX_RUNTIME_IMAGE is required when SANDBOX_MODE=remote");
   }
 
+  const runtimeStatePaths = e.SANDBOX_RUNTIME_STATE_PATHS
+    ? e.SANDBOX_RUNTIME_STATE_PATHS.split(",").map((p) => p.trim()).filter(Boolean)
+    : [];
+  for (const p of runtimeStatePaths) {
+    if (!p.startsWith("/") || p === "/" || p.split("/").includes("..")) {
+      throw new SandboxConfigError(`SANDBOX_RUNTIME_STATE_PATHS entry "${p}" must be an absolute path below /`);
+    }
+  }
+
   return {
     mode: e.SANDBOX_MODE,
+    checkpoints: e.SANDBOX_CHECKPOINTS,
+    runtimeStatePaths,
     provider: e.SANDBOX_PROVIDER,
     defaultTier: e.SANDBOX_DEFAULT_TIER,
     maxPerUser: e.SANDBOX_MAX_PER_USER,

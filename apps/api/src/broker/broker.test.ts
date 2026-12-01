@@ -283,19 +283,48 @@ describe("SandboxBroker.release and pause", () => {
     expect(provider.created.filter((c) => c.sessionId === "s1")).toHaveLength(1);
   });
 
-  it("restores the latest checkpoint into a new sandbox, or reports degraded", async () => {
-    const restore = vi.fn(async () => undefined);
+  it("hands the latest checkpoint's state to the new sandbox and reports restored", async () => {
+    const state = Buffer.from("tar-bytes");
     const hooks: CheckpointHooks = {
       checkpoint: async () => ({ checkpointId: "cp-9" }),
-      latest: async () => "cp-9",
-      restore,
+      load: vi.fn(async () => ({ checkpointId: "cp-9", state, manifest: {} })),
+      verify: vi.fn(async () => ({ ok: true, notes: [] })),
     };
-    const { broker } = setup({}, { checkpoints: hooks }, new FakeSandboxProvider("docker", false));
-    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ runtimeStatus: "restored", checkpointId: "cp-9" });
+    const provider = new FakeSandboxProvider("docker", false);
+    const { broker } = setup({}, { checkpoints: hooks }, provider);
+
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({
+      runtimeStatus: "restored",
+      checkpointId: "cp-9",
+      restoreNotes: [],
+    });
+    expect(hooks.load).toHaveBeenCalledWith({ userId: "u1", workspaceId: "ws-u1", sessionId: "s1" });
+    expect(provider.created[0].initialState).toBe(state);
+  });
+
+  it("returns a usable but degraded sandbox when the checkpoint cannot be loaded or verified", async () => {
+    const load = vi.fn();
+    const verify = vi.fn();
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp" }), load, verify };
+    const { broker, store } = setup({}, { checkpoints: hooks }, new FakeSandboxProvider("docker", false));
+
+    load.mockRejectedValueOnce(new Error("cos timeout"));
+    const a = await broker.ensure(req("u1", "s1"));
+    expect(a).toMatchObject({ status: "bound", runtimeStatus: "degraded" });
+    expect(a.restoreNotes[0]).toMatch(/could not be loaded: cos timeout/);
 
     await broker.release({ sessionId: "s1", reason: "user" });
-    restore.mockRejectedValueOnce(new Error("corrupt checkpoint"));
-    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ runtimeStatus: "degraded", status: "bound" });
+    load.mockResolvedValueOnce({ checkpointId: "cp-2", state: null, manifest: {} });
+    verify.mockResolvedValueOnce({ ok: false, notes: ["2 workspace files from the checkpoint are missing"] });
+    const b = await broker.ensure(req("u1", "s1"));
+    expect(b).toMatchObject({ runtimeStatus: "degraded", checkpointId: "cp-2", restoreNotes: ["2 workspace files from the checkpoint are missing"] });
+    expect((await store.get(b.sandboxId))!.statusDetail).toMatch(/restore_degraded/);
+  });
+
+  it("starts fresh when the session has no checkpoint", async () => {
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "x" }), load: async () => null };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ runtimeStatus: "fresh", restoreNotes: [] });
   });
 });
 
