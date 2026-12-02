@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { modelSupportsVision } from "@/lib/ai/models";
@@ -6,7 +7,7 @@ import { buildPaperModelContext } from "../paper-model-context";
 import type { PaperDiscussionSharedContext, DiscussionTurn } from "@/lib/paper-discussion/types";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { article, mode = "quick", locale = "en", llmProvider, llmModel } = await req.json();
 
@@ -120,4 +121,8 @@ export async function POST(req: NextRequest) {
       { status: 500 },
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

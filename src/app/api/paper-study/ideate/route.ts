@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { modelSupportsVision } from "@/lib/ai/models";
@@ -7,7 +8,7 @@ import { textError } from "@/lib/api-errors";
 import type { IdeationSharedContext, IdeationTurn } from "@/lib/research-ideation/types";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { article, mode = "quick", locale = "en", userSeed, llmProvider, llmModel } = await req.json();
 
@@ -122,4 +123,8 @@ export async function POST(req: NextRequest) {
       500,
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

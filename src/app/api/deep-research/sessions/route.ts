@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { listSessions, createSession, addMessage, getSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell } from "@/lib/deep-research/interface-shell";
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function billingPostHandler(req: NextRequest) {
   try {
     const body = await req.json();
     const workspaceId = parseRequiredString(body.workspaceId, "Missing workspaceId");
@@ -62,4 +63,8 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return handleDeepResearchRouteError(error, "Failed to create session");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

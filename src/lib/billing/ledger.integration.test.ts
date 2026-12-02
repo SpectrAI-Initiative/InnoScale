@@ -1,0 +1,81 @@
+import { beforeAll, afterAll, expect, it } from "vitest";
+import { describeMysql, setUpTestDatabase, SETUP_TIMEOUT_MS } from "@/lib/db/test-mysql";
+
+describeMysql("billing transactions", () => {
+  let ledger: typeof import("./ledger");
+  let database: typeof import("@/lib/db");
+  beforeAll(async () => {
+    process.env.AUTH_SECRET = "billing-test-secret-at-least-32-characters";
+    await setUpTestDatabase("billing");
+    database = await import("@/lib/db");
+    const { users } = await import("@/lib/db/schema");
+    await database.db.insert(users).values([
+      { id: "billing-u1", email: "u1@billing.test", name: "U1", passwordHash: "not-a-login" },
+      { id: "billing-u3", email: "u3@billing.test", name: "U3", passwordHash: "not-a-login" },
+      { id: "billing-u2", email: "u2@billing.test", name: "U2", passwordHash: "not-a-login" },
+    ]);
+    ledger = await import("./ledger");
+  }, SETUP_TIMEOUT_MS);
+  afterAll(async () => { await database?.closeDb(); });
+  it("serializes grants and reservations, isolates users, and settles once", async () => {
+    const meta = { actorUserId: "billing-u1", reason: "integration test", idempotencyKey: "topup-1" };
+    await Promise.all(Array.from({ length: 5 }, () => ledger.grantCredits("billing-u1", 5, meta)));
+    expect((await ledger.getUsage("billing-u1")).balanceCredits).toBe(5);
+    expect((await ledger.getUsage("billing-u2")).balanceCredits).toBe(0);
+    expect((await ledger.getUsage("billing-u1")).entries).toEqual([expect.objectContaining({
+      kind: "manual_topup", actorUserId: "billing-u1", deltaCredits: 5,
+    })]);
+    const results = await Promise.allSettled([
+      ledger.reserve("billing-u1", "r1", 4), ledger.reserve("billing-u1", "r2", 4),
+    ]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const id = results[0].status === "fulfilled" ? "r1" : "r2";
+    await ledger.commit("billing-u1", id, 20001);
+    await ledger.commit("billing-u1", id, 20001);
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+    await expect(ledger.commit("billing-u2", id, 1)).rejects.toThrow();
+    await ledger.reserve("billing-u1", "r3", 3);
+    await ledger.refund("billing-u1", "r3");
+    await ledger.refund("billing-u1", "r3");
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+  });
+  it("grants once per Shanghai month, issues user-bound AK and stops after deadline", async () => {
+    process.env.BILLING_FREE_GRANT_ENABLED = "true";
+    process.env.BILLING_FREE_GRANT_UNTIL = "2026-12-31T23:59:59+08:00";
+    process.env.BILLING_PERIOD_FREE_CREDITS = "5000";
+    const now = new Date("2026-11-15T00:00:00Z");
+    const grants = await Promise.all(Array.from({ length: 4 }, () => ledger.ensurePeriodFreeGrant("billing-u2", now)));
+    expect(grants.filter(grant => grant.granted)).toHaveLength(1);
+    expect((await ledger.getUsage("billing-u2")).balanceCredits).toBe(5000);
+    await ledger.ensurePeriodFreeGrant("billing-u3", now);
+    for (const userId of ["billing-u2", "billing-u3"]) {
+      const usage = await ledger.getUsage(userId);
+      expect(usage.balanceCredits * usage.tokensPerCredit).toBe(100_000_000);
+      expect(usage.entries).toEqual([expect.objectContaining({ userId, kind: "period_free_grant", deltaCredits: 5000 })]);
+    }
+    const token = grants.find(grant => grant.accessKey)?.accessKey;
+    expect(token).toMatch(/^isk_/);
+    const { NextRequest } = await import("next/server");
+    const { getAuthContext } = await import("@/lib/auth/server");
+    process.env.AUTH_MODE = "local";
+    const auth = await getAuthContext(new NextRequest("http://localhost/api/billing/usage?userId=billing-u1", { headers: { Authorization: `Bearer ${token}` } }));
+    expect(auth?.user.id).toBe("billing-u2");
+    expect(await getAuthContext(new NextRequest("http://localhost/api/billing/usage", { headers: { Authorization: `Bearer ${token}x` } }))).toBeNull();
+    await ledger.ensurePeriodFreeGrant("billing-u2", new Date("2027-01-01T00:00:00Z"));
+    expect((await ledger.getUsage("billing-u2")).balanceCredits).toBe(5000);
+    process.env.BILLING_FREE_GRANT_ENABLED = "false";
+    process.env.BILLING_ENFORCEMENT_ENABLED = "true";
+    await ledger.reserve("billing-u2", "consume-grant", 5000);
+    await ledger.commit("billing-u2", "consume-grant", 100_000_000);
+    const agent = await import("@/app/api/agent/route");
+    const research = await import("@/app/api/deep-research/sessions/[id]/run/route");
+    const request = (path: string) => new NextRequest("http://localhost" + path, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    expect((await agent.POST(request("/api/agent"))).status).toBe(402);
+    expect((await research.POST(request("/api/deep-research/sessions/r/run"), { params: Promise.resolve({ id: "r" }) })).status).toBe(402);
+    delete process.env.BILLING_ENFORCEMENT_ENABLED;
+    delete process.env.BILLING_FREE_GRANT_ENABLED;
+    delete process.env.BILLING_FREE_GRANT_UNTIL;
+    delete process.env.BILLING_PERIOD_FREE_CREDITS;
+  });
+
+});

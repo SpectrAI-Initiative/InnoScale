@@ -73,29 +73,19 @@ ssm_call() {
 }
 
 json_field() {
-  local json="$1"
-  local key="$2"
-  local search="${json#*"\"${key}\":\""}"
-  local char result="" escaped=0 i
-  [[ "$search" != "$json" ]] || return 1
-  for ((i = 0; i < ${#search}; i++)); do
-    char="${search:$i:1}"
-    if [[ $escaped -eq 1 ]]; then
-      result+="$char"
-      escaped=0
-      continue
-    fi
-    if [[ "$char" == '\' ]]; then
-      escaped=1
-      continue
-    fi
-    if [[ "$char" == '"' ]]; then
-      printf '%s' "$result"
-      return 0
-    fi
-    result+="$char"
-  done
-  return 1
+  printf '%s' "$1" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+key = sys.argv[1]
+if key == "SecretString":
+    data = data.get("Response", data)
+value = data.get(key)
+if not isinstance(value, str):
+    sys.exit(1)
+sys.stdout.write(value)
+' "$2"
 }
 
 is_secret_name() { [[ "$secret_names" == *" $1 "* ]]; }

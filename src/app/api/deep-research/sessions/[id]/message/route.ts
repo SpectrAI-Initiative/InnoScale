@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { addMessage, createArtifact, getArtifact, getNode, updateSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell, isInterfaceOnlySession } from "@/lib/deep-research/interface-shell";
@@ -152,7 +153,7 @@ function looksLikeActionableConfirmationFeedback(content: string): boolean {
   ].some((pattern) => pattern.test(normalized));
 }
 
-export async function POST(req: NextRequest, { params }: DeepResearchRouteParams) {
+async function billingPostHandler(req: NextRequest, { params }: DeepResearchRouteParams) {
   try {
     const sessionId = await readSessionId(params);
     const access = await requireDeepResearchSessionAccess(req, sessionId);
@@ -261,4 +262,8 @@ export async function POST(req: NextRequest, { params }: DeepResearchRouteParams
   } catch (error) {
     return handleDeepResearchRouteError(error, "Failed to add message");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

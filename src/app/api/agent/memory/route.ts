@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { notes } from "@/lib/db/schema";
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
  * POST /api/agent/memory
  * Actions: "remember" (append to daily log), "dream" (consolidate memories)
  */
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { workspaceId, action, text } = await req.json();
 
@@ -166,4 +167,8 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return jsonException(error, "Memory operation failed");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

@@ -14,12 +14,14 @@ if ! docker image inspect "$base" >/dev/null 2>&1; then
 fi
 
 echo "==> building deps image $tag from $base"
-docker build \
+docker buildx build \
+  --platform "${INNOSCALE_PLATFORM:-linux/arm64}" \
   -f Dockerfile.deps \
   -t "$tag" \
   --build-arg "BASE_IMAGE=$base" \
   --build-arg "NPM_REGISTRY=$registry" \
   --build-arg "CANVAS_BINARY_HOST=https://registry.npmmirror.com/-/binary/canvas" \
+  --load \
   .
 
 echo "[ok] $tag"

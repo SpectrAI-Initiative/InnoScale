@@ -1,3 +1,7 @@
+import { billingRequest } from "@/lib/billing/http";
+import { withBillingUser } from "@/lib/billing/model";
+import { InsufficientCreditsError, ensurePeriodFreeGrant, getUsage } from "@/lib/billing/ledger";
+import { billingEnforced } from "@/lib/billing/model";
 import { NextRequest } from "next/server";
 import { streamText, convertToModelMessages, UIMessage, stepCountIs } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -13,7 +17,7 @@ import { ensureProjectDefaultSkills } from "@/lib/db/default-skills";
 import { requirePathAccess, requireSkillAccess, requireWorkspaceAccess } from "@/lib/auth/ownership";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
 
-export async function POST(req: NextRequest) {
+async function billingPostHandler(req: NextRequest) {
   try {
     await ensureProjectDefaultSkills();
 
@@ -26,6 +30,10 @@ export async function POST(req: NextRequest) {
     const workspaceAccess = await requireWorkspaceAccess(req, workspaceId);
     if (workspaceAccess instanceof Response) {
       return workspaceAccess;
+    }
+    if (billingEnforced()) {
+      await ensurePeriodFreeGrant(workspaceAccess.auth.user.id);
+      if ((await getUsage(workspaceAccess.auth.user.id)).availableCredits <= 0) throw new InsufficientCreditsError();
     }
     const pathAccess = await requirePathAccess(req, cwd);
     if (pathAccess instanceof Response) {
@@ -227,7 +235,7 @@ export async function POST(req: NextRequest) {
       typeof uiLocale === "string" ? uiLocale : undefined
     );
 
-    const result = streamText({
+    const result = withBillingUser(workspaceAccess.auth.user.id, () => streamText({
       model,
       system: systemPrompt,
       messages: modelMessages,
@@ -237,7 +245,7 @@ export async function POST(req: NextRequest) {
       onError({ error }) {
         console.error("Agent stream error:", error);
       },
-    });
+    }));
 
     // Resolve the model ID string for cost tracking on the client side
     const modelIdStr = typeof model === "string" ? model : model.modelId;
@@ -249,10 +257,15 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (error) {
+    if (error instanceof InsufficientCreditsError) return new Response(error.message, { status: 402 });
     console.error("Agent error:", error);
     return new Response(
       error instanceof Error ? error.message : "Agent failed",
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import type { ConfirmationOutcome } from "@/lib/deep-research/types";
 import { appendEvent, updateSession } from "@/lib/deep-research/event-store";
@@ -34,7 +35,7 @@ const EVENT_BY_OUTCOME: Record<ConfirmationOutcome, "user_confirmed" | "user_req
  * POST /api/deep-research/sessions/[id]/confirm
  * User confirms, requests revision, branches, rejects, or stops a checkpoint.
  */
-export async function POST(req: NextRequest, { params }: DeepResearchRouteParams) {
+async function billingPostHandler(req: NextRequest, { params }: DeepResearchRouteParams) {
   try {
     const sessionId = await readSessionId(params);
     const access = await requireDeepResearchSessionAccess(req, sessionId);
@@ -104,4 +105,8 @@ export async function POST(req: NextRequest, { params }: DeepResearchRouteParams
   } catch (error) {
     return handleDeepResearchRouteError(error, "Failed to process confirmation");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

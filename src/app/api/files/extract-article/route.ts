@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import crypto from "crypto";
@@ -41,7 +42,7 @@ function extractAbstractFromText(text: string): string | undefined {
   return cleaned.length >= 50 ? cleaned : undefined;
 }
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { filePath } = await req.json();
 
@@ -125,4 +126,8 @@ IMPORTANT: The "abstract" field must contain the actual research summary, NOT au
       error instanceof Error ? error.message : "Extraction failed";
     return jsonError(message, 500);
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

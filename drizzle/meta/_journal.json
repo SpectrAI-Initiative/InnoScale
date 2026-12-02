@@ -15,6 +15,20 @@
       "when": 1795651200000,
       "tag": "0018_oidc_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796038826356,
+      "tag": "0002_billing_credit_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1796041098828,
+      "tag": "0003_billing_key_encryption",
+      "breakpoints": true
     }
   ]
 }

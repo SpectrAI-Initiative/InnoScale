@@ -1,8 +1,9 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, isAIAvailable } from "@/lib/ai/provider";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { texts, targetLanguage } = await req.json();
 
@@ -53,4 +54,8 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

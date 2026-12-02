@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, isAIAvailable } from "@/lib/ai/provider";
@@ -8,7 +9,7 @@ import { eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { requireWorkspaceAccess } from "@/lib/auth/ownership";
 
-export async function POST(request: NextRequest) {
+async function billingPOSTHandler(request: NextRequest) {
   try {
     const { workspaceId, type } = await request.json();
 
@@ -96,4 +97,8 @@ export async function POST(request: NextRequest) {
       error instanceof Error ? error.message : "Generation failed";
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

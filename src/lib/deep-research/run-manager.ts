@@ -1,3 +1,5 @@
+import { updateSession } from "./event-store";
+import { withResearchBilling } from "@/lib/billing/research";
 import { runDeepResearch, resumeAfterConfirmation } from "./orchestrator";
 import type { ConfirmationOutcome } from "./types";
 
@@ -17,7 +19,11 @@ class DeepResearchRunManager {
     }
 
     const abort = new AbortController();
-    const promise = runDeepResearch(sessionId, abort.signal).finally(() => {
+    const promise = withResearchBilling(sessionId, () => runDeepResearch(sessionId, abort.signal)).catch(async (error: unknown) => {
+      console.error("Deep Research billing/run failure", error);
+      try { await updateSession(sessionId, { status: "failed", error: error instanceof Error ? error.message : "Research run failed" }); }
+      catch (persistError) { console.error("Could not persist research failure", persistError); }
+    }).finally(() => {
       this.activeRuns.delete(sessionId);
     });
 
@@ -41,13 +47,17 @@ class DeepResearchRunManager {
     }
 
     const abort = new AbortController();
-    const promise = resumeAfterConfirmation(
+    const promise = withResearchBilling(sessionId, () => resumeAfterConfirmation(
       sessionId,
       nodeId,
       outcome,
       feedback,
       abort.signal
-    ).finally(() => {
+    )).catch(async (error: unknown) => {
+      console.error("Deep Research billing/run failure", error);
+      try { await updateSession(sessionId, { status: "failed", error: error instanceof Error ? error.message : "Research run failed" }); }
+      catch (persistError) { console.error("Could not persist research failure", persistError); }
+    }).finally(() => {
       this.activeRuns.delete(sessionId);
     });
 

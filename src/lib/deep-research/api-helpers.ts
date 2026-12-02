@@ -1,3 +1,4 @@
+import { InsufficientCreditsError } from "@/lib/billing/ledger";
 import { NextResponse, type NextRequest } from "next/server";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import { requireDeepResearchSessionAccess } from "@/lib/auth/ownership";
@@ -142,6 +143,7 @@ export function handleDeepResearchRouteError(
   error: unknown,
   fallbackMessage: string,
 ): NextResponse {
+  if (error instanceof InsufficientCreditsError) return NextResponse.json({ error: error.message }, { status: 402 });
   if (error instanceof DeepResearchApiError) {
     return NextResponse.json({ error: error.message }, { status: error.status });
   }

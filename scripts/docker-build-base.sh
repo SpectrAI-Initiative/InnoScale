@@ -11,13 +11,15 @@ ubuntu_image="${UBUNTU_IMAGE:-docker.1ms.run/library/ubuntu:24.04}"
 echo "==> building base image $tag"
 echo "    UBUNTU_IMAGE=$ubuntu_image"
 
-docker build \
+docker buildx build \
+  --platform "${INNOSCALE_PLATFORM:-linux/arm64}" \
   -f Dockerfile.base \
   -t "$tag" \
   --build-arg "UBUNTU_IMAGE=$ubuntu_image" \
   --build-arg "NODE_VERSION=24.22.3" \
   --build-arg "NODE_DIST_URL=https://cdn.npmmirror.com/binaries/node" \
   --build-arg "APT_MIRROR=mirrors.aliyun.com" \
+  --load \
   .
 
 echo "[ok] $tag"

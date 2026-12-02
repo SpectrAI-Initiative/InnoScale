@@ -1,5 +1,6 @@
 "use client";
 
+import { CreditGrantForm } from "./credit-grant-form";
 import useSWR from "swr";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
@@ -156,6 +157,7 @@ export function UserManagementClient() {
                         >
                           Delete
                         </Button>
+                      <CreditGrantForm userId={user.id} />
                       </td>
                     </tr>
                   ))}

@@ -1,3 +1,4 @@
+import { getAuthContext } from "@/lib/auth/server";
 import { keycloakNavigation } from "@/lib/auth/oidc/navigation";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -61,6 +62,11 @@ export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const authDisabled = isAuthDisabled();
 
+  // Validate before bypassing the cookie marker, including routes protected only by the proxy.
+  if (pathname.startsWith("/api/") && /^Bearer isk_[A-Za-z0-9_-]{43}$/.test(request.headers.get("authorization") ?? "")) {
+    const auth = await getAuthContext(request);
+    return auth ? NextResponse.next() : NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   const hasSession = authDisabled ? false : await hasValidSessionMarker(request);
   if (!authDisabled && !hasSession) {
     const identityNavigation = keycloakNavigation(request);

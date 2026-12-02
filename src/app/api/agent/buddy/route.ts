@@ -1,9 +1,10 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride } from "@/lib/ai/provider";
 import { isAIAvailable } from "@/lib/ai/provider";
 
-export async function POST(req: NextRequest) {
+async function billingPostHandler(req: NextRequest) {
   try {
     if (!isAIAvailable()) {
       return NextResponse.json({ error: "AI not configured" }, { status: 503 });
@@ -98,4 +99,8 @@ React with a single short witty comment (under 60 chars). Stay in character. No 
     const msg = error instanceof Error ? error.message : "Buddy operation failed";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

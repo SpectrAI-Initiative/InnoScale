@@ -1,3 +1,6 @@
+import { billingRequest } from "@/lib/billing/http";
+import { requireResearchCredits } from "@/lib/billing/research";
+import { billingEnforced } from "@/lib/billing/model";
 import { NextRequest, NextResponse } from "next/server";
 import { updateSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell, isInterfaceOnlySession } from "@/lib/deep-research/interface-shell";
@@ -12,13 +15,14 @@ import {
 } from "@/lib/deep-research/api-helpers";
 import { requireDeepResearchSessionAccess } from "@/lib/auth/ownership";
 
-export async function POST(req: NextRequest, { params }: DeepResearchRouteParams) {
+async function billingPostHandler(req: NextRequest, { params }: DeepResearchRouteParams) {
   try {
     const sessionId = await readSessionId(params);
     const access = await requireDeepResearchSessionAccess(req, sessionId);
     if (access instanceof NextResponse) {
       return access;
     }
+    if (billingEnforced()) await requireResearchCredits(sessionId);
     const session = await requireSession(sessionId);
     if (isInterfaceOnlySession(session)) {
       await ensureInterfaceShell(session);
@@ -74,4 +78,8 @@ export async function POST(req: NextRequest, { params }: DeepResearchRouteParams
   } catch (error) {
     return handleDeepResearchRouteError(error, "Failed to start run");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingRequest(args[0], () => billingPostHandler(...args));
 }

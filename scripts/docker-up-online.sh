@@ -25,6 +25,11 @@ WORKSPACE_ROOTS=/research
 AUTH_MODE=local
 AUTH_OIDC_PROVIDER=keycloak
 AUTH_OIDC_ENABLED=true
+# Billing free grants require an explicit deadline before enabling.
+BILLING_ENFORCEMENT_ENABLED=false
+BILLING_FREE_GRANT_ENABLED=false
+BILLING_FREE_GRANT_UNTIL=
+BILLING_PERIOD_FREE_CREDITS=5000
 AUTH_OIDC_ISSUER=http://innoscale.cn/auth/realms/innoscale
 AUTH_OIDC_CLIENT_ID=innoscale-prod
 AUTH_OIDC_CLIENT_SECRET=

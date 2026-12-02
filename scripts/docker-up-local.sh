@@ -186,6 +186,11 @@ AUTH_MODE=local
 # Keycloak OIDC against the cloud daily IdP. Application client settings only.
 AUTH_OIDC_PROVIDER=keycloak
 AUTH_OIDC_ENABLED=true
+# Billing free grants require an explicit deadline before enabling.
+BILLING_ENFORCEMENT_ENABLED=false
+BILLING_FREE_GRANT_ENABLED=false
+BILLING_FREE_GRANT_UNTIL=
+BILLING_PERIOD_FREE_CREDITS=5000
 AUTH_OIDC_ISSUER=${default_oidc_issuer}
 AUTH_OIDC_CLIENT_ID=${default_oidc_client_id}
 AUTH_OIDC_CLIENT_SECRET=

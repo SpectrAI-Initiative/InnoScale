@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -5,7 +6,7 @@ import { buildPaperSummarizationPrompt } from "@/lib/ai/prompts";
 import { trimArticlesForLLM } from "@/lib/ai/paper-utils";
 import { jsonError } from "@/lib/api-errors";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { articles, llmProvider, llmModel } = await req.json();
 
@@ -40,4 +41,8 @@ export async function POST(req: NextRequest) {
       error instanceof Error ? error.message : "Summarization failed";
     return jsonError(message, 500);
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingRequest(args[0], () => billingPOSTHandler(...args));
 }

@@ -1,3 +1,4 @@
+import { meteredModel } from "@/lib/billing/model";
 import { createOpenAI } from "@ai-sdk/openai";
 import { shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
 import { db } from "@/lib/db";
@@ -39,7 +40,7 @@ const perModelProviderCache = new Map<string, ReturnType<typeof createOpenAI>>()
 function getPerModelProvider(
   providerId: string,
   modelId: string
-): LanguageModel {
+) {
   const env = getCurrentEnv();
   const providerDef = PROVIDERS[providerId as ProviderId];
   const perModelEnvVar = getPerModelBaseUrlEnvKey(providerId, modelId);
@@ -100,7 +101,7 @@ export function resolveRuntimeModel(provider: string, modelId: string) {
 function buildLanguageModel(provider: string, modelId: string): LanguageModel {
   const resolved = resolveRuntimeModel(provider, modelId);
   assertActiveModel(resolved.providerId, resolved.modelId);
-  return getPerModelProvider(resolved.providerId, resolved.modelId);
+  return meteredModel(getPerModelProvider(resolved.providerId, resolved.modelId));
 }
 
 /**

@@ -1,3 +1,4 @@
+import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import { deleteSession, updateSession } from "@/lib/deep-research/event-store";
@@ -87,7 +88,7 @@ export async function DELETE(_req: NextRequest, { params }: DeepResearchRoutePar
   }
 }
 
-export async function PATCH(req: NextRequest, { params }: DeepResearchRouteParams) {
+async function billingPATCHHandler(req: NextRequest, { params }: DeepResearchRouteParams) {
   try {
     const sessionId = await readSessionId(params);
     const access = await requireDeepResearchSessionAccess(req, sessionId);
@@ -153,4 +154,8 @@ function parseModelOverridesRecord(
   });
 
   return parsedEntries.length > 0 ? Object.fromEntries(parsedEntries) : undefined;
+}
+
+export async function PATCH(...args: Parameters<typeof billingPATCHHandler>) {
+  return billingRequest(args[0], () => billingPATCHHandler(...args));
 }

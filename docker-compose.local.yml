@@ -3,6 +3,7 @@
 # Optional Compose MySQL: docker compose --profile compose-mysql ... up mysql
 services:
   innoscale:
+    platform: ${INNOSCALE_PLATFORM:-linux/arm64}
     env_file:
       - .env.docker.local
     environment:

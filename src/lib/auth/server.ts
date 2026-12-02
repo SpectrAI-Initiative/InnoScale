@@ -1,3 +1,4 @@
+import { hashAccessKey } from "@/lib/billing/access-keys";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
@@ -9,6 +10,7 @@ import {
   scheduledTasks,
   skills,
   userSessions,
+  userAccessKeys,
   users,
   workspaces,
 } from "@/lib/db/schema";
@@ -220,6 +222,16 @@ export async function getAuthContext(request?: NextRequest): Promise<AuthContext
     return ANONYMOUS_AUTH_CONTEXT;
   }
 
+  const authorization = request?.headers.get("authorization");
+  if (authorization) {
+    const match = /^Bearer (isk_[A-Za-z0-9_-]{43})$/.exec(authorization);
+    if (!match) return null;
+    const [row] = await db.select({ user: users }).from(userAccessKeys)
+      .innerJoin(users, eq(userAccessKeys.userId, users.id))
+      .where(and(eq(userAccessKeys.tokenHash, hashAccessKey(match[1])), isNull(userAccessKeys.revokedAt), eq(users.isActive, true))).limit(1);
+    if (!row) return null;
+    return { user: toPublicUser(row.user), session: { id: "access-key", expiresAt: "9999-12-31T00:00:00.000Z" }, token: match[1] };
+  }
   const token = request ? getTokenFromRequest(request) : await getTokenFromCookies();
   if (!token) {
     return null;
@@ -273,7 +285,7 @@ export async function refreshAuthSessionIfNeeded(
   response: NextResponse,
   auth: AuthContext,
 ): Promise<NextResponse> {
-  if (isAuthDisabled()) {
+  if (isAuthDisabled() || auth.session.id === "access-key") {
     return response;
   }
 
