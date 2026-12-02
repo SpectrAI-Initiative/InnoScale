@@ -96,8 +96,8 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
           {section === "general" && <GeneralSettings />}
 
           {section === "style" && <ConversationStyleSettings />}
-          {section === "subscription" && <SubscriptionSettings />}
-          {section === "usage" && <UsageSettings />}
+          {section === "subscription" && <SubscriptionSettings userId={user?.id} />}
+          {section === "usage" && <UsageSettings userId={user?.id} />}
 
           {section === "support" && SUPPORT_EMAIL && (
             <section>

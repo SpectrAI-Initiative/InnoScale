@@ -1,0 +1,187 @@
+.bl2-page {display: flex !important; flex-direction: column !important; gap: 14px !important;}
+.bl2-page .st-phead {margin-bottom: 2px !important;}
+.bl2-page .st-ptitle {font-size: 20px !important; font-weight: 700 !important;}
+.bl2-page .st-psub {margin-top: 4px !important; font-size: 12px !important; color: var(--is-faint) !important;}
+
+.bl2-hero {
+  position: relative !important;
+  overflow: hidden !important;
+  border: 1px solid #e8ebf1 !important;
+  border-radius: 12px !important;
+  background: linear-gradient(120deg, #fbfbff 0%, #f5f6ff 58%, #eef0ff 100%) !important;
+  padding: 20px 22px 18px !important;
+}
+.bl2-hero::after {
+  content: "" !important; position: absolute !important; right: -40px !important; top: -60px !important;
+  width: 260px !important; height: 180px !important; pointer-events: none !important;
+  background: radial-gradient(ellipse at center, rgba(122,139,255,.16), transparent 70%) !important;
+}
+.bl2-hero-top {position: relative !important; z-index: 1 !important;}
+.bl2-hero-title {display: flex !important; align-items: center !important; gap: 10px !important;}
+.bl2-hero-title h2 {margin: 0 !important; font-size: 15px !important; font-weight: 700 !important; color: #1f2330 !important;}
+.bl2-badge {padding: 3px 8px !important; border: 1px solid #d9dcfb !important; border-radius: 999px !important; background: #f0f1ff !important; color: #5b63c9 !important; font-size: 10.5px !important; font-weight: 600 !important;}
+.bl2-hero-top > p {margin: 8px 0 0 !important; font-size: 11.5px !important; color: #8b8f9c !important;}
+.bl2-hero-quota {position: relative !important; z-index: 1 !important; display: flex !important; align-items: flex-end !important; justify-content: space-between !important; margin-top: 18px !important; padding: 14px 0 !important; border-top: 1px solid #e5e8f3 !important; border-bottom: 1px solid #e5e8f3 !important;}
+.bl2-hero-main {display: flex !important; align-items: baseline !important; gap: 8px !important;}
+.bl2-hero-main b {font-size: 34px !important; line-height: 1 !important; font-weight: 750 !important; letter-spacing: -0.04em !important; color: #1f2330 !important;}
+.bl2-hero-main span {font-size: 12px !important; color: #8b8f9c !important;}
+.bl2-hero-eq {display: flex !important; flex-direction: column !important; align-items: flex-end !important; gap: 3px !important;}
+.bl2-hero-eq b {font-size: 12px !important; color: #1f2330 !important;}
+.bl2-hero-eq span {font-size: 10.5px !important; color: #9a9ea8 !important;}
+.bl2-hero-perks {position: relative !important; z-index: 1 !important; display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 8px 24px !important; margin-top: 14px !important;}
+.bl2-hero-perks > div {display: flex !important; align-items: center !important; gap: 7px !important; font-size: 11.5px !important; color: #5f6472 !important;}
+.bl2-hero-perks svg {width: 13px !important; height: 13px !important; color: #6d7cff !important; stroke-width: 2.4 !important;}
+
+.bl2-minigrid {display: grid !important; grid-template-columns: repeat(3, 1fr) !important; gap: 12px !important;}
+.bl2-mini {display: flex !important; flex-direction: column !important; gap: 5px !important; padding: 14px 16px !important; border: 1px solid #eceef3 !important; border-radius: 10px !important; background: #fff !important;}
+.bl2-mini > span {font-size: 11px !important; color: #9a9ea8 !important;}
+.bl2-mini > b {font-size: 17px !important; font-weight: 700 !important; color: #232733 !important;}
+.bl2-mini > b.plus {color: #1a7f43 !important;}
+.bl2-mini > b.minus {color: #d0563f !important;}
+.bl2-mini > i {font-style: normal !important; font-size: 10.5px !important; color: #a5a9b2 !important;}
+
+.bl2-keycard {display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 20px !important; padding: 16px 18px !important; border: 1px solid #eceef3 !important; border-radius: 10px !important; background: #fff !important;}
+.bl2-keycard h3 {margin: 0 !important; font-size: 13px !important; font-weight: 700 !important; color: #232733 !important;}
+.bl2-keycard p {margin: 5px 0 0 !important; font-size: 11px !important; line-height: 1.6 !important; color: #9a9ea8 !important; max-width: 430px !important;}
+.bl2-keyval {display: flex !important; align-items: center !important; gap: 8px !important; flex: 0 0 auto !important;}
+.bl2-keyval code {padding: 7px 10px !important; border: 1px solid #e8eaf0 !important; border-radius: 7px !important; background: #fafbfc !important; color: #6d7280 !important; font-size: 11px !important;}
+.bl2-keyval button {display: grid !important; place-items: center !important; width: 28px !important; height: 28px !important; border: 1px solid #e8eaf0 !important; border-radius: 7px !important; background: #fff !important; color: #8b8f9c !important; cursor: pointer !important;}
+
+.bl2-trend {padding: 16px 18px 12px !important; border: 1px solid #eceef3 !important; border-radius: 10px !important; background: #fff !important;}
+.bl2-trend-hd {display: flex !important; align-items: center !important; justify-content: space-between !important;}
+.bl2-trend-hd h3 {display: flex !important; align-items: center !important; gap: 7px !important; margin: 0 !important; font-size: 13px !important; font-weight: 700 !important; color: #232733 !important;}
+.bl2-trend-hd h3 svg {color: #6d7cff !important;}
+.bl2-seg {display: inline-flex !important; padding: 3px !important; border: 1px solid #eceef3 !important; border-radius: 999px !important; background: #fafbfc !important;}
+.bl2-seg button {height: 24px !important; padding: 0 11px !important; border: 0 !important; border-radius: 999px !important; background: transparent !important; color: #9a9ea8 !important; font-size: 11px !important; cursor: pointer !important;}
+.bl2-seg button.on {background: #eef0ff !important; color: #5b63c9 !important; font-weight: 650 !important;}
+.bl2-chart {height: 150px !important; margin-top: 10px !important;}
+.bl2-chart svg {width: 100% !important; height: 100% !important; display: block !important;}
+
+.bl2-usage-top {display: flex !important; align-items: center !important; justify-content: space-between !important; font-size: 12px !important; color: #6d7280 !important;}
+.bl2-period {display: inline-flex !important; align-items: center !important; gap: 6px !important; padding: 5px 9px !important; border: 1px solid #e8eaf0 !important; border-radius: 7px !important; background: rgba(255,255,255,.75) !important; color: #6d7280 !important; font-size: 11px !important;}
+.bl2-usage-num {display: flex !important; align-items: baseline !important; gap: 8px !important; margin-top: 12px !important;}
+.bl2-usage-num b {font-size: 38px !important; line-height: 1 !important; font-weight: 750 !important; letter-spacing: -0.04em !important; color: #1f2330 !important;}
+.bl2-usage-num span {font-size: 12px !important; color: #8b8f9c !important;}
+.bl2-usage-eq {margin: 6px 0 0 !important; font-size: 12px !important; color: #6d7280 !important;}
+.bl2-progress {height: 7px !important; margin-top: 16px !important; border-radius: 999px !important; background: #e9ebf5 !important; overflow: hidden !important;}
+.bl2-progress i {display: block !important; height: 100% !important; border-radius: 999px !important; background: linear-gradient(90deg,#6d7cff,#9aa5ff) !important;}
+.bl2-progress-legend {display: flex !important; align-items: center !important; justify-content: space-between !important; margin-top: 9px !important; font-size: 11px !important; color: #6d7280 !important;}
+.bl2-progress-legend span:first-child {display: inline-flex !important; align-items: center !important; gap: 6px !important;}
+.bl2-progress-legend em {display: inline-block !important; width: 7px !important; height: 7px !important; border-radius: 50% !important; background: #35b26b !important;}
+.bl2-usage-foot {display: flex !important; align-items: center !important; gap: 6px !important; margin-top: 10px !important; font-size: 10.5px !important; color: #9a9ea8 !important;}
+
+.bl2-cta {display: flex !important; align-items: center !important; gap: 14px !important; padding: 15px 18px !important; border: 1px solid #dcdffb !important; border-radius: 11px !important; background: linear-gradient(100deg,#f3f4ff,#eceeff) !important;}
+.bl2-cta-icon {display: grid !important; place-items: center !important; width: 32px !important; height: 32px !important; flex: 0 0 auto !important; border-radius: 9px !important; background: #e2e5ff !important; color: #5b63c9 !important;}
+.bl2-cta-tx {min-width: 0 !important; flex: 1 1 auto !important;}
+.bl2-cta-tx h3 {margin: 0 !important; font-size: 13px !important; font-weight: 700 !important; color: #232733 !important;}
+.bl2-cta-tx p {margin: 4px 0 0 !important; font-size: 11px !important; line-height: 1.5 !important; color: #858a98 !important;}
+.bl2-cta-acts {display: flex !important; align-items: center !important; gap: 8px !important; flex: 0 0 auto !important;}
+.bl2-btn {display: inline-flex !important; align-items: center !important; justify-content: center !important; height: 32px !important; padding: 0 13px !important; border-radius: 8px !important; font-size: 11.5px !important; font-weight: 650 !important; text-decoration: none !important; white-space: nowrap !important; cursor: pointer !important;}
+.bl2-btn.primary {border: 0 !important; background: #5b63c9 !important; color: #fff !important;}
+.bl2-btn.ghost {border: 1px solid #d9dcfb !important; background: #fff !important; color: #5b63c9 !important;}
+.bl2-footnote {margin: 2px 0 0 !important; font-size: 10.5px !important; color: #a5a9b2 !important; text-align: center !important;}
+.bl2-footnote a {margin-left: 6px !important; color: #6d7cff !important; text-decoration: underline !important;}
+
+/* --------------------------------------------------- 用量：剩余百分比 --- */
+.bl2-usage-eq {display: flex !important; align-items: baseline !important; gap: 12px !important;}
+.bl2-remain {font-style: normal !important; font-size: 13px !important; font-weight: 700 !important; color: var(--is-ink-2) !important;}
+.bl2-usage-eq, .bl2-usage-eq span {color: var(--is-muted) !important;}
+
+/* --------------------------------------------------- 用量：消耗明细 ---- */
+.bl2-tabs {display: inline-flex !important; align-items: center !important; gap: 2px !important; padding: 3px !important; border: 1px solid #eceef3 !important; border-radius: 999px !important; background: #fafbfc !important;}
+.bl2-tabs button {display: inline-flex !important; align-items: center !important; gap: 5px !important; height: 24px !important; padding: 0 12px !important; border: 0 !important; border-radius: 999px !important; background: transparent !important; color: #9a9ea8 !important; font-size: 11px !important; cursor: pointer !important;}
+.bl2-tabs button.on {background: #eef0ff !important; color: #5b63c9 !important; font-weight: 650 !important;}
+.bl2-tabs button svg {width: 14px !important; height: 14px !important;}
+.bl2-detail {margin-top: 10px !important;}
+.bl2-detail table {width: 100% !important; border-collapse: collapse !important; table-layout: fixed !important;}
+.bl2-detail th {padding: 9px 6px !important; border-bottom: 1px solid #eceef3 !important; color: #8b8f9c !important; font-size: 11px !important; font-weight: 650 !important; text-align: left !important;}
+.bl2-detail th:nth-child(1) {width: 62% !important;}
+.bl2-detail th:nth-child(2) {width: 18% !important;}
+.bl2-detail th:nth-child(3) {width: 20% !important;}
+.bl2-detail td {padding: 10px 6px !important; border-bottom: 1px solid #f2f3f6 !important; color: #3a3f4b !important; font-size: 11.5px !important; vertical-align: middle !important;}
+.bl2-detail-req {overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important;}
+.bl2-detail time {display: block !important; margin-top: 3px !important; color: #a5a9b2 !important; font-size: 10.5px !important;}
+.bl2-detail-more {display: block !important; margin: 12px auto 2px !important; padding: 5px 16px !important; border: 1px solid #e8eaf0 !important; border-radius: 7px !important; background: #fff !important; color: #6d7cff !important; font-size: 11px !important; cursor: pointer !important;}
+.bl2-detail-more:hover {background: #f6f7ff !important;}
+
+/* ==========================================================================
+   暗色模式：用量/订阅页（bl2-*）全套深色覆盖
+   组件里 bl2-* 全是硬编码浅色（#fff / 浅紫渐变），暗色下形成大片白卡片。
+   这里统一改为深色卡片 + 白色文字/图标。
+   ========================================================================== */
+html.dark .bl2-hero,
+html.dark .bl2-mini,
+html.dark .bl2-keycard,
+html.dark .bl2-trend,
+html.dark .bl2-chart,
+html.dark .bl2-detail,
+html.dark .bl2-cta,
+html.dark .bl2-seg,
+html.dark .bl2-tabs {
+  background: #1a1e19 !important;
+  border-color: #2e332d !important;
+  color: #eceee9 !important;
+}
+html.dark .bl2-hero {
+  background: linear-gradient(120deg, #1d211c 0%, #1c2030 58%, #22263f 100%) !important;
+}
+html.dark .bl2-hero::after { background: radial-gradient(ellipse at center, rgba(122,139,255,.12), transparent 70%) !important; }
+html.dark .bl2-hero-title h2,
+html.dark .bl2-hero-main b,
+html.dark .bl2-hero-eq b,
+html.dark .bl2-mini > b,
+html.dark .bl2-keycard h3,
+html.dark .bl2-footnote,
+html.dark .bl2-detail-req {
+  color: #eceee9 !important;
+}
+html.dark .bl2-badge {
+  background: #232742 !important; border-color: #363c63 !important; color: #b6bdff !important;
+}
+html.dark .bl2-hero-top > p,
+html.dark .bl2-hero-main span,
+html.dark .bl2-hero-eq span,
+html.dark .bl2-hero-perks > div,
+html.dark .bl2-mini > span,
+html.dark .bl2-mini > i,
+html.dark .bl2-keycard p,
+html.dark .bl2-usage-foot,
+html.dark .bl2-progress-legend {
+  color: #a0a69c !important;
+}
+html.dark .bl2-hero-quota { border-color: #2e332d !important; }
+html.dark .bl2-hero-perks svg,
+html.dark .bl2-cta-icon,
+html.dark .bl2-period svg,
+html.dark .bl2-usage-foot svg { color: #9aa3ff !important; }
+html.dark .bl2-keyval code {
+  background: #141713 !important; border-color: #2e332d !important; color: #c9cdc6 !important;
+}
+html.dark .bl2-keyval button {
+  background: #1a1e19 !important; border-color: #2e332d !important; color: #a0a69c !important;
+}
+html.dark .bl2-btn.ghost,
+html.dark .bl2-seg button,
+html.dark .bl2-tabs button {
+  background: #1a1e19 !important; border-color: #2e332d !important; color: #c9cdc6 !important;
+}
+html.dark .bl2-progress { background: #2e332d !important; }
+html.dark .bl2-chart text,
+html.dark .bl2-chart .recharts-text { fill: #a0a69c !important; }
+/* 用量页剩余浅色残留 */
+html.dark .bl2-period { background: rgba(35,39,48,.9) !important; color: #c9cdc6 !important; }
+html.dark .bl2-cta-icon { background: #232742 !important; }
+html.dark .bl2-usage-num,
+html.dark .bl2-usage-num b,
+html.dark .bl2-cta-tx b,
+html.dark .bl2-cta-tx h3 {
+  color: #eceee9 !important;
+}
+html.dark .bl2-usage-num > *,
+html.dark .bl2-cta-tx > * { color: #eceee9 !important; }
+
+.bl2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; }
+.bl2-mini { display: flex; flex-direction: column; gap: 6px; }
+.bl2-keycard h2 { margin: 0 0 8px; font-weight: 600; }
+.bl2-detail { overflow-x: auto; }
+.bl2-trend-hd { flex-wrap: wrap; gap: 8px; }

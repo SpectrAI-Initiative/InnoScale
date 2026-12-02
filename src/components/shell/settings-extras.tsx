@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
 
@@ -138,41 +138,4 @@ export function ConversationStyleSettings() {
   );
 }
 
-export function SubscriptionSettings() {
-  return <section className="st-on"><h1 className="st-ptitle">额度与订阅</h1>
-    <p>限时免费窗口内，每用户每自然月默认赠送 5000 credit。</p>
-    <p>1 credit = 20,000 token，按每次调用向上取整计费。</p>
-    <p>需要更多额度，请联系产品经理，由管理员加额。</p></section>;
-}
-
-type BillingUsage = {
-  balanceCredits: number; reservedCredits: number; availableCredits: number;
-  tokensPerCredit: number; accessKey: string | null;
-  entries: { id: string; kind: string; deltaCredits: number; balanceCredits: number; createdAt: string }[];
-};
-export function UsageSettings() {
-  const [usage, setUsage] = useState<BillingUsage | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/billing/usage", { signal: controller.signal, cache: "no-store" })
-      .then(async response => {
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "无法读取用量");
-        setUsage(body);
-      }).catch(error => { if (!controller.signal.aborted) setError(String(error.message)); });
-    return () => controller.abort();
-  }, []);
-  return <section className="st-on"><h1 className="st-ptitle">用量</h1>
-    {error ? <p role="alert">{error}</p> : !usage ? <p>加载中…</p> : <>
-      <p>余额：{usage.balanceCredits.toLocaleString()} credit</p>
-      <p>预占：{usage.reservedCredits.toLocaleString()} credit；可用：{usage.availableCredits.toLocaleString()} credit</p>
-      <p>可用额度等价 {(usage.availableCredits * usage.tokensPerCredit).toLocaleString()} token</p>
-      {usage.accessKey && <details><summary>查看我的 AccessKey</summary><code>{usage.accessKey}</code></details>}
-      <p>需要加额度，请联系产品经理。</p>
-      <table><thead><tr><th>时间</th><th>类型</th><th>变动 credit</th><th>余额 credit</th></tr></thead>
-        <tbody>{usage.entries.map(entry => <tr key={entry.id}><td>{entry.createdAt}</td><td>{entry.kind}</td><td>{entry.deltaCredits}</td><td>{entry.balanceCredits}</td></tr>)}</tbody>
-      </table>{!usage.entries.length && <p>暂无流水</p>}
-    </>}
-  </section>;
-}
+export { SubscriptionSettings, UsageSettings } from "./billing-settings";

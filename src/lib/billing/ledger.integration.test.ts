@@ -78,4 +78,26 @@ describeMysql("billing transactions", () => {
     delete process.env.BILLING_PERIOD_FREE_CREDITS;
   });
 
+  it("shows real usage by Shanghai date without leaking other users' rows or AccessKeys", async () => {
+    const { billingLedger } = await import("@/lib/db/schema");
+    const { subscriptionView, usageView } = await import("./presentation");
+    await database.db.insert(billingLedger).values([
+      { id: "qa-nov-last", userId: "billing-u3", idempotencyKey: "qa-nov-last", kind: "usage", deltaCredits: -4, balanceCredits: 4996, tokens: 70000, createdAt: "2026-11-30 15:59:59" },
+      { id: "qa-dec-first", userId: "billing-u3", idempotencyKey: "qa-dec-first", kind: "usage", deltaCredits: -2, balanceCredits: 4994, tokens: 30000, createdAt: "2026-11-30T16:00:00.000Z" },
+      { id: "qa-other", userId: "billing-u1", idempotencyKey: "qa-other", kind: "usage", deltaCredits: -1, balanceCredits: 2, tokens: 100, createdAt: "2026-11-30T16:00:00.000Z" },
+    ]);
+    const now = new Date("2026-12-01T00:00:00Z");
+    const usage = await usageView("billing-u3", "period", undefined, now);
+    expect(usage.usedCredits).toBe(2);
+    expect(usage.usedTokens).toBe(30000);
+    expect(usage.ledger.map(row => row.id)).toEqual(["qa-dec-first"]);
+    expect(usage.trend).toEqual([{ label: "12-01", credits: 2, tokens: 30000 }]);
+    const lastWeek = await usageView("billing-u3", "7d", undefined, now);
+    expect(lastWeek.trend).toContainEqual({ label: "11-30", credits: 4, tokens: 70000 });
+    expect(lastWeek.usedCredits).toBe(2);
+    const subscription = await subscriptionView("billing-u3", now);
+    expect(subscription.accessKey).toMatchObject({ status: "assigned", masked: /^isk_.+…$/ });
+    expect(subscription.accessKey).not.toHaveProperty("encryptedToken");
+  });
+
 });
