@@ -36,6 +36,7 @@ npm run dev                 # tsx watch，开发用
 | `OPENCODE_PASSWORD` | opencode 时 | sidecar 的 Basic 密码（用户名固定 `opencode`） |
 | `RELAY_KEY` | opencode 时 | sidecar 访问中转时出示的密钥 |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | opencode 时 | 中转的上游，沿用应用已有的变量名 |
+| `RELAY_MODEL_MAP` | 否 | 转发前改写模型名，格式 `原名=上游名,原名=上游名`。中转打 DeepSeek 官方接口时写 `deepseek-v4.1-flash=deepseek-flash` |
 | `OPENCODE_RUNTIME_ID` / `OPENCODE_RUNTIME_PIN` | 否 | 写进映射表，默认 `sidecar-local` / `2.1.4` |
 | `OPENCODE_PROVIDER_ID` | 否 | `opencode.json` 里的 provider id，默认 `innoscale` |
 | `PORT` / `HOST` / `LOG_LEVEL` | 否 | 默认 `8787` / `0.0.0.0` / `info` |

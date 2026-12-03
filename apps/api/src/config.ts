@@ -13,6 +13,9 @@ const schema = z
     RELAY_KEY: z.string().min(1).optional(),
     RELAY_UPSTREAM_API_KEY: z.string().min(1).optional(),
     RELAY_UPSTREAM_BASE_URL: z.string().url().optional(),
+    // Rewrite `model` before forwarding, "from=to,from=to". Lets the runtime keep
+    // one model name while the upstream (TokenHub vs the official API) uses another.
+    RELAY_MODEL_MAP: z.string().optional(),
     // OpenCode runtime (v1: one shared sidecar; replaced by the Broker later).
     OPENCODE_BASE_URL: z.string().url().default("http://opencode:4096"),
     OPENCODE_PASSWORD: z.string().min(1).optional(),

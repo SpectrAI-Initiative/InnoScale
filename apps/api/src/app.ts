@@ -1,6 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { Config } from "./config";
-import { relayPlugin } from "./relay/plugin";
+import { parseModelMap, relayPlugin } from "./relay/plugin";
 import type { BridgeDeps } from "./bridge/plugin";
 
 export interface AppOptions {
@@ -25,6 +25,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     relayKey: config.RELAY_KEY ?? "",
     upstreamBaseUrl: config.RELAY_UPSTREAM_BASE_URL ?? "https://tokenhub.tencentmaas.com/v1",
     upstreamApiKey: config.RELAY_UPSTREAM_API_KEY ?? "",
+    modelMap: parseModelMap(config.RELAY_MODEL_MAP),
   });
 
   if (config.AGENT_RUNTIME === "opencode") {

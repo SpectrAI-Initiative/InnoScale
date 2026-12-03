@@ -7,6 +7,13 @@ export interface RelayOptions {
   relayKey: string;
   upstreamBaseUrl: string;
   upstreamApiKey: string;
+  /**
+   * Rewrite the request's `model` before forwarding: `"a=b,c=d"`. Providers
+   * name the same model differently (TokenHub `deepseek-v4.1-flash` is
+   * `deepseek-flash` on the official API); the runtime keeps one stable name.
+   * Unset or empty means no rewriting.
+   */
+  modelMap?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }
 
@@ -22,6 +29,19 @@ function keyMatches(presented: string | undefined, expected: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+/** Parses `"a=b, c=d"` into a map; blank segments and the empty string are ignored. */
+export function parseModelMap(raw: string | undefined): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const segment of (raw ?? "").split(",")) {
+    const index = segment.indexOf("=");
+    if (index === -1) continue;
+    const from = segment.slice(0, index).trim();
+    const to = segment.slice(index + 1).trim();
+    if (from && to) map[from] = to;
+  }
+  return map;
+}
+
 /**
  * Minimal OpenAI-compatible relay. The runtime sends normal chat-completions
  * requests with the relay key; the provider key is injected here and nowhere else.
@@ -29,8 +49,8 @@ function keyMatches(presented: string | undefined, expected: string): boolean {
 export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options) => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const upstream = options.upstreamBaseUrl.replace(/\/+$/, "");
+  const modelMap = options.modelMap ?? {};
 
-  // Hand the request body through as a stream instead of buffering it.
   app.addContentTypeParser("application/json", (_request, payload, done) =>
     done(null, payload),
   );
@@ -44,6 +64,27 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
           code: "invalid_api_key",
         },
       });
+    }
+
+    // With a model map the body must be read to rewrite one field; without one
+    // it streams through untouched.
+    let body: ReadableStream<Uint8Array> | string | undefined = request.body as
+      | ReadableStream<Uint8Array>
+      | undefined;
+    if (Object.keys(modelMap).length > 0 && body) {
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(Buffer.from(await new Response(body).arrayBuffer()).toString("utf8")) as Record<
+          string,
+          unknown
+        >;
+      } catch {
+        return reply.code(400).send({
+          error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
+        });
+      }
+      if (typeof json.model === "string" && modelMap[json.model]) json.model = modelMap[json.model];
+      body = JSON.stringify(json);
     }
 
     const abort = new AbortController();
@@ -62,7 +103,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
         accept: request.headers.accept ?? "application/json",
         authorization: `Bearer ${options.upstreamApiKey}`,
       },
-      body: request.body as ReadableStream | undefined,
+      body,
       signal: abort.signal,
       duplex: "half",
     };

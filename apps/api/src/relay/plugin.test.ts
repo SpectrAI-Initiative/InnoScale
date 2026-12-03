@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
-import { relayPlugin } from "./plugin";
+import { parseModelMap, relayPlugin } from "./plugin";
 
 interface Captured {
   url?: string;
@@ -110,6 +110,82 @@ describe("model relay", () => {
     await app.close();
   });
 
+  it("rewrites the model name when a map is configured and leaves the rest of the body alone", async () => {
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl,
+      upstreamApiKey: "provider-key",
+      modelMap: { "deepseek-v4.1-flash": "deepseek-flash" },
+    });
+    captured.length = 0;
+    const payload = JSON.stringify({
+      model: "deepseek-v4.1-flash",
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(captured).toHaveLength(1);
+    const forwarded = JSON.parse(captured[0].body);
+    expect(forwarded.model).toBe("deepseek-flash");
+    expect(forwarded.messages).toEqual([{ role: "user", content: "hi" }]);
+    expect(forwarded.tools).toEqual([{ type: "function", function: { name: "read", parameters: {} } }]);
+    expect(forwarded.stream).toBe(true);
+    await app.close();
+  });
+
+  it("forwards a model the map does not know unchanged", async () => {
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl,
+      upstreamApiKey: "provider-key",
+      modelMap: { "deepseek-v4.1-flash": "deepseek-flash" },
+    });
+    captured.length = 0;
+
+    await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "deepseek-v4-pro", messages: [] }),
+    });
+
+    expect(JSON.parse(captured[0].body).model).toBe("deepseek-v4-pro");
+    await app.close();
+  });
+
+  it("rejects a body that is not JSON when a map is configured", async () => {
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl,
+      upstreamApiKey: "provider-key",
+      modelMap: { a: "b" },
+    });
+    captured.length = 0;
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: "{not json",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(captured).toHaveLength(0);
+    await app.close();
+  });
+
   it("answers 502 when the provider cannot be reached", async () => {
     const app = Fastify({ logger: false });
     await app.register(relayPlugin, {
@@ -128,5 +204,13 @@ describe("model relay", () => {
     expect(response.statusCode).toBe(502);
     expect(response.json()).toEqual({ error: { message: "Relay upstream unavailable", type: "server_error" } });
     await app.close();
+  });
+});
+
+describe("parseModelMap", () => {
+  it("parses pairs and ignores blank or malformed segments", () => {
+    expect(parseModelMap("a=b, c = d ,x,y=")).toEqual({ a: "b", c: "d" });
+    expect(parseModelMap("")).toEqual({});
+    expect(parseModelMap(undefined)).toEqual({});
   });
 });
