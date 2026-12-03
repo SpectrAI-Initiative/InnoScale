@@ -326,7 +326,9 @@ export function ChatPanel({ workspaceId, workspaceName }: ChatPanelProps) {
   const overflowKeepRef = useRef<UIMessage[] | null>(null);
 
   const { data: settings } = useSWR("/api/settings", fetcher);
-  const aiEnabled = settings?.hasAIKey ?? false;
+  const aiEnabled = !settings
+    ? true
+    : Boolean(settings.hasAIKey || (settings as { remoteModelProxy?: boolean }).remoteModelProxy);
 
   const { messages, sendMessage, setMessages, status } = useChat({
     transport: new TextStreamChatTransport({

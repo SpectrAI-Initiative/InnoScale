@@ -272,7 +272,7 @@
     "placeholderAsk": "问一个关于代码的问题...",
     "placeholderLongAgent": "描述需要长时间交互的任务...",
     "emptyState": "我可以读写文件、运行命令、搜索代码。问我任何问题！",
-    "disabledState": "AI 代理需要配置 API Key。请在 .env.local 中设置 OPENAI_API_KEY 或 ANTHROPIC_API_KEY。",
+    "disabledState": "AI 能力暂未就绪，请稍后重试或联系管理员。",
     "stop": "停止",
     "send": "发送",
     "sendHint": "发送（Enter），Shift+Enter 换行",
@@ -297,7 +297,7 @@
       "submitK8sJob": "提交集群任务"
     },
     "clearContext": "清空上下文",
-    "clearContextHint": "清空当前对话，开始新对话。清空前可以把有价值的内容整理成「记忆」笔记，保存到右侧笔记栏。",
+    "clearContextHint": "清空当前对话的上下文，开始新对话。",
     "clearDialogTitle": "清空上下文",
     "clearDialogDesc": "将清空当前对话。勾选有价值的消息后点「下一步」，AI 会把它们整理成一条「记忆」笔记保存到右侧笔记栏；不需要保存就点「直接清空」。",
     "overflowDialogTitle": "上下文即将溢出",
@@ -347,7 +347,8 @@
     "workspaceImagePickerAttach": "附加图片",
     "workspaceImagePickerEmpty": "当前文件夹没有图片。",
     "workspaceImageBrowseFailed": "浏览工作区图片失败。",
-    "workspaceImageAttachFailed": "附加工作区图片失败。"
+    "workspaceImageAttachFailed": "附加工作区图片失败。",
+    "remoteSessionExpired": "远程模型会话已过期，请在服务端更新 REMOTE_AGENT_COOKIE 后重试。"
   },
   "report": {
     "tabReport": "研究报告",
@@ -996,6 +997,9 @@
     "insertCitation": "加入当前对话",
     "copyName": "复制名称",
     "copiedName": "已复制文件名",
-    "execution": "执行过程"
+    "execution": "执行过程",
+    "searchPhase1": "正在连接多个学术数据库，结果会陆续返回…",
+    "searchPhase2": "部分数据源响应较慢，仍在持续检索，请稍候…",
+    "searchPhase3": "已等待较久，正在尽力获取最后一个来源的结果…"
   }
 }

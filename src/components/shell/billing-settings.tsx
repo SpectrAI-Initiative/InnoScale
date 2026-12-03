@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CalendarDays, Check, TrendingUp, Zap } from "lucide-react";
+import { CalendarDays, Check, Copy, TrendingUp, Zap } from "lucide-react";
 import { toast } from "sonner";
 import useSWR from "swr";
 import type { SubscriptionView, TrendRange, UsageView } from "@/lib/billing/presentation";
@@ -31,59 +31,97 @@ function LoadState({ error, retry }: { error?: Error; retry: () => void }) {
   </div>;
 }
 
+async function copyValue(value: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success(`已复制${label}`);
+  } catch {
+    toast.error("复制失败，请手动选择");
+  }
+}
+
 function ContactCard({ contact }: { contact: SubscriptionView["contact"] }) {
   return <div className="bl2-cta">
     <div className="bl2-cta-icon"><Zap size={18} /></div>
     <div className="bl2-cta-tx">
-      <h3>需要更多使用额度？</h3>
-      <p>请联系产品团队申请额外 Credit。</p>
+      <h3>需要更多 AI 使用额度?</h3>
+      <p>如果你的研究或 Agent 工作流需要更多资源，可以联系团队申请额外 Credit。</p>
     </div>
     {contact.email && <div className="bl2-cta-acts">
-      <a className="bl2-btn primary" href={`mailto:${contact.email}?subject=${encodeURIComponent(contact.subject)}`}>联系产品团队</a>
-      <button className="bl2-btn ghost" type="button" onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(contact.email!);
-          toast.success("已复制邮箱");
-        } catch { toast.error("复制失败"); }
+      <a className="bl2-btn primary" href={`mailto:${contact.email}?subject=${encodeURIComponent(contact.subject)}`}>
+        联系产品团队 <span aria-hidden="true">→</span>
+      </a>
+      <button className="bl2-btn ghost" type="button" onClick={() => {
+        if (contact.email) void copyValue(contact.email, "邮箱");
       }}>复制邮箱</button>
     </div>}
   </div>;
+}
+
+function tokenLabel(tokens: number) {
+  if (tokens >= 100_000_000) return `${number.format(tokens / 100_000_000)} 亿 Token`;
+  if (tokens >= 10_000) return `${number.format(Math.round(tokens / 10_000))} 万 Token`;
+  return `${number.format(tokens)} Token`;
 }
 
 export function SubscriptionSettings({ userId }: { userId?: string }) {
   const { data, error, mutate } = useSWR<SubscriptionView, Error>(userId ? ["/api/billing/subscription", userId] as const : null,
     ([url]) => fetchBilling(url));
   const plan = data?.plan;
-  return <section id="st-panel-subscription" className="st-on bl2-page">
-    <div className="st-phead"><h1 className="st-ptitle">订阅与额度</h1></div>
+  return <section id="st-panel-subscription" className="st-on bl-page bl2-page">
+    <div className="st-phead">
+      <h1 className="st-ptitle">订阅与额度</h1>
+      <p className="st-psub">{plan?.status === "ended" ? "免费窗口已结束，已有余额仍可使用" : "限时免费期间，每个账期自动发放算力额度"}</p>
+    </div>
     {!userId ? <p>请登录后查看订阅信息。</p> : error || !data || !plan ? <LoadState error={error} retry={() => void mutate()} /> : <>
       <div className="bl2-hero">
         <div className="bl2-hero-top">
           <div className="bl2-hero-title">
-            <h2>{plan.status === "active" ? plan.name : "免费赠送未开放"}</h2>
+            <h2>{plan.status === "active" ? plan.name : "免费窗口已结束"}</h2>
             {plan.status === "active" && plan.freeWindowUntil &&
               <span className="bl2-badge">免费窗口至 {date.format(new Date(plan.freeWindowUntil))}</span>}
           </div>
-          <p>{plan.status === "active" ? "免费窗口内每账期自动赠送额度。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
+          <p>{plan.status === "active" ? "无需订阅与付款。账期开始自动入账，额度按实际 token 用量折算扣除。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
         </div>
         <div className="bl2-hero-quota">
-          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>赠送 Credit / 账期</span></div>
-          <div className="bl2-hero-eq"><b>≈ {number.format(plan.tokenEquivalent)} Token</b>
-            <span>1 Credit = {number.format(plan.tokensPerCredit)} Token</span></div>
+          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>算力额度 / 账期</span></div>
+          <div className="bl2-hero-eq"><b>≈ {tokenLabel(plan.tokenEquivalent)}</b>
+            <span>1 credit = {number.format(plan.tokensPerCredit)} token</span></div>
         </div>
         <div className="bl2-hero-perks">
-          <div><Check />按实际模型用量折算</div>
-          <div><Check />剩余额度可结转</div>
-          <div><CalendarDays />账期 {data.period} · 上海时间</div>
-          {plan.nextGrantAt && <div><CalendarDays />下次赠送 {date.format(new Date(plan.nextGrantAt))}</div>}
+          {plan.status === "active" && <>
+            <div><Check />每账期 {number.format(plan.periodCredits)} 算力额度，按实际 token 用量折算扣除</div>
+            <div><Check />约 {tokenLabel(plan.tokenEquivalent)}，覆盖长程科研任务的研究与验证</div>
+          </>}
+          <div><Check />SciReasoner 科研模型与通用模型自由切换</div>
+          <div><Check />证据链可追溯，结论如何成立、下一步怎么验证一目了然</div>
+          <div><Check />长程记忆保留研究方向，跨会话不必重复交代背景</div>
+        </div>
+      </div>
+      <div className="bl2-minigrid">
+        <div className="bl2-mini"><span>账本主单位</span><b>Credit</b></div>
+        <div className="bl2-mini"><span>Token 换算</span><b>1 : {number.format(plan.tokensPerCredit)}</b></div>
+        <div className="bl2-mini"><span>自然月 · 上海时间</span><b>{data.period}</b>
+          {plan.nextGrantAt && <i>下次发放 {date.format(new Date(plan.nextGrantAt))}</i>}
         </div>
       </div>
       <div className="bl2-keycard">
-        <h2>AccessKey</h2>
-        {data.accessKey.masked ? <div className="bl2-keyval"><code>{data.accessKey.masked}</code></div>
-          : <p>尚未分配，领取额度或人工加额时会自动分配。</p>}
+        <div>
+          <h3>API AccessKey</h3>
+          <p>{data.accessKey.masked ? "系统自动分配。当前版本暂不开放自助创建或轮换。" : "领取额度或人工加额后，系统自动分配。"}</p>
+        </div>
+        {data.accessKey.masked && <div className="bl2-keyval">
+          <code>{data.accessKey.masked}</code>
+          <button type="button" aria-label="复制脱敏 AccessKey" title="复制脱敏 AccessKey" onClick={() => {
+            if (data.accessKey.masked) void copyValue(data.accessKey.masked, "脱敏 AccessKey");
+          }}><Copy size={14} /></button>
+        </div>}
       </div>
       <ContactCard contact={data.contact} />
+      <p className="bl2-footnote">
+        在线支付、自助购包与发票功能暂未开放；免费窗口结束后停止自动赠送，已发放余额不清零。
+        {data.contact.email && <a href={`mailto:${data.contact.email}`}>反馈问题</a>}
+      </p>
     </>}
   </section>;
 }
@@ -122,7 +160,7 @@ function TrendChart({ trend }: { trend: UsageView["trend"] }) {
 }
 
 const kinds: Record<string, string> = {
-  usage: "模型消耗", period_free_grant: "账期赠送", manual_topup: "人工加额", refund: "退款",
+  usage: "模型消耗", period_free_grant: "账期赠送", manual_topup: "人工加额", manual_adjustment: "人工调整", refund: "退款",
 };
 
 function Ledger({ data }: { data: UsageView }) {
@@ -147,27 +185,35 @@ export function UsageSettings({ userId }: { userId?: string }) {
   const [range, setRange] = useState<TrendRange>("7d");
   const [tab, setTab] = useState<"chart" | "detail">("chart");
   const { data, error, mutate } = useSWR<UsageView, Error>(userId ? [`/api/billing/usage?range=${range}`, userId] as const : null,
-    ([url]) => fetchBilling(url));
-  return <section id="st-panel-usage" className="st-on bl2-page">
-    <div className="st-phead"><h1 className="st-ptitle">用量</h1></div>
+    ([url]) => fetchBilling(url), { keepPreviousData: true });
+  return <section id="st-panel-usage" className="st-on bl-page bl2-page">
+    <div className="st-phead">
+      <h1 className="st-ptitle">用量</h1>
+      <p className="st-psub">查看本月使用情况，了解额度消耗</p>
+    </div>
     {!userId ? <p>请登录后查看用量。</p> : error || !data ? <LoadState error={error} retry={() => void mutate()} /> : <>
       <div className="bl2-hero bl2-usage-hero">
-        <div className="bl2-usage-top"><span>当前可用额度</span>
+        <div className="bl2-usage-top"><span>本期剩余额度</span>
           <span className="bl2-period"><CalendarDays size={13} />{data.period}</span></div>
         <div className="bl2-usage-num"><b>{number.format(data.availableCredits)}</b><span>Credit</span></div>
-        <div className="bl2-usage-eq"><span>约 {number.format(data.balanceTokens)} Token 可用</span>
-          {data.accountStatus === "exhausted" && <em className="bl2-remain">额度不足</em>}</div>
+        <div className="bl2-usage-eq"><span>约 {tokenLabel(data.balanceTokens)} 可用</span>
+          {data.accountStatus === "exhausted" ? <em className="bl2-remain">额度不足</em> :
+            data.usedPercent !== null && <em className="bl2-remain">剩余 {100 - data.usedPercent}%</em>}</div>
         {data.usedPercent !== null && <div className="bl2-progress" role="progressbar" aria-label="本期 Credit 已使用"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={data.usedPercent}>
           <i style={{ width: `${data.usedPercent}%` }} /></div>}
         <div className="bl2-progress-legend">
-          <span>账面余额 {number.format(data.balanceCredits)} Credit</span>
-          <span>预占 {number.format(data.reservedCredits)} Credit</span>
+          <span><em />已使用 {number.format(data.usedCredits)} Credit{data.usedPercent !== null && ` · ${data.usedPercent}%`}</span>
+          <span>总额度 {number.format(data.totalCredits)} Credit</span>
         </div>
-        {data.nextGrantAt && <div className="bl2-usage-foot"><CalendarDays size={13} />
-          下次发放 {date.format(new Date(data.nextGrantAt))}</div>}
+        {data.reservedCredits > 0 && <p className="bl2-usage-foot">账面余额 {number.format(data.balanceCredits)} Credit · 预占 {number.format(data.reservedCredits)} Credit</p>}
+        <div className="bl2-usage-foot"><CalendarDays size={13} />
+          {data.nextGrantAt ? `下次发放：${date.format(new Date(data.nextGrantAt))} · ` :
+            !data.freeWindowActive ? "免费窗口已结束 · " : ""}
+          已发放余额不清零
+        </div>
       </div>
-      <div className="bl2-grid">
+      <div className="bl2-minigrid">
         {[["本期赠送", data.grantedCredits], ["人工加额", data.manualTopupCredits], ["本期消耗", data.usedCredits]].map(([label, value]) =>
           <div className="bl2-mini" key={label}><span>{label}</span><b>{number.format(Number(value))} Credit</b></div>)}
       </div>
@@ -177,7 +223,7 @@ export function UsageSettings({ userId }: { userId?: string }) {
             <button type="button" className={tab === "chart" ? "on" : ""} aria-pressed={tab === "chart"}
               onClick={() => setTab("chart")}><TrendingUp size={15} />用量趋势</button>
             <button type="button" className={tab === "detail" ? "on" : ""} aria-pressed={tab === "detail"}
-              onClick={() => setTab("detail")}>额度流水</button>
+              onClick={() => setTab("detail")}>消耗明细</button>
           </div>
           <div className="bl2-seg">{ranges.map(item => <button type="button" key={item.key}
             className={range === item.key ? "on" : ""} aria-pressed={range === item.key}
@@ -186,6 +232,7 @@ export function UsageSettings({ userId }: { userId?: string }) {
         {tab === "chart" ? <TrendChart trend={data.trend} /> : <Ledger key={range} data={data} />}
       </div>
       <ContactCard contact={data.contact} />
+      <p className="bl2-footnote">本账期不提供在线支付，人工审核与加量</p>
     </>}
   </section>;
 }

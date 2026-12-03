@@ -176,7 +176,7 @@ export function ModelSelector({
               className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
                 selectedSupportsVision
                   ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                  : "border-amber-500/40 text-amber-700 dark:text-amber-300"
+                  : "border-[#e3e5df] text-[#6b7069] dark:border-[#2e332d] dark:text-[#a0a69c]"
               }`}
             >
               {selectedSupportsVision ? tCommon("multimodal") : tCommon("textOnly")}
@@ -206,7 +206,7 @@ export function ModelSelector({
                       className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
                         modelSupportsVision(provider.id, model.id)
                           ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                          : "border-amber-500/40 text-amber-700 dark:text-amber-300"
+                          : "border-[#e3e5df] text-[#6b7069] dark:border-[#2e332d] dark:text-[#a0a69c]"
                       }`}
                     >
                       {modelSupportsVision(provider.id, model.id) ? tCommon("multimodal") : tCommon("textOnly")}

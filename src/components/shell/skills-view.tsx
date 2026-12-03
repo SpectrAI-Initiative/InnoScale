@@ -128,7 +128,12 @@ export function SkillsView({ workspaceId }: { workspaceId: string }) {
                   <span className="sk2-cardname" dangerouslySetInnerHTML={{ __html: hl(skill.name) }} />
                 </div>
                 <div className="sk2-cardslug">{skill.slug}</div>
-                <div className={`sk2-carddesc${translated[skill.id] ? " zh" : " en"}`}>
+                <div
+                  className={`sk2-carddesc${translated[skill.id] ? " zh" : " en"}`}
+                  title={cardText(skill)}
+                  tabIndex={0}
+                  aria-label={`${skill.name} 技能介绍，可上下滚动查看完整内容`}
+                >
                   <div className="sk2-carddesc-in" dangerouslySetInnerHTML={{ __html: hl(cardText(skill)) }} />
                 </div>
                 <div className="sk2-cardft">
@@ -149,9 +154,23 @@ export function SkillsView({ workspaceId }: { workspaceId: string }) {
         <div className="sk2-foot">
           <span className="sk2-footinfo">第 {filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)} 个 / 共 {filtered.length} 个技能</span>
           <div className="sk2-pager">
-            {Array.from({ length: pageCount }, (_, i) => i + 1).map((n) => (
-              <button key={n} type="button" className={n === safePage ? "on" : ""} onClick={() => setPage(n)}>{n}</button>
-            ))}
+            <button type="button" disabled={safePage === 1} onClick={() => setPage(safePage - 1)} aria-label="上一页">‹</button>
+            {(() => {
+              // Windowed pager: 224 skills would otherwise render 25 buttons.
+              const slots: (number | "gap")[] = [];
+              for (let n = 1; n <= pageCount; n += 1) {
+                if (n === 1 || n === pageCount || Math.abs(n - safePage) <= 1) slots.push(n);
+                else if (slots[slots.length - 1] !== "gap") slots.push("gap");
+              }
+              return slots.map((slot, i) =>
+                slot === "gap" ? (
+                  <span key={`gap-${i}`} className="sk2-gap">…</span>
+                ) : (
+                  <button key={slot} type="button" className={slot === safePage ? "on" : ""} onClick={() => setPage(slot)}>{slot}</button>
+                ),
+              );
+            })()}
+            <button type="button" disabled={safePage === pageCount} onClick={() => setPage(safePage + 1)} aria-label="下一页">›</button>
           </div>
         </div>
       </div>

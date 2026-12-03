@@ -253,16 +253,20 @@ describe("OIDC local end-to-end flow", () => {
     expect(await repo.oidcRepository.consume(digest(flow.state), digest(flow.binding))).toBeNull();
   });
 
-  it("defaults off and blocks disabled or single-admin auth", async () => {
-    for (const key of ["AUTH_MODE", "AUTH_SINGLE_ADMIN", "AUTH_OIDC_ENABLED"]) {
+  it.each([["AUTH_MODE", "disabled"], ["AUTH_OIDC_ENABLED", "false"]])(
+    "returns to the account page when %s is %s", async (key, value) => {
       const old = process.env[key];
-      process.env[key] = key === "AUTH_MODE" ? "disabled" : key === "AUTH_SINGLE_ADMIN" ? "true" : "false";
-      const response = await handlers.startOidc(new NextRequest("http://localhost:3000/api/auth/oidc/start"));
-      expect(response.status).toBe(307);
-      expect(response.headers.get("location")).toBe("/login?oidc_unavailable=1");
-      process.env[key] = old;
-    }
-  });
+      try {
+        process.env[key] = value;
+        const response = await handlers.startOidc(new NextRequest("http://localhost:3000/api/auth/oidc/start"));
+        expect(response.status).toBe(307);
+        expect(response.headers.get("location")).toBe("/login?oidc_unavailable=1");
+      } finally {
+        if (old === undefined) delete process.env[key];
+        else process.env[key] = old;
+      }
+    },
+  );
 
   it("requires secure remote endpoints unless AUTH_OIDC_ALLOW_HTTP is on", () => {
     expect(validateEndpoint("http://example.com/token", true).protocol).toBe("http:");
@@ -338,9 +342,26 @@ describe("explicit endpoint mode", () => {
     expect(() => getOidcConfig()).toThrow(/requires authorize, token and jwks/);
     process.env.AUTH_OIDC_JWKS_URL = jwks;
 
-    process.env.AUTH_OIDC_TOKEN_URL = "http://evil.example/token";
-    expect(() => getOidcConfig()).toThrow(/require HTTPS/);
-    process.env.AUTH_OIDC_TOKEN_URL = endpoints.AUTH_OIDC_TOKEN_URL;
+    const httpsConfig = {
+      AUTH_OIDC_ISSUER: "https://identity.example",
+      AUTH_OIDC_REDIRECT_URI: "https://app.example/api/auth/oidc/callback",
+      AUTH_OIDC_AUTHORIZE_URL: "https://identity.example/authorize",
+      AUTH_OIDC_TOKEN_URL: "http://identity.example/token",
+      AUTH_OIDC_ALLOW_HTTP: "false",
+    };
+    const priorConfig = Object.entries(httpsConfig).map(([key, value]) => {
+      const prior = process.env[key];
+      process.env[key] = value;
+      return [key, prior] as const;
+    });
+    try {
+      expect(() => getOidcConfig()).toThrow(/require HTTPS/);
+    } finally {
+      for (const [key, prior] of priorConfig) {
+        if (prior === undefined) delete process.env[key];
+        else process.env[key] = prior;
+      }
+    }
 
     process.env.AUTH_OIDC_SCOPE = "openid profile email";
     expect(getOidcConfig()?.scope).toBe("openid profile email");

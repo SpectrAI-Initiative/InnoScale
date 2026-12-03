@@ -91,8 +91,7 @@ export function keycloakLogoutUrl(): string | null {
   if (!config) return null;
   const url = new URL(`${config.issuer.replace(/\/$/, "")}/protocol/openid-connect/logout`);
   url.searchParams.set("client_id", config.clientId);
+  url.searchParams.set("state", "innoscale-signed-out");
   url.searchParams.set("post_logout_redirect_uri", `${new URL(config.redirectUri).origin}/login`);
   return url.toString();
 }
-
-export const KEYCLOAK_LOGOUT_COOKIE = "innoscale_end_sso";

@@ -1,10 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { toast } from "sonner";
-
-const STYLE_STORAGE_KEY = "innoscale-conversation-style";
+import { SUPPORT_EMAIL } from "./settings-nav";
+import { useStorageScope } from "@/lib/hooks/use-storage-scope";
+import {
+  readStyle,
+  styleStorageKey,
+  writeStyle,
+  STYLE_CHANGE_EVENT,
+} from "@/lib/conversation-style-store";
 
 const STYLE_PRESETS = [
   {
@@ -29,42 +35,45 @@ const STYLE_PRESETS = [
   },
 ];
 
-function readConversationStyle(): {
-  text: string;
-  preset: string | null;
-} {
-  if (typeof window === "undefined") {
-    return { text: "", preset: null };
-  }
-  try {
-    const value = window.localStorage.getItem(STYLE_STORAGE_KEY) || "";
-    const match = value
-      ? STYLE_PRESETS.find((preset) => preset.text === value)
-      : undefined;
-    return { text: value, preset: match?.id ?? null };
-  } catch {
-    return { text: "", preset: null };
-  }
+function presetFor(value: string): string | null {
+  return STYLE_PRESETS.find((preset) => preset.text === value)?.id ?? null;
 }
 
 export function ConversationStyleSettings() {
-  const [initial] = useState(readConversationStyle);
-  const [text, setText] = useState(initial.text);
-  const [saved, setSaved] = useState(initial.text);
-  const [activePreset, setActivePreset] = useState<string | null>(initial.preset);
+  const { scope } = useStorageScope();
+  const storageKey = styleStorageKey(scope);
+  // 账号切换或外部变更时，重新读取当前账号保存的对话风格。
+  const [text, setText] = useState(() => readStyle(storageKey));
+  const [saved, setSaved] = useState(() => readStyle(storageKey));
+  const [activePreset, setActivePreset] = useState<string | null>(() =>
+    presetFor(readStyle(storageKey))
+  );
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const value = readStyle(storageKey);
+      setText(value);
+      setSaved(value);
+      setActivePreset(presetFor(value));
+    });
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; value?: string }>).detail;
+      if (detail?.key && detail.key !== storageKey) return;
+      const v = detail?.value ?? "";
+      setText(v);
+      setSaved(v);
+      setActivePreset(presetFor(v));
+    };
+    window.addEventListener(STYLE_CHANGE_EVENT, onChange);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener(STYLE_CHANGE_EVENT, onChange);
+    };
+  }, [storageKey]);
 
   const save = () => {
     const value = text.trim();
-    try {
-      if (value) window.localStorage.setItem(STYLE_STORAGE_KEY, value);
-      else window.localStorage.removeItem(STYLE_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
+    writeStyle(storageKey, value);
     setSaved(value);
-    window.dispatchEvent(
-      new CustomEvent("innoscale:style-change", { detail: { value } }),
-    );
     toast.success(value ? "对话风格已保存并应用" : "已恢复默认对话风格");
   };
 
@@ -138,4 +147,9 @@ export function ConversationStyleSettings() {
   );
 }
 
-export { SubscriptionSettings, UsageSettings } from "./billing-settings";
+/* ── 计费：订阅与用量 ──────────────────────────────────────────────
+ * 数据模型与接口文档保持一致：
+ *   /api/billing/subscription  → 套餐、额度规则、AccessKey
+ *   /api/billing/usage         → 余额、构成、趋势、流水
+ * 后端未接入前使用同结构示例数据，字段语义已按真实账本设计。
+ */

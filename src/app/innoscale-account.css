@@ -1,0 +1,81 @@
+/* Profile controls share the existing settings layout and theme. */
+.account-avatar {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #e7e9fb;
+  color: #424c9d;
+}
+.account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.account-avatar svg { width: 56%; height: 56%; }
+.dark .account-avatar { background: #2c355b; color: #c1caff; }
+.rail-account { width: 100%; justify-content: flex-start; min-width: 0; }
+.st-profile-hero { min-height: 91px !important; }
+.st-profile-avatar-wrap { position: relative; margin-left: auto; }
+.st-profile-avatar { display: block; border-radius: 50%; }
+.st-profile-avatar .account-avatar { width: 60px; height: 60px; }
+.st-profile-add, .st-profile-clear {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  border: 2px solid var(--background);
+  color: #fff;
+}
+.st-profile-add { right: -4px; bottom: -2px; background: #4f5bd5; }
+.st-profile-clear { right: -4px; top: -2px; background: #646a82; }
+.ac-edit-inline { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ac-edit-input { min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); color: var(--foreground); }
+.ac-edit-save, .ac-edit-cancel, .ac-edit-trigger { flex: 0 0 auto; font-size: 13px; padding: 4px 7px; border-radius: 6px; }
+.ac-edit-trigger, .ac-edit-cancel { color: var(--muted-foreground); }
+.ac-edit-save { background: #4f5bd5; color: #fff; }
+.ac-profile-value { gap: 8px; }
+.ac-profile-value > span { overflow: hidden; text-overflow: ellipsis; }
+.st-profile-notice { margin-top: 10px; font-size: 13px; color: var(--foreground); }
+.st-profile-notice.err { color: var(--destructive); }
+.st-profile-card button:disabled { opacity: .65; cursor: default; }
+
+.account-guide {
+  position: fixed;
+  z-index: 30;
+  top: auto;
+  left: 12px;
+  bottom: 12px;
+  width: min(calc(100% - 24px), 286px);
+  height: max-content;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 15%);
+  font-size: 13px;
+}
+.account-guide-head, .account-guide-actions { display: flex; align-items: center; gap: 8px; }
+.account-guide-head { justify-content: space-between; color: var(--muted-foreground); }
+.account-guide h2 { margin: 5px 0; font-weight: 650; }
+.account-guide-actions { justify-content: flex-end; margin-top: 10px; }
+.account-guide-actions button { padding: 4px 9px; border-radius: 6px; }
+.account-guide-actions button:last-child { background: #4f5bd5; color: #fff; }
+
+.workspace-entry {
+  display: grid;
+  min-height: 100dvh;
+  place-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--foreground);
+}
+.workspace-entry h1 { font-size: 22px; font-weight: 650; }
+.workspace-entry-link { text-align: center; text-decoration: underline; }
+
+.gld-native { position: fixed; inset: 0; margin: 0; padding: 0; border: 0; background: transparent; }
+.gld-native[open] { width: 100vw; height: 100dvh; max-width: none; max-height: none; overflow: visible; }
+.gld-native::backdrop { background: transparent; }
+.gld-native .gld-identity-frame { display: block; width: 100%; height: 244px; border: 0; }

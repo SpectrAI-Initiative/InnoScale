@@ -1,0 +1,732 @@
+/* InnoScale login theme — presentation only.
+ *
+ * Everything here restyles the stock keycloak.v2 (PatternFly 5) login and
+ * registration forms. No template is overridden, so validation, CSRF, flows,
+ * password policy and accessibility markup stay exactly as Keycloak ships them.
+ *
+ * Palette mirrors the product UI:
+ *   ink #1b1d19 · muted #6d7268 · line #e3e5de · accent #4f5bd5
+ */
+
+:root {
+  color-scheme: light;
+  --is-ink: #1b1d19;
+  --is-ink-2: #3f443c;
+  --is-muted: #6d7268;
+  --is-faint: #949a8f;
+  --is-line: #e3e5de;
+  --is-line-soft: #eeefe9;
+  --is-paper: #ffffff;
+  --is-canvas: #f6f7f3;
+  --is-accent: #4f5bd5;
+  --is-accent-hover: #4149c4;
+  --is-accent-soft: #eef0ff;
+  --is-accent-ring: rgba(79, 91, 213, 0.18);
+  --is-danger: #b4372e;
+  --is-radius: 16px;
+}
+
+/* ---------------------------------------------------------------- page -- */
+
+html,
+body,
+.login-pf body,
+#keycloak-bg {
+  background-color: var(--is-canvas);
+  color: var(--is-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Quiet canvas behind the card: keep the product's light workspace tone,
+   never turn the whole screen deep purple. */
+#keycloak-bg {
+  background-image:
+    radial-gradient(95% 70% at 10% 0%, rgba(79, 91, 213, 0.12) 0%, transparent 62%),
+    radial-gradient(80% 65% at 92% 100%, rgba(122, 99, 232, 0.09) 0%, transparent 65%),
+    linear-gradient(160deg, #f8f9f6 0%, #f1f3ff 100%) !important;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+.pf-v5-c-login {
+  min-height: 100dvh;
+  padding: 48px 20px;
+  background: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+/* Centred while it fits, top-aligned and scrollable once it does not
+   (the registration form is tall on short laptop screens). */
+.pf-v5-c-login__container {
+  width: 100%;
+  max-width: 412px;
+  display: block;
+  padding: 0;
+  margin-block: auto;
+}
+
+/* --------------------------------------------------------------- brand -- */
+
+#kc-header {
+  display: block;
+  margin-bottom: 22px;
+  text-align: center;
+}
+
+#kc-header-wrapper {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+#kc-header-wrapper::before {
+  content: "";
+  display: block;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  /* 统一替换为青绿渐变六边形 N 品牌标识（透明底 PNG）。 */
+  background: url("../img/innoscale-logo.png") center / contain no-repeat;
+  box-shadow: none;
+}
+
+/* ----------------------------------------------------------------- card -- */
+
+.pf-v5-c-login__main {
+  background: var(--is-paper);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--is-radius);
+  box-shadow: 0 32px 64px -24px rgba(8, 10, 22, 0.55), 0 2px 6px rgba(8, 10, 22, 0.18);
+  overflow: hidden;
+  padding: 0;
+}
+
+.pf-v5-c-login__main-header {
+  display: block;
+  padding: 28px 28px 0;
+  margin: 0;
+  border: 0;
+}
+
+.pf-v5-c-title,
+#kc-page-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.35;
+  font-weight: 650;
+  letter-spacing: -0.022em;
+  color: var(--is-ink);
+}
+
+.pf-v5-c-login__main-body {
+  padding: 18px 28px 24px;
+}
+
+/* "Required fields" note on registration */
+.pf-v5-c-login__main-body > .pf-v5-u-mb-md-on-md {
+  margin-bottom: 14px;
+}
+
+.subtitle,
+.subtitle .pf-v5-c-helper-text__item-text {
+  font-size: 12px;
+  color: var(--is-muted);
+}
+
+.pf-v5-c-form__label-required {
+  color: var(--is-danger);
+  font-weight: 600;
+  margin-right: 2px;
+}
+
+/* ---------------------------------------------------------------- form -- */
+
+.pf-v5-c-form {
+  display: block;
+  margin: 0;
+}
+
+.pf-v5-c-form__group {
+  margin-bottom: 14px;
+}
+
+.pf-v5-c-form__group-label,
+.pf-v5-c-form__group-label.pf-v5-u-pb-xs {
+  padding-bottom: 6px;
+  margin-bottom: 0;
+}
+
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--is-ink-2);
+  letter-spacing: 0;
+}
+
+/* input shell */
+.pf-v5-c-form-control,
+.pf-v5-c-form-control.pf-m-error {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 0;
+  border: 1px solid var(--is-line);
+  border-radius: 10px;
+  background: #fbfbf8;
+  box-shadow: 0 1px 1px rgba(20, 24, 16, 0.03);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+/* PatternFly draws its own bottom border / focus bar — remove for a flat field */
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+  display: none;
+  border: 0;
+}
+
+.pf-v5-c-form-control > input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 13px;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  line-height: 40px;
+  color: var(--is-ink);
+}
+
+.pf-v5-c-form-control > input::placeholder {
+  color: var(--is-faint);
+}
+
+.pf-v5-c-form-control:focus-within {
+  background: var(--is-paper);
+  border-color: var(--is-accent);
+  box-shadow: 0 0 0 3px var(--is-accent-ring);
+}
+
+.pf-v5-c-form-control.pf-m-error {
+  border-color: var(--is-danger);
+}
+
+/* password reveal button sits inside the field */
+.pf-v5-c-input-group {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+}
+
+.pf-v5-c-input-group__item.pf-m-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pf-v5-c-input-group__item:not(.pf-m-fill) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.pf-v5-c-input-group {
+  position: relative;
+}
+
+.pf-v5-c-button.pf-m-control {
+  height: 100%;
+  width: 40px;
+  border: 0;
+  border-radius: 0 10px 10px 0;
+  background: transparent;
+  color: var(--is-faint);
+  box-shadow: none;
+}
+
+.pf-v5-c-button.pf-m-control:hover {
+  color: var(--is-ink-2);
+  background: transparent;
+}
+
+.pf-v5-c-button.pf-m-control::after {
+  border: 0;
+}
+
+.pf-v5-c-input-group .pf-v5-c-form-control {
+  padding-right: 44px;
+}
+
+/* inline validation */
+.pf-v5-c-form__helper-text,
+.pf-v5-c-helper-text {
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+
+.pf-v5-c-helper-text__item {
+  gap: 5px;
+  color: var(--is-muted);
+}
+
+/* "Forgot Password?" — a quiet right-aligned link, not a second CTA */
+.pf-v5-c-form__helper-text .pf-v5-c-helper-text {
+  justify-content: flex-end !important;
+  margin-top: 0;
+}
+
+.pf-v5-c-form__helper-text .pf-v5-c-helper-text__item-text a {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--is-muted);
+}
+
+.pf-v5-c-form__helper-text .pf-v5-c-helper-text__item-text a:hover {
+  color: var(--is-accent);
+}
+
+.pf-v5-c-helper-text__item.pf-m-error,
+.pf-v5-c-form__helper-text.pf-m-error,
+.pf-v5-c-helper-text__item-text.pf-m-error {
+  color: var(--is-danger);
+}
+
+/* -------------------------------------------------------------- actions -- */
+
+.pf-v5-c-button.pf-m-primary,
+.pf-v5-c-button.pf-m-primary.pf-m-block,
+input.pf-v5-c-button.pf-m-primary {
+  width: 100%;
+  min-height: 42px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--is-accent);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 16px -6px rgba(79, 91, 213, 0.55);
+  transition: background 0.15s ease, transform 0.06s ease;
+}
+
+.pf-v5-c-button.pf-m-primary:hover {
+  background: var(--is-accent-hover);
+}
+
+.pf-v5-c-button.pf-m-primary:active {
+  transform: translateY(0.5px);
+}
+
+.pf-v5-c-button.pf-m-primary::after {
+  border: 0;
+}
+
+.pf-v5-c-button.pf-m-primary:disabled {
+  background: #c3c7e8;
+  box-shadow: none;
+}
+
+/* text links: sign up, forgot password, back to login */
+a,
+.pf-v5-c-button.pf-m-link {
+  color: var(--is-accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+}
+
+a:hover,
+.pf-v5-c-button.pf-m-link:hover {
+  color: var(--is-accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+#kc-form-options,
+#kc-form-buttons {
+  margin-top: 14px;
+}
+
+.pf-v5-c-form__group.pf-m-action {
+  margin-top: 6px;
+}
+
+/* registration footer: "Back to Login" reads as a quiet secondary action */
+#kc-info,
+#kc-registration,
+.pf-v5-c-login__main-footer {
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+
+/* keycloak.v2 ships an empty second footer outside the card — keep it collapsed */
+.pf-v5-c-login__main-footer:empty {
+  display: none;
+}
+
+#kc-info {
+  margin: 16px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--is-line-soft);
+  font-size: 12.5px;
+  color: var(--is-muted);
+}
+
+#kc-registration-container,
+#kc-registration {
+  font-size: 12.5px;
+  color: var(--is-muted);
+}
+
+.pf-v5-c-login__main-footer-band {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pf-v5-c-login__main-footer-band-item {
+  color: var(--is-muted);
+  font-size: 12px;
+}
+
+#kc-info-wrapper {
+  font-size: 12.5px;
+  color: var(--is-muted);
+}
+
+/* --------------------------------------------------------------- states -- */
+
+.pf-v5-c-alert,
+.pf-v5-c-alert.pf-m-danger,
+.pf-v5-c-alert.pf-m-warning,
+.pf-v5-c-alert.pf-m-success,
+.pf-v5-c-alert.pf-m-info {
+  margin-bottom: 16px;
+  border: 1px solid #f0d9d6;
+  border-left: 3px solid var(--is-danger);
+  border-radius: 10px;
+  background: #fdf4f3;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: #8c2f27;
+}
+
+.pf-v5-c-alert.pf-m-success {
+  border-color: #d8e9df;
+  border-left-color: #1e7a53;
+  background: #f2faf6;
+  color: #166546;
+}
+
+.pf-v5-c-alert.pf-m-info,
+.pf-v5-c-alert.pf-m-warning {
+  border-color: #e7e4f7;
+  border-left-color: var(--is-accent);
+  background: #f7f6fe;
+  color: #3b3f8f;
+}
+
+.pf-v5-c-alert__title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* 中文界面：隐藏语言切换器，避免出现英文 "English" 字样 */
+#kc-locale,
+.pf-v5-c-login__main-footer-band .pf-v5-c-form__group {
+  display: none !important;
+  margin: 0;
+}
+
+#kc-locale-dropdown .pf-v5-c-menu-toggle,
+#kc-locale-dropdown button {
+  border: 0;
+  background: transparent;
+  color: var(--is-muted);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+/* ------------------------------------------------------------ responsive -- */
+
+/* ==========================================================================
+   Half-screen dialog layout — still the stock Keycloak form, only restyled.
+   Left column: product intro generated with CSS so no template/flow changes.
+   Right column: the untouched login/register form.
+   ========================================================================== */
+.pf-v5-c-login {
+  align-items: flex-start !important;
+  padding: 40px 20px !important;
+}
+
+.pf-v5-c-login__container {
+  display: grid !important;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr) !important;
+  width: 100% !important;
+  max-width: 960px !important;
+  min-height: 600px !important;
+  margin-block: auto !important;
+  overflow: hidden !important;
+  border: 1px solid var(--is-line) !important;
+  border-radius: 20px !important;
+  background: var(--is-paper) !important;
+  box-shadow: 0 32px 70px -38px rgba(28, 30, 27, 0.32), 0 2px 8px rgba(28, 30, 27, 0.06) !important;
+}
+
+/* Left: product story */
+#kc-header {
+  grid-column: 1 !important;
+  grid-row: 1 / span 2 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  margin: 0 !important;
+  /* 与应用内登录弹窗 .gld-intro 对齐：顶部留白 78px（原 38px），
+     让 logo 与右侧表单标题大致齐平，避免注册返回登录时样式跳变。 */
+  padding: 78px 36px 38px !important;
+  text-align: left !important;
+  border-right: 1px solid var(--is-line) !important;
+  background:
+    radial-gradient(90% 60% at 8% 0%, rgba(79, 91, 213, 0.14), transparent 70%),
+    linear-gradient(160deg, #f7f8f4 0%, #f1f3ff 100%) !important;
+}
+
+#kc-header-wrapper {
+  order: -1 !important;
+  color: var(--is-ink) !important;
+  font-size: 0 !important;
+  font-weight: 750 !important;
+  letter-spacing: -0.03em !important;
+}
+
+#kc-header-wrapper::before {
+  width: 42px !important;
+  height: 42px !important;
+  background-size: contain !important;
+  box-shadow: none !important;
+}
+
+#kc-header-wrapper::after {
+  content: "InnoScale";
+  font-size: 20px !important;
+  font-weight: 750 !important;
+  letter-spacing: -0.03em !important;
+}
+
+#kc-header::before {
+  content: "不止给答案，\A 更给出清晰的科学推理。";
+  white-space: pre-line;
+  /* 与应用内弹窗一致：logo 之后 34px 就是标题（原 49px），整体上移收紧空档。 */
+  margin-top: 34px;
+  font-size: 28px;
+  line-height: 1.36;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  color: var(--is-ink);
+}
+
+#kc-header::after {
+  content: "每个问题都有可追溯的推理链：证据从哪来、结论如何成立、下一步怎么验证。\A \A • 连续检索、阅读与验证，把问题推进到结论。\A • 长程记忆保留研究方向，跨会话不必重复交代。\A • 具有强大主动思考能力，在遇到瓶颈时推你一把。";
+  white-space: pre-line;
+  margin-top: 14px;
+  margin-bottom: auto;
+  /* 说明文字放大到与应用内弹窗一致。 */
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--is-muted);
+}
+
+/* Right: untouched Keycloak form — 与左栏共享整张卡片高度，表单垂直居中 */
+.pf-v5-c-login__main {
+  grid-column: 2 !important;
+  grid-row: 1 / span 2 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  align-self: stretch !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+.pf-v5-c-login__main-header {padding: 0 48px !important; flex: none !important;}
+.pf-v5-c-login__main-body {padding: 18px 48px 0 !important; flex: none !important;}
+/* 注册表单较长：把两侧标题固定在同一水平线，避免右栏被顶到卡片最上沿 */
+.pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main {justify-content: flex-start !important;}
+.pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header {padding-top: 127px !important;}
+/* 注册页左侧品牌区整体下移到与右栏标题齐平（用户截图要求：红框 → 绿框位置）。 */
+.pf-v5-c-login__container:has(#kc-register-form) #kc-header {padding-top: 127px !important;}
+.pf-v5-c-login__container > .pf-v5-c-login__main-footer:empty {display: none !important;}
+.pf-v5-c-login__container > .pf-v5-c-login__footer {display: none !important;}
+
+@media (max-width: 760px) {
+  .pf-v5-c-login {padding: 24px 14px 30px !important;}
+  .pf-v5-c-login__container {
+    grid-template-columns: minmax(0, 1fr) !important;
+    min-height: 0 !important;
+    max-width: 420px !important;
+  }
+  #kc-header {
+    grid-column: 1 !important;
+    grid-row: 1 !important;
+    padding: 22px 24px !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid var(--is-line) !important;
+  }
+  #kc-header::before,
+  #kc-header::after {display: none !important;}
+  .pf-v5-c-login__main {grid-column: 1 !important; grid-row: 2 !important; justify-content: flex-start !important;}
+  .pf-v5-c-login__main-header,
+  .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header {padding: 26px 24px 0 !important;}
+  .pf-v5-c-login__main-body {padding: 16px 24px 24px !important;}
+}
+
+/* The hosted form fills the handoff page and fits inside its guest modal. */
+.pf-v5-c-login {
+  padding: 0 !important;
+}
+.pf-v5-c-login__container {
+  width: 100% !important;
+  max-width: none !important;
+  min-height: 100dvh !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+.pf-v5-c-login__container:has(#kc-register-form) #kc-header {
+  padding-top: 78px !important;
+}
+.pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main {
+  justify-content: center !important;
+}
+.pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header {
+  padding-top: 0 !important;
+}
+.pf-v5-c-login__main-header,
+.pf-v5-c-login__main-body {
+  width: min(100%, 500px) !important;
+  margin-inline: auto !important;
+}
+.innoscale-confirmation-hidden { display: none !important; }
+.innoscale-embedded .pf-v5-c-login__container {
+  display: block !important;
+  box-shadow: none !important;
+}
+.innoscale-embedded #kc-header,
+.innoscale-embedded #kc-registration-container {
+  display: none !important;
+}
+.innoscale-embedded .pf-v5-c-login__main { padding-top: 20px !important; }
+.innoscale-embedded .pf-v5-c-login__main-header,
+.innoscale-embedded .pf-v5-c-login__main-body {
+  padding-inline: 12px !important;
+}
+
+@media (max-width: 760px) {
+  .pf-v5-c-login__container:has(#kc-register-form) #kc-header { padding-top: 22px !important; }
+  .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header { padding-top: 26px !important; }
+  .pf-v5-c-login__container { align-content: start; }
+}
+
+#kc-header.innoscale-has-intro::before,
+#kc-header.innoscale-has-intro::after { display: none !important; }
+
+.innoscale-auth-intro h2 {
+  margin: 34px 0 0;
+  color: var(--is-ink);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 700;
+  line-height: 1.36;
+}
+.innoscale-auth-intro p { margin: 14px 0 0; color: var(--is-muted); font-size: 14px; line-height: 1.85; }
+.innoscale-auth-intro ul { display: grid; gap: 8px; margin: 22px 0 0; padding-left: 18px; list-style: disc; }
+.innoscale-auth-intro li { color: var(--is-ink-2); font-size: 13px; line-height: 1.7; }
+.innoscale-auth-intro li::marker { color: var(--is-accent); }
+@media (max-width: 760px) {
+  .innoscale-auth-intro h2 { margin-top: 12px; font-size: 20px; }
+  .innoscale-auth-intro p { margin-top: 8px; font-size: 12px; }
+  .innoscale-auth-intro ul { display: none; }
+}
+
+/* Handoff form controls for both the standalone page and guest dialog. */
+#keycloak-bg .pf-v5-c-login__main-header h1 {
+  font-size: 20px !important;
+  line-height: 1.35 !important;
+  font-weight: 680 !important;
+  letter-spacing: -.025em !important;
+}
+#keycloak-bg .pf-v5-c-form__label-text {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: #4b4f47 !important;
+}
+#keycloak-bg .pf-v5-c-form-control {
+  height: 44px !important;
+  min-height: 44px !important;
+  border: 1px solid #e3e5df !important;
+  border-radius: 10px !important;
+  background: #fbfbf8 !important;
+  box-shadow: none !important;
+}
+#keycloak-bg .pf-v5-c-form-control:focus-within {
+  border-color: #4f5bd5 !important;
+  background: #fff !important;
+  box-shadow: 0 0 0 3px rgba(79,91,213,.14) !important;
+}
+#keycloak-bg .pf-v5-c-form-control.pf-m-error { border-color: #c65449 !important; }
+#keycloak-bg .pf-v5-c-form-control > input {
+  height: 42px !important;
+  padding-inline: 13px !important;
+  background: transparent !important;
+  color: #1c1e1b !important;
+  font-size: 13.5px !important;
+  outline: none !important;
+}
+#keycloak-bg .pf-v5-c-input-group { position: relative !important; }
+#keycloak-bg .pf-v5-c-input-group:has([data-password-toggle]) .pf-v5-c-form-control > input { padding-right: 42px !important; }
+#keycloak-bg .pf-v5-c-input-group__item:has([data-password-toggle]) {
+  position: absolute !important;
+  inset: 0 0 0 auto !important;
+  z-index: 2 !important;
+}
+#keycloak-bg [data-password-toggle] {
+  width: 42px !important;
+  height: 44px !important;
+  border: 0 !important;
+  border-radius: 0 10px 10px 0 !important;
+  background: transparent !important;
+  color: #6b7069 !important;
+}
+#keycloak-bg :is(button,input).pf-v5-c-button.pf-m-primary {
+  min-height: 44px !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: #4f5bd5 !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  color: #fff !important;
+}
+#keycloak-bg :is(button,input).pf-v5-c-button.pf-m-primary:hover { background: #4149c4 !important; }
+
+.innoscale-signing-out #kc-logout-confirm { visibility: hidden; }
+
+/* The surrounding handoff modal owns the headline, introduction and footer. */
+.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main-header { display: none !important; }
+.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main { padding-top: 0 !important; }
+.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main-body { padding: 4px 3px 8px !important; }

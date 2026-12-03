@@ -6,6 +6,7 @@ export const AUTH_SESSION_DAYS = 30;
 export const AUTH_SESSION_REFRESH_DAYS = 7;
 
 export const AUTH_PUBLIC_PATHS = new Set([
+  "/",
   "/login",
   "/register",
 ]);

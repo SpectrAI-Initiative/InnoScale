@@ -1,5 +1,7 @@
 "use client";
 
+import { CreditLimitNotice } from "@/components/shell/credit-limit-notice";
+import { CREDIT_LIMIT_MESSAGE, isCreditLimitMessage } from "@/lib/billing/client-notice";
 import React, { useRef, useEffect, useState, useMemo, useCallback } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { useChat } from "@ai-sdk/react";
@@ -11,11 +13,11 @@ import {
   AlertCircle,
   ArrowUp,
   Bot,
+  Check,
   ChevronDown,
   FileSearch,
+  FileText,
   FlaskConical,
-  Grid2X2,
-  ImagePlus,
   LineChart,
   Loader2,
   Mic,
@@ -43,13 +45,20 @@ import { getOverflowThresholdChars, getMessageTextLength, getContextWindowChars,
 import type { ProviderId } from "@/lib/ai/models";
 import { SkillAutocomplete } from "@/components/skills/skill-autocomplete";
 import { SkillParameterDialog } from "@/components/skills/skill-parameter-dialog";
-import { ParticleEffect, ThinkingIndicator, FloatingOrbs } from "@/components/ui/particle-effect";
+import { ParticleEffect, FloatingOrbs } from "@/components/ui/particle-effect";
 import type { Skill } from "@/types";
 import { swrFetcher as fetcher } from "@/lib/fetcher";
 import { useModelSelection } from "@/lib/hooks/use-model-selection";
 import { useCostTracking } from "@/lib/hooks/use-cost-tracking";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
+import {
+  readStyle,
+  styleStorageKey,
+  STYLE_CHANGE_EVENT,
+} from "@/lib/conversation-style-store";
 import { AgentMessage } from "./agent-message";
+import { detectToolFailure, getToolNameFromPart } from "./tool-call-block";
+import type { ToolInvocationPart } from "./tool-call-block";
 import { CostDisplay } from "./cost-display";
 import { MemoryPanel } from "./memory-panel";
 import { BuddyAvatar } from "./buddy-avatar";
@@ -84,6 +93,7 @@ import {
   saveConversationMemoryNote,
 } from "@/lib/agent/conversation-compaction";
 import { getMessageText } from "./message-utils";
+import { deriveSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
 import { useDraggableDialog, ResizeHandles } from "./use-draggable-dialog";
 import { getWorkspaceImageMimeType } from "./workspace-image-picker-utils";
 import { focusAgentInputAfterDialogClose } from "./workspace-image-picker-utils";
@@ -98,7 +108,9 @@ type ModelSelection = { provider: string; model: string };
 /** Pixel threshold for considering the user "at the bottom" of the scroll area */
 const BOTTOM_THRESHOLD_PX = 80;
 /** Default / minimum height (px) of the resizable input area: text row + toolbar row. */
-const DEFAULT_INPUT_HEIGHT = 40;
+/* Two text lines by default: a single 40px strip read as a form field rather
+   than the place a research question is composed. Drag still resizes. */
+const DEFAULT_INPUT_HEIGHT = 64;
 const MIN_INPUT_HEIGHT = 120;
 
 /** XML tag used to wrap compacted context summaries in messages. */
@@ -146,6 +158,8 @@ interface AgentPanelProps {
   onSeedInputConsumed?: () => void;
   onOpenFile?: (path: string) => void;
   onNewSession?: () => void;
+  /** 首条提问发送成功后回调，用于把默认的「任务N」改成有意义的任务名。 */
+  onFirstUserMessage?: (text: string) => void;
 }
 
 export function AgentPanel({
@@ -160,6 +174,7 @@ export function AgentPanel({
   onSeedInputConsumed,
   onOpenFile,
   onNewSession,
+  onFirstUserMessage,
 }: AgentPanelProps) {
   const t = useTranslations("agent");
   const tShell = useTranslations("shell");
@@ -171,6 +186,7 @@ export function AgentPanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState("");
   const [pendingImages, setPendingImages] = useState<FileUIPart[]>([]);
   const [mode, setMode] = useState<AgentMode>("agent");
@@ -245,7 +261,12 @@ export function AgentPanel({
   });
 
   const { data: settings } = useSWR("/api/settings", fetcher);
-  const aiEnabled = settings?.hasAIKey ?? false;
+  // 本地通过 /api/agent 远程代理调用线上模型时，本机无需配置 API Key。
+  // 代理已就绪即视为 AI 可用；settings 尚未返回时乐观启用，避免闪出「AI 不可用」误导文案。
+  // 只有服务端明确返回「无本地 key 且未配置代理」才判定不可用。
+  const aiEnabled = !settings
+    ? true
+    : Boolean(settings.hasAIKey || (settings as { remoteModelProxy?: boolean }).remoteModelProxy);
 
   const configuredProviderIds = useMemo(() => {
     const configured = settings?.configuredProviders as string[] | undefined;
@@ -255,6 +276,8 @@ export function AgentPanel({
     // SciReasoner is the research-facing default in the composer. It is an
     // alias of the configured endpoint, so add it to the visible catalog.
     if (!(ids as string[]).includes("scireasoner")) (ids as string[]).unshift("scireasoner");
+    // 通用模型固定展示在「SciReasoner 科研模型」之后，便于在同一处比较两类模型。
+    if (!(ids as string[]).includes("deepseek")) (ids as string[]).push("deepseek");
     return ids;
   }, [settings?.configuredProviders]);
 
@@ -270,8 +293,6 @@ export function AgentPanel({
     selectedModel,
     modelDisplayName,
     resolvedSelection,
-    availableProviders,
-    selectedSupportsVision,
     handleModelChange,
     refreshDiscoveredModels,
   } = useModelSelection({
@@ -281,31 +302,29 @@ export function AgentPanel({
     fallbackDisplayName: t("modelLabel"),
   });
 
-  // Conversation style saved in Settings → 对话风格 (mock-backed for now).
-  const [conversationStyle, setConversationStyle] = useState<string>(() => {
-    if (typeof window === "undefined") return "";
-    try {
-      return window.localStorage.getItem("innoscale-conversation-style") || "";
-    } catch {
-      return "";
-    }
-  });
+  // 对话风格：账号绑定的长期记忆（Settings → 对话风格）。key 随账号切换而变。
+  const styleKey = styleStorageKey(storageScope);
+  const [conversationStyle, setConversationStyle] = useState<string>(() =>
+    readStyle(styleKey)
+  );
 
   useEffect(() => {
+    setConversationStyle(readStyle(styleKey));
     const onStyleChange = (event: Event) => {
-      const detail = (event as CustomEvent<{ value?: string }>).detail;
+      const detail = (event as CustomEvent<{ key?: string; value?: string }>).detail;
+      if (detail?.key && detail.key !== styleKey) return;
       setConversationStyle(detail?.value ?? "");
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === "innoscale-conversation-style") setConversationStyle(event.newValue || "");
+      if (event.key === styleKey) setConversationStyle(event.newValue || "");
     };
-    window.addEventListener("innoscale:style-change", onStyleChange);
+    window.addEventListener(STYLE_CHANGE_EVENT, onStyleChange);
     window.addEventListener("storage", onStorage);
     return () => {
-      window.removeEventListener("innoscale:style-change", onStyleChange);
+      window.removeEventListener(STYLE_CHANGE_EVENT, onStyleChange);
       window.removeEventListener("storage", onStorage);
     };
-  }, []);
+  }, [styleKey]);
 
   // Mutable body object — allows injecting skillId/paramValues before each send
   const agentBody = useMemo(
@@ -318,11 +337,12 @@ export function AgentPanel({
   // Keep body in sync with props
   useEffect(() => {
     agentBody.workspaceId = workspaceId;
+    agentBody.sessionId = sessionId;
     agentBody.cwd = folderPath;
     agentBody.sessionCreatedAt = sessionCreatedAt;
     agentBody.uiLocale = locale;
     agentBody.conversationStyle = conversationStyle.trim();
-  }, [workspaceId, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
+  }, [workspaceId, sessionId, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
 
   // Stream key for the background stream manager (use refs so the memoized
   // transport always reads the latest values).
@@ -357,6 +377,7 @@ export function AgentPanel({
           });
 
           // If the response is not OK or has no body, do not register with the manager
+          if (response.status === 402) return new Response(CREDIT_LIMIT_MESSAGE, { status: 402 });
           if (!response.ok || !response.body) {
             return response;
           }
@@ -409,7 +430,16 @@ export function AgentPanel({
     })) as UIMessage[];
   }
 
-  const { messages, sendMessage, setMessages, stop, status, error: chatError } = useChat({ transport });
+  // `id` scopes the chat instance to this workspace+session. Combined with the
+  // key on <AgentPanel> in workspace-screen, two sessions can never share a
+  // message list or a loading flag.
+  const { messages, sendMessage, regenerate, setMessages, stop, status, error: chatError } = useChat({
+    id: streamKey,
+    transport,
+    // 远程 Agent 的 token/tool 增量非常密集；不节流时每个 chunk 都会触发
+    // 全量 React 更新，长任务期间主线程被占满，页面会假死、点不动其他面板。
+    experimental_throttle: 50,
+  });
 
   // --- Message persistence: COS is source of truth, localStorage is stream cache ---
   const storageKey = scopeKey(scopePrefix, `agent-messages:${workspaceId}:${sessionId}`);
@@ -598,7 +628,7 @@ export function AgentPanel({
     if (wasActive && isNowError && errorRetryCountRef.current < MAX_ERROR_RETRIES) {
       // Don't retry context-length errors — retrying with the same context won't help
       const errMsg = chatError?.message?.toLowerCase() ?? "";
-      if (errMsg.includes("context") || errMsg.includes("token") || errMsg.includes("too long")
+      if (isCreditLimitMessage(chatError?.message) || errMsg.includes("context") || errMsg.includes("token") || errMsg.includes("too long")
         || errMsg.includes("max_tokens") || errMsg.includes("context_length") || errMsg.includes("rate_limit")) {
         return;
       }
@@ -640,6 +670,16 @@ export function AgentPanel({
     // indicating the task is incomplete. Pure-text endings are treated as
     // completed — the model is done talking.
     if (!endsWithToolCall) {
+      return;
+    }
+    // 失败的步骤不该被当成"任务未完成"自动继续，否则远程 Agent 反复跑同一条
+    // 失败命令，会一直占用主线程和网络，看起来就是页面卡死。
+    const failedTool = detectToolFailure(
+      getToolNameFromPart(lastPart as ToolInvocationPart),
+      String((lastPart as { state?: string }).state ?? ""),
+      (lastPart as { output?: unknown }).output
+    );
+    if (failedTool.failed) {
       return;
     }
 
@@ -899,6 +939,11 @@ export function AgentPanel({
   };
 
   // Skill selected from autocomplete
+  const autoNameFromFirstMessage = useCallback((text: string) => {
+    if (!onFirstUserMessage || messages.length > 0 || !isDefaultSessionName(sessionName)) return;
+    onFirstUserMessage(deriveSessionTitle(text));
+  }, [messages.length, onFirstUserMessage, sessionName]);
+
   const handleSkillSelect = (skill: Skill) => {
     setShowAutocomplete(false);
     setActiveSkill(skill);
@@ -984,20 +1029,85 @@ export function AgentPanel({
     agentBody.llmProvider = selectedProvider;
     agentBody.llmModel = selectedModel;
 
+    if (skillText.trim()) autoNameFromFirstMessage(skillText);
+    let sent = false;
     try {
       if (files.length > 0) {
         await sendMessage({ text: skillText, files });
       } else {
         await sendMessage({ text: skillText });
       }
+      sent = true;
     } catch {
       setInput(skillText);
       setPendingImages(files);
     } finally {
+      if (sent) autoNameFromFirstMessage(skillText);
       // Clear skill context after sending, even if sendMessage throws
       delete agentBody.skillId;
       delete agentBody.paramValues;
     }
+  };
+
+  // “+” 入口：上传普通文件到工作区，并在输入框里插入 @文件名 供提问引用。
+  const handleGenericUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const all = Array.from(files);
+    // 图片：作为视觉附件直接交给模型分析（data URL 经远程代理转发，实测可用）。
+    const imageFiles = all.filter((f) => f.type.startsWith("image/"));
+    // 其它文件：上传到工作区，模型可通过文件工具读取分析。
+    const otherFiles = all.filter((f) => !f.type.startsWith("image/"));
+
+    if (imageFiles.length > 0) {
+      if (!supportsVision) {
+        toast.error(t("imageInputUnsupported"));
+      } else {
+        try {
+          const nextImages = await createImageFileParts(imageFiles);
+          setPendingImages((current) => [...current, ...nextImages]);
+        } catch {
+          toast.error(t("imagePasteFailed"));
+        }
+      }
+    }
+
+    if (otherFiles.length === 0) return;
+    if (!folderPath) {
+      toast.error("当前工作区未设置上传目录");
+      return;
+    }
+    let uploaded = 0;
+    for (const file of otherFiles) {
+      let ok = false;
+      // 本地预览 + 远程 Agent：上传到线上工作区，模型才能读取分析。
+      try {
+        const remoteForm = new FormData();
+        remoteForm.append("file", file);
+        const remoteRes = await fetch("/api/files/upload-remote", { method: "POST", body: remoteForm });
+        ok = remoteRes.ok;
+      } catch {
+        ok = false;
+      }
+      // 回退：上传到本地工作区（本地直连模型场景）。
+      if (!ok) {
+        try {
+          const formData = new FormData();
+          formData.append("file", file);
+          formData.append("targetDir", folderPath);
+          const response = await fetch("/api/files/upload", { method: "POST", body: formData });
+          ok = response.ok;
+        } catch {
+          ok = false;
+        }
+      }
+      if (ok) {
+        uploaded += 1;
+        setInput((current) => `${current}${current && !current.endsWith("\n") ? "\n" : ""}@${file.name}`);
+      } else {
+        toast.error(`上传失败：${file.name}`);
+      }
+    }
+    if (uploaded > 0) toast.success(`已上传 ${uploaded} 个文件，模型可读取分析`);
   };
 
   const handleSend = async () => {
@@ -1045,16 +1155,25 @@ export function AgentPanel({
     setInput("");
     setPendingImages([]);
     setShowAutocomplete(false);
+    // 首条提问发出即重命名，不等待整段回答结束。
+    if (text) autoNameFromFirstMessage(text);
     agentBody.mode = mode; // ensure mode is current before every request
     agentBody.llmProvider = selectedProvider;
     agentBody.llmModel = selectedModel;
+    // 把本次使用的模型写进用户消息 metadata，历史回答据此固定显示生成时的模型，
+    // 不随顶部当前选择的模型变化。
+    const modelMeta = {
+      llmProvider: selectedProvider,
+      llmModel: selectedModel,
+      modelDisplayName: resolvedModelDisplayName,
+    } as never;
     try {
       if (text && files.length > 0) {
-        await sendMessage({ text, files });
+        await sendMessage({ text, files, metadata: modelMeta });
       } else if (text) {
-        await sendMessage({ text });
+        await sendMessage({ text, metadata: modelMeta });
       } else {
-        await sendMessage({ files });
+        await sendMessage({ files, metadata: modelMeta });
       }
     } catch {
       setInput(text);
@@ -1139,15 +1258,9 @@ export function AgentPanel({
   const handleClear = () => {
     if (status === "streaming" || status === "submitted") stop();
     agentStreamManager.stop(streamKey);
-    if (messages.length > 0 && aiEnabled) {
-      // Show message selection dialog first
-      overflowKeepRef.current = null; // null = manual clear (not overflow)
-      setMessageSelectReason("manual");
-      setSelectedMessageIds(new Set(selectableMessages.map((m) => m.id)));
-      setShowMessageSelect(true);
-    } else {
-      setMessages([]);
-    }
+    // 直接清空上下文，不再走"整理为记忆笔记"流程。
+    overflowKeepRef.current = null;
+    setMessages([]);
     setInput("");
     setPendingImages([]);
   };
@@ -1242,6 +1355,9 @@ export function AgentPanel({
     !isLoading &&
     (input.trim().length > 0 || pendingImages.length > 0);
 
+  // 空态与有对话是两种布局：空态把输入框一起居中；有对话则消息从顶部往下排。
+  const shellEmpty = shell && aiEnabled && messages.length === 0;
+
   useEffect(() => {
     if (!seedInput) return;
     setInput(seedInput);
@@ -1265,7 +1381,7 @@ export function AgentPanel({
 
   return (
     <div ref={containerRef} className={shell
-      ? "relative flex h-full min-w-0 flex-col bg-white font-sans text-sm text-[#1e1e1c] overflow-hidden"
+      ? `agent-panel-root relative flex h-full min-w-0 flex-col bg-white font-sans text-sm text-[#1e1e1c] overflow-hidden${shellEmpty ? " ib-shell-empty" : ""}`
       : "relative flex h-full min-w-0 flex-col bg-agent-bg text-agent-foreground font-mono text-sm overflow-hidden"}>
       {!shell && (
       <div className="relative z-10 flex items-center justify-between gap-3 border-b border-agent-border/70 bg-agent-bg/90 px-3 py-2 backdrop-blur-sm shrink-0">
@@ -1283,41 +1399,23 @@ export function AgentPanel({
       )}
 
       {/* Messages */}
-      <ScrollArea className="relative z-10 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:!min-w-0 [&_[data-slot=scroll-area-scrollbar][data-orientation=horizontal]]:hidden" ref={scrollRef}>
-        <div className="p-3 space-y-5 overflow-hidden" style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+      <ScrollArea className="ib-transcript-scroll relative z-10 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block [&_[data-slot=scroll-area-viewport]>div]:!min-w-0 [&_[data-slot=scroll-area-scrollbar][data-orientation=horizontal]]:hidden" ref={scrollRef}>
+        <div className="ib-msgs p-3 space-y-5 overflow-hidden" style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
           {!aiEnabled ? (
             <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
               <AlertCircle className="h-8 w-8 text-agent-muted" />
               <p className="text-xs text-agent-muted max-w-xs">
-                {t("disabledState")}
+                {settings?.remoteModelProxy ? "正在连接线上 InnoScale 模型…" : t("disabledState")}
               </p>
             </div>
           ) : messages.length === 0 ? (
             shell ? (
               <div className="ib-agent-empty mx-auto max-w-xl">
-                <div className="ibe-mark" aria-hidden="true"><Sparkles /></div>
-                <div className="ibe-title">今天想研究点什么？</div>
-                <div className="ibe-sub">我可以检索文献、分析数据、写代码，或把你的想法拆成一份可执行的研究计划。</div>
-                <div className="ibe-sugs">
-                  {[
-                    { icon: FileSearch, label: "文献综述", text: "帮我梳理这个方向近三年的关键文献" },
-                    { icon: LineChart, label: "数据分析", text: "帮我分析这份实验数据并给出图表" },
-                    { icon: FlaskConical, label: "实验设计", text: "帮我设计一组对照实验方案" },
-                  ].map(({ icon: Icon, label, text }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className="ibe-sug"
-                      onClick={() => {
-                        setInput(text);
-                        requestAnimationFrame(() => inputRef.current?.focus());
-                      }}
-                    >
-                      <Icon />
-                      {label}
-                    </button>
-                  ))}
+                <div className="ibe-headline">
+                  <span className="ibe-mark" aria-hidden="true"><Sparkles /></span>
+                  <span className="ibe-title">今天想研究什么？</span>
                 </div>
+                <div className="ibe-sub">从第一个问题开始，推进你的科研工作。</div>
               </div>
             ) : (
             <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
@@ -1334,7 +1432,27 @@ export function AgentPanel({
                 const text = getMessageText(message).trim();
                 if (text === "Continue" || text === "继续") return null;
               }
-              return <AgentMessage key={message.id} message={message} onOpenFile={onOpenFile} />;
+              // 历史回答固定显示其所属用户消息记录的模型（生成时的模型），
+              // 没有 metadata 的旧消息回退到当前模型名。
+              let messageModel: string | undefined = resolvedModelDisplayName;
+              if (message.role === "assistant") {
+                for (let i = messages.indexOf(message) - 1; i >= 0; i--) {
+                  if (messages[i].role === "user") {
+                    const meta = messages[i].metadata as { modelDisplayName?: string } | undefined;
+                    if (meta?.modelDisplayName) messageModel = meta.modelDisplayName;
+                    break;
+                  }
+                }
+              }
+              // 生成中：最后一条 assistant 消息尚未定稿，隐藏底部操作栏，
+              // 待状态回到 ready 后再显示，避免对半截内容点赞/复制/朗读。
+              // 用 useChat 的 status 而非 isLoading：后者含 streamManager 标志，
+              // 流结束后可能残留 true，会导致操作栏一直不出现。
+              const isGenerating = status === "streaming" || status === "submitted";
+              const isLastAssistant =
+                message.role === "assistant" &&
+                message === messages[messages.length - 1];
+              return <AgentMessage key={message.id} message={message} onOpenFile={onOpenFile} modelName={message.role === "assistant" ? messageModel : undefined} hideActions={isGenerating && isLastAssistant} />;
             })
           )}
 
@@ -1342,29 +1460,47 @@ export function AgentPanel({
           {isLoading &&
             messages.length > 0 &&
             messages[messages.length - 1].role === "user" && (
-              <div className="relative my-4">
-                <div className="relative flex items-center gap-3 rounded-lg border border-primary/30 bg-gradient-to-r from-primary/10 via-accent/5 to-primary/10 p-4 backdrop-blur-sm animate-glow-pulse overflow-hidden">
-                  {/* Animated gradient background */}
-                  <div className="absolute inset-0 bg-gradient-to-r from-primary/5 via-accent/10 to-primary/5 animate-[gradient-rotate_3s_linear_infinite] bg-[length:200%_100%]" />
-                  {/* Scanning line effect */}
-                  <div className="absolute inset-x-0 top-0 h-full overflow-hidden">
-                    <div className="absolute inset-x-0 h-px bg-gradient-to-r from-transparent via-primary/60 to-transparent animate-[scan-line_2s_linear_infinite]" />
-                  </div>
-                  {/* Glow orbs */}
-                  <div className="absolute -left-4 -top-4 h-16 w-16 rounded-full bg-primary/20 blur-xl animate-pulse" />
-                  <div className="absolute -right-4 -bottom-4 h-12 w-12 rounded-full bg-accent/20 blur-xl animate-pulse [animation-delay:0.5s]" />
-                  <ThinkingIndicator label="Innoscale thinking" />
-                </div>
+              <div className="ib-thinking" role="status" aria-live="polite">
+                <span className="ib-thinking-orb" aria-hidden="true" />
+                <span>InnoScale 正在思考</span>
+                <span className="ib-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
               </div>
             )}
 
           {/* Chat error indicator */}
           {chatError && !isLoading && (
-            <div className="flex items-start gap-2 text-[#f7768e] text-xs rounded border border-[#f7768e]/30 bg-[#f7768e]/5 px-3 py-2">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>{chatError.message || "Request failed. Try again."}</span>
-            </div>
+            isCreditLimitMessage(chatError.message) ? (
+              <CreditLimitNotice onRetry={messages.at(-1)?.role === "user" ? () => void regenerate() : undefined} />
+            ) : (
+              <div role="alert" className="flex items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                <span>{chatError.message || "Request failed. Try again."}</span>
+              </div>
+            )
           )}
+
+          {/* 追问建议：一条回答结束后给下一步，避免对话区只剩一大片空白 */}
+          {shell &&
+            !isLoading &&
+            !chatError &&
+            messages.length > 0 &&
+            messages[messages.length - 1].role === "assistant" && (
+              <div className="ib-followups">
+                {["展开讲讲关键细节", "给出可执行的下一步", "整理成表格"].map((text) => (
+                  <button
+                    key={text}
+                    type="button"
+                    className="ib-followup"
+                    onClick={() => {
+                      setInput(text);
+                      requestAnimationFrame(() => inputRef.current?.focus());
+                    }}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            )}
         </div>
       </ScrollArea>
 
@@ -1390,7 +1526,7 @@ export function AgentPanel({
 
       {/* Draggable divider */}
       <div
-        className="relative z-20 h-1.5 cursor-row-resize group shrink-0 flex items-center justify-center"
+        className="ib-dragdivider relative z-20 h-1.5 cursor-row-resize group shrink-0 flex items-center justify-center"
         onMouseDown={handleDragStart}
       >
         <div className="absolute inset-x-0 top-0 h-px bg-agent-border" />
@@ -1401,7 +1537,7 @@ export function AgentPanel({
           The autocomplete popover lives in an un-clipped wrapper: the input
           container below uses overflow-hidden for its resizable height, which
           would otherwise clip a popover anchored with bottom-full. */}
-      <div className="relative z-30 shrink-0">
+      <div className="ib-composer-area relative z-30 shrink-0">
         {/* Slash command autocomplete */}
         {showAutocomplete && (
           <SkillAutocomplete
@@ -1425,9 +1561,6 @@ export function AgentPanel({
         <div className="ib-agent-composer-inner flex min-h-0 flex-1 flex-col gap-1 px-3 py-2">
           {/* Row 1: full-width message input */}
           <div className="flex min-h-0 flex-1 items-start gap-2">
-            <span className="text-agent-purple font-bold shrink-0 select-none leading-6">
-              &gt;
-            </span>
             <textarea
               ref={inputRef}
               value={input}
@@ -1452,11 +1585,27 @@ export function AgentPanel({
 
           {/* Row 2: toolbar */}
           <div className="ib-agent-tools flex shrink-0 items-center gap-2">
-          {shell && onNewSession && (
-            <button type="button" onClick={onNewSession} title={tShell("newSession")} className="ib-agent-tool rounded p-1 text-[#57574f] hover:bg-[#f4f4f5]">
-              <Plus className="h-4 w-4" />
-            </button>
-          )}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="上传文件或图片"
+                onClick={() => fileInputRef.current?.click()}
+                className="ib-agent-tool rounded p-1 text-[#57574f] hover:bg-[#f4f4f5]"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">上传文件或图片</TooltipContent>
+          </Tooltip>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            multiple
+            accept="image/*,.pdf,.doc,.docx,.txt,.md,.csv,.xlsx,.xls,.json,.yaml,.yml,.tex,.py"
+            onChange={(e) => { void handleGenericUpload(e.target.files); e.target.value = ""; }}
+          />
           {/* Model selector */}
           <DropdownMenu
             onOpenChange={(open) => {
@@ -1480,54 +1629,43 @@ export function AgentPanel({
                       : tCommon("customModel")}
                   </Badge>
                 )}
-                {typeof selectedSupportsVision === "boolean" && (
-                  <Badge
-                    variant="outline"
-                    className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
-                      selectedSupportsVision
-                        ? "border-emerald-500/40 text-emerald-300"
-                        : "border-amber-500/40 text-amber-300"
-                    }`}
-                  >
-                    {selectedSupportsVision ? tCommon("multimodal") : tCommon("textOnly")}
-                  </Badge>
-                )}
                 <ChevronDown className="h-3 w-3 shrink-0" />
                 </>
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="w-72 max-h-80 overflow-y-auto">
-              <DropdownMenuLabel className="text-xs">{t("modelLabel")}</DropdownMenuLabel>
+            <DropdownMenuContent side="top" align="start" className="ib-select-menu ib-model-menu w-56">
+              <DropdownMenuLabel className="ib-menu-title">选择模型</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {availableProviders.map((provider) => (
-                <React.Fragment key={provider.id}>
-                  <DropdownMenuLabel className="text-xs text-muted-foreground">{provider.name}</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup
-                    key={provider.id}
-                    value={selectedProvider === provider.id ? (selectedModel ?? "") : ""}
-                    onValueChange={(modelId) => handleModelChange(provider.id, modelId)}
-                  >
-                    {provider.models.map((model: { id: string; name: string }) => (
-                      <DropdownMenuRadioItem key={model.id} value={model.id}>
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <span className="truncate">{model.name}</span>
-                          <Badge
-                            variant="outline"
-                            className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
-                              modelSupportsVision(provider.id, model.id)
-                                ? "border-emerald-500/40 text-emerald-300"
-                                : "border-amber-500/40 text-amber-300"
-                            }`}
-                          >
-                            {modelSupportsVision(provider.id, model.id) ? tCommon("multimodal") : tCommon("textOnly")}
-                          </Badge>
-                        </div>
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                  <DropdownMenuSeparator />
-                </React.Fragment>
-              ))}
+              <DropdownMenuRadioGroup
+                value={selectedProvider === "scireasoner" ? (selectedModel ?? "") : ""}
+                onValueChange={(modelId) => handleModelChange("scireasoner", modelId)}
+              >
+                <DropdownMenuRadioItem value={PROVIDERS.scireasoner.models[0].id}>
+                  <span className={`ib-opt-row${selectedProvider === "scireasoner" ? " active" : ""}`}>
+                    <span className="ib-opt-main">
+                      <span className="ib-opt-name">{PROVIDERS.scireasoner.models[0].name}</span>
+                      <span className="ib-opt-desc">科研专用</span>
+                    </span>
+                    {selectedProvider === "scireasoner" ? <Check className="ib-opt-check" /> : null}
+                  </span>
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuRadioGroup
+                value={selectedProvider === "deepseek" ? (selectedModel ?? "") : ""}
+                onValueChange={(modelId) => handleModelChange("deepseek", modelId)}
+              >
+                {PROVIDERS.deepseek.models.map((model) => {
+                  const active = selectedProvider === "deepseek" && selectedModel === model.id;
+                  return (
+                    <DropdownMenuRadioItem key={model.id} value={model.id}>
+                      <span className={`ib-opt-row${active ? " active" : ""}`}>
+                        <span className="ib-opt-name">{model.name}</span>
+                        {active ? <Check className="ib-opt-check" /> : null}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  );
+                })}
+              </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -1539,56 +1677,32 @@ export function AgentPanel({
                 <ChevronDown className="h-3 w-3" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-52">
-              <DropdownMenuLabel className="text-xs">{t("modeLabel")}</DropdownMenuLabel>
+            <DropdownMenuContent side="top" align="start" className="ib-select-menu ib-mode-menu w-52">
+              <DropdownMenuLabel className="ib-menu-title">{t("modeLabel")}</DropdownMenuLabel>
               <DropdownMenuSeparator />
               <DropdownMenuRadioGroup value={mode} onValueChange={(v) => handleModeChange(v as AgentMode)}>
-                <DropdownMenuRadioItem value="long-agent">
-                  <div className="flex flex-col">
-                    <span>{t("modeLongAgent")}</span>
-                    <span className="text-xs text-muted-foreground">{t("modeLongAgentDesc")}</span>
-                  </div>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="agent">
-                  <div className="flex flex-col">
-                    <span>{t("modeAgent")}</span>
-                    <span className="text-xs text-muted-foreground">{t("modeAgentDesc")}</span>
-                  </div>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="plan">
-                  <div className="flex flex-col">
-                    <span>{t("modePlan")}</span>
-                    <span className="text-xs text-muted-foreground">{t("modePlanDesc")}</span>
-                  </div>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="ask">
-                  <div className="flex flex-col">
-                    <span>{t("modeAsk")}</span>
-                    <span className="text-xs text-muted-foreground">{t("modeAskDesc")}</span>
-                  </div>
-                </DropdownMenuRadioItem>
+                {(["long-agent", "agent", "plan", "ask"] as AgentMode[]).map((item) => {
+                  const desc: Record<AgentMode, string> = {
+                    "long-agent": "长时间多步骤交互",
+                    agent: "读写文件、执行代码",
+                    plan: "分析代码、制定方案",
+                    ask: "回答代码相关问题",
+                  };
+                  return (
+                    <DropdownMenuRadioItem key={item} value={item}>
+                      <span className={`ib-opt-row${mode === item ? " active" : ""}`}>
+                        <span className="ib-opt-main">
+                          <span className="ib-opt-name">{t(MODE_LABEL_KEYS[item])}</span>
+                          <span className="ib-opt-desc">{desc[item]}</span>
+                        </span>
+                        {mode === item ? <Check className="ib-opt-check" /> : null}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  );
+                })}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
-          {shell && (
-            <button
-              type="button"
-              onClick={() => setShowMemoryPanel(true)}
-              title="智能体记忆"
-              className="ib-agent-tool shrink-0 rounded p-1 text-[#57574f] transition-colors hover:bg-[#f4f4f5]"
-            >
-              <Grid2X2 className="h-4 w-4" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowWorkspaceImagePicker(true)}
-            title={t("workspaceImagePickerTitle")}
-            className="ib-agent-tool shrink-0 rounded p-1 text-[#57574f] transition-colors hover:bg-[#f4f4f5]"
-            disabled={!aiEnabled || isSummarizing}
-          >
-            <ImagePlus className="h-4 w-4" />
-          </button>
           <div className="ml-auto flex items-center gap-1 shrink-0">
             {shell && (
             <button
@@ -1654,6 +1768,31 @@ export function AgentPanel({
           </div>
         </div>
       </div>
+
+      {shellEmpty && (
+        <>
+          <div className="ib-empty-chips">
+            {[
+              { icon: FileSearch, label: "读一篇论文", text: "帮我读一篇论文，提炼研究问题和结论" },
+              { icon: FlaskConical, label: "分析实验数据", text: "帮我分析实验数据，给出关键发现" },
+              { icon: LineChart, label: "检索研究进展", text: "帮我检索这个方向最近的研究进展" },
+            ].map(({ icon: Icon, label, text }) => (
+              <button
+                key={label}
+                type="button"
+                className="ib-empty-chip"
+                onClick={() => {
+                  setInput(text);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              >
+                <Icon />
+                {label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       </div>
 
       <WorkspaceImagePickerDialog

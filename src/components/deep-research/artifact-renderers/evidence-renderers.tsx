@@ -4,10 +4,7 @@ import type {
   SourceEntry,
 } from "@/lib/deep-research/types";
 import { Badge } from "@/components/ui/badge";
-import {
-  normalizeDisplayList,
-  truncateDisplayList,
-} from "../artifact-display-utils";
+import { normalizeDisplayList } from "../artifact-display-utils";
 import {
   ArtifactCard,
   ArtifactNotice,
@@ -16,6 +13,37 @@ import {
   SectionList,
 } from "../artifact-renderer-primitives";
 
+// 界面展示用的中文化映射，不改变产物数据里的枚举字面量。
+const UI_LABEL_ZH: Record<string, string> = {
+  intake: "需求接收",
+  plan: "规划",
+  evidence_gather: "证据检索",
+  evidence_extract: "证据提取",
+  summarize: "摘要整理",
+  synthesize: "综合归纳",
+  review: "审核",
+  audit: "审计",
+  validation_plan: "验证计划",
+  resource_request: "资源申请",
+  execute: "执行",
+  monitor: "监控",
+  result_collect: "结果收集",
+  result_compare: "结果对比",
+  approve: "批准",
+  final_report: "最终报告",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
+}
+
+function formatAuthorList(items: readonly string[], maxItems: number): string {
+  if (items.length <= maxItems) {
+    return items.join("、");
+  }
+  return `${items.slice(0, maxItems).join("、")} 等 ${items.length} 位`;
+}
+
 export function EvidenceCardDisplay({
   data,
   excerptLimit,
@@ -23,7 +51,7 @@ export function EvidenceCardDisplay({
   data: Record<string, unknown>;
   excerptLimit: number;
 }) {
-  const query = typeof data.query === "string" ? data.query : "Evidence retrieval";
+  const query = typeof data.query === "string" ? data.query : "证据检索";
   const retrievalStatus = typeof data.retrievalStatus === "string" ? data.retrievalStatus : "empty";
   const retrievalNotes = typeof data.retrievalNotes === "string" ? data.retrievalNotes : "";
   const coverageSummary = typeof data.coverageSummary === "string" ? data.coverageSummary : "";
@@ -51,7 +79,7 @@ export function EvidenceCardDisplay({
     <div className="space-y-4">
       <ArtifactCard className="space-y-3">
         <div className="space-y-1">
-          <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Research Query</div>
+          <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">研究查询</div>
           <div className="text-sm font-medium leading-relaxed">{query}</div>
         </div>
 
@@ -60,16 +88,16 @@ export function EvidenceCardDisplay({
             {formatEvidenceStatus(retrievalStatus)}
           </Badge>
           <Badge variant="outline" className="text-[10px]">
-            {sourcesFound} source{sourcesFound === 1 ? "" : "s"}
-            {typeof sourcesAttempted === "number" ? ` found / ${sourcesAttempted} attempted` : " found"}
+            {sourcesFound} 个来源
+            {typeof sourcesAttempted === "number" ? `（已尝试 ${sourcesAttempted} 个）` : ""}
           </Badge>
           <Badge variant="secondary" className="text-[10px]">
-            {rawExcerpts.length} excerpt{rawExcerpts.length === 1 ? "" : "s"}
+            {rawExcerpts.length} 条摘录
           </Badge>
         </div>
 
         {retrievalNotes ? (
-          <ArtifactNotice title="Retrieval Notes" tone={sourcesFound > 0 ? "blue" : "yellow"}>
+          <ArtifactNotice title="检索备注" tone={sourcesFound > 0 ? "blue" : "yellow"}>
             {retrievalNotes}
           </ArtifactNotice>
         ) : null}
@@ -80,7 +108,7 @@ export function EvidenceCardDisplay({
 
         {searchQueries.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">Search terms</div>
+            <div className="text-xs font-medium text-muted-foreground">搜索词</div>
             <div className="flex flex-wrap gap-1.5">
               {searchQueries.map((searchQuery, index) => (
                 <Badge key={`${searchQuery}-${index}`} variant="outline" className="max-w-full text-[10px]">
@@ -93,13 +121,13 @@ export function EvidenceCardDisplay({
 
         {recoveredFrom ? (
           <div className="text-[11px] text-muted-foreground">
-            Evidence card was reconstructed from {recoveredFrom.replace(/_/g, " ")}.
+            证据卡片由「{zhLabel(recoveredFrom)}」重建。
           </div>
         ) : null}
       </ArtifactCard>
 
       {sources.length > 0 ? (
-        <ArtifactSection title={`Sources (${sources.length})`}>
+        <ArtifactSection title={`来源（${sources.length}）`}>
           <div className="space-y-2">
             {sources.map((source, index) => {
               const authorNames = normalizeDisplayList(source.authors);
@@ -126,13 +154,13 @@ export function EvidenceCardDisplay({
                       </div>
                     </div>
                     <Badge variant="outline" className="shrink-0 text-[10px]">
-                      Source {index + 1}
+                      来源 {index + 1}
                     </Badge>
                   </div>
 
                   {authorNames.length > 0 ? (
                     <div className="text-xs text-muted-foreground">
-                      {truncateDisplayList(authorNames, 4)}
+                      {formatAuthorList(authorNames, 4)}
                     </div>
                   ) : null}
 
@@ -147,13 +175,13 @@ export function EvidenceCardDisplay({
           </div>
         </ArtifactSection>
       ) : (
-        <ArtifactNotice title="No Sources Retrieved" tone="yellow">
-          This evidence step did not return any usable sources.
+        <ArtifactNotice title="未检索到来源" tone="yellow">
+          本次证据检索未返回任何可用来源。
         </ArtifactNotice>
       )}
 
       {visibleExcerpts.length > 0 ? (
-        <ArtifactSection title={`Key Excerpts (${rawExcerpts.length})`}>
+        <ArtifactSection title={`关键摘录（${rawExcerpts.length}）`}>
           <div className="space-y-2">
             {visibleExcerpts.map((excerpt, index) => {
               const source = sources[excerpt.sourceIndex];
@@ -166,7 +194,7 @@ export function EvidenceCardDisplay({
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                     <Badge variant="secondary" className="text-[10px]">
-                      {source?.title ?? `Source ${excerpt.sourceIndex + 1}`}
+                      {source?.title ?? `来源 ${excerpt.sourceIndex + 1}`}
                     </Badge>
                     {location ? <span>{location}</span> : null}
                   </div>
@@ -176,7 +204,7 @@ export function EvidenceCardDisplay({
           </div>
           {hiddenExcerptCount > 0 ? (
             <div className="text-[11px] text-muted-foreground">
-              Showing first {visibleExcerpts.length} excerpts. {hiddenExcerptCount} more excerpt{hiddenExcerptCount === 1 ? "" : "s"} remain in the raw artifact.
+              仅显示前 {visibleExcerpts.length} 条摘录，原始产物中还有 {hiddenExcerptCount} 条。
             </div>
           ) : null}
         </ArtifactSection>
@@ -209,7 +237,7 @@ export function StructuredSummaryDisplay({ data }: { data: Record<string, unknow
       ) : null}
 
       {chapterPackets.map((packet, index) => {
-        const title = typeof packet.title === "string" ? packet.title : `Chapter Packet ${index + 1}`;
+        const title = typeof packet.title === "string" ? packet.title : `章节数据包 ${index + 1}`;
         const takeaways = Array.isArray(packet.keyTakeaways)
           ? packet.keyTakeaways.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
           : [];
@@ -233,22 +261,22 @@ export function StructuredSummaryDisplay({ data }: { data: Record<string, unknow
                 ) : null}
               </div>
               <Badge variant="outline" className="text-[10px] shrink-0">
-                Packet {index + 1}
+                数据包 {index + 1}
               </Badge>
             </div>
 
             {takeaways.length > 0 ? (
-              <SectionList title="Key Takeaways" items={takeaways} compact />
+              <SectionList title="关键结论" items={takeaways} compact />
             ) : null}
 
             {claims.length > 0 ? (
-              <ArtifactSection title={`Claims (${claims.length})`}>
+              <ArtifactSection title={`论断（${claims.length}）`}>
                 <div className="space-y-2">
                   {claims.slice(0, 6).map((claim, claimIndex) => (
                     <ArtifactCard key={`${title}-claim-${claimIndex}`} className="space-y-1">
                       <div className="text-sm">{typeof claim.text === "string" ? claim.text : JSON.stringify(claim)}</div>
                       {typeof claim.strength === "string" ? (
-                        <div className="text-[11px] text-muted-foreground">Strength: {claim.strength}</div>
+                        <div className="text-[11px] text-muted-foreground">强度：{claim.strength}</div>
                       ) : null}
                     </ArtifactCard>
                   ))}
@@ -257,15 +285,15 @@ export function StructuredSummaryDisplay({ data }: { data: Record<string, unknow
             ) : null}
 
             {citationKeys.length > 0 ? (
-              <SectionList title="Citation Keys" items={citationKeys} compact />
+              <SectionList title="引用标识" items={citationKeys} compact />
             ) : null}
 
             {openQuestions.length > 0 ? (
-              <SectionList title="Open Questions" items={openQuestions} compact />
+              <SectionList title="待确认问题" items={openQuestions} compact />
             ) : null}
 
             {typeof packet.recommendedSectionText === "string" && packet.recommendedSectionText.trim().length > 0 ? (
-              <ArtifactSection title="Section Seed">
+              <ArtifactSection title="章节初稿">
                 <MarkdownDisplay text={packet.recommendedSectionText} />
               </ArtifactSection>
             ) : null}
@@ -274,11 +302,11 @@ export function StructuredSummaryDisplay({ data }: { data: Record<string, unknow
       })}
 
       {crossSectionThemes.length > 0 ? (
-        <SectionList title="Cross-Section Themes" items={crossSectionThemes} />
+        <SectionList title="跨章节主题" items={crossSectionThemes} />
       ) : null}
 
       {globalOpenQuestions.length > 0 ? (
-        <SectionList title="Global Open Questions" items={globalOpenQuestions} />
+        <SectionList title="全局待确认问题" items={globalOpenQuestions} />
       ) : null}
     </div>
   );
@@ -313,15 +341,15 @@ function isEvidenceExcerpt(value: unknown): value is RawExcerpt {
 function formatEvidenceStatus(status: string): string {
   switch (status) {
     case "success":
-      return "Retrieved";
+      return "已检索到";
     case "partial":
-      return "Partial";
+      return "部分检索到";
     case "insufficient_evidence":
-      return "Limited Evidence";
+      return "证据不足";
     case "failed_retrieval":
-      return "Retrieval Failed";
+      return "检索失败";
     case "empty":
-      return "No Results";
+      return "无结果";
     default:
       return status;
   }
@@ -342,7 +370,7 @@ function normalizeEvidenceStatus(status: string): EvidenceRetrievalStatus {
 
 function formatSourceMetadata(source: SourceEntry): string {
   const parts = [source.year?.toString(), source.venue].filter(Boolean);
-  return parts.length > 0 ? parts.join(" • ") : "Source metadata unavailable";
+  return parts.length > 0 ? parts.join(" • ") : "来源元数据不可用";
 }
 
 function truncateText(text: string, maxLength: number): string {

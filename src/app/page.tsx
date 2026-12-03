@@ -1,26 +1,8 @@
-"use client";
+import { GuestHome } from "@/components/shell/guest-home";
+import { SignedInHome } from "@/components/shell/signed-in-home";
+import { getAuthContext } from "@/lib/auth/server";
 
-import { useEffect, useState } from "react";
-import { WelcomeScreen } from "@/components/shell/welcome-screen";
-import { normalizeWorkspaceBrowseSettings, type WorkspaceBrowseSettingsResponse } from "@/lib/workspace-settings";
-
-export default function HomePage() {
-  const [roots, setRoots] = useState<string[]>([]);
-
-  useEffect(() => {
-    let canceled = false;
-    fetch("/api/settings")
-      .then((res) => res.json())
-      .then((data: WorkspaceBrowseSettingsResponse) => {
-        if (!canceled) setRoots(normalizeWorkspaceBrowseSettings(data).workspaceRoots);
-      })
-      .catch(() => {
-        if (!canceled) setRoots([]);
-      });
-    return () => {
-      canceled = true;
-    };
-  }, []);
-
-  return <WelcomeScreen workspaceRoots={roots} />;
+export default async function HomePage() {
+  const auth = await getAuthContext();
+  return auth ? <SignedInHome /> : <GuestHome />;
 }

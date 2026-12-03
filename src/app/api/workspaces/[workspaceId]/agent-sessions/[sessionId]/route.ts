@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { UIMessage } from "ai";
+import { loadAgentReplyUsage } from "@/lib/billing/agent-reply-usage";
+import { withReplyUsage } from "@/lib/billing/reply-usage-types";
 import { jsonError } from "@/lib/api-errors";
 import { requireWorkspaceAccess } from "@/lib/auth/ownership";
 import {
@@ -13,11 +15,12 @@ type RouteParams = { params: Promise<{ workspaceId: string; sessionId: string }>
 export async function GET(request: NextRequest, { params }: RouteParams) {
   try {
     const { workspaceId, sessionId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const ownerUserId = historyOwnerId(access.workspace);
     const record = await getAgentHistoryStore().getSession(ownerUserId, workspaceId, sessionId);
-    return NextResponse.json(record);
+    const messages = await loadAgentReplyUsage(access.auth.user.id, workspaceId, sessionId, record.messages);
+    return NextResponse.json({ ...record, messages });
   } catch (error) {
     return agentHistoryError(error, "Failed to load agent session");
   }
@@ -26,7 +29,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 export async function PUT(request: NextRequest, { params }: RouteParams) {
   try {
     const { workspaceId, sessionId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const body = await request.json().catch(() => ({}));
     if (!Array.isArray(body.messages)) return jsonError("messages is required", 400);
@@ -35,7 +38,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       ownerUserId,
       workspaceId,
       sessionId,
-      body.messages as UIMessage[],
+      (body.messages as UIMessage[]).map(message => message && withReplyUsage(message)),
       {
         etag: typeof body.etag === "string" ? body.etag : null,
         replace: body.replace === true,
@@ -50,7 +53,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 export async function PATCH(request: NextRequest, { params }: RouteParams) {
   try {
     const { workspaceId, sessionId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const body = await request.json().catch(() => ({}));
     const name = typeof body.name === "string" ? body.name : "";
@@ -70,7 +73,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
   try {
     const { workspaceId, sessionId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const ownerUserId = historyOwnerId(access.workspace);
     const updated = await getAgentHistoryStore().deleteSession(ownerUserId, workspaceId, sessionId);

@@ -48,11 +48,12 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-function toPublicUser(user: typeof users.$inferSelect): PublicUser {
+export function toPublicUser(user: typeof users.$inferSelect): PublicUser {
   return {
     id: user.id,
     email: user.email,
     name: user.name,
+    avatar: user.avatar,
     role: user.role,
     isActive: user.isActive,
     lastLoginAt: user.lastLoginAt,

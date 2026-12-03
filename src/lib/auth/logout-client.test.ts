@@ -26,7 +26,7 @@ describe("logoutThroughIdentityProvider", () => {
     );
   });
 
-  it("falls back to /login when logoutUrl is absent", async () => {
+  it("falls back to the guest home when logoutUrl is absent", async () => {
     const assign = vi.fn();
     vi.stubGlobal("window", { location: { assign } });
     const fetchImpl = vi.fn().mockResolvedValue({
@@ -35,6 +35,6 @@ describe("logoutThroughIdentityProvider", () => {
     });
 
     await logoutThroughIdentityProvider(fetchImpl as unknown as typeof fetch);
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith("/");
   });
 });

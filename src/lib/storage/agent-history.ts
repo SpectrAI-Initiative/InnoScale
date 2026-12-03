@@ -68,10 +68,10 @@ export class AgentHistoryRequestError extends Error {
 export function nextAgentName(sessions: AgentSessionMeta[]): string {
   let max = 0;
   for (const session of sessions) {
-    const match = session.name.match(/^Agent (\d+)$/);
+    const match = session.name.match(/^任务(\d+)$/);
     if (match) max = Math.max(max, Number.parseInt(match[1], 10));
   }
-  return `Agent ${max + 1}`;
+  return `任务${max + 1}`;
 }
 
 export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
@@ -131,7 +131,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
       version: 1,
       session: {
         id: parsed.session.id,
-        name: typeof parsed.session.name === "string" ? parsed.session.name : "Agent 1",
+        name: typeof parsed.session.name === "string" ? parsed.session.name : "任务1",
         createdAt: parsed.session.createdAt || nowIso(),
         updatedAt: parsed.session.updatedAt || parsed.session.createdAt || nowIso(),
         messageCount: Number.isFinite(parsed.session.messageCount)
@@ -206,7 +206,7 @@ export function createAgentHistoryStore(options: {
       const index = loaded ?? emptyIndex();
       const result = await mutate(index);
       if (index.sessions.length === 0) {
-        const created = makeSessionMeta(nanoid(), "Agent 1");
+        const created = makeSessionMeta(nanoid(), "任务1");
         index.sessions = [created];
         index.activeSessionId = created.id;
         await writeSessionRecord(ownerUserId, workspaceId, {
@@ -283,7 +283,7 @@ export function createAgentHistoryStore(options: {
         version: 1,
         session: {
           ...(existing?.session ?? sanitized.session),
-          name: sanitized.session.name || existing?.session.name || "Agent 1",
+          name: sanitized.session.name || existing?.session.name || "任务1",
           messageCount: mergedMessages.length,
           updatedAt: nowIso(),
         },
@@ -467,7 +467,7 @@ export function createAgentHistoryStore(options: {
           const messages = stripFilePartsForStorage(sanitizeStoredMessages(session.messages ?? []));
           const meta = makeSessionMeta(
             session.id,
-            trimName(session.name, "Agent 1"),
+            trimName(session.name, "任务1"),
             createdAt,
           );
           meta.messageCount = messages.length;

@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import {
+  deriveSessionTitle,
+  isDefaultSessionName,
+  isDefaultResearchName,
+  nextResearchName,
+} from "./session-title";
+
+describe("deriveSessionTitle", () => {
+  it("去请求前缀并取第一个分句", () => {
+    expect(deriveSessionTitle("帮我分析一下时间序列 Transformer 的架构，顺便对比 CNN。")).toMatch(/^时间序列/);
+  });
+
+  it("保留短问题原文", () => {
+    expect(deriveSessionTitle("锂离子电池衰减机制"))
+      .toBe("锂离子电池衰减机制");
+  });
+
+  it("长标题截断并只在默认名时允许覆盖", () => {
+    expect(deriveSessionTitle("请调研大模型记忆机制在科研自动化的应用与局限")).toContain("…");
+    expect(isDefaultSessionName("任务1")).toBe(true);
+    expect(isDefaultSessionName("我的研究")).toBe(false);
+  });
+});
+
+describe("research default naming", () => {
+  it("从已有研究名推导下一个研究N", () => {
+    expect(nextResearchName(["研究1", "研究2", "我的课题"])).toBe("研究3");
+    expect(nextResearchName([])).toBe("研究1");
+  });
+
+  it("只有研究N默认名允许被首条输入覆盖", () => {
+    expect(isDefaultResearchName("研究1")).toBe(true);
+    expect(isDefaultResearchName("时间序列综述")).toBe(false);
+  });
+});

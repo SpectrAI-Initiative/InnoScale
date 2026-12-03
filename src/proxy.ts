@@ -1,5 +1,4 @@
 import { getAuthContext } from "@/lib/auth/server";
-import { keycloakNavigation } from "@/lib/auth/oidc/navigation";
 import { NextRequest, NextResponse } from "next/server";
 import {
   AUTH_SESSION_COOKIE,
@@ -68,10 +67,6 @@ export async function proxy(request: NextRequest) {
     return auth ? NextResponse.next() : NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const hasSession = authDisabled ? false : await hasValidSessionMarker(request);
-  if (!authDisabled && !hasSession) {
-    const identityNavigation = keycloakNavigation(request);
-    if (identityNavigation) return identityNavigation;
-  }
   const action = getAuthMiddlewareAction({
     pathname,
     authDisabled,
@@ -91,7 +86,7 @@ export async function proxy(request: NextRequest) {
   }
 
   const loginUrl = new URL("/login", request.url);
-  loginUrl.searchParams.set("next", pathname);
+  loginUrl.searchParams.set("next", pathname + request.nextUrl.search);
   return NextResponse.redirect(loginUrl);
 }
 

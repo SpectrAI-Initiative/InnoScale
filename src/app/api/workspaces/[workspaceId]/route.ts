@@ -12,7 +12,7 @@ export async function GET(
   try {
     const { workspaceId } = await params;
 
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) {
       return access;
     }
@@ -51,7 +51,7 @@ export async function PATCH(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) {
       return access;
     }
@@ -83,7 +83,7 @@ export async function DELETE(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) {
       return access;
     }

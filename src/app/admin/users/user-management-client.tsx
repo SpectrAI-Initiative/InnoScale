@@ -3,6 +3,8 @@
 import { CreditGrantForm } from "./credit-grant-form";
 import useSWR from "swr";
 import { Header } from "@/components/layout/header";
+import { Input } from "@/components/ui/input";
+import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -21,6 +23,7 @@ export function UserManagementClient() {
     fetcher,
   );
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
   const singleAdmin = data?.singleAdmin ?? false;
 
   async function request(path: string, init: RequestInit) {
@@ -69,6 +72,10 @@ export function UserManagementClient() {
   }
 
   const users = data?.users ?? [];
+  const search = query.trim().toLowerCase();
+  const visibleUsers = search
+    ? users.filter(user => [user.email, user.id].some(value => value.toLowerCase().includes(search)))
+    : users;
 
   return (
     <div className="min-h-screen bg-background">
@@ -98,6 +105,15 @@ export function UserManagementClient() {
             <CardDescription>{isLoading ? "Loading users..." : `${users.length} account(s)`}</CardDescription>
           </CardHeader>
           <CardContent>
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <label className="relative block w-full max-w-sm">
+                <span className="sr-only">按登录邮箱或业务用户 ID 搜索</span>
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
+                  placeholder="搜索登录邮箱或业务用户 ID" className="pl-9" />
+              </label>
+              {search && <span className="text-xs text-muted-foreground" role="status">找到 {visibleUsers.length} 个账号</span>}
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="border-b text-left text-muted-foreground">
@@ -110,11 +126,15 @@ export function UserManagementClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((user) => (
+                  {!isLoading && search && visibleUsers.length === 0 && (
+                    <tr><td colSpan={5} className="py-8 text-center text-muted-foreground">没有匹配的账号</td></tr>
+                  )}
+                  {visibleUsers.map((user) => (
                     <tr key={user.id} className="border-b last:border-0">
                       <td className="py-3 pr-4">
                         <div className="font-medium">{user.name}</div>
                         <div className="text-muted-foreground">{user.email}</div>
+                        <div className="mt-1 text-xs text-muted-foreground">用户 ID <code className="select-all">{user.id}</code></div>
                       </td>
                       <td className="py-3 pr-4">
                         {singleAdmin ? (

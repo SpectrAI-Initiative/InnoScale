@@ -23,14 +23,27 @@ describe("shell surface", () => {
     expect(surface.previewPath).toBe("/work/note.md");
   });
 
-  it("builds a research intake href without a session id", () => {
+  it("builds a research intake href that keeps the pre-created session id", () => {
+    // 点「+」先在左栏建空任务，右侧表单带着它的 id 进入 intake；提交时更新而非重建。
     const href = buildWorkspaceHref("ws-1", {
       view: "research",
-      researchSessionId: "old",
+      researchSessionId: "draft-1",
       intake: true,
       previewPath: "/work/note.md",
     });
-    expect(href).toBe("/workspace/ws-1?view=research&intake=1");
+    expect(href).toBe("/workspace/ws-1?view=research&intake=1&research=draft-1");
+  });
+
+  it("keeps a session id when the focus moves into intake", () => {
+    const next = surfaceFromResearchFocus(
+      { view: "research", researchSessionId: null, intake: false, previewPath: null },
+      { sessionId: "draft-2", intake: true },
+    );
+    expect(next.researchSessionId).toBe("draft-2");
+    expect(next.intake).toBe(true);
+    expect(buildWorkspaceHref("ws-1", next)).toBe(
+      "/workspace/ws-1?view=research&intake=1&research=draft-2",
+    );
   });
 
   it("moves the surface onto a research session from a focus event", () => {

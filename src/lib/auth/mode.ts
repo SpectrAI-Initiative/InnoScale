@@ -9,6 +9,7 @@ export const ANONYMOUS_AUTH_CONTEXT: AuthContext = {
     id: "anonymous-admin",
     email: "anonymous@local",
     name: "Anonymous Admin",
+    avatar: null,
     role: "admin",
     isActive: true,
     lastLoginAt: null,

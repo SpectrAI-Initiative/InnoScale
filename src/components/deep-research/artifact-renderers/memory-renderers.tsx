@@ -6,6 +6,28 @@ import {
   SectionList,
 } from "../artifact-renderer-primitives";
 
+// 界面展示用的中文化映射，不改变产物数据里的枚举字面量。
+const UI_LABEL_ZH: Record<string, string> = {
+  planning: "规划中",
+  evidence_gathering: "证据收集中",
+  execution: "执行中",
+  synthesis: "综合中",
+  completed: "已完成",
+  checkpoint: "检查点",
+  memory: "记忆",
+  claim: "论断",
+  gap: "缺口",
+  decision: "决策",
+  requirement: "需求",
+  constraint: "约束",
+  hypothesis: "假设",
+  finding: "发现",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
+}
+
 export function MemoryProfileDisplay({ data }: { data: Record<string, unknown> }) {
   const activeRequirements = Array.isArray(data.activeRequirements) ? data.activeRequirements as string[] : [];
   const activeConstraints = Array.isArray(data.activeConstraints) ? data.activeConstraints as string[] : [];
@@ -16,11 +38,11 @@ export function MemoryProfileDisplay({ data }: { data: Record<string, unknown> }
   return (
     <div className="space-y-3">
       <ArtifactCard className="space-y-2">
-        <div className="text-sm font-medium">{String(data.objective ?? "No objective recorded")}</div>
+        <div className="text-sm font-medium">{String(data.objective ?? "未记录目标")}</div>
         <div className="flex flex-wrap gap-2">
           {typeof data.currentPhase === "string" && (
             <Badge variant="outline" className="text-[10px]">
-              {String(data.currentPhase)}
+              {zhLabel(String(data.currentPhase))}
             </Badge>
           )}
           {typeof data.latestCheckpointTitle === "string" && data.latestCheckpointTitle && (
@@ -30,7 +52,7 @@ export function MemoryProfileDisplay({ data }: { data: Record<string, unknown> }
           )}
         </div>
         {typeof data.latestRecommendedNextAction === "string" && data.latestRecommendedNextAction && (
-          <ArtifactNotice tone="green" title="Latest Next Action">
+          <ArtifactNotice tone="green" title="最新下一步">
             {String(data.latestRecommendedNextAction)}
           </ArtifactNotice>
         )}
@@ -39,11 +61,11 @@ export function MemoryProfileDisplay({ data }: { data: Record<string, unknown> }
         )}
       </ArtifactCard>
 
-      <SectionList title="Active Requirements" items={activeRequirements} />
-      <SectionList title="Active Constraints" items={activeConstraints} />
-      <SectionList title="Open Questions" items={openQuestions} />
-      <SectionList title="Active Hypotheses" items={activeHypotheses} />
-      <SectionList title="Key Decisions" items={keyDecisions} />
+      <SectionList title="当前需求" items={activeRequirements} />
+      <SectionList title="当前约束" items={activeConstraints} />
+      <SectionList title="待确认问题" items={openQuestions} />
+      <SectionList title="当前假设" items={activeHypotheses} />
+      <SectionList title="关键决策" items={keyDecisions} />
     </div>
   );
 }
@@ -57,12 +79,12 @@ export function MemorySnapshotDisplay({ data }: { data: Record<string, unknown> 
   return (
     <div className="space-y-3">
       <ArtifactCard className="space-y-2">
-        <div className="text-sm font-medium">{String(data.title ?? "Memory Snapshot")}</div>
+        <div className="text-sm font-medium">{String(data.title ?? "记忆快照")}</div>
         {typeof data.summary === "string" && data.summary && (
           <div className="text-sm leading-relaxed">{String(data.summary)}</div>
         )}
         {typeof data.nextStep === "string" && data.nextStep && (
-          <ArtifactNotice title="Next Step" tone="blue">
+          <ArtifactNotice title="下一步" tone="blue">
             {String(data.nextStep)}
           </ArtifactNotice>
         )}
@@ -77,9 +99,9 @@ export function MemorySnapshotDisplay({ data }: { data: Record<string, unknown> 
         )}
       </ArtifactCard>
 
-      <SectionList title="Accepted Facts" items={acceptedFacts} />
-      <SectionList title="Contested Facts" items={contestedFacts} />
-      <SectionList title="Unresolved Gaps" items={unresolvedGaps} />
+      <SectionList title="已确认事实" items={acceptedFacts} />
+      <SectionList title="有争议事实" items={contestedFacts} />
+      <SectionList title="未解决的缺口" items={unresolvedGaps} />
     </div>
   );
 }
@@ -93,14 +115,14 @@ export function MemoryIndexDisplay({ data }: { data: Record<string, unknown> }) 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {typeof data.itemCount === "number" && (
           <Badge variant="outline" className="text-[10px]">
-            {Number(data.itemCount)} item(s)
+            {Number(data.itemCount)} 项
           </Badge>
         )}
         {Boolean(data.stats && typeof data.stats === "object") && (
           <span>{JSON.stringify(data.stats)}</span>
         )}
         {sourceOfTruth && (
-          <span>source-of-truth: {sourceOfTruth}</span>
+          <span>权威来源：{sourceOfTruth}</span>
         )}
       </div>
 
@@ -108,15 +130,15 @@ export function MemoryIndexDisplay({ data }: { data: Record<string, unknown> }) 
         {items.map((item, index) => (
           <ArtifactCard key={String(item.id ?? index)} className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="text-sm font-medium">{String(item.title ?? "Untitled memory")}</div>
+              <div className="text-sm font-medium">{String(item.title ?? "未命名记忆")}</div>
               {typeof item.kind === "string" && (
                 <Badge variant="secondary" className="text-[10px]">
-                  {String(item.kind)}
+                  {zhLabel(String(item.kind))}
                 </Badge>
               )}
               {typeof item.category === "string" && (
                 <Badge variant="outline" className="text-[10px]">
-                  {String(item.category)}
+                  {zhLabel(String(item.category))}
                 </Badge>
               )}
             </div>
@@ -125,7 +147,7 @@ export function MemoryIndexDisplay({ data }: { data: Record<string, unknown> }) 
             </div>
             {Array.isArray(item.anchors) && (item.anchors as Array<Record<string, unknown>>).length > 0 && (
               <div className="text-[11px] text-muted-foreground">
-                Anchor: {(item.anchors as Array<Record<string, unknown>>).slice(0, 2).map((anchor) => {
+                锚点：{(item.anchors as Array<Record<string, unknown>>).slice(0, 2).map((anchor) => {
                   const parts: string[] = [];
                   if (typeof anchor.artifactType === "string") parts.push(String(anchor.artifactType));
                   if (typeof anchor.artifactId === "string") parts.push(String(anchor.artifactId));

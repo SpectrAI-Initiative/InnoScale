@@ -239,7 +239,7 @@
     "placeholderAsk": "Ask a question about your code...",
     "placeholderLongAgent": "Describe a task requiring extended interaction...",
     "emptyState": "I can read, write, and execute code in your workspace. Ask me anything!",
-    "disabledState": "AI agent requires an API key. Please set OPENAI_API_KEY or ANTHROPIC_API_KEY in .env.local.",
+    "disabledState": "AI capabilities are not available yet. Please retry later or contact your administrator.",
     "stop": "Stop",
     "send": "Send",
     "sendHint": "Send (Enter). Shift+Enter for a new line",
@@ -264,7 +264,7 @@
       "submitK8sJob": "Submit cluster job"
     },
     "clearContext": "Clear context",
-    "clearContextHint": "Clear this conversation and start a new one. You can first save the useful parts as a memory note in the Notes panel.",
+    "clearContextHint": "Clear the current conversation context and start a new one.",
     "clearDialogTitle": "Clear context",
     "clearDialogDesc": "This clears the current conversation. Select useful messages and click Next to have the AI turn them into a memory note in the Notes panel, or click Clear without saving.",
     "overflowDialogTitle": "Context almost full",
@@ -314,7 +314,8 @@
     "workspaceImagePickerAttach": "Attach image",
     "workspaceImagePickerEmpty": "No images in this folder.",
     "workspaceImageBrowseFailed": "Failed to browse workspace images.",
-    "workspaceImageAttachFailed": "Failed to attach workspace image."
+    "workspaceImageAttachFailed": "Failed to attach workspace image.",
+    "remoteSessionExpired": "The remote model session has expired. Please refresh REMOTE_AGENT_COOKIE on the server and retry."
   },
   "report": {
     "tabReport": "Research report",
@@ -996,6 +997,9 @@
     "insertCitation": "Add to the current chat",
     "copyName": "Copy name",
     "copiedName": "File name copied",
-    "execution": "Execution"
+    "execution": "Execution",
+    "searchPhase1": "Connecting to multiple academic databases, results arrive progressively…",
+    "searchPhase2": "Some sources are slow; still searching, please wait…",
+    "searchPhase3": "Taking longer than usual; retrieving the last available source…"
   }
 }

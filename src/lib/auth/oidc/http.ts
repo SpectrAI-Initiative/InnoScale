@@ -6,6 +6,7 @@ import { attachAuthCookies, createAuthSession } from "../server";
 import { isAuthDisabled } from "../mode";
 import { resolveRoleAwareRedirectPath } from "../redirect-policy";
 import { resolveSafeRedirectPath } from "../cli-handoff";
+import { ACCOUNT_EMAIL_PATTERN } from "./start-url";
 
 function noCache(response: NextResponse) {
   response.headers.set("Cache-Control", "no-store");
@@ -36,6 +37,10 @@ export async function startOidc(request: NextRequest) {
       expiresAt: Date.now() + TRANSACTION_SECONDS * 1000 };
     await oidcRepository.save(tx);
     const target = new URL(authorizationUrl(config, metadata, state, tx));
+    const email = request.nextUrl.searchParams.get("email")?.trim();
+    if (email && email.length <= 320 && ACCOUNT_EMAIL_PATTERN.test(email)) {
+      target.searchParams.set("login_hint", email);
+    }
     if (isKeycloakMode() && request.nextUrl.searchParams.get("action") === "register") {
       target.pathname = target.pathname.replace(/\/auth$/, "/registrations");
     }

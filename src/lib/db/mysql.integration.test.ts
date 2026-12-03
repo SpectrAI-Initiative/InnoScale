@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, getTableName, isNull, isTable } from "drizzle-orm";
 import { SETUP_TIMEOUT_MS, describeMysql, setUpTestDatabase } from "./test-mysql";
 
 /**
@@ -63,7 +63,8 @@ describeMysql("MySQL schema integration", () => {
        WHERE table_schema = DATABASE() AND table_name <> '__drizzle_migrations'`,
     );
     const tables = rows as Array<{ name: string; collation: string }>;
-    expect(tables.length).toBe(23);
+    const schemaTables = Object.values(schema).flatMap((value) => isTable(value) ? [getTableName(value)] : []);
+    expect(tables.map(({ name }) => name).sort()).toEqual(schemaTables.sort());
     expect(new Set(tables.map((t) => t.collation))).toEqual(new Set(["utf8mb4_bin"]));
   });
 

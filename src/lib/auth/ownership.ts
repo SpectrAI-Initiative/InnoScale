@@ -19,8 +19,8 @@ export function canAccessOwner(auth: AuthContext, ownerUserId: string | null): b
   return ownerUserId === auth.user.id;
 }
 
-export function ownedWorkspaceFilter(auth: AuthContext) {
-  if (isAuthDisabled() || auth.user.role === "admin") {
+export function ownedWorkspaceFilter(auth: AuthContext, personal = false) {
+  if (isAuthDisabled() || (!personal && auth.user.role === "admin")) {
     return undefined;
   }
 
@@ -54,6 +54,7 @@ export function ownedSkillFilter(auth: AuthContext) {
 export async function requireWorkspaceAccess(
   request: NextRequest,
   workspaceId: string,
+  options?: { personal?: boolean },
 ): Promise<{ auth: AuthContext; workspace: typeof workspaces.$inferSelect } | NextResponse> {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) {
@@ -63,7 +64,7 @@ export async function requireWorkspaceAccess(
   const [workspace] = await db
     .select()
     .from(workspaces)
-    .where(and(eq(workspaces.id, workspaceId), ownedWorkspaceFilter(auth)))
+    .where(and(eq(workspaces.id, workspaceId), ownedWorkspaceFilter(auth, options?.personal)))
     .limit(1);
 
   if (!workspace) {

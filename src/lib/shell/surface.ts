@@ -51,7 +51,8 @@ export function surfaceFromResearchFocus(surface: ShellSurface, focus: ResearchF
   return {
     ...surface,
     view: "research",
-    researchSessionId: focus.intake ? null : focus.sessionId,
+    // intake 也保留 sessionId：点「+」时先创建的空任务需要在右侧表单里继续填写。
+    researchSessionId: focus.sessionId,
     intake: focus.intake,
     previewPath: null,
   };
@@ -62,7 +63,7 @@ export function buildWorkspaceHref(workspaceId: string, surface: ShellSurface): 
   if (surface.view !== "agent") params.set("view", surface.view);
   if (surface.view === "research") {
     if (surface.intake) params.set("intake", "1");
-    else if (surface.researchSessionId) params.set("research", surface.researchSessionId);
+    if (surface.researchSessionId) params.set("research", surface.researchSessionId);
   }
   if (surface.view === "agent" && surface.previewPath) params.set("file", surface.previewPath);
   const query = params.toString();

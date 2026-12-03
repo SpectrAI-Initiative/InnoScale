@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,7 +31,53 @@ interface RoleStudioPanelProps {
       metadata?: Record<string, unknown>;
       relatedArtifactIds?: string[];
     },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+}
+
+// 界面展示用的中文化映射，不改变后端数据里的枚举字面量。
+const UI_LABEL_ZH: Record<string, string> = {
+  // 角色名称
+  Researcher: "研究员",
+  "Main Brain": "研究员",
+  Reviewer: "结果与证据分析师",
+  Synthesizer: "结果与证据分析师",
+  "Literature Intelligence Analyst": "文献情报分析师",
+  "Experiment Architecture Designer": "实验架构设计师",
+  "Research Software Engineer": "研究软件工程师",
+  "Experiment Operations Engineer": "实验运维工程师",
+  "Results and Evidence Analyst": "结果与证据分析师",
+  "Research Asset Reuse Specialist": "研究资产复用专家",
+  // 角色分工
+  "End-to-end research coordination": "端到端研究协调",
+  "Literature assistance": "文献支持",
+  "Experiment architecture design": "实验架构设计",
+  "Research code implementation": "研究代码实现",
+  "Experiment execution": "实验执行",
+  "Result analysis": "结果分析",
+  "Achievement reuse": "成果复用",
+  // 提示词/技能类型
+  system: "系统提示",
+  task_intake: "任务接收",
+  progress_update: "进度更新",
+  handoff: "交接",
+  escalation: "升级上报",
+  completion: "完成",
+  literature_analysis: "文献分析",
+  experiment_design: "实验设计",
+  code_implementation: "代码实现",
+  experiment_execution: "实验执行",
+  result_analysis: "结果分析",
+  artifact_packaging: "产物封装",
+  coordination: "协调",
+  // 协作类型
+  delegation: "委派",
+  review: "审核",
+  feedback: "反馈",
+  reuse: "复用",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
 }
 
 function isRoleNode(node: DeepResearchNode): boolean {
@@ -68,13 +114,20 @@ export function RoleStudioPanel({
 }: RoleStudioPanelProps) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  // 角色卡片即使没有关联的工作流节点，也应该能点开查看定义与发送指令。
+  const [manualRoleId, setManualRoleId] = useState<ModelRole | null>(null);
 
   const roleNodes = useMemo(
     () => nodes.filter(isRoleNode),
     [nodes],
   );
 
-  const activeRoleId = getRoleIdFromNode(selectedNode);
+  // 从路线图选中节点时，详情切回该节点对应的角色。
+  useEffect(() => {
+    setManualRoleId(null);
+  }, [selectedNode?.id]);
+
+  const activeRoleId = manualRoleId ?? getRoleIdFromNode(selectedNode);
   const activeRole = getStructuredRoleDefinition(activeRoleId);
   const activeRoleNode = roleNodes.find((node) => getRoleIdFromNode(node) === activeRoleId) ?? null;
   const activeRoleArtifact = findRoleArtifact(artifacts, activeRoleNode?.id ?? null);
@@ -96,7 +149,7 @@ export function RoleStudioPanel({
   if (!activeRole) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Structured role definitions are not available for this session.
+        当前会话暂无结构化角色定义。
       </div>
     );
   }
@@ -110,8 +163,9 @@ export function RoleStudioPanel({
     }
 
     setSending(true);
+    const submitted = draft;
     try {
-      await onSendMessage(content, {
+      const saved = await onSendMessage(content, {
         relatedNodeId: activeRoleNode?.id,
         metadata: {
           source: "role_studio",
@@ -121,7 +175,7 @@ export function RoleStudioPanel({
         },
         relatedArtifactIds: activeRoleArtifact ? [activeRoleArtifact.id] : undefined,
       });
-      setDraft("");
+      if (saved) setDraft(current => current === submitted ? "" : current);
     } finally {
       setSending(false);
     }
@@ -135,10 +189,10 @@ export function RoleStudioPanel({
             <div className="rounded-lg border border-border/60 bg-background p-3">
               <div className="flex items-center gap-2">
                 <Brain className="h-4 w-4 text-violet-500" />
-                <div className="text-sm font-semibold">Role Studio</div>
+                <div className="text-sm font-semibold">角色配置</div>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                Write directly to the Researcher or any worker role from the Auto Research tab.
+                在自动研究标签页中，可直接向研究员或任意工作角色发送消息。
               </p>
             </div>
 
@@ -151,6 +205,7 @@ export function RoleStudioPanel({
                   key={role.roleId}
                   type="button"
                   onClick={() => {
+                    setManualRoleId(role.roleId as ModelRole);
                     if (roleNode?.id) {
                       onSelectRoleNode?.(roleNode.id);
                     }
@@ -163,13 +218,13 @@ export function RoleStudioPanel({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-medium">{role.roleName}</div>
+                      <div className="text-sm font-medium">{zhLabel(role.roleName)}</div>
                       <div className="mt-1 text-[11px] text-muted-foreground">
-                        {role.workflowSegment}
+                        {zhLabel(role.workflowSegment)}
                       </div>
                     </div>
                     <Badge variant="secondary" className={`text-[10px] ${getRoleColorToken(role.roleId)}`}>
-                      {role.category === "main_brain" ? "Coordinator" : "Specialist"}
+                      {role.category === "main_brain" ? "协调角色" : "专业角色"}
                     </Badge>
                   </div>
                 </button>
@@ -184,13 +239,13 @@ export function RoleStudioPanel({
           <div className="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-background p-4">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base font-semibold">{activeRole.roleName}</h3>
+                <h3 className="text-base font-semibold">{zhLabel(activeRole.roleName)}</h3>
                 <Badge variant="secondary" className={`text-[10px] ${getRoleColorToken(activeRole.roleId)}`}>
-                  {activeRole.workflowSegment}
+                  {zhLabel(activeRole.workflowSegment)}
                 </Badge>
                 {activeRoleModel && (
                   <Badge variant="outline" className="text-[10px] font-mono">
-                    Model: {activeRoleModel}{activeRoleOverride ? " (Override)" : ""}
+                    模型：{activeRoleModel}{activeRoleOverride ? "（覆盖）" : ""}
                   </Badge>
                 )}
               </div>
@@ -199,15 +254,15 @@ export function RoleStudioPanel({
               </p>
             </div>
             <Badge variant="outline" className="text-[10px]">
-              Node linked: {activeRoleNode ? "yes" : "no"}
+              节点关联：{activeRoleNode ? "是" : "否"}
             </Badge>
           </div>
 
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm">Role Writing</CardTitle>
+              <CardTitle className="text-sm">角色指令撰写</CardTitle>
               <CardDescription className="text-xs">
-                Send a structured instruction to {activeRole.roleName}. The session will store the request against this role and generate a collaboration artifact.
+                向{zhLabel(activeRole.roleName)}发送结构化指令。会话会将该请求归属到此角色，并生成协作产物。
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -231,12 +286,12 @@ export function RoleStudioPanel({
               <Textarea
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
-                placeholder={`Write a structured instruction for ${activeRole.roleName}...`}
+                placeholder={`为${zhLabel(activeRole.roleName)}撰写结构化指令…`}
                 className="min-h-[120px] resize-none text-sm"
               />
               <div className="flex items-center justify-between gap-3">
                 <p className="text-[11px] text-muted-foreground">
-                  Messages sent here use the existing Auto Research session pipeline. When a structured role node exists, the message is attached to that node; otherwise it is stored as a role-targeted session instruction.
+                  此处发送的消息会进入现有的自动研究会话流程。若存在对应的结构化角色节点，消息将挂载到该节点；否则将作为定向到该角色的会话指令保存。
                 </p>
                 <Button
                   size="sm"
@@ -245,7 +300,7 @@ export function RoleStudioPanel({
                   disabled={!draft.trim() || sending}
                 >
                   <Send className="h-3.5 w-3.5" />
-                  Send to {activeRole.roleName}
+                  发送给{zhLabel(activeRole.roleName)}
                 </Button>
               </div>
             </CardContent>
@@ -254,7 +309,7 @@ export function RoleStudioPanel({
           <div className="grid gap-4 xl:grid-cols-2">
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Prompt Contracts</CardTitle>
+                <CardTitle className="text-sm">提示词契约</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {activeRole.prompts.map((prompt) => (
@@ -262,7 +317,7 @@ export function RoleStudioPanel({
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-medium">{prompt.title}</div>
                       <Badge variant="outline" className="text-[10px]">
-                        {prompt.kind}
+                        {zhLabel(prompt.kind)}
                       </Badge>
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
@@ -282,7 +337,7 @@ export function RoleStudioPanel({
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Skills</CardTitle>
+                <CardTitle className="text-sm">技能</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {activeRole.skills.map((skill) => (
@@ -290,7 +345,7 @@ export function RoleStudioPanel({
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-medium">{skill.name}</div>
                       <Badge variant="outline" className="text-[10px]">
-                        {skill.kind}
+                        {zhLabel(skill.kind)}
                       </Badge>
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
@@ -310,17 +365,17 @@ export function RoleStudioPanel({
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Collaboration Paths</CardTitle>
+                <CardTitle className="text-sm">协作路径</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {activeRole.collaborations.map((item, index) => (
                   <div key={`${item.partnerRoleId}-${item.collaborationType}-${index}`} className="rounded-lg border border-border/60 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-medium">
-                        {getStructuredRoleDisplayName(item.partnerRoleId)}
+                        {zhLabel(getStructuredRoleDisplayName(item.partnerRoleId))}
                       </div>
                       <Badge variant="outline" className="text-[10px]">
-                        {item.collaborationType}
+                        {zhLabel(item.collaborationType)}
                       </Badge>
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
@@ -340,17 +395,17 @@ export function RoleStudioPanel({
 
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Communication Protocols</CardTitle>
+                <CardTitle className="text-sm">通信协议</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {activeProtocols.map((protocol) => (
                   <div key={protocol.id} className="rounded-lg border border-border/60 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-medium">
-                        {getStructuredRoleDisplayName(protocol.fromRoleId)} to {getStructuredRoleDisplayName(protocol.toRoleId)}
+                        {zhLabel(getStructuredRoleDisplayName(protocol.fromRoleId))} → {zhLabel(getStructuredRoleDisplayName(protocol.toRoleId))}
                       </div>
                       <Badge variant="outline" className="text-[10px]">
-                        protocol
+                        协议
                       </Badge>
                     </div>
                     <p className="mt-2 text-xs leading-relaxed text-muted-foreground">

@@ -87,10 +87,10 @@ function readMessages(scope: string, workspaceId: string, sessionId: string): UI
 function nextName(sessions: AgentSession[]): string {
   let max = 0;
   for (const session of sessions) {
-    const match = session.name.match(/^Agent (\d+)$/);
+    const match = session.name.match(/^任务(\d+)$/);
     if (match) max = Math.max(max, parseInt(match[1], 10));
   }
-  return `Agent ${max + 1}`;
+  return `任务${max + 1}`;
 }
 
 function migrateIfNeeded(scope: string, workspaceId: string): AgentSession[] | null {
@@ -131,7 +131,7 @@ function migrateIfNeeded(scope: string, workspaceId: string): AgentSession[] | n
   if (hasLegacy) {
     return [{
       id: "default",
-      name: "Agent 1",
+      name: "任务1",
       createdAt: new Date().toISOString(),
     }];
   }
@@ -176,7 +176,7 @@ export function useAgentSessions(workspaceId: string) {
       if (loaded.length === 0) {
         loaded = [{
           id: nanoid(),
-          name: "Agent 1",
+          name: "任务1",
           createdAt: new Date().toISOString(),
         }];
       }
