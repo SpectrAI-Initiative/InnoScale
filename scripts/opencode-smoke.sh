@@ -58,8 +58,6 @@ gate_done() {
 
 cleanup() {
   say "Removing the smoke stack"
-  [[ -f "$state/relay.pid" ]] && kill "$(cat "$state/relay.pid")" 2>/dev/null || true
-  rm -f "$state/relay.pid"
   [[ -f "$state/compose.yml" ]] && "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   info "done"
@@ -178,23 +176,46 @@ smoke_env() {
   printf '%s' "${v:-${2:-}}"
 }
 
-# start_relay : run apps/api on the host with only the relay configured. nohup
-# keeps it alive after the script exits, so later gates find it running.
+# relay_pid : pid of the relay this script started; empty while none runs.
+relay_pid=""
+
+# stop_relay : stop the relay this script started, if any. Also the EXIT trap,
+# so no relay outlives the script. A pid file cannot do that on Windows: a
+# later shell cannot signal a process that an earlier one started.
+stop_relay() {
+  [[ -n "$relay_pid" ]] || return 0
+  kill "$relay_pid" 2>/dev/null || true
+  wait "$relay_pid" 2>/dev/null || true
+  relay_pid=""
+}
+trap stop_relay EXIT
+trap 'exit 130' INT TERM
+
+# start_relay : run apps/api on the host with only the relay configured, as a
+# child of this script.
 # DEEPSEEK_BASE_URL / RELAY_MODEL_MAP in .env.smoke choose the upstream and the
 # model-name rewriting; unset means the app's default (TokenHub) and no rewriting.
 start_relay() {
-  [[ -f "$state/relay.pid" ]] && kill "$(cat "$state/relay.pid")" 2>/dev/null || true
-  ( cd apps/api && RELAY_KEY="$relay_key" \
-      DEEPSEEK_API_KEY="$(smoke_env DEEPSEEK_API_KEY)" \
-      DEEPSEEK_BASE_URL="$(smoke_env DEEPSEEK_BASE_URL)" \
-      RELAY_MODEL_MAP="$(smoke_env RELAY_MODEL_MAP)" \
-      PORT=$relay_port HOST=127.0.0.1 nohup node dist/index.js > "$state/relay.log" 2>&1 < /dev/null &
-    echo $! > "$state/relay.pid" )
+  if curl -sS -o /dev/null --max-time 2 "$relay/health" 2>/dev/null; then
+    # Otherwise this relay would fail on the busy port and the checks below
+    # would quietly be answered by whatever is already listening.
+    say "Something already answers on $relay; it would mask this relay. Stop it first, then rerun."
+    info "Windows:   netstat -ano | grep LISTENING | grep :$relay_port   then   taskkill /PID <pid> /F"
+    info "Linux/mac: lsof -i :$relay_port   then   kill <pid>"
+    exit 1
+  fi
+  RELAY_KEY="$relay_key" \
+    DEEPSEEK_API_KEY="$(smoke_env DEEPSEEK_API_KEY)" \
+    DEEPSEEK_BASE_URL="$(smoke_env DEEPSEEK_BASE_URL)" \
+    RELAY_MODEL_MAP="$(smoke_env RELAY_MODEL_MAP)" \
+    PORT=$relay_port HOST=127.0.0.1 node apps/api/dist/index.js > "$state/relay.log" 2>&1 < /dev/null &
+  relay_pid=$!
 }
 
-# ensure_relay : start the relay when it is not answering (gates run on their own).
+# ensure_relay : make sure the relay of this script is answering; start it when
+# none is. Anything else on the port is rejected by start_relay.
 ensure_relay() {
-  curl -sS -o /dev/null --max-time 2 "$relay/health" 2>/dev/null && return 0
+  [[ -n "$relay_pid" ]] && curl -sS -o /dev/null --max-time 2 "$relay/health" 2>/dev/null && return 0
   say "Starting the model relay"
   start_relay
   wait_http "$relay/health" 20 || { say "relay did not start"; tail -n 12 "$state/relay.log"; exit 1; }
@@ -450,5 +471,5 @@ EOF
 fi
 
 printf '\n\033[1mSmoke finished: %s passed, %s failed. Samples in %s\033[0m\n' "$pass" "$fail" "$state"
-info "Stack and relay are left running. Remove them with: scripts/opencode-smoke.sh cleanup"
+info "The OpenCode stack is left running; the relay is stopped. Remove the stack with: scripts/opencode-smoke.sh cleanup"
 [[ $fail -eq 0 ]]
