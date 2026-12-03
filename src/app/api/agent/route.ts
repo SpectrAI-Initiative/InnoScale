@@ -262,6 +262,7 @@ async function billingPostHandler(req: NextRequest) {
 
     return result.toUIMessageStreamResponse({
       generateMessageId: () => runId,
+      onError: error => error instanceof InsufficientCreditsError ? error.message : "Agent execution failed.",
       messageMetadata: ({ part }) => part.type === "finish" ? { billingUsage: reply.usage() } : undefined,
       headers: {
         "X-Agent-Model": modelIdStr,

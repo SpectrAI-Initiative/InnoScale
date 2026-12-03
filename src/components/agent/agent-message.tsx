@@ -17,6 +17,7 @@ import { getImageFileParts } from "@/lib/ai/message-attachments";
 import { ImageAttachmentGrid } from "@/components/ui/image-attachment-grid";
 import { toast } from "sonner";
 import { conclusionFilesFromToolInputs } from "@/lib/shell/conclusion-files";
+import { isEmptyAssistantMessage } from "@/lib/agent/sanitize-agent-messages";
 import { readReplyUsage } from "@/lib/billing/reply-usage-types";
 import { MessageActionBar } from "@/components/shell/message-action-bar";
 
@@ -167,6 +168,7 @@ function AgentMessageImpl({
     })
     .filter((x) => x.failed);
   const hasFailedTool = failedTools.length > 0;
+  if (isEmptyAssistantMessage(message)) return null;
 
   // Assistant message — render parts
   return (

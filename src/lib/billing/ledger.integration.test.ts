@@ -22,6 +22,13 @@ describeMysql("billing transactions", () => {
     await Promise.all(Array.from({ length: 5 }, () => ledger.grantCredits("billing-u1", 5, meta)));
     expect((await ledger.getUsage("billing-u1")).balanceCredits).toBe(5);
     expect((await ledger.getUsage("billing-u2")).balanceCredits).toBe(0);
+    const { readCreditLimitDetails } = await import("./client-notice");
+    await expect(ledger.reserve("billing-u1", "above-balance", 6))
+      .rejects.toThrow("Insufficient credits (available=5, required=6)");
+    expect(readCreditLimitDetails("Insufficient credits (available=5, required=6)"))
+      .toEqual({ available: 5, required: 6 });
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 5, reservedCredits: 0 });
+
     expect((await ledger.getUsage("billing-u1")).entries).toEqual([expect.objectContaining({
       kind: "manual_topup", actorUserId: "billing-u1", deltaCredits: 5,
     })]);

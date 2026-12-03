@@ -6,6 +6,11 @@ export const CREDIT_SUPPORT_URL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(suppor
   ? `mailto:${supportEmail}?subject=${encodeURIComponent("InnoScale 额度申请")}`
   : null;
 
+export function readCreditLimitDetails(message?: string) {
+  const match = /^Insufficient credits \(available=(\d+), required=(\d+)\)$/.exec(message ?? "");
+  if (match) return { available: Number(match[1]), required: Number(match[2]) };
+}
+
 export function isCreditLimitMessage(message?: string) {
-  return message === CREDIT_LIMIT_MESSAGE || message === "INSUFFICIENT_CREDITS";
+  return message === CREDIT_LIMIT_MESSAGE || message === "INSUFFICIENT_CREDITS" || readCreditLimitDetails(message) !== undefined;
 }

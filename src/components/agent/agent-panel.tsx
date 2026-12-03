@@ -1,7 +1,7 @@
 "use client";
 
 import { CreditLimitNotice } from "@/components/shell/credit-limit-notice";
-import { CREDIT_LIMIT_MESSAGE, isCreditLimitMessage } from "@/lib/billing/client-notice";
+import { CREDIT_LIMIT_MESSAGE, isCreditLimitMessage, readCreditLimitDetails } from "@/lib/billing/client-notice";
 import React, { useRef, useEffect, useState, useMemo, useCallback } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { useChat } from "@ai-sdk/react";
@@ -75,7 +75,7 @@ import {
   hydrateMessages,
   persistAgentMessages,
 } from "@/lib/agent/agent-history-client";
-import { sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
+import { isEmptyAssistantMessage, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
 import { ImageAttachmentGrid } from "@/components/ui/image-attachment-grid";
 import {
   BUILTIN_COMMANDS,
@@ -377,7 +377,10 @@ export function AgentPanel({
           });
 
           // If the response is not OK or has no body, do not register with the manager
-          if (response.status === 402) return new Response(CREDIT_LIMIT_MESSAGE, { status: 402 });
+          if (response.status === 402) {
+            const message = await response.text().catch(() => "");
+            return new Response(isCreditLimitMessage(message) ? message : CREDIT_LIMIT_MESSAGE, { status: 402 });
+          }
           if (!response.ok || !response.body) {
             return response;
           }
@@ -879,6 +882,8 @@ export function AgentPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, status, isSummarizing, showMessageSelect, showMemoryPreview]);
 
+  const lastVisibleMessage = messages.findLast(message => !isEmptyAssistantMessage(message));
+  const retryMessageId = lastVisibleMessage?.role === "user" ? lastVisibleMessage.id : undefined;
   const isLoading = status === "submitted" || status === "streaming" || agentStreamManager.isActive(streamKey);
 
   // Notify parent of loading state changes (use ref to avoid effect re-triggering)
@@ -1470,7 +1475,10 @@ export function AgentPanel({
           {/* Chat error indicator */}
           {chatError && !isLoading && (
             isCreditLimitMessage(chatError.message) ? (
-              <CreditLimitNotice onRetry={messages.at(-1)?.role === "user" ? () => void regenerate() : undefined} />
+              <CreditLimitNotice
+                details={readCreditLimitDetails(chatError.message)}
+                onRetry={retryMessageId ? () => void regenerate({ messageId: retryMessageId }) : undefined}
+              />
             ) : (
               <div role="alert" className="flex items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                 <AlertCircle className="mt-0.5 size-3.5 shrink-0" />

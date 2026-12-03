@@ -16,6 +16,14 @@ function isKeepable(message: UIMessage | null | undefined): message is UIMessage
   return true;
 }
 
+export function isEmptyAssistantMessage(message: UIMessage): boolean {
+  return message.role === "assistant" && !(message.parts ?? []).some(part =>
+    part.type === "text" || part.type === "reasoning"
+      ? Boolean(part.text.trim())
+      : part.type !== "step-start",
+  );
+}
+
 function richness(message: UIMessage): number {
   return JSON.stringify(message).length;
 }

@@ -8,7 +8,11 @@ import { billingAccounts, billingLedger, billingPeriodGrants, billingReservation
 
 export class InsufficientCreditsError extends Error {
   readonly status = 402;
-  constructor() { super("Insufficient credits"); }
+  constructor(available?: number, required?: number) {
+    super(available !== undefined && required !== undefined
+      ? `Insufficient credits (available=${available}, required=${required})`
+      : "Insufficient credits");
+  }
 }
 
 /** Serialize all wallet mutations on the account row, including duplicate requests. */
@@ -110,7 +114,8 @@ export async function reserve(userId: string, reservationId: string, credits: nu
         || existing.agentSessionId !== (attribution?.agentSessionId ?? null)) throw new Error("Reservation conflict");
       return existing;
     }
-    if (account.balanceCredits - account.reservedCredits < credits) throw new InsufficientCreditsError();
+    const available = account.balanceCredits - account.reservedCredits;
+    if (available < credits) throw new InsufficientCreditsError(available, credits);
     await tx.update(billingAccounts).set({ reservedCredits: account.reservedCredits + credits, updatedAt: new Date().toISOString() }).where(eq(billingAccounts.userId, userId));
     const reservation = { id: reservationId, userId, credits, status: "reserved" as const, ...attribution };
     await tx.insert(billingReservations).values(reservation);
