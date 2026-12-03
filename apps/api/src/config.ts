@@ -44,11 +44,13 @@ export type Config = z.infer<typeof schema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The relay reuses the provider settings the app already has in SSM/env.
+  // Blank means unset, as in the Next app (`src/lib/ai/provider.ts`): an
+  // empty `DEEPSEEK_BASE_URL=` line must not fail startup.
   const input = {
     ...env,
-    RELAY_UPSTREAM_API_KEY: env.RELAY_UPSTREAM_API_KEY ?? env.DEEPSEEK_API_KEY,
+    RELAY_UPSTREAM_API_KEY: env.RELAY_UPSTREAM_API_KEY || env.DEEPSEEK_API_KEY || undefined,
     RELAY_UPSTREAM_BASE_URL:
-      env.RELAY_UPSTREAM_BASE_URL ?? env.DEEPSEEK_BASE_URL ?? "https://tokenhub.tencentmaas.com/v1",
+      env.RELAY_UPSTREAM_BASE_URL || env.DEEPSEEK_BASE_URL || "https://tokenhub.tencentmaas.com/v1",
   };
   const parsed = schema.safeParse(input);
   if (!parsed.success) {

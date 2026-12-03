@@ -27,6 +27,14 @@ describe("loadConfig", () => {
     expect(config.RELAY_UPSTREAM_BASE_URL).toBe("https://gateway.example/v1");
   });
 
+  it("treats blank provider settings as unset, like the Next app does", () => {
+    const config = loadConfig({ DEEPSEEK_API_KEY: "", DEEPSEEK_BASE_URL: "", RELAY_MODEL_MAP: "" });
+
+    expect(config.RELAY_UPSTREAM_API_KEY).toBeUndefined();
+    expect(config.RELAY_UPSTREAM_BASE_URL).toBe("https://tokenhub.tencentmaas.com/v1");
+    expect(config.AGENT_RUNTIME).toBe("legacy");
+  });
+
   it("refuses the opencode runtime without its relay and runtime secrets", () => {
     expect(() => loadConfig({ AGENT_RUNTIME: "opencode" })).toThrow(
       /OPENCODE_PASSWORD is required when AGENT_RUNTIME=opencode.*RELAY_KEY is required.*RELAY_UPSTREAM_API_KEY is required/,
