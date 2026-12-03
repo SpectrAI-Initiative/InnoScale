@@ -4,6 +4,10 @@
 # Override with DEPS_IMAGE=... / BASE_IMAGE=...
 ARG DEPS_IMAGE=innoscale-deps:24.04-node24.22.3
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
+# uid/gid of the runtime user. The control plane and the OpenCode sidecar are
+# built with the same values so files match under the shared /research mount.
+ARG APP_UID=1000
+ARG APP_GID=1000
 
 # ── Stage 1: Prebuilt dependencies (no npm ci here) ────────────────
 FROM ${DEPS_IMAGE} AS deps
@@ -40,8 +44,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
-RUN groupadd --system nodejs && \
-    useradd --system --gid nodejs --home-dir /app --shell /usr/sbin/nologin nextjs
+ARG APP_UID
+ARG APP_GID
+
+RUN groupadd --system --gid "${APP_GID}" nodejs && \
+    useradd --system --uid "${APP_UID}" --gid nodejs --home-dir /app --shell /usr/sbin/nologin nextjs
 
 # Copy standalone server output (includes traced node_modules with mysql2)
 COPY --from=builder /app/.next/standalone ./

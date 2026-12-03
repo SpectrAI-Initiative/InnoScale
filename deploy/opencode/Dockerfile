@@ -6,9 +6,14 @@
 ARG OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.1.4
 FROM ${OPENCODE_IMAGE}
 
+# Same uid/gid as the app image (see the root Dockerfile). Numeric on purpose:
+# the upstream image has no user name that matches the app's.
+ARG APP_UID=1000
+ARG APP_GID=1000
+
 ENV HOME=/var/lib/opencode
 
 RUN mkdir -p /var/lib/opencode \
-    && chown -R 1001:1001 /var/lib/opencode
+    && chown -R "${APP_UID}:${APP_GID}" /var/lib/opencode
 
-USER 1001:1001
+USER ${APP_UID}:${APP_GID}

@@ -3,9 +3,13 @@ services:
     build:
       context: .
       args:
-        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if needed)
+        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if missing)
         DEPS_IMAGE: ${DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}
         BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
+        # One uid/gid for the app, the control plane and the OpenCode sidecar,
+        # so files written under the shared /research mount stay accessible.
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
     # Ports and env_file live in the profile override:
     #   docker-compose.local.yml  -> .env.docker.local
     #   docker-compose.online.yml -> .env.docker.online
@@ -29,6 +33,8 @@ services:
       dockerfile: apps/api/Dockerfile
       args:
         BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
     volumes:
       # Same workspace mount as the app so path checks resolve identically.
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
@@ -43,6 +49,8 @@ services:
       dockerfile: deploy/opencode/Dockerfile
       args:
         OPENCODE_IMAGE: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}
