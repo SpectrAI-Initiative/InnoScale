@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { createAgentReplyMeter } from "@/lib/billing/agent-reply-usage";
 import { billingRequest } from "@/lib/billing/http";
 import { withBillingUser } from "@/lib/billing/model";
 import { InsufficientCreditsError, ensurePeriodFreeGrant, getUsage } from "@/lib/billing/ledger";
@@ -15,19 +17,20 @@ import { and, eq, or, isNull } from "drizzle-orm";
 import { parseSkillRow } from "@/lib/db/skills-utils";
 import { ensureProjectDefaultSkills } from "@/lib/db/default-skills";
 import { requirePathAccess, requireSkillAccess, requireWorkspaceAccess } from "@/lib/auth/ownership";
+import { HISTORY_ID_RE } from "@/lib/storage/agent-history";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
 
 async function billingPostHandler(req: NextRequest) {
   try {
     await ensureProjectDefaultSkills();
 
-    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale } =
+    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId } =
       await req.json();
 
     if (!workspaceId || !cwd || typeof cwd !== "string") {
       return new Response("Missing workspaceId or cwd", { status: 400 });
     }
-    const workspaceAccess = await requireWorkspaceAccess(req, workspaceId);
+    const workspaceAccess = await requireWorkspaceAccess(req, workspaceId, { personal: true });
     if (workspaceAccess instanceof Response) {
       return workspaceAccess;
     }
@@ -235,6 +238,13 @@ async function billingPostHandler(req: NextRequest) {
       typeof uiLocale === "string" ? uiLocale : undefined
     );
 
+    const runId = randomUUID();
+    const reply = createAgentReplyMeter({
+      agentRunId: runId,
+      agentWorkspaceId: workspaceAccess.workspace.id,
+      agentSessionId: typeof sessionId === "string" && HISTORY_ID_RE.test(sessionId)
+        ? sessionId : null,
+    });
     const result = withBillingUser(workspaceAccess.auth.user.id, () => streamText({
       model,
       system: systemPrompt,
@@ -245,12 +255,14 @@ async function billingPostHandler(req: NextRequest) {
       onError({ error }) {
         console.error("Agent stream error:", error);
       },
-    }));
+    }), reply);
 
     // Resolve the model ID string for cost tracking on the client side
     const modelIdStr = typeof model === "string" ? model : model.modelId;
 
     return result.toUIMessageStreamResponse({
+      generateMessageId: () => runId,
+      messageMetadata: ({ part }) => part.type === "finish" ? { billingUsage: reply.usage() } : undefined,
       headers: {
         "X-Agent-Model": modelIdStr,
         "X-Agent-Provider": providerId,

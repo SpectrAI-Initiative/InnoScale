@@ -29,6 +29,20 @@
       "when": 1796041098828,
       "tag": "0003_billing_key_encryption",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1796235278007,
+      "tag": "0004_user_profile_avatar",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1796276551160,
+      "tag": "0005_agent_reply_usage",
+      "breakpoints": true
     }
   ]
 }

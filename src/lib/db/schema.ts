@@ -43,6 +43,7 @@ export const users = mysqlTable("users", {
   id: id("id").primaryKey(),
   email: varchar("email", { length: 320 }).notNull(),
   name: longtext("name").notNull(),
+  avatar: longtext("avatar"),
   passwordHash: longtext("password_hash").notNull(),
   role: varchar("role", { length: 64, enum: ["admin", "user"] }).notNull().default("user"),
   isActive: boolean("is_active").notNull().default(true),
@@ -671,7 +672,13 @@ export const billingReservations = mysqlTable("billing_reservations", {
   tokens: bigint("tokens", { mode: "number" }),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
-}, (table) => [index("billing_reservations_user_idx").on(table.userId)]);
+  agentRunId: id("agent_run_id"),
+  agentWorkspaceId: id("agent_workspace_id"),
+  agentSessionId: id("agent_session_id"),
+}, (table) => [
+  index("billing_reservations_user_idx").on(table.userId),
+  index("billing_reservations_agent_run_idx").on(table.userId, table.agentWorkspaceId, table.agentSessionId, table.agentRunId),
+]);
 
 export const userAccessKeys = mysqlTable("user_access_keys", {
   userId: id("user_id").primaryKey().references(() => users.id),

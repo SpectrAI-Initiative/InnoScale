@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LanguageModelV3 } from "@ai-sdk/provider";
+import { readUIMessageStream, streamText } from "ai";
+import { createAgentReplyMeter } from "./agent-reply-usage";
+import type { LanguageModelV3, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 vi.mock("./ledger", () => ({ reserve: vi.fn(), commit: vi.fn(), ensurePeriodFreeGrant: vi.fn() }));
 import { commit, reserve } from "./ledger";
 import { meteredModel, withBillingUser } from "./model";
@@ -21,8 +23,38 @@ describe("metered model", () => {
   it("reserves before execution and commits real token usage", async () => {
     const model = fakeModel();
     await withBillingUser("u1", () => meteredModel(model).doGenerate({ prompt: [] }));
-    expect(reserve).toHaveBeenCalledWith("u1", expect.any(String), expect.any(Number));
+    expect(reserve).toHaveBeenCalledWith("u1", expect.any(String), expect.any(Number), undefined);
     expect(commit).toHaveBeenCalledWith("u1", expect.any(String), 20001);
+  });
+  it("exposes committed provider usage on the server-assigned streaming reply", async () => {
+    const model = fakeModel();
+    const attribution = { agentRunId: "reply", agentWorkspaceId: "w1", agentSessionId: "s1" };
+    const meter = createAgentReplyMeter(attribution);
+    vi.mocked(model.doStream).mockResolvedValueOnce({
+      stream: new ReadableStream<LanguageModelV3StreamPart>({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "text" });
+          controller.enqueue({ type: "text-delta", id: "text", delta: "answer" });
+          controller.enqueue({ type: "text-end", id: "text" });
+          controller.enqueue({
+            type: "finish",
+            usage: usage as LanguageModelV3Usage,
+            finishReason: { unified: "stop", raw: undefined },
+          });
+          controller.close();
+        },
+      }),
+    });
+    const result = withBillingUser("u1", () => streamText({ model: meteredModel(model), prompt: "question" }), meter);
+    const stream = result.toUIMessageStream({
+      generateMessageId: () => attribution.agentRunId,
+      messageMetadata: ({ part }) => part.type === "finish" ? { billingUsage: meter.usage() } : undefined,
+    });
+    let final;
+    for await (const message of readUIMessageStream({ stream })) final = message;
+    expect(reserve).toHaveBeenCalledWith("u1", expect.any(String), expect.any(Number), attribution);
+    expect(final).toMatchObject({ id: "reply", metadata: { billingUsage: { status: "settled", tokens: 20001, credits: 2 } } });
   });
   it("does not invoke provider when reservation fails", async () => {
     vi.mocked(reserve).mockRejectedValueOnce(new Error("Insufficient credits"));

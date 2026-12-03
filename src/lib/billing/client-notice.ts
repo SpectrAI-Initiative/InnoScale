@@ -1,0 +1,11 @@
+export const CREDIT_LIMIT_MESSAGE = "Insufficient credits";
+export const CREDIT_LIMIT_LABEL = "可用额度不足，请联系产品团队加额度。";
+
+const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || "support@innoscale.ai";
+export const CREDIT_SUPPORT_URL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(supportEmail)
+  ? `mailto:${supportEmail}?subject=${encodeURIComponent("InnoScale 额度申请")}`
+  : null;
+
+export function isCreditLimitMessage(message?: string) {
+  return message === CREDIT_LIMIT_MESSAGE || message === "INSUFFICIENT_CREDITS";
+}

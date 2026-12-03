@@ -39,6 +39,40 @@ describeMysql("billing transactions", () => {
     await ledger.refund("billing-u1", "r3");
     expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
   });
+  it("attributes a multi-call reply to its owner and totals actual ledger charges once", async () => {
+    const { createAgentReplyMeter, loadAgentReplyUsage } = await import("./agent-reply-usage");
+    const scope = {
+      agentRunId: "236ecf50-7baa-42b8-9d83-48fca29073ba",
+      agentWorkspaceId: "workspace",
+      agentSessionId: "session",
+    };
+    const meter = createAgentReplyMeter(scope);
+    const reply = { id: scope.agentRunId, role: "assistant", parts: [],
+      metadata: { billingUsage: { status: "settled", tokens: 99, credits: 99 }, other: true } } as const;
+    const messages = [{ ...reply, parts: [] }, { id: "old", role: "assistant" as const, parts: [] }];
+    await ledger.grantCredits("billing-u1", 5, { actorUserId: "billing-u1", reason: "reply test", idempotencyKey: "reply-test" });
+    for (const id of ["reply-call-1", "reply-call-2"]) {
+      await ledger.reserve("billing-u1", id, 1, scope);
+      meter.started(id);
+    }
+    await expect(ledger.reserve("billing-u1", "reply-call-1", 1, { ...scope, agentSessionId: "different" })).rejects.toThrow("Reservation conflict");
+    await ledger.commit("billing-u1", "reply-call-1", 10000);
+    meter.settled("reply-call-1", 10000, 1);
+    const load = (user = "billing-u1", workspace = "workspace", session = "session") =>
+      loadAgentReplyUsage(user, workspace, session, messages);
+    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending" } });
+    expect(meter.usage()).toEqual({ status: "pending" });
+    await ledger.commit("billing-u1", "reply-call-2", 10000);
+    await ledger.commit("billing-u1", "reply-call-2", 10000);
+    meter.settled("reply-call-2", 10000, 1);
+    expect(meter.usage()).toEqual({ status: "settled", tokens: 20000, credits: 2 });
+    const restored = await load();
+    expect(restored[0].metadata).toEqual({ other: true, billingUsage: meter.usage() });
+    expect(restored[1].metadata).toBeUndefined();
+    for (const result of [await load("billing-u2"), await load("billing-u1", "another"), await load("billing-u1", "workspace", "another")]) {
+      expect(result[0].metadata).toEqual({ other: true });
+    }
+  });
   it("grants once per Shanghai month, issues user-bound AK and stops after deadline", async () => {
     process.env.BILLING_FREE_GRANT_ENABLED = "true";
     process.env.BILLING_FREE_GRANT_UNTIL = "2026-12-31T23:59:59+08:00";
@@ -68,9 +102,13 @@ describeMysql("billing transactions", () => {
     await ledger.reserve("billing-u2", "consume-grant", 5000);
     await ledger.commit("billing-u2", "consume-grant", 100_000_000);
     const agent = await import("@/app/api/agent/route");
+    const researchSessions = await import("@/app/api/deep-research/sessions/route");
     const research = await import("@/app/api/deep-research/sessions/[id]/run/route");
     const request = (path: string) => new NextRequest("http://localhost" + path, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
     expect((await agent.POST(request("/api/agent"))).status).toBe(402);
+    const createResearch = await researchSessions.POST(request("/api/deep-research/sessions"));
+    expect(createResearch.status).toBe(402);
+    expect(await createResearch.json()).toEqual({ error: "Insufficient credits" });
     expect((await research.POST(request("/api/deep-research/sessions/r/run"), { params: Promise.resolve({ id: "r" }) })).status).toBe(402);
     delete process.env.BILLING_ENFORCEMENT_ENABLED;
     delete process.env.BILLING_FREE_GRANT_ENABLED;

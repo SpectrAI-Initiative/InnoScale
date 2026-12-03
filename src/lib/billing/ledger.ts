@@ -91,19 +91,28 @@ async function lockAccount(tx: BillingTx, userId: string) {
   return account;
 }
 
-export async function reserve(userId: string, reservationId: string, credits: number) {
+export type AgentBillingAttribution = {
+  agentRunId: string;
+  agentWorkspaceId: string;
+  agentSessionId: string | null;
+};
+
+export async function reserve(userId: string, reservationId: string, credits: number, attribution?: AgentBillingAttribution) {
   if (!Number.isSafeInteger(credits) || credits <= 0) throw new RangeError("Invalid reservation credits");
   if (!reservationId || reservationId.length > 191) throw new RangeError("Invalid reservation id");
   return db.transaction(async (tx) => {
     const account = await lockAccount(tx, userId);
     const [existing] = await tx.select().from(billingReservations).where(eq(billingReservations.id, reservationId)).for("update");
     if (existing) {
-      if (existing.userId !== userId || existing.credits !== credits || existing.status !== "reserved") throw new Error("Reservation conflict");
+      if (existing.userId !== userId || existing.credits !== credits || existing.status !== "reserved"
+        || existing.agentRunId !== (attribution?.agentRunId ?? null)
+        || existing.agentWorkspaceId !== (attribution?.agentWorkspaceId ?? null)
+        || existing.agentSessionId !== (attribution?.agentSessionId ?? null)) throw new Error("Reservation conflict");
       return existing;
     }
     if (account.balanceCredits - account.reservedCredits < credits) throw new InsufficientCreditsError();
     await tx.update(billingAccounts).set({ reservedCredits: account.reservedCredits + credits, updatedAt: new Date().toISOString() }).where(eq(billingAccounts.userId, userId));
-    const reservation = { id: reservationId, userId, credits, status: "reserved" as const };
+    const reservation = { id: reservationId, userId, credits, status: "reserved" as const, ...attribution };
     await tx.insert(billingReservations).values(reservation);
     return reservation;
   });
