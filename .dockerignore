@@ -4,6 +4,7 @@ node_modules
 # Build output
 .next
 apps/*/dist
+apps/*/dist-smoke
 
 # Runtime state and deployment backups
 backups/

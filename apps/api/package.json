@@ -2,7 +2,7 @@
   "name": "@innoscale/api",
   "version": "0.1.0",
   "private": true,
-  "description": "InnoScale control plane: agent runtime bridge, model relay and session mapping. Runs without Next.js.",
+  "description": "InnoScale control plane: model relay, session binding and the Gateway to the OpenCode runtime. Runs without Next.js.",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsup",
+    "build:smoke": "tsup --config tsup.smoke.config.ts",
     "start": "node dist/index.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

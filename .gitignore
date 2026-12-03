@@ -24,6 +24,8 @@
 # control plane (apps/*) build output and local installs
 /apps/*/node_modules/
 /apps/*/dist/
+# the smoke run's bundle of apps/api/src/smoke (scripts/opencode-smoke.sh)
+/apps/*/dist-smoke/
 
 # misc
 .DS_Store

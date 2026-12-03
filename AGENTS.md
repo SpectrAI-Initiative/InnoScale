@@ -116,7 +116,7 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 - Runtime sessions live in MySQL (`agent_runtime_sessions`), keyed by the product session. Resolve session ids and directories from the authenticated mapping, never from the client.
 - Never translate OpenCode events into UI messages. The control plane forwards the runtime's HTTP and SSE unchanged.
 - The browser reaches the runtime only through the Gateway (`/api/opencode/*`, `apps/api/src/gateway/`). Its route policy is a denylist in `gateway/policy.ts`, judged on the decoded and resolved path. When the runtime version changes, compare its route list against that file before upgrading.
-- Validate with `npm --prefix apps/api run typecheck && npm --prefix apps/api test` in addition to the root commands. Runtime facts and local setup are in `docs/开发说明.md`, section「Agent 运行时：OpenCode」.
+- Validate with `npm --prefix apps/api run typecheck && npm --prefix apps/api test` in addition to the root commands. When the Gateway or the runtime version changes, also run `scripts/opencode-smoke.sh`: it exercises the Gateway against a real OpenCode 2.1.4 (gate 4 is the evidence for gate I1). Runtime facts and local setup are in `docs/开发说明.md`, section「Agent 运行时：OpenCode」.
 
 ## Layout And Tests
 

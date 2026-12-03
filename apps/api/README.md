@@ -15,7 +15,8 @@ OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在�
 | `src/contract.ts` | 浏览器与 Gateway 之间的约定：路径和识别产品会话的请求头 |
 | `src/runtime-sessions.ts` | 映射表 `agent_runtime_sessions` 的读写 |
 | `src/deps.ts` | 生产环境的依赖装配（MySQL、Agent History、工作区规则） |
-| `src/testing/` | 内存版依赖和假 OpenCode，测试和冒烟用；不进镜像 |
+| `src/smoke/` | 冒烟用的控制面入口：内存版的用户、工作区和绑定，由 `scripts/opencode-smoke.sh` 构建到 `dist-smoke`；不进镜像 |
+| `src/testing/` | 内存版依赖和假 OpenCode，测试用；不进镜像 |
 
 `AGENT_RUNTIME=opencode` 时 `index.ts` 才装配依赖并注册绑定接口和 Gateway；`legacy` 下只有 `/health` 和模型中转，不连数据库。
 
@@ -28,6 +29,7 @@ npm ci                      # 在本目录
 npm run typecheck
 npm test
 npm run build               # tsup → dist/
+npm run build:smoke         # 冒烟入口 → dist-smoke/（scripts/opencode-smoke.sh 会自己调用）
 npm start                   # node dist/index.js
 npm run dev                 # tsx watch，开发用
 ```

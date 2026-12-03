@@ -7,10 +7,14 @@
 # be corrected against what the runtime really sends.
 #
 # Usage:
-#   scripts/opencode-smoke.sh              # gates 0-3 in order; stops at the first failure
+#   scripts/opencode-smoke.sh              # gates 0-4 in order; stops at the first failure
 #   scripts/opencode-smoke.sh 2            # rerun one gate (needs an earlier full run)
 #   scripts/opencode-smoke.sh cleanup      # remove the smoke stack and its images
 #   scripts/opencode-smoke.sh recheck      # gate 2's assertions on the saved samples; needs no Docker
+#
+# The control plane runs on the host from apps/api/dist-smoke (built by
+# `npm run build:smoke`): the real app with in-memory users, workspaces and
+# bindings, so gate 4 exercises the real cookie and binding checks.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,6 +28,7 @@ port=4096
 relay_port=18787
 base="http://127.0.0.1:${port}"
 relay="http://127.0.0.1:${relay_port}"
+gateway="$relay/api/opencode"         # OpenCode's /api/x is $gateway/api/x
 compose=(docker compose -p "$project" -f "$state/compose.yml")
 image="innoscale-smoke-opencode:2.1.4"
 
@@ -176,6 +181,65 @@ smoke_env() {
   printf '%s' "${v:-${2:-}}"
 }
 
+# sig TOKEN : the session signature cookie, signed the way the app signs it.
+sig() {
+  printf '%s' "$1" | node -e '
+    const crypto = require("crypto");
+    let token = "";
+    process.stdin.on("data", (chunk) => (token += chunk)).on("end", () => {
+      process.stdout.write(crypto.createHmac("sha256", process.argv[1]).update(token).digest("base64url"));
+    });
+  ' "$(cat "$state/auth-secret")"
+}
+
+# cookie_for USER : the Cookie header of a fixture user (alice or bob).
+cookie_for() {
+  local token
+  token="$(cat "$state/$1-token")"
+  printf 'INNOSCALE_session=%s; INNOSCALE_session_sig=%s' "$token" "$(sig "$token")"
+}
+
+# gw COOKIE METHOD PATH [curl args...] : OpenCode's own route through the
+# Gateway, for the product session $product. PATH is the route as OpenCode
+# spells it, /api included: /api/info, /api/session/<id>/message.
+gw() {
+  curl -sS --max-time 120 -X "$2" "$gateway$3" -H "Cookie: $1" -H "x-innoscale-session: $product" "${@:4}"
+}
+
+# api COOKIE METHOD PATH [curl args...] : the binding routes.
+api() {
+  curl -sS --max-time 30 -X "$2" "$relay/api/agent-runtime$3" -H "Cookie: $1" "${@:4}"
+}
+
+# code_of URL [curl args...] : the status code of one request; the body is dropped.
+code_of() {
+  local url="$1"; shift
+  curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "$url" "$@"
+}
+
+# ends_of FILE SESSION_ID : how many runs of the session have ended on a
+# captured feed.
+ends_of() {
+  session_events "$1" "$2" | grep -c -E 'session\.execution\.(succeeded|failed|interrupted)' || true
+}
+
+# wait_end_after FILE SESSION_ID N : until more than N runs of the session have
+# ended on the feed, so a second run is not mistaken for the first. Fails after
+# four minutes.
+wait_end_after() {
+  for ((i = 0; i < 120; i++)); do
+    [[ "$(ends_of "$1" "$2")" -gt "$3" ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+# binding_ids : the runtime session ids recorded on $product, as a JSON array.
+binding_ids() {
+  api "$(cookie_for alice)" GET "/sessions/$product" > "$state/g4-binding.json"
+  jget "$state/g4-binding.json" opencodeSessionIds
+}
+
 # relay_pid : pid of the relay this script started; empty while none runs.
 relay_pid=""
 
@@ -191,24 +255,38 @@ stop_relay() {
 trap stop_relay EXIT
 trap 'exit 130' INT TERM
 
-# start_relay : run apps/api on the host with only the relay configured, as a
-# child of this script.
+# start_relay : run the control plane on the host as a child of this script,
+# from a fresh smoke bundle. It serves the model relay, the binding routes and
+# the Gateway, with two fixture users (alice owns /research, bob owns /other)
+# and three product sessions, all in memory.
 # DEEPSEEK_BASE_URL / RELAY_MODEL_MAP in .env.smoke choose the upstream and the
 # model-name rewriting; unset means the app's default (TokenHub) and no rewriting.
+# OPENCODE_FORCE_DENY is set for the smoke, so gate 4 can see the forced rule.
 start_relay() {
   if curl -sS -o /dev/null --max-time 2 "$relay/health" 2>/dev/null; then
-    # Otherwise this relay would fail on the busy port and the checks below
-    # would quietly be answered by whatever is already listening.
-    say "Something already answers on $relay; it would mask this relay. Stop it first, then rerun."
+    # Otherwise this control plane would fail on the busy port and the checks
+    # below would be quietly answered by whatever is already listening.
+    say "Something already answers on $relay; it would mask this control plane. Stop it first, then rerun."
     info "Windows:   netstat -ano | grep LISTENING | grep :$relay_port   then   taskkill /PID <pid> /F"
     info "Linux/mac: lsof -i :$relay_port   then   kill <pid>"
     exit 1
   fi
-  RELAY_KEY="$relay_key" \
+  npm --prefix apps/api run build:smoke > "$state/smoke-build.out" 2>&1 \
+    || { say "The smoke bundle did not build"; tail -n 20 "$state/smoke-build.out"; exit 1; }
+  AUTH_MODE=local \
+    AUTH_SECRET="$(cat "$state/auth-secret")" \
+    RELAY_KEY="$relay_key" \
     DEEPSEEK_API_KEY="$(smoke_env DEEPSEEK_API_KEY)" \
     DEEPSEEK_BASE_URL="$(smoke_env DEEPSEEK_BASE_URL)" \
     RELAY_MODEL_MAP="$(smoke_env RELAY_MODEL_MAP)" \
-    PORT=$relay_port HOST=127.0.0.1 node apps/api/dist/index.js > "$state/relay.log" 2>&1 < /dev/null &
+    PORT=$relay_port HOST=127.0.0.1 \
+    OPENCODE_BASE_URL="$base" \
+    OPENCODE_PASSWORD="$(cat "$state/password")" \
+    OPENCODE_FORCE_DENY=webfetch \
+    SMOKE_AUTH_SECRET="$(cat "$state/auth-secret")" \
+    SMOKE_ALICE_TOKEN="$(cat "$state/alice-token")" \
+    SMOKE_BOB_TOKEN="$(cat "$state/bob-token")" \
+    node apps/api/dist-smoke/main.js > "$state/relay.log" 2>&1 < /dev/null &
   relay_pid=$!
 }
 
@@ -248,6 +326,7 @@ if run_gate 0; then
   if [[ -f "$env_smoke" ]] && grep -q '^DEEPSEEK_API_KEY=.\+' "$env_smoke"; then ok ".env.smoke has DEEPSEEK_API_KEY"
   else bad ".env.smoke is missing or has no DEEPSEEK_API_KEY (create it in the repo root: DEEPSEEK_API_KEY=...)"; fi
   check "apps/api is built (dist/index.js)" test -f apps/api/dist/index.js
+  check "the control plane's dependencies are installed (tsup for the smoke bundle)" test -f apps/api/node_modules/tsup/package.json
   gate_done 0
   gate=all   # gate 0 always continues into gate 1
 fi
@@ -259,6 +338,16 @@ if [[ ! -s "$state/password" ]]; then
   chmod 600 "$state/password" "$state/relay-key"
 fi
 relay_key="$(cat "$state/relay-key")"
+
+# The fixture users' session tokens and the secret their signatures are made
+# with. Random per machine; the control plane of the smoke is told both.
+if [[ ! -s "$state/alice-token" ]]; then
+  for name in auth-secret alice-token bob-token; do
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$name"
+  done
+  chmod 600 "$state"/*-token "$state/auth-secret"
+fi
+product="ses_product1"
 
 # ═══════════════════════════════════════════════════════════════════════════
 say "Gate 1 — OpenCode alone: start, auth, provider, relay, real turn"
@@ -299,10 +388,10 @@ services:
 EOF
   "${compose[@]}" up -d > "$state/up.out" 2>&1 || { bad "compose up"; tail -n 15 "$state/up.out"; exit 1; }
 
-  say "starting the model relay on the host (needs no database)"
+  say "starting the control plane on the host (in-memory users and bindings, no database)"
   start_relay
-  if wait_http "$relay/health" 20; then ok "relay is up on $relay"
-  else bad "relay did not start"; tail -n 15 "$state/relay.log" | sed 's/^/      /'; fi
+  if wait_http "$relay/health" 20; then ok "control plane is up on $relay"
+  else bad "the control plane did not start"; tail -n 15 "$state/relay.log" | sed 's/^/      /'; fi
 
   if wait_http "$base/api/session/active" 90; then ok "opencode serve is listening on $port"
   else bad "opencode did not start"; "${compose[@]}" logs --tail 40 opencode | sed 's/^/      /'; exit 1; fi
@@ -345,8 +434,8 @@ EOF
 fi
 
 sid="$(cat "$state/g1-session-id" 2>/dev/null || true)"
-# Gates 2 and 3 run real turns through the sidecar; make sure the relay answers.
-if run_gate 2 || run_gate 3; then needs_stack 2; ensure_relay; fi
+# Gates 2 to 4 run real turns through the sidecar; make sure the relay answers.
+if run_gate 2 || run_gate 3 || run_gate 4; then needs_stack 2; ensure_relay; fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 say "Gate 2 — the real event stream"
@@ -408,7 +497,8 @@ if run_gate 3; then
   if [[ "$form_seen" == "false" ]]; then ok "no form was created"
   else
     bad "a form was created although question is denied"
-    fid="$(oc_dir /research GET "/api/session/$sid/form" | jget /dev/stdin 'data.0.id' || true)"
+    oc_dir /research GET "/api/session/$sid/form" > "$state/g3-form.json"
+    fid="$(jget "$state/g3-form.json" 'data.0.id' || true)"
     [[ -n "$fid" ]] && info "cancel replied: $(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$base/api/session/$sid/form/$fid?message=smoke" -u "opencode:$(cat "$state/password")" -H 'x-opencode-directory: /research')"
   fi
   oc_dir /research GET "/api/session/$sid/message?order=desc&limit=3" > "$state/g3-question.json"
@@ -468,6 +558,186 @@ EOF
   if [[ "$code" == "404" ]]; then ok "another directory cannot see the session (404)"
   else info "NOTE: another directory got HTTP $code for the session — upstream does not hide sessions by directory"; fi
   gate_done 3
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════
+say "Gate 4 — the Gateway: cookie, binding, routes, a real turn, a permission"
+# ═══════════════════════════════════════════════════════════════════════════
+# Requirements gate I1: the Gateway against a real OpenCode, with the prompt
+# accepted, events on the stream, and one permission asked and answered.
+if run_gate 4; then
+  needs_stack 4
+  alice="$(cookie_for alice)"
+  bob="$(cookie_for bob)"
+
+  say "what the Gateway refuses before anything reaches OpenCode"
+  # The session header is checked first: without it the request is not even
+  # about a product session. Then the cookies.
+  code="$(code_of "$gateway/api/info" -H "x-innoscale-session: $product")"
+  [[ "$code" == "401" ]] && ok "without cookies: 401" || bad "without cookies: expected 401, got $code"
+  code="$(code_of "$gateway/api/info" -H "Cookie: INNOSCALE_session=$(cat "$state/alice-token"); INNOSCALE_session_sig=forged" -H "x-innoscale-session: $product")"
+  [[ "$code" == "401" ]] && ok "a token without its signature: 401" || bad "a forged signature: expected 401, got $code"
+  code="$(code_of "$gateway/api/info" -H "Cookie: $alice")"
+  [[ "$code" == "400" ]] && ok "without the session header: 400" || bad "without the session header: expected 400, got $code"
+  code="$(code_of "$gateway/api/info" -H "Cookie: $alice" -H "x-innoscale-session: ses_unknown")"
+  [[ "$code" == "404" ]] && ok "a product session that is not bound: 404" || bad "an unbound product session: expected 404, got $code"
+
+  say "binding the product session"
+  code="$(curl -sS --max-time 30 -o "$state/g4-bind.json" -w '%{http_code}' -X POST "$relay/api/agent-runtime/sessions" \
+    -H "Cookie: $alice" -H 'content-type: application/json' \
+    -d '{"workspaceId":"ws-smoke","productSessionId":"ses_product1"}')"
+  [[ "$code" == "201" ]] && ok "POST /api/agent-runtime/sessions: 201" || { bad "binding: expected 201, got $code"; head -c 400 "$state/g4-bind.json" | sed 's/^/      /'; }
+  [[ "$(jget "$state/g4-bind.json" gateway.path)" == "/api/opencode" && "$(jget "$state/g4-bind.json" gateway.sessionHeader)" == "x-innoscale-session" ]] \
+    && ok "the binding names the gateway path and session header" || bad "the binding does not name the gateway contract"
+  [[ "$(jget "$state/g4-bind.json" state)" == "pending" ]] && ok "a fresh binding is pending" || bad "a fresh binding is not pending"
+  code="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST "$relay/api/agent-runtime/sessions" \
+    -H "Cookie: $alice" -H 'content-type: application/json' \
+    -d '{"workspaceId":"ws-smoke","productSessionId":"ses_product1"}')"
+  [[ "$code" == "200" ]] && ok "binding again: 200, the same binding" || bad "binding again: expected 200, got $code"
+  code="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -X POST "$relay/api/agent-runtime/sessions" \
+    -H "Cookie: $bob" -H 'content-type: application/json' \
+    -d '{"workspaceId":"ws-smoke","productSessionId":"ses_product1"}')"
+  [[ "$code" == "404" ]] && ok "another user's workspace is not visible (404)" || bad "bob binding alice's workspace: expected 404, got $code"
+
+  say "through the Gateway to a real OpenCode"
+  code="$(curl -sS --max-time 30 -o "$state/g4-info.json" -w '%{http_code}' "$gateway/api/info" \
+    -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  if [[ "$code" == "200" ]] && [[ "$(jget "$state/g4-info.json" version)" == "2.1.4" ]]; then ok "GET /api/info: 200, version 2.1.4, with no password on the browser side"
+  else bad "GET /api/info through the Gateway (HTTP $code)"; head -c 400 "$state/g4-info.json" | sed 's/^/      /'; fi
+  if grep -q -F "$(cat "$state/password")" "$state/g4-info.json"; then bad "the runtime password leaked into a response"
+  else ok "no response carries the runtime password"; fi
+  code="$(code_of "$gateway/api/config" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "403" ]] && ok "GET /api/config is refused (403): it returns provider keys" || bad "GET /api/config: expected 403, got $code"
+  code="$(code_of "$gateway/%61pi/config" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "403" ]] && ok "an encoded spelling of a refused route is refused too" || bad "GET /%61pi/config: expected 403, got $code"
+  code="$(code_of "$gateway/API/CONFIG" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "403" ]] && ok "a differently cased refused route is refused too" || bad "GET /API/CONFIG: expected 403, got $code"
+  code="$(code_of "$gateway/api/INFO" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  if [[ "$code" == "200" ]]; then ok "the runtime serves /api/INFO like /api/info (case-insensitive routes, as the policy assumes)"
+  else info "NOTE: GET /api/INFO answered $code: this build matches routes with case"; fi
+
+  say "one real turn, read from the event stream the browser would read"
+  # The stream is connected first: it has no replay.
+  curl -sS -N --max-time 400 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $product" > "$state/g4-global.sse" 2>/dev/null &
+  feed_pid=$!
+  wait_feed "$state/g4-global.sse" || info "NOTE: no server.connected yet; the first events may be missing"
+  check "the stream's first frame is server.connected" bash -c "head -c 400 '$state/g4-global.sse' | grep -q 'server.connected'"
+
+  # The browser names /other and asks to approve shell commands; the Gateway
+  # keeps the workspace directory and appends the forced rule after the app's.
+  code="$(curl -sS --max-time 30 -o "$state/g4-session.json" -w '%{http_code}' -X POST "$gateway/api/session" \
+    -H "Cookie: $alice" -H "x-innoscale-session: $product" -H 'content-type: application/json' \
+    -d '{"agent":"build","model":{"providerID":"innoscale","id":"deepseek-v4.1-flash"},"location":{"directory":"/other"},"permissions":[{"action":"shell","resource":"*","effect":"ask"}]}')"
+  [[ "$code" == "200" ]] && ok "POST /api/session through the Gateway: 200" || { bad "session create through the Gateway: HTTP $code"; head -c 500 "$state/g4-session.json" | sed 's/^/      /'; }
+  g4sid="$(jget "$state/g4-session.json" data.id)"
+  [[ -n "$g4sid" ]] && ok "session created: $g4sid" || bad "the created session has no id"
+  [[ "$(jget "$state/g4-session.json" data.location.directory)" == "/research" ]] \
+    && ok "the session lives in the workspace directory, not in /other" || bad "the session is not in the workspace directory"
+  if grep -q '"effect":"ask"' "$state/g4-session.json" && grep -q '"action":"webfetch","resource":"\*","effect":"deny"' "$state/g4-session.json"; then
+    ok "the app's rule is kept and the forced deny rule follows it"
+  else bad "the session's rules are not [app's rules, forced deny]"; head -c 600 "$state/g4-session.json" | sed 's/^/      /'; fi
+  ids="$(binding_ids)"
+  [[ "$ids" == *"$g4sid"* ]] && ok "the binding records the runtime session ($ids)" || bad "the binding does not record the new session: $ids"
+
+  code="$(code_of "$gateway/api/session/$g4sid/prompt" -X POST -H "Cookie: $alice" -H "x-innoscale-session: $product" \
+    -H 'content-type: application/json' -d '{"text":"Reply with exactly the word: gateway-ok","delivery":"queue"}')"
+  [[ "$code" == 2* ]] && ok "the prompt was accepted through the Gateway (HTTP $code)" || bad "prompt through the Gateway: HTTP $code"
+  if wait_end_after "$state/g4-global.sse" "$g4sid" 0; then ok "the turn's events arrived on the Gateway's stream"
+  else bad "the turn did not end on the stream within 240s"; fi
+  session_events "$state/g4-global.sse" "$g4sid" > "$state/g4-turn.sse"
+  check "session.execution.succeeded came through the Gateway" grep -q 'session\.execution\.succeeded' "$state/g4-turn.sse"
+  check "text deltas came through the Gateway" grep -q 'session\.text\.delta' "$state/g4-turn.sse"
+  gw "$alice" GET "/api/session/$g4sid/message?order=desc&limit=5" > "$state/g4-messages.json"
+  got="$(assistant_text "$state/g4-messages.json" || true)"
+  [[ "$got" == *"gateway-ok"* ]] && ok "the assistant's reply came back through the Gateway: \"$got\"" || { bad "assistant reply through the Gateway"; head -c 700 "$state/g4-messages.json" | sed 's/^/      /'; }
+
+  say "a permission request, answered once through the Gateway"
+  ended="$(ends_of "$state/g4-global.sse" "$g4sid")"
+  gw "$alice" POST "/api/session/$g4sid/prompt" -H 'content-type: application/json' \
+    -d '{"text":"Run the shell command `ls -la` in the current directory and tell me what you see. End your answer with the words: tools-done","delivery":"queue"}' > /dev/null
+  per=""
+  for ((i = 0; i < 60; i++)); do
+    gw "$alice" GET "/api/session/$g4sid/permission" > "$state/g4-permission.json"
+    per="$(jget "$state/g4-permission.json" 'data.0.id' || true)"
+    [[ -n "$per" ]] && break
+    [[ "$(ends_of "$state/g4-global.sse" "$g4sid")" -gt "$ended" ]] && break
+    sleep 2
+  done
+  [[ -n "$per" ]] && ok "the runtime asked for permission: $per" || bad "no permission was asked for the shell command"
+  sleep 1
+  session_events "$state/g4-global.sse" "$g4sid" > "$state/g4-asked.sse"
+  check "permission.asked was on the Gateway's stream" grep -q 'permission\.asked' "$state/g4-asked.sse"
+  info "permission request as seen on the stream: $(grep 'permission\.asked' "$state/g4-asked.sse" | head -1 | cut -c1-260)"
+  if [[ -n "$per" ]]; then
+    code="$(code_of "$gateway/api/session/$g4sid/permission/$per/reply" -X POST -H "Cookie: $alice" -H "x-innoscale-session: $product" \
+      -H 'content-type: application/json' -d '{"decision":"once"}')"
+    [[ "$code" == "204" ]] && ok "the reply (once) was accepted: 204" || bad "permission reply: expected 204, got $code"
+  fi
+  if wait_end_after "$state/g4-global.sse" "$g4sid" "$ended"; then ok "the run finished after the reply"
+  else bad "the run did not finish within 240s after the permission reply"; fi
+  session_events "$state/g4-global.sse" "$g4sid" > "$state/g4-turn2.sse"
+  check "the tool ran after the reply (session.tool.success)" grep -q 'session\.tool\.success' "$state/g4-turn2.sse"
+  check "permission.replied was recorded" grep -q 'permission\.replied' "$state/g4-turn2.sse"
+  info "event types of the session on the Gateway's stream:"; types_in "$state/g4-turn2.sse"
+
+  say "interrupting a running turn through the Gateway"
+  curl -sS --max-time 30 -o "$state/g4-long.json" -X POST "$gateway/api/session" \
+    -H "Cookie: $alice" -H "x-innoscale-session: $product" -H 'content-type: application/json' -d '{}' > /dev/null
+  long_id="$(jget "$state/g4-long.json" data.id)"
+  gw "$alice" POST "/api/session/$long_id/prompt" -H 'content-type: application/json' \
+    -d '{"text":"Write a 3000-word essay about the history of the Roman Empire, one paragraph at a time.","delivery":"queue"}' > /dev/null
+  sleep 6
+  intr="$(gw "$alice" POST "/api/session/$long_id/interrupt")"
+  sleep 3
+  check "interrupt reports interrupted=true" grep -q '"interrupted":true' <<< "$intr"
+  session_events "$state/g4-global.sse" "$long_id" > "$state/g4-interrupt.sse"
+  check "session.execution.interrupted came through the Gateway" grep -q 'session\.execution\.interrupted' "$state/g4-interrupt.sse"
+  kill $feed_pid 2>/dev/null || true; wait $feed_pid 2>/dev/null || true
+
+  say "what stays out of reach"
+  foreign="$(new_session /other)"
+  code="$(code_of "$gateway/api/session/$foreign" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "404" ]] && ok "a session of another directory is not reachable (404)" || bad "a session in /other through alice's binding: expected 404, got $code"
+  code="$(curl -sS --max-time 30 -o "$state/g4-bob-bind.json" -w '%{http_code}' -X POST "$relay/api/agent-runtime/sessions" \
+    -H "Cookie: $bob" -H 'content-type: application/json' -d '{"workspaceId":"ws-other","productSessionId":"ses_bob1"}')"
+  [[ "$code" == "201" ]] && ok "bob binds his own product session: 201" || bad "bob's binding: expected 201, got $code"
+  code="$(curl -sS --max-time 30 -o "$state/g4-bob-session.json" -w '%{http_code}' -X POST "$gateway/api/session" \
+    -H "Cookie: $bob" -H "x-innoscale-session: ses_bob1" -H 'content-type: application/json' \
+    -d '{"agent":"build","model":{"providerID":"innoscale","id":"deepseek-v4.1-flash"},"location":{"directory":"/research"}}')"
+  bob_sid="$(jget "$state/g4-bob-session.json" data.id)"
+  [[ "$code" == "200" && "$(jget "$state/g4-bob-session.json" data.location.directory)" == "/other" ]] \
+    && ok "bob's session is created in his own directory, /other, although he named /research" || bad "bob's session: HTTP $code"
+  code="$(code_of "$gateway/api/session/$g4sid/message" -H "Cookie: $bob" -H "x-innoscale-session: ses_bob1")"
+  [[ "$code" == "404" ]] && ok "bob cannot read alice's session through his own binding (404)" || bad "bob reading alice's session: expected 404, got $code"
+  code="$(code_of "$gateway/api/session/$bob_sid/message" -H "Cookie: $bob" -H "x-innoscale-session: $product")"
+  [[ "$code" == "404" ]] && ok "a binding cannot be used with someone else's product session (404)" || bad "bob on alice's binding: expected 404, got $code"
+  # The session of gate 1 was created with the directory header only, which the
+  # runtime does not apply to a new session: it lives in /, not in /research.
+  code="$(code_of "$gateway/api/session/$sid" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "404" ]] && ok "a session the runtime created outside the workspace directory is not admitted (404)" \
+    || bad "the session of gate 1 (in /) was admitted with HTTP $code"
+  ids="$(binding_ids)"
+  [[ "$ids" != *"$sid"* ]] && ok "and it was not recorded ($ids)" || bad "a session outside the directory was recorded: $ids"
+  # One created directly on the runtime, in the binding's directory: the
+  # runtime confirms where it lives, so it is admitted and recorded.
+  inside="$(oc POST /api/session -H 'content-type: application/json' \
+    -d '{"agent":"build","model":{"providerID":"innoscale","id":"deepseek-v4.1-flash"},"location":{"directory":"/research"}}' > "$state/g4-inside.json" && jget "$state/g4-inside.json" data.id)"
+  code="$(code_of "$gateway/api/session/$inside/message" -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "200" ]] && ok "a session the runtime already had in the workspace directory is admitted (200)" || bad "a session created in /research was refused: HTTP $code"
+  ids="$(binding_ids)"
+  [[ "$ids" == *"$inside"* ]] && ok "and it is recorded ($ids)" || bad "the admitted session was not recorded: $ids"
+  code="$(code_of "$gateway/api/session/$g4sid" -X PATCH -H "Cookie: $alice" -H "x-innoscale-session: $product" \
+    -H 'content-type: application/json' -d '{"permissions":[]}')"
+  [[ "$code" == "204" ]] && ok "replacing the rules through the Gateway: 204" || bad "PATCH rules: expected 204, got $code"
+  gw "$alice" GET "/api/session/$g4sid" > "$state/g4-after-patch.json"
+  if grep -q '"action":"webfetch","resource":"\*","effect":"deny"' "$state/g4-after-patch.json" && ! grep -q '"effect":"ask"' "$state/g4-after-patch.json"; then
+    ok "the replaced rules still end with the forced deny"
+  else bad "replacing the rules dropped the forced deny"; head -c 600 "$state/g4-after-patch.json" | sed 's/^/      /'; fi
+  code="$(code_of "$gateway/api/session/$long_id" -X DELETE -H "Cookie: $alice" -H "x-innoscale-session: $product")"
+  [[ "$code" == "204" ]] && ok "deleting a session through the Gateway: 204" || bad "delete: expected 204, got $code"
+  ids="$(binding_ids)"
+  [[ "$ids" != *"$long_id"* ]] && ok "the deleted session is forgotten ($ids)" || bad "the deleted session is still recorded: $ids"
+  gate_done 4
 fi
 
 printf '\n\033[1mSmoke finished: %s passed, %s failed. Samples in %s\033[0m\n' "$pass" "$fail" "$state"
