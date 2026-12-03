@@ -189,6 +189,19 @@ describe("session binding", () => {
     expect(memory.runtimeSessions.rows.size).toBe(0);
   });
 
+  it("answers 503, and records nothing, when Agent History cannot be read", async () => {
+    // What the storage answers when it fails must not become the browser's answer.
+    memory.deps.productSessionExists = async () => {
+      throw Object.assign(new Error("<Error><Code>InvalidAccessKeyId</Code></Error>"), { statusCode: 403 });
+    };
+
+    const response = await bind(chat1);
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({ error: "Agent history is unavailable" });
+    expect(memory.runtimeSessions.rows.size).toBe(0);
+  });
+
   it("refuses to move a binding to another workspace", async () => {
     memory.runtimeSessions.rows.set("ses_chat2", {
       id: "row-2",

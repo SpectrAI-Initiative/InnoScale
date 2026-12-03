@@ -63,11 +63,22 @@ export const bindingPlugin: FastifyPluginAsync<BindingPluginOptions> = async (ap
     // 404 for anything the caller may not use, so the existence stays private.
     const workspace = await options.resolveWorkspace(auth, workspaceId);
     if (!workspace) return reply.code(404).send({ error: "Workspace not found" });
-    const exists = await options.productSessionExists({
-      ownerUserId: workspace.ownerUserId,
-      workspaceId,
-      productSessionId,
-    });
+
+    // Agent History is a network call of its own. What it answers when it
+    // fails (a 403 from the storage reads as "you may not bind this") must not
+    // become the browser's answer; the cause is logged and the route says that
+    // the history is unavailable.
+    let exists: boolean;
+    try {
+      exists = await options.productSessionExists({
+        ownerUserId: workspace.ownerUserId,
+        workspaceId,
+        productSessionId,
+      });
+    } catch (error) {
+      request.log.error({ err: error, workspaceId, productSessionId }, "agent history lookup failed");
+      return reply.code(503).send({ error: "Agent history is unavailable" });
+    }
     if (!exists) return reply.code(404).send({ error: "Agent session not found" });
 
     const existing = await options.runtimeSessions.findByProductSessionId(productSessionId);

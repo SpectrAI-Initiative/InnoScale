@@ -146,6 +146,14 @@ function isSuccess(status: number): boolean {
   return status >= 200 && status < 300;
 }
 
+/** The runtime could not be asked; distinct from it answering about a session. */
+class RuntimeUnreachable extends Error {
+  constructor(cause: unknown) {
+    super("runtime could not be reached for a session lookup");
+    this.cause = cause;
+  }
+}
+
 /**
  * `/api/opencode/*`: passes the browser's OpenCode requests to the runtime
  * unchanged, after proving three things per request: who the caller is, which
@@ -235,8 +243,10 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     let response: IncomingMessage;
     try {
       response = await arrived(request);
-    } catch {
-      return false;
+    } catch (error) {
+      // The runtime could not be asked at all; unlike its answering "no such
+      // session", this is not a decision about the session.
+      throw new RuntimeUnreachable(error);
     }
     if (response.statusCode !== 200) {
       response.resume();
@@ -286,8 +296,21 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
 
     const query = pinnedQuery(incoming.search, binding.directory);
     const headers = headersFor(request.headers, binding.directory);
-    if ("sessionId" in decision && !(await admitsSession(decision.sessionId, binding, headers, request.log))) {
-      return reply.code(404).send({ error: "Runtime session is not part of this agent session" });
+    if ("sessionId" in decision) {
+      // An unrecorded session needs a lookup. Not being able to ask the runtime
+      // is not "this session is not yours": the browser is told the runtime is
+      // down, so a retry makes sense once it is back.
+      let admitted: boolean;
+      try {
+        admitted = await admitsSession(decision.sessionId, binding, headers, request.log);
+      } catch (error) {
+        if (reply.raw.destroyed) return reply;
+        request.log.error({ err: error, path }, "runtime lookup failed");
+        return reply.code(502).send({ error: "Agent runtime is unavailable" });
+      }
+      if (!admitted) {
+        return reply.code(404).send({ error: "Runtime session is not part of this agent session" });
+      }
     }
 
     // The body is forwarded byte for byte unless the route carries something

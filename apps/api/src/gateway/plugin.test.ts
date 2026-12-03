@@ -299,6 +299,16 @@ describe("gateway", () => {
       expect(response.statusCode).toBe(502);
       expect(response.json()).toEqual({ error: "Agent runtime is unavailable" });
     });
+
+    it("answers 502, not a refusal, when the runtime cannot be asked about an unrecorded session", async () => {
+      memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
+
+      const response = await via("GET", "/api/session/ses_never_recorded");
+
+      // "Not yours" (404) would tell the browser a session it may own does not exist.
+      expect(response.statusCode).toBe(502);
+      expect(response.json()).toEqual({ error: "Agent runtime is unavailable" });
+    });
   });
 
   describe("sessions the runtime creates", () => {
