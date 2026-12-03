@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { and, count, eq, isNull } from "drizzle-orm";
@@ -23,8 +22,10 @@ import { isAuthDisabled } from "./mode";
 import { shouldUseSecureAuthCookies } from "./policy";
 import type { AuthContext, AuthRole, PublicUser } from "@/types/auth";
 import { getAuthContextFromToken, toPublicUser } from "./session-context";
+import { signSessionToken } from "./session-signature";
 import { createRawSessionToken, hashSessionToken } from "./session-token";
 
+export { signSessionToken, verifySessionSignature } from "./session-signature";
 export { createRawSessionToken, hashSessionToken } from "./session-token";
 
 export type { AuthContext, AuthRole } from "@/types/auth";
@@ -43,25 +44,6 @@ function normalizeEmail(email: string): string {
 
 export function normalizeUserEmail(email: string) {
   return normalizeEmail(email);
-}
-
-function getSessionSigningSecret(): string {
-  return (
-    process.env.AUTH_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    "innoscale-development-secret"
-  );
-}
-
-export function signSessionToken(token: string): string {
-  return crypto
-    .createHmac("sha256", getSessionSigningSecret())
-    .update(token)
-    .digest("base64url");
-}
-
-export function verifySessionSignature(token: string, signature: string): boolean {
-  return signSessionToken(token) === signature;
 }
 
 export function getSessionExpiresAt(): string {

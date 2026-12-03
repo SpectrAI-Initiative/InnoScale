@@ -111,7 +111,8 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 
 - `legacy`: the in-process AI SDK loop in `src/app/api/agent/route.ts`.
 - `opencode`: agent sessions run on OpenCode 2.1.4 through the control plane (`apps/api`). The legacy `POST /api/agent` answers 501 with a reason; it never falls back to the loop.
-- `apps/api` must not import `next`. Reuse the transport-free modules under `src/lib` (`auth/session-context.ts`, `auth/session-token.ts`, `auth/workspace-access.ts`, `db`, `storage/agent-history.ts`). When a helper is bound to `NextRequest` / `NextResponse`, extract the pure core and keep the Next wrapper's signature.
+- `apps/api` must not import `next`. Reuse the transport-free modules under `src/lib` (`auth/session-context.ts`, `auth/session-token.ts`, `auth/session-signature.ts`, `auth/workspace-access.ts`, `db`, `storage/agent-history.ts`). When a helper is bound to `NextRequest` / `NextResponse`, extract the pure core and keep the Next wrapper's signature.
+- Control-plane routes are reached without the Next middleware. Authenticate with `apps/api/src/auth.ts`, which checks the signature cookie too; never read the session cookie directly.
 - Runtime sessions live in MySQL (`agent_runtime_sessions`), keyed by the product session. Resolve session ids and directories from the authenticated mapping, never from the client.
 - Never translate OpenCode events into UI messages. The control plane forwards the runtime's HTTP and SSE unchanged.
 - Validate with `npm --prefix apps/api run typecheck && npm --prefix apps/api test` in addition to the root commands. Runtime facts and local setup are in `docs/开发说明.md`, section「Agent 运行时：OpenCode」.

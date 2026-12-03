@@ -1,9 +1,10 @@
 import crypto from "crypto";
 import { describe, expect, it } from "vitest";
-import { AUTH_SESSION_COOKIE } from "./constants";
+import { AUTH_SESSION_COOKIE, AUTH_SESSION_SIGNATURE_COOKIE } from "./constants";
 import {
   createRawSessionToken,
   hashSessionToken,
+  readSessionSignatureFromCookieHeader,
   readSessionTokenFromCookieHeader,
 } from "./session-token";
 
@@ -30,6 +31,20 @@ describe("readSessionTokenFromCookieHeader", () => {
   it("decodes a percent-encoded value and tolerates a malformed escape", () => {
     expect(readSessionTokenFromCookieHeader(`${AUTH_SESSION_COOKIE}=a%2Bb%3D`)).toBe("a+b=");
     expect(readSessionTokenFromCookieHeader(`${AUTH_SESSION_COOKIE}=a%E0%A4%A`)).toBe("a%E0%A4%A");
+  });
+});
+
+describe("readSessionSignatureFromCookieHeader", () => {
+  it("reads the signature cookie next to the session cookie", () => {
+    const header = `${AUTH_SESSION_COOKIE}=abc-123; ${AUTH_SESSION_SIGNATURE_COOKIE}=sig-456`;
+
+    expect(readSessionSignatureFromCookieHeader(header)).toBe("sig-456");
+  });
+
+  it("does not mistake the session cookie for the signature", () => {
+    expect(readSessionSignatureFromCookieHeader(`${AUTH_SESSION_COOKIE}=abc-123`)).toBeNull();
+    expect(readSessionSignatureFromCookieHeader("")).toBeNull();
+    expect(readSessionSignatureFromCookieHeader(undefined)).toBeNull();
   });
 });
 
