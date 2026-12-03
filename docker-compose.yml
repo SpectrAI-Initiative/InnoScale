@@ -24,8 +24,7 @@ services:
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
     restart: unless-stopped
 
-  # Control plane (apps/api): model relay + agent runtime bridge.
-  # 8787 is compose-internal only; the app hands /api/agent over to it.
+  # Control plane (apps/api): model relay for the OpenCode runtime.
   # Opt-in with the "opencode" profile together with AGENT_RUNTIME=opencode.
   api:
     build:

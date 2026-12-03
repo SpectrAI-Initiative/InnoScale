@@ -21,7 +21,6 @@ const schema = z
     OPENCODE_PASSWORD: z.string().min(1).optional(),
     OPENCODE_RUNTIME_ID: z.string().min(1).default("sidecar-local"),
     OPENCODE_RUNTIME_PIN: z.string().min(1).default("2.1.4"),
-    OPENCODE_PROVIDER_ID: z.string().min(1).default("innoscale"),
   })
   .superRefine((value, ctx) => {
     if (value.AGENT_RUNTIME !== "opencode") return;

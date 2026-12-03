@@ -15,11 +15,7 @@
       "@/*": ["../../src/*"],
       // One drizzle-orm instance for both apps/api and src/lib.
       "drizzle-orm": ["../../node_modules/drizzle-orm"],
-      "drizzle-orm/*": ["../../node_modules/drizzle-orm/*"],
-      // Test-only aliases (see vitest.config.ts): the Next app's own stream
-      // packages, used to prove bridge output is wire-compatible with the browser.
-      "frontend-ai": ["../../node_modules/ai/dist/index.d.ts"],
-      "frontend-ai-provider-utils": ["../../node_modules/@ai-sdk/provider-utils/dist/index.d.ts"]
+      "drizzle-orm/*": ["../../node_modules/drizzle-orm/*"]
     }
   },
   "include": ["src"]

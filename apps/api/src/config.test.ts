@@ -12,7 +12,6 @@ describe("loadConfig", () => {
       OPENCODE_BASE_URL: "http://opencode:4096",
       OPENCODE_RUNTIME_ID: "sidecar-local",
       OPENCODE_RUNTIME_PIN: "2.1.4",
-      OPENCODE_PROVIDER_ID: "innoscale",
       RELAY_UPSTREAM_BASE_URL: "https://tokenhub.tencentmaas.com/v1",
     });
   });
