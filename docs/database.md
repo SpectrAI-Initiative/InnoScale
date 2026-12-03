@@ -66,7 +66,7 @@ TEST_DATABASE_URL=mysql://user:password@host:port/innoscale_test npm test
 - 应用启动时会自动执行未执行过的迁移。多个实例同时启动时，用 MySQL 的 `GET_LOCK` 保证只有一个在跑迁移。
 - 基线：`drizzle/0000_init_mysql.sql`；OIDC：`drizzle/0018_oidc_identity.sql`；Agent 运行时会话映射：`drizzle/0002_agent_runtime_sessions.sql`。daily / prod 的 `innoscale` 库已按前两个建好 schema，`0002` 由应用容器启动时自动执行。
 - `0018` 是手写迁移，之前没有快照，`drizzle-kit generate` 会把 OIDC 两张表当成新表重复生成。`drizzle/meta/0002_snapshot.json` 起已与 `schema.ts` 对齐，之后再生成就是增量。
-- `agent_runtime_sessions` 只由控制面 `apps/api` 读写：InnoScale 的 Agent 会话（键是 `sessionCreatedAt`）对应到哪个 OpenCode 会话。它不是对话正文的存储，正文仍在 COS。
+- `agent_runtime_sessions` 只由控制面 `apps/api` 读写，一个产品会话一行，`product_session_id`（Agent History 里的 `AgentSessionMeta.id`）唯一。它记这个产品会话运行在哪：`workspace_id`、`owner_user_id`（工作区所有者）、`directory`（规范化后的工作区目录）、`sandbox_id`、`runtime_pin`，以及 `opencode_session_ids`（JSON 数组，这个产品会话下创建的全部 OpenCode 会话；`opencode_session_id` 是其中第一个，可为空）。`state` 是 `pending` 或 `ready`，`l2_checkpoint_key` 留给检查点。它不是对话正文的存储，正文仍在 COS。
 
 写表结构时注意：
 

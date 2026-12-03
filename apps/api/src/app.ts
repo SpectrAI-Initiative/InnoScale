@@ -1,15 +1,19 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import type { AppDeps } from "./deps";
 import type { Config } from "./config";
+import { bindingPlugin } from "./binding/plugin";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 
 export interface AppOptions {
   config: Config;
   /** Tests inject a fixed configuration; log to stdout by default. */
   logger?: boolean;
+  /** The session binding needs them. Without deps the control plane only relays models. */
+  deps?: AppDeps;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
-  const { config } = options;
+  const { config, deps } = options;
   const app = Fastify({
     logger: options.logger === false ? false : { level: config.LOG_LEVEL },
     bodyLimit: 32 * 1024 * 1024,
@@ -24,6 +28,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     upstreamApiKey: config.RELAY_UPSTREAM_API_KEY ?? "",
     modelMap: parseModelMap(config.RELAY_MODEL_MAP),
   });
+
+  if (deps) {
+    await app.register(bindingPlugin, {
+      prefix: "/api/agent-runtime",
+      authenticate: deps.authenticate,
+      runtimeSessions: deps.runtimeSessions,
+      resolveWorkspace: deps.resolveWorkspace,
+      productSessionExists: deps.productSessionExists,
+      runtime: deps.runtime,
+    });
+  }
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     request.log.error({ err: error }, "unhandled error");

@@ -7,7 +7,7 @@ const schema = z
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace"])
       .default("info"),
-    /** Mirrors the switch the Next app reads to hand /api/agent over to the bridge. */
+    /** Mirrors the switch the Next app reads to refuse the legacy /api/agent route. */
     AGENT_RUNTIME: z.enum(["legacy", "opencode"]).default("legacy"),
     // Model relay: the only place that holds the provider key.
     RELAY_KEY: z.string().min(1).optional(),
@@ -16,11 +16,15 @@ const schema = z
     // Rewrite `model` before forwarding, "from=to,from=to". Lets the runtime keep
     // one model name while the upstream (TokenHub vs the official API) uses another.
     RELAY_MODEL_MAP: z.string().optional(),
-    // OpenCode runtime (v1: one shared sidecar; replaced by the Broker later).
+    // OpenCode runtime. One fixed sidecar until the Broker provides a sandbox per session.
     OPENCODE_BASE_URL: z.string().url().default("http://opencode:4096"),
     OPENCODE_PASSWORD: z.string().min(1).optional(),
-    OPENCODE_RUNTIME_ID: z.string().min(1).default("sidecar-local"),
+    // Recorded in the mapping table.
+    OPENCODE_SANDBOX_ID: z.string().min(1).default("static-sidecar"),
     OPENCODE_RUNTIME_PIN: z.string().min(1).default("2.1.4"),
+    // Comma-separated tool actions the Gateway refuses in every runtime session,
+    // appended as session rules after whatever the app sends.
+    OPENCODE_FORCE_DENY: z.string().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.AGENT_RUNTIME !== "opencode") return;

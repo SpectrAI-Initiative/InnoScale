@@ -106,6 +106,18 @@ describe("createAgentHistoryStore", () => {
     expect(record.messages).toEqual([]);
   });
 
+  it("checks that a session exists without creating or rewriting anything", async () => {
+    expect(await store.sessionExists("user-a", "ws-1", "missing")).toBe(false);
+    expect(cos.objects.size).toBe(0);
+
+    const created = await store.createSession("user-a", "ws-1", "Lab notes");
+    const before = [...cos.objects];
+    expect(await store.sessionExists("user-a", "ws-1", created.session.id)).toBe(true);
+    expect(await store.sessionExists("user-b", "ws-1", created.session.id)).toBe(false);
+    expect(await store.sessionExists("user-a", "ws-1", "../escape")).toBe(false);
+    expect([...cos.objects]).toEqual(before);
+  });
+
   it("retries index writes after a lost race", async () => {
     const racing = memoryCos({ failPuts: 1 });
     const racingStore = createAgentHistoryStore({ config, cos: racing });

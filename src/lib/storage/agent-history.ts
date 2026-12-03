@@ -401,6 +401,16 @@ export function createAgentHistoryStore(options: {
       const messages = record?.messages ?? [];
       return { session, messages, etag };
     },
+    /**
+     * Read-only: unlike the other reads it neither creates the default session
+     * nor rewrites the index, so another service can check a session without
+     * touching Agent History.
+     */
+    async sessionExists(ownerUserId: string, workspaceId: string, sessionId: string) {
+      if (!HISTORY_ID_RE.test(sessionId)) return false;
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      return index?.sessions.some((session) => session.id === sessionId) ?? false;
+    },
     async putSessionMessages(
       ownerUserId: string,
       workspaceId: string,

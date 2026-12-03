@@ -63,7 +63,8 @@ describeMysql("MySQL schema integration", () => {
        WHERE table_schema = DATABASE() AND table_name <> '__drizzle_migrations'`,
     );
     const tables = rows as Array<{ name: string; collation: string }>;
-    expect(tables.length).toBe(23);
+    // 23 from the 0000 baseline, 2 OIDC tables (0018), agent_runtime_sessions (0002).
+    expect(tables.length).toBe(26);
     expect(new Set(tables.map((t) => t.collation))).toEqual(new Set(["utf8mb4_bin"]));
   });
 

@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "87cd43e0-9b87-45cf-8c2c-af44a115fa2f",
+  "id": "1b7f5845-9d15-4f85-91ef-0660eb5bf312",
   "prevId": "82690bca-41c3-4b69-b5fe-ddd6f10afa0c",
   "tables": {
     "agent_runtime_sessions": {
@@ -14,8 +14,8 @@
           "notNull": true,
           "autoincrement": false
         },
-        "product_session_key": {
-          "name": "product_session_key",
+        "product_session_id": {
+          "name": "product_session_id",
           "type": "varchar(191)",
           "primaryKey": false,
           "notNull": true,
@@ -42,19 +42,34 @@
           "notNull": true,
           "autoincrement": false
         },
-        "opencode_session_id": {
-          "name": "opencode_session_id",
+        "directory": {
+          "name": "directory",
+          "type": "varchar(768)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "sandbox_id": {
+          "name": "sandbox_id",
           "type": "varchar(191)",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
         },
-        "runtime_id": {
-          "name": "runtime_id",
+        "opencode_session_id": {
+          "name": "opencode_session_id",
           "type": "varchar(191)",
           "primaryKey": false,
-          "notNull": true,
+          "notNull": false,
           "autoincrement": false
+        },
+        "opencode_session_ids": {
+          "name": "opencode_session_ids",
+          "type": "longtext",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "('[]')"
         },
         "runtime_pin": {
           "name": "runtime_pin",
@@ -63,21 +78,12 @@
           "notNull": true,
           "autoincrement": false
         },
-        "turn_count": {
-          "name": "turn_count",
-          "type": "int",
+        "l2_checkpoint_key": {
+          "name": "l2_checkpoint_key",
+          "type": "varchar(1024)",
           "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "last_event_seq": {
-          "name": "last_event_seq",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'0'"
+          "notNull": false,
+          "autoincrement": false
         },
         "state": {
           "name": "state",
@@ -104,21 +110,12 @@
         }
       },
       "indexes": {
-        "agent_runtime_sessions_key_uq": {
-          "name": "agent_runtime_sessions_key_uq",
+        "agent_runtime_sessions_product_uq": {
+          "name": "agent_runtime_sessions_product_uq",
           "columns": [
-            "workspace_id",
-            "owner_user_id",
-            "product_session_key"
+            "product_session_id"
           ],
           "isUnique": true
-        },
-        "agent_runtime_sessions_session_idx": {
-          "name": "agent_runtime_sessions_session_idx",
-          "columns": [
-            "opencode_session_id"
-          ],
-          "isUnique": false
         }
       },
       "foreignKeys": {},

@@ -219,6 +219,8 @@ AGENT_RUNTIME=legacy
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
 OPENCODE_PASSWORD=${opencode_password}
 RELAY_KEY=${relay_key}
+# 可选：逗号分隔的工具动作名，Gateway 在每个 OpenCode 会话里拒绝它们。留空不拒绝。
+OPENCODE_FORCE_DENY=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.local"

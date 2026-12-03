@@ -632,30 +632,33 @@ export const oidcTransactions = mysqlTable("oidc_transactions", {
 
 // ============================================================
 // AGENT RUNTIME (control plane)
-// One InnoScale agent session bound to one session in a runtime such as OpenCode.
+// One InnoScale agent session bound to its sessions in a runtime such as OpenCode.
 // Written only by apps/api; MySQL is the authority, never process memory.
 // ============================================================
 export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   id: id("id").primaryKey(),
-  // `sessionCreatedAt` of the InnoScale agent session: the UI sends no session id,
-  // only this value, so it is the product-side key of the mapping.
-  productSessionKey: varchar("product_session_key", { length: 191 }).notNull(),
+  // `AgentSessionMeta.id` of the InnoScale agent session in Agent History (COS).
+  productSessionId: id("product_session_id").notNull(),
   workspaceId: id("workspace_id").notNull(),
+  // Owner of the product session's history (the workspace owner), not the caller.
   ownerUserId: id("owner_user_id").notNull(),
   runtime: varchar("runtime", { length: 32 }).notNull(),
-  opencodeSessionId: varchar("opencode_session_id", { length: 191 }).notNull(),
-  // Which instance runs the session ("sidecar-local" until the Broker exists).
-  runtimeId: varchar("runtime_id", { length: 191 }).notNull(),
+  // Canonical workspace folder. Every request to the runtime is pinned to it.
+  directory: varchar("directory", { length: 768 }).notNull(),
+  // Which sandbox runs the session ("static-sidecar" until the Broker exists).
+  sandboxId: varchar("sandbox_id", { length: 191 }).notNull(),
+  // The first runtime session; null until the app creates one.
+  opencodeSessionId: varchar("opencode_session_id", { length: 191 }),
+  // Every runtime session created under the product session, as a JSON array.
+  // Requests addressed to any other runtime session are refused.
+  opencodeSessionIds: longtext("opencode_session_ids").notNull().default(sql`('[]')`),
   runtimePin: varchar("runtime_pin", { length: 64 }).notNull(),
-  // Prompts this runtime session has consumed; compared with the UI history to detect divergence.
-  turnCount: int("turn_count").notNull().default(0),
-  // `durable.seq` of the last consumed runtime event, kept as text to avoid overflow.
-  lastEventSeq: varchar("last_event_seq", { length: 64 }).notNull().default("0"),
+  // Key of the last L2 checkpoint; null until the control plane writes one.
+  l2CheckpointKey: varchar("l2_checkpoint_key", { length: 1024 }),
+  // `pending` until the first runtime session exists, `ready` after that.
   state: varchar("state", { length: 32 }).notNull(),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [
-  uniqueIndex("agent_runtime_sessions_key_uq")
-    .on(table.workspaceId, table.ownerUserId, table.productSessionKey),
-  index("agent_runtime_sessions_session_idx").on(table.opencodeSessionId),
+  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId),
 ]);

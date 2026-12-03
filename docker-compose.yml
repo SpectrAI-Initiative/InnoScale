@@ -24,7 +24,7 @@ services:
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
     restart: unless-stopped
 
-  # Control plane (apps/api): model relay for the OpenCode runtime.
+  # Control plane (apps/api): model relay and session binding for the OpenCode runtime.
   # Opt-in with the "opencode" profile together with AGENT_RUNTIME=opencode.
   api:
     build:

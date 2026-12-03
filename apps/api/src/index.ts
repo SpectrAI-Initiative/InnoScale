@@ -1,10 +1,17 @@
+import type { AppDeps } from "./deps";
 import { loadConfig } from "./config";
 
 async function main() {
   // Validate before any module that touches the database is imported.
   const config = loadConfig();
+  // Only the opencode runtime reads the database and COS; the relay alone needs neither.
+  let deps: AppDeps | undefined;
+  if (config.AGENT_RUNTIME === "opencode") {
+    const { createProductionDeps } = await import("./deps");
+    deps = await createProductionDeps(config);
+  }
   const { buildApp } = await import("./app");
-  const app = await buildApp({ config });
+  const app = await buildApp({ config, deps });
 
   app.addHook("onClose", async () => {
     const { closeDb } = await import("@/lib/db");
