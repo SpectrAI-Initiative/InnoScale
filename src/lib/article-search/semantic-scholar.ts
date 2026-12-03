@@ -171,6 +171,8 @@ function toArticle(paper: S2Paper): Article {
     url: articleUrl,
     pdfUrl,
     publishedDate: paper.year ? `${paper.year}-01-01` : "",
+    // Semantic Scholar 只返回年份，01-01 是占位而非真实发表日，标记为 year 避免误导
+    datePrecision: "year",
     source: "semantic-scholar",
   };
 }

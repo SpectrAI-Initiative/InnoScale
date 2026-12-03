@@ -118,6 +118,8 @@ export function buildDiscussionDemo(opts: {
   ];
 }
 
-export function toNdjson(turns: DemoTurn[]): string {
-  return `${turns.map((t) => JSON.stringify(t)).join("\n")}\n`;
+export function toNdjson(turns: DemoTurn[], source: "real" | "demo" = "demo"): string {
+  // 第一行告诉前端内容是真实模型生成还是演示兜底，避免把 mock 当成分析结果。
+  const meta = JSON.stringify({ type: "source", source });
+  return `${[meta, ...turns.map((t) => JSON.stringify(t))].join("\n")}\n`;
 }
