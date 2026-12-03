@@ -23,9 +23,10 @@ function isEvent(value: unknown): value is OpenCodeEvent {
 
 /**
  * One shared connection to OpenCode's global live event feed.
- * The feed has no replay, so it is only used for live-only events (stream
- * deltas, permission asks); durable events come from the per-session log.
- * Reconnects with backoff when the connection drops.
+ * The feed has no replay, so the bridge only uses it for live-only events
+ * (stream deltas, permission asks) and expects durable events from the
+ * per-session log, which is empty under `opencode serve` (see
+ * `streamSessionLog`). Reconnects with backoff when the connection drops.
  */
 export class OpenCodeEventHub {
   private readonly bySession = new Map<string, Set<EventHandler>>();

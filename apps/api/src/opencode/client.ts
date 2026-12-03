@@ -174,8 +174,11 @@ export class OpenCodeClient {
   }
 
   /**
-   * Per-session durable event log: replays events after `after`, then follows
-   * live durable events. This is the gap-free source of truth for a turn.
+   * Per-session durable event log. With event persistence on it replays the
+   * events after `after` and then follows. Under `opencode serve` on 2.1.4
+   * persistence is off upstream, so it returns a single `log.synced` line and
+   * nothing else (measured against the real runtime, 2026-12-02). The bridge
+   * still reads it, which is why the bridge does not work on a real `serve`.
    */
   streamSessionLog(sessionId: string, directory: string, after: number, signal: AbortSignal): Promise<Response> {
     return this.request<Response>("GET", `/api/experimental/session/${encodeURIComponent(sessionId)}/log`, {

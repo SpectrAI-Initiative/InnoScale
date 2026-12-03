@@ -86,8 +86,9 @@ async function runTurn(input: TurnInput): Promise<void> {
   const sessionId = mapping.opencodeSessionId;
   const translator = new TurnTranslator(writer.write, messageId);
   let prompted = false;
-  // Replays from where the previous request of this session stopped, so
-  // attaching to a still-running turn shows everything that happened so far.
+  // Resume point for the per-session log replay. The replay only happens
+  // when the runtime persists events, which `opencode serve` does not: against
+  // a real runtime the log stream stays empty and the turn ends without output.
   let lastSeq = Number(mapping.lastEventSeq) || 0;
   let lastEventAt = Date.now();
 
