@@ -1,14 +1,15 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
-import type { AppDeps } from "./deps";
-import type { Config } from "./config";
 import { bindingPlugin } from "./binding/plugin";
+import type { Config } from "./config";
+import type { AppDeps } from "./deps";
+import { gatewayPlugin } from "./gateway/plugin";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 
 export interface AppOptions {
   config: Config;
   /** Tests inject a fixed configuration; log to stdout by default. */
   logger?: boolean;
-  /** The session binding needs them. Without deps the control plane only relays models. */
+  /** The binding routes and the Gateway need them. Without deps the control plane only relays models. */
   deps?: AppDeps;
 }
 
@@ -36,6 +37,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtimeSessions: deps.runtimeSessions,
       resolveWorkspace: deps.resolveWorkspace,
       productSessionExists: deps.productSessionExists,
+      runtime: deps.runtime,
+    });
+    await app.register(gatewayPlugin, {
+      prefix: "/api/opencode",
+      authenticate: deps.authenticate,
+      runtimeSessions: deps.runtimeSessions,
       runtime: deps.runtime,
     });
   }

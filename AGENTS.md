@@ -115,6 +115,7 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 - Control-plane routes are reached without the Next middleware. Authenticate with `apps/api/src/auth.ts`, which checks the signature cookie too; never read the session cookie directly.
 - Runtime sessions live in MySQL (`agent_runtime_sessions`), keyed by the product session. Resolve session ids and directories from the authenticated mapping, never from the client.
 - Never translate OpenCode events into UI messages. The control plane forwards the runtime's HTTP and SSE unchanged.
+- The browser reaches the runtime only through the Gateway (`/api/opencode/*`, `apps/api/src/gateway/`). Its route policy is a denylist in `gateway/policy.ts`, judged on the decoded and resolved path. When the runtime version changes, compare its route list against that file before upgrading.
 - Validate with `npm --prefix apps/api run typecheck && npm --prefix apps/api test` in addition to the root commands. Runtime facts and local setup are in `docs/开发说明.md`, section「Agent 运行时：OpenCode」.
 
 ## Layout And Tests

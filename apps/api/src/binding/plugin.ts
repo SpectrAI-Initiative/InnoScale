@@ -1,15 +1,9 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { GATEWAY } from "../contract";
 import type { AppDeps } from "../deps";
 import type { RuntimeSession, RuntimeState } from "../runtime-sessions";
 import { mayAccessBinding } from "./access";
-
-/** What the browser sends a runtime request through (Nginx routes it here). */
-export const GATEWAY = {
-  path: "/api/opencode",
-  /** Names the product session on every Gateway request. */
-  sessionHeader: "x-innoscale-session",
-} as const;
 
 export const RUNTIME = "opencode";
 

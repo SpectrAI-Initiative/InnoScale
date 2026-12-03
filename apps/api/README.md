@@ -1,6 +1,6 @@
 # @innoscale/api
 
-InnoScale 的控制面：Agent 会话运行在 OpenCode 2.1.4 上时，由这里提供模型中转和会话绑定。独立进程，不依赖 Next.js，复用仓库 `src/lib` 里不依赖 Next 的模块。
+InnoScale 的控制面：Agent 会话运行在 OpenCode 2.1.4 上时，由这里提供模型中转、会话绑定和 Gateway。独立进程，不依赖 Next.js，复用仓库 `src/lib` 里不依赖 Next 的模块。
 
 OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在的翻译桥接已删除，原因见 `docs/开发说明.md` 的「Agent 运行时：OpenCode」一节。
 
@@ -11,11 +11,13 @@ OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在�
 | `src/relay/` | OpenAI 兼容的模型中转 `/relay/v1/chat/completions`：模型主密钥只在这里 |
 | `src/auth.ts` | 从 cookie 解析调用者：校验 `INNOSCALE_session_sig`，再查会话 |
 | `src/binding/` | 绑定接口 `/api/agent-runtime/sessions`：把产品会话绑到工作区目录和沙箱 |
+| `src/gateway/` | Gateway `/api/opencode/*`：鉴权、路由策略（`policy.ts`）、固定目录、记录运行时会话 id，然后原样转发 |
+| `src/contract.ts` | 浏览器与 Gateway 之间的约定：路径和识别产品会话的请求头 |
 | `src/runtime-sessions.ts` | 映射表 `agent_runtime_sessions` 的读写 |
 | `src/deps.ts` | 生产环境的依赖装配（MySQL、Agent History、工作区规则） |
-| `src/testing/` | 内存版依赖，测试和冒烟用；不进镜像 |
+| `src/testing/` | 内存版依赖和假 OpenCode，测试和冒烟用；不进镜像 |
 
-`AGENT_RUNTIME=opencode` 时 `index.ts` 才装配依赖并注册绑定接口；`legacy` 下只有 `/health` 和模型中转，不连数据库。
+`AGENT_RUNTIME=opencode` 时 `index.ts` 才装配依赖并注册绑定接口和 Gateway；`legacy` 下只有 `/health` 和模型中转，不连数据库。
 
 Next 侧：`src/lib/agent-runtime.ts`（开关 `AGENT_RUNTIME`）。开关为 `opencode` 时，旧的 `POST /api/agent` 返回 501。
 

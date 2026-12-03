@@ -1,0 +1,481 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { AuthContext } from "@/types/auth";
+import { buildApp, type AppOptions } from "../app";
+import { loadConfig } from "../config";
+import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
+import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
+
+const DIRECTORY = "/research/users/alice/workspace";
+const PRODUCT = "ses_chat1";
+const PASSWORD = "runtime-password";
+const GATEWAY = "/api/opencode";
+
+const originalAuthMode = process.env.AUTH_MODE;
+
+afterAll(() => {
+  if (originalAuthMode === undefined) {
+    delete process.env.AUTH_MODE;
+  } else {
+    process.env.AUTH_MODE = originalAuthMode;
+  }
+});
+
+function user(id: string, role: "user" | "admin"): AuthContext {
+  return {
+    user: {
+      id,
+      email: `${id}@example.com`,
+      name: id,
+      role,
+      isActive: true,
+      lastLoginAt: null,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    session: { id: `sess-${id}`, expiresAt: "2027-01-01T00:00:00.000Z" },
+    token: `token-${id}`,
+  };
+}
+
+const alice = user("alice", "user");
+const bob = user("bob", "user");
+const admin = user("admin", "admin");
+
+const workspaces: MemoryWorkspace[] = [{ id: "ws-alice", folderPath: DIRECTORY, ownerUserId: "alice" }];
+
+let fake: FakeOpenCode;
+
+const RUNTIME_STATE = {
+  sessions: [
+    { id: "ses_live", directory: DIRECTORY },
+    { id: "ses_child", directory: DIRECTORY, parentID: "ses_live" },
+    { id: "ses_foreign", directory: "/research/users/bob/workspace" },
+  ],
+  nextIds: ["ses_new1", "ses_new2", "ses_forked"],
+};
+
+beforeAll(async () => {
+  process.env.AUTH_MODE = "local";
+  fake = await startFakeOpenCode({ password: PASSWORD, ...RUNTIME_STATE });
+});
+
+afterAll(async () => {
+  await fake.close();
+});
+
+describe("gateway", () => {
+  let options: AppOptions;
+  let memory: ReturnType<typeof createMemoryDeps>;
+
+  beforeEach(async () => {
+    fake.requests.length = 0;
+    fake.reset(RUNTIME_STATE);
+    memory = createMemoryDeps({
+      users: [alice, bob, admin],
+      workspaces,
+      runtime: { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: "2.1.4", forceDeny: ["shell"] },
+    });
+    options = { config: loadConfig({}), logger: false, deps: memory.deps };
+    await memory.runtimeSessions.bind({
+      productSessionId: PRODUCT,
+      workspaceId: "ws-alice",
+      ownerUserId: "alice",
+      runtime: "opencode",
+      directory: DIRECTORY,
+      sandboxId: "static-sidecar",
+      runtimePin: "2.1.4",
+    });
+    await memory.runtimeSessions.updateSessionIds(memory.runtimeSessions.rows.get(PRODUCT)!.id, () => ["ses_live"]);
+  });
+
+  const binding = () => memory.runtimeSessions.rows.get(PRODUCT)!;
+  const last = () => fake.requests[fake.requests.length - 1];
+  const bodyOf = (request: FakeRequest) => JSON.parse(request.body.toString("utf8")) as Record<string, unknown>;
+
+  /** Sends a request through the Gateway as `as` (alice by default; null sends no cookies). */
+  async function via(
+    method: "GET" | "POST" | "PATCH" | "DELETE" | "PUT",
+    path: string,
+    init: {
+      as?: AuthContext | null;
+      productSessionId?: string | null;
+      headers?: Record<string, string>;
+      body?: Buffer | string;
+    } = {},
+  ) {
+    const as = init.as === undefined ? alice : init.as;
+    const app = await buildApp(options);
+    try {
+      return await app.inject({
+        method,
+        url: `${GATEWAY}${path}`,
+        headers: {
+          ...(as ? { cookie: cookieFor(as) } : {}),
+          ...(init.productSessionId === null ? {} : { "x-innoscale-session": init.productSessionId ?? PRODUCT }),
+          ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+          ...init.headers,
+        },
+        payload: init.body,
+      });
+    } finally {
+      await app.close();
+    }
+  }
+
+  /** Runs the app on a real port, for the streaming and disconnect cases `inject` cannot express. */
+  async function listening(run: (baseUrl: string) => Promise<void>) {
+    const app = await buildApp(options);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    try {
+      await run(`http://127.0.0.1:${port}`);
+    } finally {
+      await app.close();
+    }
+  }
+
+  function open(baseUrl: string, path: string) {
+    return new Promise<http.IncomingMessage>((resolve, reject) => {
+      const request = http.request(
+        `${baseUrl}${GATEWAY}${path}`,
+        { headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT } },
+        resolve,
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  }
+
+  async function until(condition: () => boolean, label: string) {
+    for (let i = 0; i < 200; i += 1) {
+      if (condition()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  }
+
+  describe("who and what a request must prove", () => {
+    it("answers 400 without the session header", async () => {
+      const response = await via("GET", "/api/info", { productSessionId: null });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ error: "Missing x-innoscale-session header" });
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it("answers 401 without a proven session", async () => {
+      const anonymous = await via("GET", "/api/info", { as: null });
+      const forged = await via("GET", "/api/info", {
+        headers: { cookie: "INNOSCALE_session=token-alice; INNOSCALE_session_sig=forged" },
+      });
+
+      expect(anonymous.statusCode).toBe(401);
+      expect(forged.statusCode).toBe(401);
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it("answers 404 for a binding that is not the caller's, and lets an admin through", async () => {
+      expect((await via("GET", "/api/info", { productSessionId: "ses_unknown" })).statusCode).toBe(404);
+      expect((await via("GET", "/api/info", { as: bob })).statusCode).toBe(404);
+      expect((await via("GET", "/api/info", { as: admin })).statusCode).toBe(200);
+      expect(fake.requests).toHaveLength(1);
+    });
+
+    it("answers 404 outside the OpenCode routes and 403 for a refused one, without calling the runtime", async () => {
+      expect((await via("GET", "")).statusCode).toBe(404);
+      expect((await via("GET", "/agent-runtime/sessions")).statusCode).toBe(404);
+      expect((await via("GET", "/api%2F..%2Fagent-runtime/sessions")).statusCode).toBe(404);
+      expect((await via("GET", "/api/config")).statusCode).toBe(403);
+      expect((await via("GET", "/%61pi/config")).statusCode).toBe(403);
+      expect((await via("GET", "/api//config")).statusCode).toBe(403);
+      expect((await via("PUT", "/api/experimental/mcp/github", { body: "{}" })).statusCode).toBe(403);
+      expect((await via("POST", "/api/shell", { body: '{"command":"id"}' })).statusCode).toBe(403);
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it("keeps the runtime session of the path to the binding", async () => {
+      const own = await via("GET", "/api/session/ses_live");
+      const foreign = await via("GET", "/api/session/ses_foreign/message");
+      const unknown = await via("GET", "/api/session/ses_nobody/message");
+      const forgedPrompt = await via("POST", "/api/session/ses_foreign/prompt", { body: "{}" });
+
+      expect(own.statusCode).toBe(200);
+      expect(own.json().data.id).toBe("ses_live");
+      for (const response of [foreign, unknown, forgedPrompt]) {
+        expect(response.statusCode).toBe(404);
+        expect(response.json()).toEqual({ error: "Runtime session is not part of this agent session" });
+      }
+      // Only the lookups of the unrecorded sessions reached the runtime, one per request.
+      expect(fake.requests.map((request) => request.path)).toEqual([
+        "/api/session/ses_live",
+        "/api/session/ses_foreign",
+        "/api/session/ses_nobody",
+        "/api/session/ses_foreign",
+      ]);
+      expect(binding().opencodeSessionIds).toEqual(["ses_live"]);
+    });
+
+    it("admits a session the runtime created under a bound one, in the binding's directory", async () => {
+      const response = await via("GET", "/api/session/ses_child");
+
+      expect(response.statusCode).toBe(200);
+      expect(binding().opencodeSessionIds).toEqual(["ses_live", "ses_child"]);
+
+      fake.requests.length = 0;
+      expect((await via("GET", "/api/session/ses_child")).statusCode).toBe(200);
+      // Recorded now, so the second request went straight through.
+      expect(fake.requests).toHaveLength(1);
+    });
+  });
+
+  describe("what reaches the runtime", () => {
+    it("carries the method, path, query and body, with the runtime's credentials and directory instead of the browser's", async () => {
+      const body = '{"parts":[{"type":"text","text":"hello"}]}';
+      const response = await via("POST", "/api/echo?auth_token=steal&limit=5", {
+        headers: {
+          authorization: "Bearer browser-token",
+          "x-opencode-directory": encodeURIComponent("/other"),
+          "x-requested-with": "fetch",
+        },
+        body,
+      });
+
+      expect(response.statusCode).toBe(200);
+      const seen = response.json();
+      expect(seen.method).toBe("POST");
+      expect(seen.path).toBe("/api/echo");
+      expect(seen.body).toBe(body);
+      expect(seen.query).toEqual({ limit: "5", "location[directory]": DIRECTORY });
+
+      expect(seen.headers.authorization).toBe(`Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`);
+      expect(seen.headers["x-opencode-directory"]).toBe(encodeURIComponent(DIRECTORY));
+      expect(seen.headers["x-requested-with"]).toBe("fetch");
+      expect(seen.headers.cookie).toBeUndefined();
+      expect(seen.headers["x-innoscale-session"]).toBeUndefined();
+      expect(seen.headers.host).toBe(new URL(fake.url).host);
+    });
+
+    it("pins the directory even when the browser names another one in the query", async () => {
+      const response = await via("GET", "/api/echo?location%5Bdirectory%5D=%2Fother");
+
+      expect(response.json().query["location[directory]"]).toBe(DIRECTORY);
+    });
+
+    it("forwards an allowed path exactly as the browser spelled it", async () => {
+      await via("GET", "/api/fs/read/%2Fresearch%2Fdir%2Ffile%20name.txt?q=a%20b");
+
+      expect(last().path).toBe("/api/fs/read/%2Fresearch%2Fdir%2Ffile%20name.txt");
+      expect(last().query.get("q")).toBe("a b");
+    });
+
+    it("passes the status and headers of the runtime through, and the response body untouched", async () => {
+      const response = await via("GET", "/api/info");
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toBe("application/json");
+      expect(response.body).toBe('{"data":{"id":"fake-opencode","version":"2.1.4"}}');
+      expect(response.body).not.toContain(PASSWORD);
+    });
+
+    it("passes a byte range and a cached answer through with their headers", async () => {
+      const range = await via("GET", "/api/file", { headers: { range: "bytes=0-9" } });
+      const cached = await via("GET", "/api/file", { headers: { "if-none-match": '"file-etag"' } });
+
+      expect(range.statusCode).toBe(206);
+      expect(range.rawPayload).toEqual(Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]));
+      expect(range.headers["content-range"]).toBe("bytes 0-9/1024");
+      expect(range.headers.etag).toBe('"file-etag"');
+      expect(cached.statusCode).toBe(304);
+    });
+
+    it("answers 502 when the runtime cannot be reached", async () => {
+      memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
+
+      const response = await via("GET", "/api/info");
+
+      expect(response.statusCode).toBe(502);
+      expect(response.json()).toEqual({ error: "Agent runtime is unavailable" });
+    });
+  });
+
+  describe("sessions the runtime creates", () => {
+    it("creates a session in the binding's directory with the forced rules last, and records it", async () => {
+      const response = await via("POST", "/api/session", {
+        body: JSON.stringify({
+          title: "Lab",
+          location: { directory: "/other", worktree: "elsewhere" },
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        }),
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        data: {
+          id: "ses_new1",
+          location: { directory: DIRECTORY },
+          permissions: [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "shell", resource: "*", effect: "deny" },
+          ],
+        },
+      });
+      const sent = bodyOf(last());
+      expect(sent.location).toEqual({ directory: DIRECTORY });
+      expect(sent.permissions).toEqual([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "*", effect: "deny" },
+      ]);
+      expect(binding()).toMatchObject({ opencodeSessionIds: ["ses_live", "ses_new1"], state: "ready" });
+    });
+
+    it("creates a session with only the forced rules when the app sends none", async () => {
+      const response = await via("POST", "/api/session", { body: "" });
+
+      expect(response.statusCode).toBe(200);
+      expect(bodyOf(last())).toEqual({
+        location: { directory: DIRECTORY },
+        permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+      });
+      expect(binding().opencodeSessionIds).toEqual(["ses_live", "ses_new1"]);
+    });
+
+    it("answers 400, and records nothing, when the body is not JSON", async () => {
+      const response = await via("POST", "/api/session", { body: "not json" });
+
+      expect(response.statusCode).toBe(400);
+      expect(fake.requests).toHaveLength(0);
+      expect(binding().opencodeSessionIds).toEqual(["ses_live"]);
+    });
+
+    it("records nothing when the runtime fails to create the session", async () => {
+      // The fake has a fixed stock of ids; a second create in this test gets none.
+      const first = await via("POST", "/api/session", { body: "{}" });
+      const second = await via("POST", "/api/session", { body: "{}" });
+      const third = await via("POST", "/api/session", { body: "{}" });
+      const fourth = await via("POST", "/api/session", { body: "{}" });
+
+      expect(first.statusCode).toBe(200);
+      expect(second.statusCode).toBe(200);
+      expect(third.statusCode).toBe(200);
+      expect(fourth.statusCode).toBe(500);
+      expect(binding().opencodeSessionIds).toEqual(["ses_live", "ses_new1", "ses_new2", "ses_forked"]);
+    });
+
+    it("records a fork of a bound session, and refuses a fork of any other", async () => {
+      fake.reset({ sessions: RUNTIME_STATE.sessions, nextIds: ["ses_forked"] });
+
+      const forked = await via("POST", "/api/session/ses_live/fork", { body: "{}" });
+      const foreign = await via("POST", "/api/session/ses_foreign/fork", { body: "{}" });
+
+      expect(forked.json()).toEqual({ data: { id: "ses_forked" } });
+      expect(foreign.statusCode).toBe(404);
+      expect(binding().opencodeSessionIds).toEqual(["ses_live", "ses_forked"]);
+      expect(fake.requests.map((request) => request.path)).toEqual([
+        "/api/session/ses_live/fork",
+        "/api/session/ses_foreign",
+      ]);
+    });
+
+    it("imports a transcript into the binding's directory with the forced rules, and records it", async () => {
+      const response = await via("POST", "/api/experimental/session/import", {
+        body: JSON.stringify({ info: { id: "ses_imported", title: "old", permissions: [] }, messages: [] }),
+      });
+
+      expect(response.statusCode).toBe(200);
+      const sent = bodyOf(last());
+      expect(sent.location).toEqual({ directory: DIRECTORY });
+      expect(sent.info).toEqual({
+        id: "ses_imported",
+        title: "old",
+        permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+      });
+      expect(binding().opencodeSessionIds).toEqual(["ses_live", "ses_imported"]);
+    });
+
+    it("keeps the forced rules when the app replaces the permission rules, and leaves other updates untouched", async () => {
+      const replaced = await via("PATCH", "/api/session/ses_live", {
+        body: '{"permissions":[{"action":"shell","resource":"*","effect":"allow"}]}',
+      });
+      const renamed = await via("PATCH", "/api/session/ses_live", { body: '{"title":  "New name"}' });
+
+      expect(replaced.statusCode).toBe(204);
+      expect(bodyOf(fake.requests[0]).permissions).toEqual([
+        { action: "shell", resource: "*", effect: "allow" },
+        { action: "shell", resource: "*", effect: "deny" },
+      ]);
+      expect(renamed.statusCode).toBe(204);
+      expect(fake.requests[1].body.toString("utf8")).toBe('{"title":  "New name"}');
+    });
+
+    it("keeps a moved session in the binding's directory", async () => {
+      const response = await via("POST", "/api/session/ses_live/move", { body: '{"directory":"/other"}' });
+
+      expect(response.statusCode).toBe(204);
+      expect(bodyOf(last()).directory).toBe(DIRECTORY);
+    });
+
+    it("forgets a deleted session", async () => {
+      const response = await via("DELETE", "/api/session/ses_live");
+
+      expect(response.statusCode).toBe(204);
+      expect(binding().opencodeSessionIds).toEqual([]);
+      expect(binding().state).toBe("pending");
+    });
+  });
+
+  describe("streaming", () => {
+    it("hands the event stream over as it comes", async () => {
+      await listening(async (baseUrl) => {
+        const response = await open(baseUrl, "/api/event");
+        const chunks: string[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+        await until(() => chunks.join("").includes("server.connected"), "the first frame");
+        expect(response.headers["content-type"]).toBe("text/event-stream");
+
+        fake.emit({ type: "session.updated", data: { id: "ses_live" } });
+        await until(() => chunks.join("").includes("session.updated"), "the pushed frame");
+        expect(chunks.join("")).toBe(
+          'data: {"type":"server.connected"}\n\ndata: {"type":"session.updated","data":{"id":"ses_live"}}\n\n',
+        );
+        response.destroy();
+      });
+    });
+
+    it("streams a response in pieces instead of waiting for its end", async () => {
+      await listening(async (baseUrl) => {
+        const response = await open(baseUrl, "/api/slow");
+        const first = await new Promise<Buffer>((resolve) => response.once("data", resolve));
+
+        // The first piece arrived while the runtime was still producing the rest.
+        expect(first.toString("utf8")).toBe("chunk 1\n");
+        expect(response.complete).toBe(false);
+
+        const rest = await new Promise<string>((resolve) => {
+          let text = "";
+          response.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+          response.on("end", () => resolve(text));
+        });
+        expect(rest).toBe("chunk 2\nchunk 3\n");
+      });
+    });
+
+    it("drops the runtime's work when the browser goes away", async () => {
+      await listening(async (baseUrl) => {
+        const request = http.request(
+          `${baseUrl}${GATEWAY}/api/never`,
+          { headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT } },
+          () => undefined,
+        );
+        request.on("error", () => undefined);
+        request.end();
+        await until(() => fake.requests.length === 1, "the runtime to see the request");
+
+        request.destroy();
+
+        await until(() => last().aborted, "the runtime request to be dropped");
+      });
+    });
+  });
+});
