@@ -4,8 +4,8 @@
 # Reuses the app base image (Ubuntu 24.04 + Node 24 + tini).
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
 # Same uid/gid as the app image (see the root Dockerfile).
-ARG APP_UID=1000
-ARG APP_GID=1000
+ARG APP_UID=999
+ARG APP_GID=999
 
 # ── Stage 1: Build ────────────────────────────────────────────────
 FROM ${BASE_IMAGE} AS builder

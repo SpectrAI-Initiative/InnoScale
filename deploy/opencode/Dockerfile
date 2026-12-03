@@ -8,8 +8,8 @@ FROM ${OPENCODE_IMAGE}
 
 # Same uid/gid as the app image (see the root Dockerfile). Numeric on purpose:
 # the upstream image has no user name that matches the app's.
-ARG APP_UID=1000
-ARG APP_GID=1000
+ARG APP_UID=999
+ARG APP_GID=999
 
 ENV HOME=/var/lib/opencode
 

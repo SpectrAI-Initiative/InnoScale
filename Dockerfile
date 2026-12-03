@@ -6,8 +6,11 @@ ARG DEPS_IMAGE=innoscale-deps:24.04-node24.22.3
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
 # uid/gid of the runtime user. The control plane and the OpenCode sidecar are
 # built with the same values so files match under the shared /research mount.
-ARG APP_UID=1000
-ARG APP_GID=1000
+# 999 is the id `useradd --system` allocated on this base image before the ids
+# were pinned, so existing volumes and workspace files keep their owner.
+# 1000 belongs to the base image's `ubuntu` user.
+ARG APP_UID=999
+ARG APP_GID=999
 
 # ── Stage 1: Prebuilt dependencies (no npm ci here) ────────────────
 FROM ${DEPS_IMAGE} AS deps
