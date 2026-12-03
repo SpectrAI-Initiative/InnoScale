@@ -190,6 +190,7 @@ describe("gateway", () => {
       expect((await via("GET", "/api/config")).statusCode).toBe(403);
       expect((await via("GET", "/%61pi/config")).statusCode).toBe(403);
       expect((await via("GET", "/api//config")).statusCode).toBe(403);
+      expect((await via("GET", "/API/CONFIG")).statusCode).toBe(403);
       expect((await via("PUT", "/api/experimental/mcp/github", { body: "{}" })).statusCode).toBe(403);
       expect((await via("POST", "/api/shell", { body: '{"command":"id"}' })).statusCode).toBe(403);
       expect(fake.requests).toHaveLength(0);

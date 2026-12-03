@@ -100,6 +100,28 @@ describe("classifyRequest", () => {
     expect(classified("PATCH", "/api/experimental/config/")).toEqual({ kind: "denied" });
   });
 
+  // The runtime matches routes without regard to case (seen on 2.1.4:
+  // GET /api/INFO answers like /api/info), so the rules must not be stricter.
+  it("is not fooled by the case of a refused route", () => {
+    expect(classified("GET", "/API/CONFIG")).toEqual({ kind: "denied" });
+    expect(classified("GET", "/Api/Credential")).toEqual({ kind: "denied" });
+    expect(classified("PATCH", "/api/Experimental/Config")).toEqual({ kind: "denied" });
+    expect(classified("PUT", "/API/EXPERIMENTAL/MCP/github")).toEqual({ kind: "denied" });
+    expect(classified("POST", "/API/Integration/1/Connect/OAuth")).toEqual({ kind: "denied" });
+    expect(classified("POST", "/Api/Shell")).toEqual({ kind: "denied" });
+  });
+
+  it("treats a differently cased allowed route as the same route, and keeps the case of session ids", () => {
+    expect(classified("GET", "/API/SESSION")).toEqual({ kind: "pass" });
+    expect(classified("POST", "/API/Session")).toEqual({ kind: "create" });
+    expect(classified("GET", "/api/Session/Active")).toEqual({ kind: "pass" });
+    expect(classified("POST", "/api/experimental/Session/Import")).toEqual({ kind: "import" });
+    expect(classified("GET", "/API/Experimental/Session/Stats")).toEqual({ kind: "pass" });
+    expect(classified("POST", "/api/session/ses_ABC/Fork")).toEqual({ kind: "fork", sessionId: "ses_ABC" });
+    expect(classified("GET", "/api/Session/ses_ABC/Message")).toEqual({ kind: "session", sessionId: "ses_ABC" });
+    expect(classified("GET", "/API/FS/read/Dir/File.TXT")).toEqual({ kind: "pass" });
+  });
+
   it.each([
     ["POST", "/api/session", { kind: "create" }],
     ["POST", "/api/session/ses_1/fork", { kind: "fork", sessionId: "ses_1" }],

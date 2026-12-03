@@ -275,7 +275,8 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const rawPath = incoming.pathname.slice(GATEWAY.path.length);
     const path = normalizeUpstreamPath(rawPath);
     const method = (request.raw.method ?? "GET").toUpperCase();
-    if (!path || !(path === "/api" || path.startsWith("/api/"))) {
+    // Like the runtime's own router, which serves /api/INFO as /api/info.
+    if (!path || !(path.toLowerCase() === "/api" || path.toLowerCase().startsWith("/api/"))) {
       return reply.code(404).send({ error: "Not an OpenCode route" });
     }
     const decision = classifyRequest(method, path);

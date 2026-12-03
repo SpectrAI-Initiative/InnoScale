@@ -63,6 +63,12 @@ function matchesPrefix(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
+// Case-insensitive like the runtime's router. `/api/experimental/voice/session`
+// alone creates a voice session and names none, so it does not match.
+const SESSION_PATH = /^\/api\/session\/([^/]+)(\/.*)?$/i;
+const NESTED_SESSION_PATH =
+  /^\/api\/(?:experimental\/session|experimental\/voice\/session)\/([^/]+)(\/.*)?$/i;
+
 /**
  * Decodes the path and resolves `.`/`..` segments, repeated and trailing
  * slashes, so a route cannot be spelled around the rules ( `%61pi/config`,
@@ -95,34 +101,40 @@ export function encodePath(path: string): string {
 }
 
 export function classifyRequest(method: string, upstreamPath: string): RouteDecision {
-  if (DENIED_PREFIXES.some((prefix) => matchesPrefix(upstreamPath, prefix))) {
+  // The runtime matches its routes without regard to case (verified on 2.1.4:
+  // GET /api/INFO answers like /api/info), so every rule is judged on the
+  // lower-cased route. Session ids keep their case: they are captured below
+  // from the path as it came.
+  const route = upstreamPath.toLowerCase();
+
+  if (DENIED_PREFIXES.some((prefix) => matchesPrefix(route, prefix))) {
     return { kind: "denied" };
   }
   if (
     isWrite(method) &&
-    DENIED_METHOD_AND_PREFIX.some(([denied, prefix]) => method === denied && matchesPrefix(upstreamPath, prefix))
+    DENIED_METHOD_AND_PREFIX.some(([denied, prefix]) => method === denied && matchesPrefix(route, prefix))
   ) {
     return { kind: "denied" };
   }
-  if (isWrite(method) && matchesPrefix(upstreamPath, MCP_PREFIX)) {
+  if (isWrite(method) && matchesPrefix(route, MCP_PREFIX)) {
     return { kind: "denied" };
   }
-  if (CONNECT_PREFIX.test(upstreamPath)) {
+  if (CONNECT_PREFIX.test(route)) {
     return { kind: "denied" };
   }
 
-  if (upstreamPath === "/api/session") {
+  if (route === "/api/session") {
     return method === "POST" ? { kind: "create" } : { kind: "pass" };
   }
-  if (upstreamPath === "/api/session/active") return { kind: "pass" };
-  if (upstreamPath === "/api/experimental/session/import") {
+  if (route === "/api/session/active") return { kind: "pass" };
+  if (route === "/api/experimental/session/import") {
     return method === "POST" ? { kind: "import" } : { kind: "pass" };
   }
 
-  const session = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(upstreamPath);
+  const session = SESSION_PATH.exec(upstreamPath);
   if (session) {
     const sessionId = session[1];
-    const rest = session[2] ?? "";
+    const rest = session[2]?.toLowerCase() ?? "";
     if (method === "POST" && rest === "/fork") return { kind: "fork", sessionId };
     if (method === "POST" && rest === "/move") return { kind: "move", sessionId };
     if (method === "PATCH" && rest === "") return { kind: "update", sessionId };
@@ -130,10 +142,8 @@ export function classifyRequest(method: string, upstreamPath: string): RouteDeci
     return { kind: "session", sessionId };
   }
 
-  const nested =
-    /^\/api\/experimental\/session\/([^/]+)(\/.*)?$/.exec(upstreamPath) ??
-    /^\/api\/experimental\/voice\/session\/([^/]+)(\/.*)$/.exec(upstreamPath);
-  if (nested && nested[1] !== "stats") return { kind: "session", sessionId: nested[1] };
+  const nested = NESTED_SESSION_PATH.exec(upstreamPath);
+  if (nested && nested[1].toLowerCase() !== "stats") return { kind: "session", sessionId: nested[1] };
 
   return { kind: "pass" };
 }
