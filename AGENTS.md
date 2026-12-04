@@ -25,6 +25,15 @@ Node.js `24+` (`package.json` `engines`). Use `npm`. The database is MySQL 8 thr
 - Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` or plaintext cloud API keys.
 - CLI plugin path is `plugins/innoscale-cli` (bin `innoscale`). Auth cookies are `INNOSCALE_session*`.
 
+## Frontend SPA (`apps/web`)
+
+- `apps/web` has its own `tsconfig`, ESLint and Vitest configs; the root `tsc` and Vitest skip `apps/`, and the root ESLint skips `apps/web` only (`apps/api` has no config of its own and is linted from the root). The root is not an npm workspace, so use `npm --prefix apps/web run <script>` (`dev`, `typecheck`, `lint`, `test`, `build`).
+- "Docker only" above is about the Next server. `vite` is the specified dev mode for `apps/web`; `VITE_API_MOCK=1 npm --prefix apps/web run dev` serves a mock control plane from the dev server.
+- `apps/web/mock-app/` is a stand-in for the official OpenCode App build, used only by that mock mode. Business code must not import it, and it must not reach the production bundle; `apps/web/src/api/mock/` and `vite.mock.ts` are under the same rule.
+- Business code must not import `resource/opencode`. The official App is loaded through the manifest contract in `apps/web/src/features/agent-runtime/opencode/`. Agent interaction lives only inside `#opencode-slot`.
+- The session rail reads COS through the existing `/api/workspaces/:id/agent-sessions/**` routes. Do not add a second source of truth for sessions.
+- Open contracts with the control plane and the Runtime owner, plus what is not done yet: `apps/web/README.md`.
+
 ## Where Code Belongs
 
 Product code and the runbook:
@@ -39,6 +48,7 @@ Product code and the runbook:
 - `apps/api/` control plane (Fastify) for the agent runtime: never imports `next`
 - `deploy/opencode/` OpenCode runtime image and config
 - `plugins/innoscale-cli/` local CLI plugin
+- `apps/web/` frontend SPA (Vite + React) that hosts the official OpenCode App
 
 Scratch. Do not import these into shipped code:
 

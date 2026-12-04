@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/favicon.ico" />
+    <title>InnoScale</title>
+    <meta name="description" content="AI-powered research assistant for your workspace files" />
+    <script>
+      try {
+        var styleTheme = localStorage.getItem("style-theme");
+        if (styleTheme && styleTheme !== "default") document.documentElement.dataset.style = styleTheme;
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="antialiased" style="font-family: var(--font-override, var(--font-geist-sans, sans-serif))">
+    <div id="root"></div>
+    <noscript>InnoScale needs JavaScript to run.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

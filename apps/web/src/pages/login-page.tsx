@@ -1,0 +1,61 @@
+import { useEffect, useRef } from "react";
+import { useSearchParams } from "react-router";
+import { identityStartHref, resolvePostLoginPath } from "@/lib/auth/login-flow";
+import { useAuthUser } from "@/lib/hooks/use-auth";
+
+const BRAND_LOGO =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3QgeD0iMCIgeT0iMCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNi43MiIgZmlsbD0iIzE1MUMyRiIvPjxyZWN0IHg9IjcuMDUiIHk9IjYuNTUiIHdpZHRoPSIyLjYyIiBoZWlnaHQ9IjEwLjkiIHJ4PSIxLjMxIiBmaWxsPSIjRkZGRkZGIi8+PHBhdGggZD0iTTEwLjMgNi41NWgzLjVhMy4wNSAzLjA1IDAgMCAxIDAgNS45SDEwLjN6IiBmaWxsPSIjRkZGRkZGIi8+PHBhdGggZD0iTTEwLjMgMTIuOWgzLjJhMi45IDIuOSAwIDAgMSAwIDUuNkgxMC4zeiIgZmlsbD0iI0ZGRkZGRiIvPjxjaXJjbGUgY3g9IjEwLjYiIGN5PSIxMC4xNSIgcj0iMS42IiBmaWxsPSIjNEFDQ0Y1Ii8+PC9zdmc+";
+
+/**
+ * `/login`: hands the browser to Keycloak through the control plane. The
+ * identity provider owns the sign-in page; this page only shows the in-between
+ * and recovery states. It is a public path (src/lib/auth/constants.ts).
+ */
+export function LoginPage() {
+  const [searchParams] = useSearchParams();
+  const { user, isLoading, isAuthDisabled } = useAuthUser();
+  const redirectingRef = useRef(false);
+  const oidcError = searchParams.get("oidc_error");
+  const oidcUnavailable = searchParams.get("oidc_unavailable");
+
+  useEffect(() => {
+    if (redirectingRef.current) return;
+    if (isAuthDisabled) {
+      window.location.replace("/");
+      return;
+    }
+    if (isLoading) return;
+    if (user) {
+      redirectingRef.current = true;
+      window.location.replace(resolvePostLoginPath(searchParams.get("next"), user.role));
+      return;
+    }
+    if (!oidcError && !oidcUnavailable) {
+      redirectingRef.current = true;
+      window.location.replace(identityStartHref(searchParams));
+    }
+  }, [isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, user]);
+
+  if (isAuthDisabled || (user && !isLoading)) {
+    return <main className="ib-auth"><p className="ib-auth-redirect">正在跳转…</p></main>;
+  }
+
+  if (oidcUnavailable || oidcError) {
+    return (
+      <main className="ib-auth">
+        <div className="au-card">
+          <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">Innoscale</span></div>
+          <h1 className="au-title">身份服务不可用</h1>
+          <p className="au-sub">
+            {oidcUnavailable
+              ? "Keycloak / OIDC 尚未正确配置，无法完成登录或注册。"
+              : "身份登录失败。请重试，或联系管理员检查 Keycloak 配置。"}
+          </p>
+          <a className="au-btn" href={identityStartHref(searchParams)}>重试登录</a>
+        </div>
+      </main>
+    );
+  }
+
+  return <main className="ib-auth"><p className="ib-auth-redirect">正在前往身份服务…</p></main>;
+}
