@@ -1,0 +1,13 @@
+Broker performance gates on AGS, real OpenCode v2.4.3 image, 2026-12-04
+tool: innoscale-opencode-v243-l0 (sdt-hwews5uw), COS L0 mount, 4C8G10Gi
+store: MemorySandboxStore; checkpoints: RuntimeCheckpoints + MemoryBlobStore
+
+P2 cold ensure            5461 ms
+P1 hot bind -> first exec 464 ms
+P3 exec roundtrip         10 samples: mean 58 ms, p50 59 ms, p95 63 ms, min 51 ms, max 63 ms
+P4 release                1725 ms
+P5 restore ensure         5917 ms, runtimeStatus restored
+P6 third session reject   1 ms, code sandbox_quota_exceeded (429)
+P8 live instances after release 0
+
+All measured gates pass: P1 <=2s, P2 <=15s, P3 <=500ms, P4 <=30s, P5 <=20s.

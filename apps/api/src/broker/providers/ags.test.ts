@@ -1,0 +1,309 @@
+import { describe, expect, it, vi } from "vitest";
+import { readBrokerConfig } from "../config";
+import { SandboxConfigError, SandboxProviderError } from "../errors";
+import { createCheckpoints, createProvider } from "../index";
+import { GENERAL_TIER } from "../tiers";
+import type { ProviderCreateInput } from "../types";
+import { AgsSandboxProvider, buildAgsToolSpec, type AgsProviderConfig } from "./ags";
+import { TencentApiError, tc3Authorization } from "./tencent-api";
+
+const config: AgsProviderConfig = {
+  region: "ap-shanghai",
+  toolName: "innoscale-runtime-daily",
+  domain: "ap-shanghai.tencentags.com",
+  instanceTimeout: "24h",
+  workspaceMount: "workspace",
+  pathMap: [{ from: "/research", to: "/workspaces" }],
+  workspaceStorage: { cfs: { fileSystemId: "cfs-1", path: "/workspaces" } },
+};
+
+const input = (extra: Partial<ProviderCreateInput> = {}): ProviderCreateInput => ({
+  sandboxId: "sbx_abc",
+  userId: "u1",
+  sessionId: "s1",
+  workspaceId: "w1",
+  workspacePath: "/research/u1/proj",
+  tier: GENERAL_TIER,
+  runtime: { pinId: "v2", image: "innoscale-opencode-runtime:v2", port: 4096, healthPath: "/health" },
+  env: { INNOSCALE_RELAY_TOKEN: "t" },
+  ...extra,
+});
+
+/** Scripted AGS control plane. */
+function fakeAgs(opts: { statuses?: string[]; instances?: unknown[]; startError?: TencentApiError } = {}) {
+  const statuses = [...(opts.statuses ?? ["STARTING", "RUNNING"])];
+  let tokenCount = 0;
+  const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+    switch (action) {
+      case "StartSandboxInstance":
+        if (opts.startError) throw opts.startError;
+        return { Instance: { InstanceId: "ins-1", Status: "STARTING" } };
+      case "DescribeSandboxInstanceList":
+        if (params.InstanceIds) return { InstanceSet: [{ InstanceId: "ins-1", Status: statuses.length > 1 ? statuses.shift() : statuses[0] }] };
+        return { InstanceSet: opts.instances ?? [] };
+      case "AcquireSandboxInstanceToken":
+        tokenCount += 1;
+        return { Token: "envd-token", TrafficToken: `traffic-${tokenCount}`, ExpiresAt: "2026-12-01T01:00:00Z" };
+      default:
+        return {};
+    }
+  });
+  return { call };
+}
+
+describe("AgsSandboxProvider", () => {
+  it("starts an instance from the tool with the general spec, workspace SubPath and sandbox metadata", async () => {
+    const { call } = fakeAgs();
+    const probe = vi.fn(async () => true);
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe, healthIntervalMs: 1, now: () => Date.parse("2026-12-01T00:00:00Z") });
+
+    const instance = await provider.create(input());
+
+    expect(instance).toEqual({ providerRef: "ins-1", endpoint: "https://4096-ins-1.ap-shanghai.tencentags.com" });
+    const start = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as Record<string, never> & {
+      Metadata: unknown[];
+      CustomConfiguration: { Env: unknown[] };
+    };
+    expect(start).toMatchObject({
+      ToolName: "innoscale-runtime-daily",
+      Timeout: "24h",
+      ClientToken: "sbx_abc",
+      AuthMode: "TOKEN",
+      MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
+      CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
+    });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
+    expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
+    // Health checked with the traffic token, only after the instance was RUNNING.
+    expect(probe).toHaveBeenCalledWith("https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "traffic-1" }, undefined);
+  });
+
+  it("uses the envd Token (not TrafficToken) on port 49983", async () => {
+    const { call } = fakeAgs();
+    const probe = vi.fn(async () => true);
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe, healthIntervalMs: 1 });
+    await provider.create(input({ runtime: { pinId: "v2", image: "img", port: 49983, healthPath: "/health" } }));
+    expect(probe).toHaveBeenCalledWith(
+      "https://49983-ins-1.ap-shanghai.tencentags.com/health",
+      { "X-Access-Token": "envd-token" },
+      undefined,
+    );
+  });
+
+  it("runs a command through envd's Connect RPC and parses stdout/exit code", async () => {
+    const { call } = fakeAgs({ statuses: ["RUNNING"] });
+    const frame = (payload: unknown) => {
+      const body = Buffer.from(JSON.stringify(payload));
+      const header = Buffer.alloc(5);
+      header.writeUInt8(0, 0);
+      header.writeUInt32BE(body.length, 1);
+      return Buffer.concat([header, body]);
+    };
+    const stdout = Buffer.from("hello\n");
+    const responseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(frame({ event: { data: { stdout: stdout.toString("base64") } } }));
+        controller.enqueue(frame({ event: { end: { exitCode: 0 } } }));
+        controller.close();
+      },
+    });
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const href = String(url);
+      if (href.endsWith("/init")) return new Response(null, { status: 204 });
+      return new Response(responseBody, { status: 200 });
+    }) as unknown as typeof fetch;
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      fetchImpl,
+      now: () => Date.parse("2026-12-01T00:00:00Z"),
+    });
+    const result = await provider.exec("ins-1", ["sh", "-c", "echo hello"], { timeoutMs: 5_000 });
+    expect(result).toEqual({ stdout, stderr: "", exitCode: 0 });
+  });
+
+  it("starts from an AGS snapshot with fresh per-session env", async () => {
+    const { call } = fakeAgs();
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      probe: async () => true,
+      healthIntervalMs: 1,
+    });
+    const instance = await provider.create(
+      input({
+        restoreState: { kind: "ags-snapshot", snapshotId: "snapshot-123" },
+        env: { INNOSCALE_RELAY_API_KEY: "fresh-token", INNOSCALE_SANDBOX_ID: "sbx_abc" },
+      }),
+    );
+    expect(instance.endpoint).toBe("https://4096-ins-1.ap-shanghai.tencentags.com");
+    const start = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as Record<string, unknown>;
+    expect(start).toMatchObject({
+      SnapshotId: "snapshot-123",
+      ClientToken: "sbx_abc",
+      MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
+      StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
+    });
+    expect(start).not.toHaveProperty("ToolName");
+    expect(start.CustomConfiguration).toMatchObject({
+      Env: [
+        { Name: "INNOSCALE_SANDBOX_ID", Value: "sbx_abc" },
+        { Name: "INNOSCALE_RELAY_API_KEY", Value: "fresh-token" },
+      ],
+    });
+  });
+
+  it("caches access tokens and refreshes them before they expire", async () => {
+    const { call } = fakeAgs({ statuses: ["RUNNING"] });
+    let now = Date.parse("2026-12-01T00:00:00Z");
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true, now: () => now });
+
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-1" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-1" });
+    now = Date.parse("2026-12-01T00:56:00Z"); // within 5 min of expiry
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-2" });
+  });
+
+  it("stops the instance when it never becomes healthy", async () => {
+    const { call } = fakeAgs({ statuses: ["RUNNING"] });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => false, healthIntervalMs: 1 });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    await expect(provider.create(input(), controller.signal)).rejects.toBeInstanceOf(SandboxProviderError);
+    expect(call).toHaveBeenCalledWith("StopSandboxInstance", { InstanceId: "ins-1" });
+  });
+
+  it("fails fast when the instance fails to start", async () => {
+    const { call } = fakeAgs({ statuses: ["FAILED"] });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true, healthIntervalMs: 1 });
+    await expect(provider.create(input())).rejects.toThrow(/ins-1 is FAILED/);
+  });
+
+  it("surfaces quota errors from AGS as provider errors", async () => {
+    const { call } = fakeAgs({ startError: new TencentApiError("StartSandboxInstance", "LimitExceeded.CPU", "cpu quota exceeded") });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await expect(provider.create(input())).rejects.toThrow(/LimitExceeded.CPU/);
+  });
+
+  it("refuses workspaces outside the path map and state restore (not supported yet)", async () => {
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: fakeAgs() });
+    await expect(provider.create(input({ workspacePath: "/etc" }))).rejects.toBeInstanceOf(SandboxConfigError);
+    await expect(provider.create(input({ initialState: Buffer.from("x") }))).rejects.toThrow(/not supported on AGS yet/);
+    expect(() => provider.subPathFor("/research/../etc")).toThrow(SandboxConfigError);
+  });
+
+  it("lists only instances it created and skips stopped ones", async () => {
+    const { call } = fakeAgs({
+      instances: [
+        { InstanceId: "ins-a", Status: "RUNNING", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_a" }] },
+        { InstanceId: "ins-b", Status: "STOPPED", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_b" }] },
+        { InstanceId: "ins-other", Status: "RUNNING" },
+      ],
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await expect(provider.list()).resolves.toEqual([{ providerRef: "ins-a", sandboxId: "sbx_a", running: true }]);
+  });
+
+  it("treats stopping a missing instance as done and pauses without memory", async () => {
+    const call = vi.fn(async (action: string) => {
+      if (action === "StopSandboxInstance") throw new TencentApiError(action, "ResourceNotFound.Instance", "gone");
+      return {};
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await expect(provider.destroy("ins-x")).resolves.toBeUndefined();
+    await provider.pause("ins-1");
+    expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-1", Memory: false });
+  });
+});
+
+describe("buildAgsToolSpec", () => {
+  it("describes a non-privileged custom tool with the general spec, probe and workspace mount", () => {
+    const spec = buildAgsToolSpec({
+      toolName: "innoscale-runtime-prod",
+      image: "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2",
+      imageRegistryType: "personal",
+      port: 4096,
+      healthPath: "/api/info",
+      command: ["/usr/bin/tini"],
+      args: ["--", "/usr/local/bin/innoscale-opencode-entrypoint"],
+      env: { INNOSCALE_ENVD: "on", INNOSCALE_RELAY_BASE_URL: "http://relay/v1" },
+      roleArn: "qcs::cam::uin/1:roleName/innoscale-ags",
+      workspaceStorage: { cfs: { fileSystemId: "cfs-1", path: "/workspaces" } },
+      dataStorage: { cfs: { fileSystemId: "cfs-1", path: "/data" } },
+      network: { mode: "VPC", subnetIds: ["subnet-1"], securityGroupIds: ["sg-sandbox"] },
+    });
+    expect(spec).toMatchObject({
+      ToolType: "custom",
+      RoleArn: "qcs::cam::uin/1:roleName/innoscale-ags",
+      NetworkConfiguration: { NetworkMode: "VPC", VpcConfig: { SubnetIds: ["subnet-1"], SecurityGroupIds: ["sg-sandbox"] } },
+      CustomConfiguration: {
+        Command: ["/usr/bin/tini"],
+        Args: ["--", "/usr/local/bin/innoscale-opencode-entrypoint"],
+        Env: [
+          { Name: "INNOSCALE_ENVD", Value: "on" },
+          { Name: "INNOSCALE_RELAY_BASE_URL", Value: "http://relay/v1" },
+        ],
+        Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" },
+        Ports: [{ Port: 4096 }, { Port: 49983 }],
+        Probe: {
+          HttpGet: { Path: "/api/info", Port: 49983 },
+          ReadyTimeoutMs: 30_000,
+          ProbeTimeoutMs: 1_000,
+          SuccessThreshold: 1,
+        },
+        SecurityContext: { Privileged: false },
+      },
+    });
+    expect(spec.StorageMounts).toEqual([
+      { Name: "workspace", MountPath: "/workspace", ReadOnly: false, StorageSource: { Cfs: { FileSystemId: "cfs-1", Path: "/workspaces" } } },
+      { Name: "data", MountPath: "/data/opencode", ReadOnly: false, StorageSource: { Cfs: { FileSystemId: "cfs-1", Path: "/data" } } },
+    ]);
+  });
+});
+
+describe("AGS configuration", () => {
+  const env = {
+    SANDBOX_MODE: "remote",
+    SANDBOX_PROVIDER: "ags",
+    SANDBOX_RUNTIME_IMAGE: "innoscale-opencode-runtime:v2",
+    SANDBOX_AGS_TOOL_NAME: "innoscale-runtime-daily",
+    SANDBOX_AGS_PATH_MAP: "/research=/workspaces",
+  };
+
+  it("needs a tool name, credentials and a path map", () => {
+    expect(() => readBrokerConfig({ ...env, SANDBOX_AGS_TOOL_NAME: undefined })).toThrow(/SANDBOX_AGS_TOOL_NAME/);
+    expect(() => createProvider(readBrokerConfig(env), env)).toThrow(/TENCENTCLOUD_SECRET_ID/);
+    const creds = { TENCENTCLOUD_SECRET_ID: "i", TENCENTCLOUD_SECRET_KEY: "k" };
+    expect(() => createProvider(readBrokerConfig({ ...env, SANDBOX_AGS_PATH_MAP: "" }), { ...env, ...creds })).toThrow(/SANDBOX_AGS_PATH_MAP/);
+    const provider = createProvider(readBrokerConfig(env), { ...env, ...creds });
+    expect(provider.name).toBe("ags");
+    expect(readBrokerConfig(env).ags.domain).toBe("ap-shanghai.tencentags.com");
+  });
+
+  it("enables AGS checkpoints now that envd exec and snapshot restore exist", () => {
+    const creds = { TENCENTCLOUD_SECRET_ID: "i", TENCENTCLOUD_SECRET_KEY: "k" };
+    const cos = { COS_BUCKET: "b", COS_REGION: "ap-shanghai", COS_SECRET_ID: "i", COS_SECRET_KEY: "k" };
+    const provider = createProvider(readBrokerConfig(env), { ...env, ...creds });
+    expect(provider.exec).toBeDefined();
+    expect(provider.supportsRestore).toBe(true);
+    expect(createCheckpoints(readBrokerConfig(env), provider, { ...env, ...cos })).toBeDefined();
+    expect(createCheckpoints(readBrokerConfig({ ...env, SANDBOX_CHECKPOINTS: "cos" }), provider, { ...env, ...cos })).toBeDefined();
+  });
+});
+
+describe("tc3Authorization", () => {
+  it("produces the documented header shape", () => {
+    const header = tc3Authorization({
+      credentials: { secretId: "AKIDEXAMPLE", secretKey: "secret" },
+      service: "ags",
+      host: "ags.tencentcloudapi.com",
+      payload: "{}",
+      timestamp: Date.parse("2026-12-01T08:00:00Z") / 1000,
+    });
+    expect(header).toMatch(
+      /^TC3-HMAC-SHA256 Credential=AKIDEXAMPLE\/2026-12-01\/ags\/tc3_request, SignedHeaders=content-type;host, Signature=[0-9a-f]{64}$/,
+    );
+  });
+});

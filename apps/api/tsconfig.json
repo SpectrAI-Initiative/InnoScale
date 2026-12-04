@@ -15,7 +15,10 @@
       "@/*": ["../../src/*"],
       // One drizzle-orm instance for both apps/api and src/lib.
       "drizzle-orm": ["../../node_modules/drizzle-orm"],
-      "drizzle-orm/*": ["../../node_modules/drizzle-orm/*"]
+      "drizzle-orm/*": ["../../node_modules/drizzle-orm/*"],
+      // And one mysql2: drizzle's types name the copy it was installed beside.
+      "mysql2": ["../../node_modules/mysql2"],
+      "mysql2/*": ["../../node_modules/mysql2/*"]
     }
   },
   "include": ["src"]

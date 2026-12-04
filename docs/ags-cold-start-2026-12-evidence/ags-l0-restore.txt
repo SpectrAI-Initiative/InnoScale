@@ -1,0 +1,12 @@
+L0 COS mount + Broker restore, real OpenCode v2.4.3 image, 2026-12-04
+tool: innoscale-opencode-v243-l0 (sdt-hwews5uw), COS mount /workspace from sandbox-opencode/
+instance 1: sbx_942d1ca067e14f19a001b5bb4d6c7bfa (fresh)
+exec: uid=1000(opencode), /workspace drwxrwxrwx, touch /workspace/l0-marker -> l0-ok
+writeFile/readFile: /workspace/l0-file.txt -> "written-by-broker"
+release: cp_20261204151130_8518b766
+instance 2: sbx_d07a70d40f7245ada93bf25e7710f8f4 (restored)
+exec: /workspace/l0-file.txt still readable
+
+Note: the AGS CAM role needs COS write permission. With QcloudCOSReadOnlyAccess only,
+touch/write to the COS-mounted /workspace fails with EIO; QcloudCOSFullAccess made it pass.
+Production should use a bucket-scoped read-write policy.
