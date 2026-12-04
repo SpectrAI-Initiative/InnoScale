@@ -152,7 +152,7 @@ NodeCreationSpec:
 {
   "nodeType": "evidence_gather|evidence_extract|summarize|synthesize|review|audit|validation_plan|resource_request|execute|monitor|result_collect|result_compare|approve|final_report",
   "label": "specific task description",
-  "assignedRole": "researcher|literature_intelligence_analyst|experiment_architecture_designer|research_software_engineer|experiment_operations_engineer|results_and_evidence_analyst|research_asset_reuse_specialist",
+  "assignedRole": "researcher|literature_intelligence_analyst|experiment_architecture_designer|research_software_engineer|results_and_evidence_analyst|research_asset_reuse_specialist",
   "input": { ... task-specific input ... },
   "dependsOn": ["nodeId1"],
   "parentId": "optional parent",

@@ -1,6 +1,5 @@
 "use client";
 
-import { CREDIT_LIMIT_LABEL, CREDIT_SUPPORT_URL } from "@/lib/billing/client-notice";
 import { useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +15,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { deriveSessionTitle, isDefaultResearchName } from "@/lib/agent/session-title";
+import { ACTIVE_MODEL_ROLES } from "@/lib/deep-research/role-registry";
+import type { ModelRole } from "@/lib/deep-research/types";
 
 interface IntakeScreenProps {
   workspaceId: string;
@@ -32,8 +33,22 @@ interface UploadedFile {
   content: string;
 }
 
+export const LEAD_ROLE_OPTIONS: Array<{
+  value: (typeof ACTIVE_MODEL_ROLES)[number];
+  label: string;
+  description: string;
+}> = [
+  { value: "researcher", label: "主编统筹", description: "全局规划、确认关卡与跨角色协调" },
+  { value: "literature_intelligence_analyst", label: "文献取证", description: "检索论文、比较范式、抽取证据" },
+  { value: "experiment_architecture_designer", label: "实验设计", description: "把问题变成可执行的实验蓝图" },
+  { value: "research_software_engineer", label: "代码实现", description: "实现管线、运行与监控" },
+  { value: "results_and_evidence_analyst", label: "结果分析", description: "校验结论、误差分析与证据链" },
+  { value: "research_asset_reuse_specialist", label: "报告复用", description: "交付中文报告与可复用资产" },
+];
+
 export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCreated, onCancel }: IntakeScreenProps) {
   const [mode, setMode] = useState<"text" | "upload">("text");
+  const [leadRole, setLeadRole] = useState<ModelRole>("researcher");
   const [title, setTitle] = useState(defaultTitle);
   const [textContent, setTextContent] = useState("");
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
@@ -122,23 +137,13 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
         ? deriveSessionTitle(content) || title.trim()
         : title.trim();
 
-      const showCreditLimit = () => {
-        const supportUrl = CREDIT_SUPPORT_URL;
-        toast.error(CREDIT_LIMIT_LABEL, {
-          action: supportUrl ? {
-            label: "联系产品团队",
-            onClick: () => window.location.assign(supportUrl),
-          } : undefined,
-        });
-      };
-
       let sessionId: string;
       if (presetSessionId) {
         // 左栏「+」已预建空任务：更新标题并补上初始内容，不再重复创建。
         const patch = await fetch(`/api/deep-research/sessions/${presetSessionId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: finalTitle }),
+          body: JSON.stringify({ title: finalTitle, leadRole }),
         });
         if (!patch.ok) {
           const data = await patch.json().catch(() => ({}));
@@ -146,7 +151,7 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
         }
         sessionId = presetSessionId;
         if (content.trim()) {
-          const messageResponse = await fetch(`/api/deep-research/sessions/${sessionId}/message`, {
+          await fetch(`/api/deep-research/sessions/${sessionId}/message`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -155,15 +160,7 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
                 ? { sourceFiles: files, intakeMode: "upload" }
                 : { intakeMode: "text" },
             }),
-          });
-          if (messageResponse.status === 402) {
-            showCreditLimit();
-            return;
-          }
-          if (!messageResponse.ok) {
-            const data = await messageResponse.json().catch(() => ({}));
-            throw new Error(data.error || "保存研究内容失败");
-          }
+          }).catch(() => { /* 初始内容写入失败不阻断进入任务 */ });
         }
       } else {
         const res = await fetch("/api/deep-research/sessions", {
@@ -174,12 +171,9 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
             title: finalTitle,
             content,
             files,
+            config: { leadRole },
           }),
         });
-        if (res.status === 402) {
-          showCreditLimit();
-          return;
-        }
         if (!res.ok) {
           const data = await res.json();
           throw new Error(data.error || "创建研究任务失败");
@@ -203,7 +197,7 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
 
   return (
     <div className="flex flex-col h-full">
-      {/* Body —— 顶部标题栏由外层 shell 统一提供（< 新建深度研究），此处只放表单。 */}
+      {/* Body —— 顶部标题栏由外层 shell 统一提供（< 新建 Deep Research），此处只放表单。 */}
       <div className="flex-1 overflow-auto">
         <div className="max-w-2xl mx-auto px-6 py-6 space-y-6">
           {/* Title */}
@@ -219,6 +213,39 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
               className="text-sm"
               autoFocus
             />
+          </div>
+
+          {/* Lead role */}
+          <div className="space-y-2">
+            <Label className="text-sm font-medium">主导角色</Label>
+            <p className="text-[11px] text-muted-foreground">
+              选择这次研究的主要视角，研究员会据此制定计划并优先分派对应任务。
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {LEAD_ROLE_OPTIONS.map((option) => {
+                const active = leadRole === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setLeadRole(option.value)}
+                    className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      active
+                        ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                        : "border-border/60 bg-muted/20 hover:border-foreground/30"
+                    }`}
+                  >
+                    <div className={`text-xs font-semibold ${active ? "text-primary" : "text-foreground"}`}>
+                      {option.label}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] leading-snug text-muted-foreground">
+                      {option.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Mode tabs */}
@@ -371,7 +398,7 @@ export function IntakeScreen({ workspaceId, defaultTitle, presetSessionId, onCre
           ) : (
             <>
               <Brain className="h-3.5 w-3.5" />
-              <span className="text-xs">创建研究项目</span>
+              <span className="text-xs">创建 Deep Research</span>
             </>
           )}
         </Button>

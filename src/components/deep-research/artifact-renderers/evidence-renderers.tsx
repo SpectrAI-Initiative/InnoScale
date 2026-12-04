@@ -189,11 +189,11 @@ export function EvidenceCardDisplay({
 
               return (
                 <ArtifactCard key={`${excerpt.sourceIndex}-${index}`} className="space-y-2">
-                  <div className="text-sm leading-relaxed text-foreground">
-                    {truncateText(excerpt.text, 360)}
+                  <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+                    {excerpt.text}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="max-w-full whitespace-normal break-words text-left text-[10px] leading-relaxed">
                       {source?.title ?? `来源 ${excerpt.sourceIndex + 1}`}
                     </Badge>
                     {location ? <span>{location}</span> : null}
@@ -371,12 +371,4 @@ function normalizeEvidenceStatus(status: string): EvidenceRetrievalStatus {
 function formatSourceMetadata(source: SourceEntry): string {
   const parts = [source.year?.toString(), source.venue].filter(Boolean);
   return parts.length > 0 ? parts.join(" • ") : "来源元数据不可用";
-}
-
-function truncateText(text: string, maxLength: number): string {
-  if (text.length <= maxLength) {
-    return text;
-  }
-
-  return `${text.slice(0, maxLength).trimEnd()}...`;
 }

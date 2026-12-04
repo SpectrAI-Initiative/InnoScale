@@ -409,7 +409,6 @@ export function NodeDetailDrawer({
     }
 
     setSending(true);
-    const submitted = draft;
     try {
       const saved = await onSendMessage(content, {
         relatedNodeId: node.id,
@@ -417,7 +416,7 @@ export function NodeDetailDrawer({
           source: "node_detail_drawer_user",
         }),
       });
-      if (saved) setDraft(current => current === submitted ? "" : current);
+      if (saved) setDraft((current) => current === draft ? "" : current);
     } finally {
       setSending(false);
     }

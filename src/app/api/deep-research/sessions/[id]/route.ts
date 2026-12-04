@@ -8,6 +8,8 @@ import {
   hasDeepResearchModelConfigDrift,
 } from "@/lib/deep-research/model-overrides";
 import { runManager } from "@/lib/deep-research/run-manager";
+import { ACTIVE_MODEL_ROLES } from "@/lib/deep-research/role-registry";
+import type { ModelRole } from "@/lib/deep-research/types";
 import {
   handleDeepResearchRouteError,
   isRecord,
@@ -95,10 +97,12 @@ async function billingPATCHHandler(req: NextRequest, { params }: DeepResearchRou
     if (access instanceof NextResponse) {
       return access;
     }
-    await requireSession(sessionId);
+    const session = await requireSession(sessionId);
     const configuredModel = await getConfiguredModelSelection();
     const body = await req.json();
     const updates: Record<string, unknown> = {};
+    let nextConfig = session.config;
+    let configChanged = false;
 
     if (body.remoteProfileId !== undefined) {
       updates.remoteProfileId = parseNullableString(body.remoteProfileId, "Invalid remoteProfileId");
@@ -106,18 +110,27 @@ async function billingPATCHHandler(req: NextRequest, { params }: DeepResearchRou
     if (body.title !== undefined) {
       updates.title = parseOptionalString(body.title, "Invalid title");
     }
+    if (body.leadRole !== undefined) {
+      if (!ACTIVE_MODEL_ROLES.includes(body.leadRole as (typeof ACTIVE_MODEL_ROLES)[number])) {
+        return NextResponse.json({ error: "Invalid leadRole" }, { status: 400 });
+      }
+      nextConfig = { ...nextConfig, leadRole: body.leadRole as ModelRole };
+      configChanged = true;
+    }
     if (body.modelOverrides !== undefined) {
       if (!isRecord(body.modelOverrides)) {
         return NextResponse.json({ error: "Invalid modelOverrides" }, { status: 400 });
       }
-      const session = await requireSession(sessionId);
-      const parsedOverrides = parseModelOverridesRecord(body.modelOverrides);
+      nextConfig = {
+        ...nextConfig,
+        modelOverrides: parseModelOverridesRecord(body.modelOverrides),
+      };
+      configChanged = true;
+    }
+    if (configChanged) {
       updates.config = buildDeepResearchConfigForResolvedModel(
-        {
-          ...session.config,
-          modelOverrides: parsedOverrides,
-        },
-        session.config.resolvedModel ?? {
+        nextConfig,
+        nextConfig.resolvedModel ?? {
           provider: configuredModel.providerId,
           modelId: configuredModel.modelId,
         },

@@ -189,6 +189,22 @@ async function billingPostHandler(req: NextRequest, { params }: DeepResearchRout
               autoAction.outcome,
               content,
             );
+      } else {
+        // 普通对话也要给用户可见反馈：此前这里只落库用户消息、不产生任何回复，
+        // 用户会误以为“发了消息没有结果”。
+        const ack = [
+          `已收到你的补充：**${content.trim().slice(0, 120)}${content.trim().length > 120 ? "…" : ""}**`,
+          "",
+          session.status === "intake"
+            ? "研究目标已记录。点击顶部「开始研究」，研究员会据此生成计划并推进。"
+            : "这条信息已纳入当前研究的上下文，研究员会在下一步决策时参考。",
+        ].join("\n");
+        await addMessage(
+          sessionId,
+          "main_brain",
+          ack,
+          { source: "user_message_ack", roleId: RESEARCHER_ROLE_ID },
+        );
       }
 
       return NextResponse.json({

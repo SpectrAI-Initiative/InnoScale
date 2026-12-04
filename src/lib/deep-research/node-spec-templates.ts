@@ -70,19 +70,6 @@ const WORKER_NODE_TEMPLATES: WorkerNodeTemplate[] = [
     },
   },
   {
-    role: "experiment_operations_engineer",
-    nodeType: "execute",
-    defaultContextTag: "planning",
-    purpose: "Execute or monitor approved runs under explicit resource controls.",
-    inputShape: {
-      ...COMMON_INPUT_SHAPE,
-      runPlan: ["ordered execution or monitoring steps"],
-      resourceRequests: ["gpu/cpu/memory/runtime requirements"],
-      expectedOutputs: ["paths, metrics, or files expected from the run"],
-      commandHints: ["launcher or command hints when known"],
-    },
-  },
-  {
     role: "results_and_evidence_analyst",
     nodeType: "review",
     defaultContextTag: "planning",
@@ -182,12 +169,6 @@ export function alignNodeCreationSpecWithTemplate(spec: NodeCreationSpec): NodeC
       input.testRequirements = firstDefinedStringArray(input.testRequirements, input.qualityChecks, input.validationChecks) ?? [];
       input.constraints = firstDefinedStringArray(input.constraints, input.nonGoals, input.requirements) ?? [];
       break;
-    case "experiment_operations_engineer":
-      input.runPlan = firstDefinedStringArray(input.runPlan, input.steps, input.commands) ?? [];
-      input.resourceRequests = firstDefinedStringArray(input.resourceRequests) ?? [];
-      input.expectedOutputs = firstDefinedStringArray(input.expectedOutputs, input.deliverables) ?? [];
-      input.commandHints = firstDefinedStringArray(input.commandHints, input.launcherHints) ?? [];
-      break;
     case "results_and_evidence_analyst":
       input.reviewQuestions = firstDefinedStringArray(input.reviewQuestions, input.questions, input.openQuestions) ?? [];
       input.comparisonFocus = firstDefinedStringArray(input.comparisonFocus, input.metrics, input.evaluationRequirements) ?? [];
@@ -259,7 +240,7 @@ function selectWorkerTemplates(contextTag: ContextTag, query: string): WorkerNod
       if (template.role === "research_software_engineer") score += 40;
     }
     if (queryText.includes("run") || queryText.includes("execute") || queryText.includes("monitor")) {
-      if (template.role === "experiment_operations_engineer") score += 40;
+      if (template.role === "research_software_engineer") score += 20;
     }
     if (queryText.includes("analysis") || queryText.includes("review") || queryText.includes("result")) {
       if (template.role === "results_and_evidence_analyst") score += 40;

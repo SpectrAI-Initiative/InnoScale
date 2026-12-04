@@ -89,6 +89,7 @@ describe("GET /api/skills", () => {
       "workspace-b",
     );
     expect(mocks.queryWhere).not.toHaveBeenCalled();
+    expect(mocks.ensureProjectDefaultSkills).not.toHaveBeenCalled();
   });
 
   it("applies the owner filter to an ordinary user's global listing", async () => {

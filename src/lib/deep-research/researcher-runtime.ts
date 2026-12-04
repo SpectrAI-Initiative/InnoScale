@@ -1,4 +1,6 @@
 import { generateText } from "ai";
+import { relayErrorFromText } from "@/lib/ai/remote-agent-proxy";
+import { buildLeadRolePromptBlock } from "./role-registry";
 import { getModelChainForRole, checkBudget, trackUsage } from "./model-router";
 import * as store from "./event-store";
 import { extractJsonFromLLMResponse } from "./json-response";
@@ -75,6 +77,7 @@ export async function callMainBrain(
     combinedMemoryContext || null,
     doctrineContext,
   );
+  systemPrompt += `\n\n${buildLeadRolePromptBlock(session.config?.leadRole)}`;
 
   if (!languageHint) {
     const userMessages = messages.filter((message) => message.role === "user");
@@ -103,6 +106,11 @@ export async function callMainBrain(
         messages: [{ role: "user", content: userMsg }],
         abortSignal,
       });
+
+      const relayError = relayErrorFromText(result.text);
+      if (relayError) {
+        throw new Error(`模型服务错误：${relayError}`);
+      }
 
       const budget = trackUsage(session.budget, "main_brain", `brain_${session.contextTag}`, result.usage?.totalTokens ?? 0);
       await store.updateSession(session.id, { budget });

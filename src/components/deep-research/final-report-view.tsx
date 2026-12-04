@@ -1,5 +1,6 @@
 "use client";
 
+import { formatReplyUsage, readReplyUsage } from "@/lib/billing/reply-usage-types";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +44,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
   const [compilingPdf, setCompilingPdf] = useState(false);
 
   const finalReport = getLatestFinalReportArtifact(artifacts);
+  const billingUsage = formatReplyUsage(readReplyUsage(finalReport?.provenance));
   const { reportText, citationCoverage } = resolveFinalReportPresentation(finalReport, artifacts);
 
   const handleSaveToWorkspace = async () => {
@@ -330,6 +332,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
         <div className="px-6 py-5 max-w-none">
           <article className="prose prose-sm dark:prose-invert max-w-none prose-headings:scroll-mt-4 prose-h1:text-xl prose-h2:text-lg prose-h3:text-base prose-p:leading-relaxed prose-li:leading-relaxed">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{reportText}</ReactMarkdown>
+            {billingUsage && <p className="mt-3 text-right text-xs text-muted-foreground">{billingUsage}</p>}
           </article>
         </div>
       </ScrollArea>

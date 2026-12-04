@@ -1,3 +1,4 @@
+import { resolveRuntimeModel } from "@/lib/ai/models";
 import { NextRequest } from "next/server";
 import {
   buildDiscussionDemo,
@@ -418,11 +419,10 @@ export async function handleRemoteAgent(req: NextRequest): Promise<Response> {
     delete payload.paramValues;
     delete payload.sessionCreatedAt;
 
-    // The online deployment does not know about the UI-only SciReasoner alias
-    // yet. Map it to a real callable model before forwarding.
-    if (payload.llmProvider === "scireasoner" && payload.llmModel === "sci-reasoner") {
-      payload.llmProvider = "deepseek";
-      payload.llmModel = "deepseek-v4-pro";
+    if (typeof payload.llmProvider === "string" && typeof payload.llmModel === "string") {
+      const selection = resolveRuntimeModel(payload.llmProvider, payload.llmModel);
+      payload.llmProvider = selection.providerId;
+      payload.llmModel = selection.modelId;
     }
 
     // Conversation style is a local-only setting for now. Turn it into a
@@ -653,4 +653,14 @@ export async function handleRemotePaperStudy(
     `真实模型不可用，且演示数据已关闭（INSIGHT_DEMO_MODE=0）`,
     502,
   );
+}
+
+export function relayErrorFromText(text: string): string | null {
+  try {
+    const parsed = JSON.parse(text.trim()) as Record<string, unknown>;
+    const message = parsed.__relay_error__;
+    return typeof message === "string" && message ? message : null;
+  } catch {
+    return null;
+  }
 }

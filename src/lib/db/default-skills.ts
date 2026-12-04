@@ -17,8 +17,9 @@ async function syncProjectDefaultSkillsImpl(): Promise<void> {
       withFileTypes: true,
       encoding: "utf8",
     });
-  } catch {
-    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
   }
 
   const skillDirs = entries.filter((entry) => entry.isDirectory());
@@ -30,22 +31,30 @@ async function syncProjectDefaultSkillsImpl(): Promise<void> {
     .select({
       id: skills.id,
       slug: skills.slug,
+      name: skills.name,
+      description: skills.description,
+      systemPrompt: skills.systemPrompt,
+      steps: skills.steps,
+      allowedTools: skills.allowedTools,
+      parameters: skills.parameters,
     })
     .from(skills)
     .where(isNull(skills.workspaceId));
 
   const existingBySlug = new Map(
-    existingGlobalSkills.map((row) => [row.slug, row.id])
+    existingGlobalSkills.map((row) => [row.slug, row])
   );
 
+  const seenSlugs = new Set<string>();
   for (const dir of skillDirs) {
     const skillMdPath = path.join(DEFAULT_SKILLS_DIR, dir.name, "SKILL.md");
     let content: string;
 
     try {
       content = await fs.readFile(skillMdPath, "utf-8");
-    } catch {
-      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
 
     const parsed = parseSkillMd(content, dir.name);
@@ -54,52 +63,40 @@ async function syncProjectDefaultSkillsImpl(): Promise<void> {
     }
 
     const normalizedSlug = slugify(parsed.slug);
-    if (!normalizedSlug) {
+    if (!normalizedSlug || seenSlugs.has(normalizedSlug)) continue;
+    seenSlugs.add(normalizedSlug);
+
+    const existing = existingBySlug.get(normalizedSlug);
+    if (!existing) {
+      if (!(await insertSkill(parsed, null))) {
+        throw new Error(`Could not install built-in skill: ${normalizedSlug}`);
+      }
       continue;
     }
 
-    const existingId = existingBySlug.get(normalizedSlug);
-    if (existingId) {
-      await db
-        .update(skills)
-        .set({
-          name: parsed.name,
-          description: parsed.description || null,
-          systemPrompt: parsed.systemPrompt,
-          steps: parsed.steps ? JSON.stringify(parsed.steps) : null,
-          allowedTools: parsed.allowedTools
-            ? JSON.stringify(parsed.allowedTools)
-            : null,
-          parameters: parsed.parameters
-            ? JSON.stringify(parsed.parameters)
-            : null,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(
-          and(eq(skills.id, existingId), isNull(skills.workspaceId))
-        );
+    const definition = {
+      name: parsed.name,
+      description: parsed.description || null,
+      systemPrompt: parsed.systemPrompt,
+      steps: parsed.steps ? JSON.stringify(parsed.steps) : null,
+      allowedTools: parsed.allowedTools ? JSON.stringify(parsed.allowedTools) : null,
+      parameters: parsed.parameters ? JSON.stringify(parsed.parameters) : null,
+    };
+    if ((Object.keys(definition) as (keyof typeof definition)[]).every(key => definition[key] === existing[key])) {
       continue;
     }
-
-    const insertedId = await insertSkill(parsed, null);
-    if (insertedId) {
-      existingBySlug.set(normalizedSlug, insertedId);
-    }
+    await db.update(skills)
+      .set({ ...definition, updatedAt: new Date().toISOString() })
+      .where(and(eq(skills.id, existing.id), isNull(skills.workspaceId)));
   }
 }
 
-export async function ensureProjectDefaultSkills(): Promise<void> {
-  if (syncPromise) {
-    return syncPromise;
-  }
-
-  syncPromise = syncProjectDefaultSkillsImpl()
-    .catch((error) => {
-      console.warn("[default-skills] Failed to sync project default skills:", error);
-    })
-    .finally(() => {
-      syncPromise = null;
-    });
-
+export function ensureProjectDefaultSkills(): Promise<void> {
+  // The definitions ship with the application image. Keep successful syncs
+  // for the process lifetime and let the next request retry genuine failures.
+  syncPromise ??= syncProjectDefaultSkillsImpl().catch(error => {
+    syncPromise = null;
+    console.warn("[default-skills] Failed to sync project default skills:", error);
+  });
   return syncPromise;
 }

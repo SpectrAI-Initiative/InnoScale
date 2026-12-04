@@ -1,3 +1,6 @@
+import { persistResearchUsage } from "@/lib/billing/research-reply-usage";
+import type { ReplyUsage } from "@/lib/billing/reply-usage-types";
+import { NODE_DETAIL_ONLY_DISPLAY } from "./node-transcript";
 import { db } from "@/lib/db";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import {
@@ -303,17 +306,22 @@ export async function addMessage(
   const id = nanoid();
   const now = new Date().toISOString();
 
-  await db.insert(deepResearchMessages).values({
+  const write = async (billingUsage?: ReplyUsage) => db.insert(deepResearchMessages).values({
     id,
     sessionId,
     role,
     content,
-    metadataJson: toJson(metadata ?? null),
+    metadataJson: toJson(billingUsage ? { ...metadata, billingUsage } : metadata ?? null),
     relatedNodeId: relatedNodeId ?? null,
     relatedArtifactIdsJson: toJson(relatedArtifactIds ?? []),
     createdAt: now,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any);
+  });
+  if (role === "main_brain" && metadata?.display !== NODE_DETAIL_ONLY_DISPLAY) {
+    await persistResearchUsage(sessionId, write);
+  } else {
+    await write();
+  }
+
 
   const eventType: EventType = role === "user" ? "user_message" : "brain_response";
   await appendEvent(sessionId, eventType, relatedNodeId, role, undefined, undefined, {

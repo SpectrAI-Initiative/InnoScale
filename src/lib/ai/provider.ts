@@ -11,6 +11,7 @@ import {
   PROVIDERS,
   TOKENHUB_DEFAULT_BASE_URL,
   isSelectableModel,
+  resolveRuntimeModel,
   resolveSelectableModel,
 } from "./models";
 import type { ProviderId } from "./models";
@@ -85,18 +86,7 @@ function assertActiveModel(provider: string, modelId: string): void {
  * Build a LanguageModel for a catalog provider/model pair.
  * Calls stay on the Vercel AI SDK Chat Completions client.
  */
-/**
- * UI-facing model aliases that are served by a real callable model.
- * SciReasoner is the default shown in the composer; until a dedicated
- * endpoint exists it runs on the strongest configured DeepSeek model.
- */
-const MODEL_ALIASES: Record<string, { providerId: string; modelId: string }> = {
-  "scireasoner/sci-reasoner": { providerId: "deepseek", modelId: "deepseek-v4-pro" },
-};
-
-export function resolveRuntimeModel(provider: string, modelId: string) {
-  return MODEL_ALIASES[`${provider}/${modelId}`] ?? { providerId: provider, modelId };
-}
+export { resolveRuntimeModel } from "./models";
 
 function buildLanguageModel(provider: string, modelId: string): LanguageModel {
   const resolved = resolveRuntimeModel(provider, modelId);

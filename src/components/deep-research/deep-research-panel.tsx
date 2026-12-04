@@ -3,7 +3,7 @@
 import { CREDIT_LIMIT_LABEL, CREDIT_SUPPORT_URL } from "@/lib/billing/client-notice";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import { Play, RotateCcw } from "lucide-react";
+import { Play, RotateCcw, Check } from "lucide-react";
 import { toast } from "sonner";
 import {
   useDeepResearchSessions,
@@ -13,7 +13,7 @@ import {
   useDeepResearchArtifacts,
   useDeepResearchEvents,
 } from "@/lib/hooks/use-deep-research";
-import { IntakeScreen } from "./intake-screen";
+import { IntakeScreen, LEAD_ROLE_OPTIONS } from "./intake-screen";
 import { ResearchChat } from "./research-chat";
 import { FinalReportView } from "./final-report-view";
 import { WorkflowGraph } from "./workflow-graph";
@@ -63,29 +63,85 @@ const PHASES = [
 
 type PhaseState = "done" | "current" | "todo";
 
+const TERMINAL_NODE_STATUSES = ["completed", "skipped", "superseded"];
+
+/**
+ * 阶段状态必须是单调递增的：一旦研究推进到第 N 阶段，前面 N-1 个阶段都应显示“已完成”。
+ * 直接从每个阶段的节点状态独立推导会出现倒挂——例如研究员的 audit 节点属于“分析验证”
+ * 阶段、先于文献检索完成，于是第 3 阶段显示完成而第 1、2 阶段仍是灰色。
+ *
+ * 正确做法：先定位“当前阶段”（最靠后的未完成/活跃节点所在阶段；节点全完成但会话未结束时
+ * 取最后一个有节点的阶段），再把 current 之前的阶段一律标记为 done。
+ */
 function phaseStates(nodes: Array<{ nodeType: string; status: string }>, status: string): PhaseState[] {
-  const inPhase = PHASES.map((phase) => nodes.filter((n) => (phase.types as readonly string[]).includes(n.nodeType)));
-  if (inPhase.every((list) => list.length === 0)) {
-    const first = status === "intake" || status === "planning" ? 0 : 1;
-    return PHASES.map((_, i) => (i < first ? "done" : i === first ? "current" : "todo"));
+  const inPhase = PHASES.map((phase) =>
+    nodes.filter((n) => (phase.types as readonly string[]).includes(n.nodeType)),
+  );
+
+  const hasPending = inPhase.map((list) =>
+    list.some((n) => !TERMINAL_NODE_STATUSES.includes(n.status)),
+  );
+  const hasNodes = inPhase.map((list) => list.length > 0);
+
+  // 1) 最靠后的未完成/活跃节点 → 当前阶段。
+  let current = hasPending.lastIndexOf(true);
+  // 2) 没有未完成节点：按会话状态推断（规划期=阶段0，其余至少进入检索）。
+  if (current < 0) {
+    const lastWithNodes = hasNodes.lastIndexOf(true);
+    if (lastWithNodes >= 0) {
+      current = lastWithNodes;
+    } else {
+      current = status === "intake" || status === "planning" ? 0 : 1;
+    }
   }
-  let cursor = -1;
-  const states = inPhase.map((list, i) => {
-    if (list.length === 0) return "todo" as PhaseState;
-    const active = list.some((n) => n.status === "running" || n.status === "queued" || n.status.startsWith("awaiting"));
-    const finished = list.every((n) => ["completed", "skipped", "superseded"].includes(n.status));
-    if (active) { cursor = i; return "current" as PhaseState; }
-    if (finished) return "done" as PhaseState;
-    if (cursor < 0) { cursor = i; return "current" as PhaseState; }
-    return "todo" as PhaseState;
-  });
-  if (cursor < 0) return states.map(() => "done" as PhaseState);
-  return states;
+
+  return PHASES.map((_, i) => (i < current ? "done" : i === current ? "current" : "todo"));
 }
 
 async function readErrorMessage(response: Response, fallback: string): Promise<string> {
   const data = await response.json().catch(() => null);
   return (data && typeof data.error === "string" && data.error) || fallback;
+}
+
+/** 主导角色切换面板：会话进行中也能改，从下一个执行步骤生效。 */
+function RoleSwitcher({
+  currentRole,
+  disabled,
+  onSelect,
+}: {
+  currentRole: string | undefined;
+  disabled: boolean;
+  onSelect: (role: string) => void;
+}) {
+  return (
+    <div className="dr-roles">
+      <div className="dr-roles-head">
+        <h3>主导角色</h3>
+        <p>选择本次研究由哪个角色主导。切换后，从下一个执行步骤开始生效。</p>
+      </div>
+      <div className="dr-roles-grid">
+        {LEAD_ROLE_OPTIONS.map((option) => {
+          const active = (currentRole ?? "researcher") === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              disabled={disabled}
+              className={`dr-role-card${active ? " on" : ""}`}
+              onClick={() => onSelect(option.value)}
+            >
+              <span className="dr-role-top">
+                <span className="dr-role-name">{option.label}</span>
+                {active ? <Check size={15} /> : null}
+              </span>
+              <span className="dr-role-desc">{option.description}</span>
+            </button>
+          );
+        })}
+      </div>
+      {disabled ? <p className="dr-roles-note">研究已结束，无法再切换角色。</p> : null}
+    </div>
+  );
 }
 
 export function DeepResearchPanel({
@@ -334,6 +390,26 @@ export function DeepResearchPanel({
     setDrawerOpen(true);
   }, []);
 
+  const handleRoleSelect = useCallback(
+    async (role: string) => {
+      const response = await runSessionRequest<{ success?: boolean }>(
+        "",
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ leadRole: role }),
+        },
+        "切换角色失败",
+      );
+      if (response) {
+        await mutateSession();
+        const label = LEAD_ROLE_OPTIONS.find((option) => option.value === role)?.label ?? role;
+        toast.success(`已切换为主导角色：${label}`);
+      }
+    },
+    [runSessionRequest, mutateSession],
+  );
+
   const handleRoleNodeSelect = useCallback((nodeId: string) => {
     setSelectedNodeId(nodeId);
   }, []);
@@ -446,6 +522,9 @@ export function DeepResearchPanel({
                   <WorkflowGraph nodes={nodes} onNodeSelect={handleNodeSelect} />
                 )}
                 {activeTab === "roles" && (
+                  <div className="flex h-full flex-col overflow-y-auto">
+                  <RoleSwitcher currentRole={session.config.leadRole} disabled={isCompleted || isFailed} onSelect={(role) => void handleRoleSelect(role)} />
+                  <div className="min-h-60 flex-1">
                   <RoleStudioPanel
                     nodes={nodes}
                     artifacts={artifacts}
@@ -455,6 +534,8 @@ export function DeepResearchPanel({
                     onSelectRoleNode={handleRoleNodeSelect}
                     onSendMessage={handleSendMessage}
                   />
+                  </div>
+                  </div>
                 )}
               </div>
             </>

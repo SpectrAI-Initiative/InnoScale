@@ -2,8 +2,11 @@ import { billingRequest } from "@/lib/billing/http";
 import { NextRequest, NextResponse } from "next/server";
 import { listSessions, createSession, addMessage, getSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell } from "@/lib/deep-research/interface-shell";
+import { ACTIVE_MODEL_ROLES } from "@/lib/deep-research/role-registry";
+import type { ModelRole } from "@/lib/deep-research/types";
 import {
   handleDeepResearchRouteError,
+  isRecord,
   parseOptionalString,
   parseRequiredString,
   parseOptionalStringArray,
@@ -38,8 +41,15 @@ async function billingPostHandler(req: NextRequest) {
     const title = parseRequiredString(body.title, "Missing title");
     const content = parseOptionalString(body.content, "Invalid content");
     const files = parseOptionalStringArray(body.files, "Invalid files");
+    const config = isRecord(body.config) ? { ...body.config } : undefined;
+    if (config?.leadRole !== undefined) {
+      if (!ACTIVE_MODEL_ROLES.includes(config.leadRole as (typeof ACTIVE_MODEL_ROLES)[number])) {
+        return NextResponse.json({ error: "Invalid leadRole" }, { status: 400 });
+      }
+      config.leadRole = config.leadRole as ModelRole;
+    }
 
-    const session = await createSession(workspaceId, title, body.config);
+    const session = await createSession(workspaceId, title, config);
 
     // If content is provided (from text intake or uploaded file contents),
     // create the initial user message automatically.

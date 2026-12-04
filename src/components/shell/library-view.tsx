@@ -762,6 +762,27 @@ export function LibraryView() {
     URL.revokeObjectURL(url);
   };
 
+  // 研究构思 / 讨论：把当前这篇文献的所有阶段输出拼成 Markdown 下载。
+  const downloadGen = (kind: "idea" | "talk", state: GenState) => {
+    const turns = (state.turns || []).filter((turn) => turn.content && !turn.error);
+    if (turns.length === 0) return;
+    const title = current?.title || "文献";
+    const heading = kind === "idea" ? "研究构思" : "论文讨论";
+    const body = turns
+      .map((turn) => `## ${genStageLabel(turn.stageId)}\n\n${turn.content}`)
+      .join("\n\n---\n\n");
+    const md = `# ${heading}：${title}\n\n**生成日期：** ${new Date().toISOString().slice(0, 10)}\n\n---\n\n${body}\n`;
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `InnoScale-${heading}-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   // 保持 ref 指向最新 runSummary，供“loading 中途切走再回来”自动重跑使用。
   runSummaryRef.current = runSummary;
   useEffect(() => {
@@ -1139,6 +1160,7 @@ export function LibraryView() {
                 {ideaState.turns.length > 0 && (
                   <div className="ps-gen-actions">
                     {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    <button className="ps-ag-dl" type="button" title="下载研究构思为 Markdown" disabled={!ideaState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("idea", ideaState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={ideaState.status === "loading"} onClick={() => void runGeneration("idea")}>重新分析</button>
                   </div>
                 )}
@@ -1184,6 +1206,7 @@ export function LibraryView() {
                 {talkState.turns.length > 0 && (
                   <div className="ps-gen-actions">
                     {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    <button className="ps-ag-dl" type="button" title="下载讨论内容为 Markdown" disabled={!talkState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("talk", talkState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={talkState.status === "loading"} onClick={() => void runGeneration("talk")}>重新讨论</button>
                   </div>
                 )}

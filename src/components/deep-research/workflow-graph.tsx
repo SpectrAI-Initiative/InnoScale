@@ -158,7 +158,7 @@ export function WorkflowGraph({ nodes, onNodeSelect }: WorkflowGraphProps) {
   if (roadmap.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        暂无研究路线项。启动研究后即可查看执行轨迹。
+        暂无研究进展。启动研究后即可查看执行轨迹。
       </div>
     );
   }
@@ -169,7 +169,7 @@ export function WorkflowGraph({ nodes, onNodeSelect }: WorkflowGraphProps) {
         <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold">研究路线</div>
+              <div className="text-sm font-semibold">研究进展</div>
               <p className="mt-1 text-xs text-muted-foreground">
                 本次自动研究会话的执行轨迹。点击任意节点，可查看其消息、产物和执行历史。
               </p>
@@ -232,7 +232,7 @@ function RoadmapRow({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className={`truncate text-sm font-semibold ${node.status === "superseded" ? "line-through text-muted-foreground" : ""}`}>
+              <span className={`min-w-0 break-words leading-snug text-sm font-semibold ${node.status === "superseded" ? "line-through text-muted-foreground" : ""}`}>
                 {zhLabel(getNodeDisplayLabel(node.label))}
               </span>
               <Badge variant="outline" className={`text-[10px] ${styles.badge}`}>
@@ -250,29 +250,29 @@ function RoadmapRow({
               <Badge variant="outline" className="text-[10px]">
                 {zhLabel(node.nodeType)}
               </Badge>
-              {node.assignedModel && (
-                <span className="text-[10px] text-muted-foreground font-mono">
-                  {node.assignedModel}
-                </span>
-              )}
+                  {node.assignedModel && (
+                    <span className="max-w-full break-all text-[10px] text-muted-foreground font-mono">
+                      {node.assignedModel}
+                    </span>
+                  )}
             </div>
 
             <div className="mt-3 grid gap-2 text-xs text-muted-foreground md:grid-cols-3">
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
                   触发方式
                 </div>
-                <div className="truncate">{createdLabel}</div>
+                <div className="break-words leading-relaxed">{createdLabel}</div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
                   前置依赖
                 </div>
-                <div className="truncate">
+                <div className="break-words leading-relaxed">
                   {dependsLabels.length > 0 ? dependsLabels.join("、") : "根节点"}
                 </div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
                   下游
                 </div>

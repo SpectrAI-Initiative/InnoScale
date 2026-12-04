@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, memo } from "react";
+import { extractPendingQuestions, messageNeedsUserAnswer } from "@/lib/deep-research/awaiting-answer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -22,6 +23,7 @@ import {
 } from "@/lib/deep-research/final-report";
 import { CreditLimitNotice } from "@/components/shell/credit-limit-notice";
 import { scopeKey, useStorageScope } from "@/lib/hooks/use-storage-scope";
+import { formatReplyUsage, readReplyUsage } from "@/lib/billing/reply-usage-types";
 import { MessageActionBar } from "@/components/shell/message-action-bar";
 import type {
   DeepResearchMessage,
@@ -163,14 +165,32 @@ export const ResearchChat = memo(function ResearchChat({
 
   // Get the final report artifact (for completed sessions)
   const finalReportArtifact = getLatestFinalReportArtifact(artifacts);
+  const reportUsage = formatReplyUsage(readReplyUsage(finalReportArtifact?.provenance));
   const { citationCoverage: finalReportCitationCoverage } = resolveFinalReportPresentation(finalReportArtifact, artifacts);
   const visibleMessages = messages.filter((message) => !isNodeDetailOnlyMessage(message));
 
+  const lastMessage = visibleMessages.at(-1);
+  const questions = isRunning && !isAwaitingConfirmation && lastMessage &&
+    lastMessage.role === "main_brain" && messageNeedsUserAnswer(lastMessage.content)
+    ? extractPendingQuestions(lastMessage.content) : [];
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottom = useRef(true);
+
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [visibleMessages.length, pendingContent, isAwaitingConfirmation, isCompleted]);
+    const viewport = scrollRef.current?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]');
+    if (!viewport) return;
+    viewportRef.current = viewport;
+    const onScroll = () => {
+      pinnedToBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport && pinnedToBottom.current) viewport.scrollTop = viewport.scrollHeight;
+  }, [visibleMessages.length, lastMessage?.content, pendingContent, isAwaitingConfirmation, isCompleted]);
 
   const handleSend = async (retry = false) => {
     const content = retry ? pendingContent : input.trim();
@@ -285,7 +305,12 @@ export const ResearchChat = memo(function ResearchChat({
                     </div>
                   )}
                   {msg.role !== "user" && msg.content ? (
-                    <MessageActionBar text={msg.content} createdAt={msg.createdAt} />
+                    <MessageActionBar text={msg.content} createdAt={msg.createdAt}
+                      feedbackTarget={msg.role === "main_brain"
+                        ? { source: "research", workspaceId: session.workspaceId, sessionId: session.id, replyId: msg.id }
+                        : undefined}
+                      billingUsage={readReplyUsage(msg.metadata) ?? (msg.metadata?.interfaceOnly === true
+                        ? { status: "settled", credits: 0, tokens: 0 } : undefined)} />
                   ) : null}
                 </div>
                 {msg.role === "user" && (
@@ -297,6 +322,14 @@ export const ResearchChat = memo(function ResearchChat({
             );
           })}
 
+          {questions.length > 0 && !pendingContent && (
+            <aside className="rounded-lg border border-border bg-muted p-3 text-sm">
+              <p className="mb-2 font-medium">研究员的问题</p>
+              <ul className="list-disc space-y-1 pl-5">
+                {questions.map((question, index) => <li key={index}>{question}</li>)}
+              </ul>
+            </aside>
+          )}
           {pendingContent && (
             <div className="flex justify-end gap-2">
               <div className="max-w-[85%] min-w-0 space-y-2">
@@ -399,6 +432,7 @@ export const ResearchChat = memo(function ResearchChat({
               {finalReportArtifact ? (
                 <div className="border rounded-lg p-4 bg-background">
                   <ArtifactViewer artifact={finalReportArtifact} />
+                  {reportUsage && <p className="mt-3 text-right text-xs text-muted-foreground">{reportUsage}</p>}
                 </div>
               ) : (
                 <div className="text-xs text-muted-foreground p-3 bg-muted rounded-lg">

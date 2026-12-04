@@ -1,3 +1,4 @@
+import type { ReplyUsage } from "@/lib/billing/reply-usage-types";
 import type {
   DeepResearchConfig,
   BudgetUsage,
@@ -15,6 +16,7 @@ import type {
 } from "./status-types";
 
 export interface ArtifactProvenance {
+  billingUsage?: ReplyUsage;
   sourceNodeId: string;
   sourceArtifactIds: string[];
   model: string;
