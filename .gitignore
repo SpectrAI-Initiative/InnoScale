@@ -76,3 +76,9 @@ SecretKey.csv
 /deploy/keycloak/runtime/
 
 /deploy/keycloak/Dockerfile.local
+
+# OpenCode runtime: staging, upstream cache, App build output and the packed image (see resource/opencode/README.md)
+/resource/opencode/.build/
+/resource/opencode/.cache/
+/resource/opencode/dist-app/
+/resource/opencode/dist-image/

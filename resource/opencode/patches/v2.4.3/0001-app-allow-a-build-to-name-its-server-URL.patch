@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Wed, 2 Dec 2026 14:31:40 +0800
+Subject: [PATCH 01/10] app: allow a build to name its server URL
+
+The web build derives its server from `location.origin + basePath`, so an
+app served under one prefix can only reach a server under that same prefix.
+InnoScale serves the official App as static files under
+`/opencode-app/<pin>/` while the Agent Gateway proxies the OpenCode API at
+`/api/opencode`.
+
+`VITE_OPENCODE_SERVER_URL` names that server: an absolute URL, or a path on
+the page's origin. Unset, the behaviour is unchanged, so the CLI's embedded
+build is not affected.
+---
+ packages/app/src/env.d.ts                | 2 ++
+ packages/app/src/runtime/platform/web.ts | 8 ++++++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/packages/app/src/env.d.ts b/packages/app/src/env.d.ts
+index 64057f07..0c693678 100644
+--- a/packages/app/src/env.d.ts
++++ b/packages/app/src/env.d.ts
+@@ -4,6 +4,8 @@ interface ImportMetaEnv {
+   readonly VITE_OPENCODE_SERVER_MODE?: "none" | "origin"
+   readonly VITE_OPENCODE_SERVER_HOST: string
+   readonly VITE_OPENCODE_SERVER_PORT: string
++  /** Where the build reaches the server: an absolute URL, or a path on the page's origin. Unset, a build uses its own origin and base path. */
++  readonly VITE_OPENCODE_SERVER_URL?: string
+   readonly VITE_OPENCODE_CHANNEL?: "local" | "dev" | "beta" | "prod"
+   /** The release of the CLI whose server embeds this build. Absent in the hosted web app. */
+   readonly VITE_OPENCODE_VERSION?: string
+diff --git a/packages/app/src/runtime/platform/web.ts b/packages/app/src/runtime/platform/web.ts
+index b4c822cd..83987d0d 100644
+--- a/packages/app/src/runtime/platform/web.ts
++++ b/packages/app/src/runtime/platform/web.ts
+@@ -49,6 +49,14 @@ export function createWebPlatform(version: string) {
+ function getCurrentServerUrl() {
+   if (import.meta.env.VITE_OPENCODE_SERVER_MODE === "none") return undefined
+ 
++  const configured = import.meta.env.VITE_OPENCODE_SERVER_URL?.trim()
++  if (configured) {
++    // An absolute URL is used as it is; a path is resolved against the page's origin, so the server can sit
++    // under a different prefix than the assets.
++    if (URL.canParse(configured)) return configured.replace(/\/+$/, "")
++    if (configured.startsWith("/")) return location.origin + configured.replace(/\/+$/, "")
++  }
++
+   if (import.meta.env.DEV) {
+     const loopback =
+       location.hostname === "localhost" || location.hostname === "[::1]" || location.hostname.startsWith("127.")

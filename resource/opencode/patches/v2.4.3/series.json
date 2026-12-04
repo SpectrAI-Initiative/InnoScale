@@ -1,0 +1,54 @@
+{
+  "patches": [
+    {
+      "file": "0001-app-allow-a-build-to-name-its-server-URL.patch",
+      "sha256": "8a36f92c2eb49e0e92b77d20d8b0425af44b96eec2c2d4de5a50a085fd34db89",
+      "subject": "app: allow a build to name its server URL"
+    },
+    {
+      "file": "0002-serve-keep-the-server-password-out-of-the-environmen.patch",
+      "sha256": "89b2f676cc11753b0b15792681cc87ef4947e44b7988fb702c77a3b5333e8e50",
+      "subject": "serve: keep the server password out of the environment inherited by tools"
+    },
+    {
+      "file": "0003-serve-accept-the-Gateway-s-Ed25519-signed-tickets.patch",
+      "sha256": "51ba6fbf95e1b6d151d75697104801772da266d6517258d86f4d70e85f991546",
+      "subject": "serve: accept the Gateway's Ed25519-signed tickets"
+    },
+    {
+      "file": "0004-serve-keep-provider-credentials-out-of-the-API-s-lis.patch",
+      "sha256": "ca1fef7f206f59674a0ae55f6385ac2610ce3de86f0e21911e711eb9feff2220",
+      "subject": "serve: keep provider credentials out of the API's listings"
+    },
+    {
+      "file": "0005-serve-keep-requests-inside-the-InnoScale-workspace.patch",
+      "sha256": "e099a107e68c20dad9af3d0efc7478dee5fd36557df87693eb848850c301bbcd",
+      "subject": "serve: keep requests inside the InnoScale workspace"
+    },
+    {
+      "file": "0006-serve-keep-file-paths-attachments-and-sessions-insid.patch",
+      "sha256": "3a4c6442fc6985cccc196efb8ad569054db166a13f27a5ef59b05950eb499749",
+      "subject": "serve: keep file paths, attachments and sessions inside"
+    },
+    {
+      "file": "0007-serve-keep-a-made-up-server-password-out-of-the-log.patch",
+      "sha256": "a169d563095c2ae8f08f08c185b9f52d05042b8433951373c22eac8494d9bcdc",
+      "subject": "serve: keep a made-up server password out of the log"
+    },
+    {
+      "file": "0008-serve-keep-a-ticket-a-worktree-s-name-and-a-project-.patch",
+      "sha256": "5c5f9e7b0714c4f4430efe0ac2d3f779faae3d2d1557d1b11f889fda2de87f60",
+      "subject": "serve: keep a ticket, a worktree's name and a project in place"
+    },
+    {
+      "file": "0009-serve-refuse-a-ticket-made-to-outlive-its-request.patch",
+      "sha256": "6c0568b17effca5a4164bde58a85b79da1a87a345c0ddb7651ecf7bcc923dca5",
+      "subject": "serve: refuse a ticket made to outlive its request"
+    },
+    {
+      "file": "0010-serve-close-the-ways-round-the-perimeter-a-query-or-.patch",
+      "sha256": "1308da790090c129f8b149e85edacd138010f03e4af2dfb1df75494250c67dd8",
+      "subject": "serve: close the ways round the perimeter a query or a body offers"
+    }
+  ]
+}

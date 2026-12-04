@@ -18,6 +18,8 @@ reference/
 batch-test-logs/
 test-results/
 tmp-playwright-review/
+# Vendored OpenCode tree; it has its own image build in resource/opencode
+resource/
 
 # Data (mounted as volumes at runtime)
 data/

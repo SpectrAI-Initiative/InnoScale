@@ -1,0 +1,790 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Thu, 3 Dec 2026 11:24:30 +0800
+Subject: [PATCH 06/10] serve: keep file paths, attachments and sessions inside
+
+---
+ packages/core/src/perimeter.ts                |  86 ++++++
+ packages/core/src/session/prompt.ts           |   7 +
+ packages/protocol/openapi.json                |  11 +-
+ packages/protocol/src/groups/fs.ts            |   2 +-
+ packages/server/src/api.ts                    |   4 +-
+ packages/server/src/handlers/fs.ts            |  13 +
+ packages/server/src/handlers/project.ts       |  37 ++-
+ packages/server/src/handlers/server.ts        |   8 +-
+ packages/server/src/handlers/session.ts       |   8 +-
+ packages/server/src/handlers/worktree.ts      |  12 +-
+ packages/server/src/location.ts               |  44 +--
+ .../src/middleware/session-perimeter.ts       |  44 +++
+ packages/server/src/routes.ts                 |   2 +
+ packages/server/test/perimeter.test.ts        | 257 ++++++++++++++++++
+ 14 files changed, 472 insertions(+), 63 deletions(-)
+ create mode 100644 packages/core/src/perimeter.ts
+ create mode 100644 packages/server/src/middleware/session-perimeter.ts
+ create mode 100644 packages/server/test/perimeter.test.ts
+
+diff --git a/packages/core/src/perimeter.ts b/packages/core/src/perimeter.ts
+new file mode 100644
+index 00000000..bc84deb0
+--- /dev/null
++++ b/packages/core/src/perimeter.ts
+@@ -0,0 +1,86 @@
++import { FSUtil } from "@opencode/util/fs-util"
++import { Global } from "@opencode/util/global"
++import { Effect } from "effect"
++import path from "path"
++
++/**
++ * InnoScale: the clients of this server hold tickets for one sandbox rather than its password, and a
++ * gateway forwards their requests as they are. With `INNOSCALE_WORKSPACE_DIR` set, whatever a request
++ * names is therefore confined to that directory, to the worktrees the App makes for it under the data
++ * directory, and to what lies below either: the directory of a location, the path of a file to list, to
++ * write, or to attach to a prompt. Anything else is not there, as far as the request can tell. Both
++ * sides are resolved through symbolic links, so a link inside the workspace to a file or a directory
++ * outside it opens nothing. Unset, every path is the request's to name, as before.
++ */
++export interface Perimeter {
++  /** The directories a request may name, as the filesystem resolves them; absent when every directory is a location. */
++  readonly roots: readonly string[] | undefined
++  /** Whether a request may name `directory`, which exists. */
++  readonly permits: (directory: string) => Effect.Effect<boolean>
++  /** Whether `directory` is spelled at or below a root, whatever the filesystem makes of it. */
++  readonly spans: (directory: string) => boolean
++  /**
++   * Whether what lives at `directory` is inside: the directory is admitted, or is spelled at or below a
++   * root though it is gone, as a pruned worktree's is. A session or a project is listed by it.
++   */
++  readonly holds: (directory: string) => Effect.Effect<boolean>
++  /**
++   * Whether a request may name `target`, which may not exist yet: the nearest of it and its parents
++   * that exists is at or below a root. With `staged`, the server's temporary directory counts too:
++   * clients stage files there for the model to read, as the App does with what a user attaches.
++   */
++  readonly covers: (target: string, staged?: boolean) => Effect.Effect<boolean>
++}
++
++/** The real path of `target` when it exists, else of the nearest parent of it that does; undefined when none does. */
++export function realAncestor(target: string): Effect.Effect<string | undefined, never, FSUtil.Service> {
++  return Effect.gen(function* () {
++    const fs = yield* FSUtil.Service
++    let current = target
++    for (;;) {
++      const real = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => undefined))
++      if (real !== undefined || path.dirname(current) === current) return real
++      current = path.dirname(current)
++    }
++  })
++}
++
++export const perimeter: Effect.Effect<Perimeter, never, FSUtil.Service> = Effect.gen(function* () {
++  const open: Perimeter = {
++    roots: undefined,
++    permits: () => Effect.succeed(true),
++    spans: () => true,
++    holds: () => Effect.succeed(true),
++    covers: () => Effect.succeed(true),
++  }
++  const workspace = process.env.INNOSCALE_WORKSPACE_DIR
++  if (!workspace) return open
++  const fs = yield* FSUtil.Service
++  const roots: string[] = []
++  for (const directory of [workspace, path.join(Global.Path.data, "worktree")]) {
++    // A directory that is not there yet is still the boundary; requests naming it fail as they always did.
++    roots.push(yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory)))
++  }
++  const staging = yield* fs.realPath(Global.Path.tmp).pipe(Effect.orElseSucceed(() => Global.Path.tmp))
++  const spans = (directory: string) => roots.some((root) => FSUtil.contains(root, directory))
++  const permits = (directory: string) =>
++    fs.realPath(directory).pipe(
++      Effect.map((real) => roots.some((root) => FSUtil.contains(root, real))),
++      Effect.orElseSucceed(() => false),
++    )
++  return {
++    roots,
++    spans,
++    permits,
++    holds: (directory) => permits(directory).pipe(Effect.map((permitted) => permitted || spans(directory))),
++    covers: (target, staged = false) =>
++      realAncestor(target).pipe(
++        Effect.provideService(FSUtil.Service, fs),
++        Effect.map(
++          (real) =>
++            real !== undefined &&
++            (roots.some((root) => FSUtil.contains(root, real)) || (staged && FSUtil.contains(staging, real))),
++        ),
++      ),
++  }
++})
+diff --git a/packages/core/src/session/prompt.ts b/packages/core/src/session/prompt.ts
+index acfd7acd..b258a7fb 100644
+--- a/packages/core/src/session/prompt.ts
++++ b/packages/core/src/session/prompt.ts
+@@ -14,6 +14,7 @@ import { Image } from "../image.js"
+ import { Mime } from "../mime.js"
+ import { Plugin } from "../plugin/service.js"
+ import { PluginHooks } from "../plugin/hooks.js"
++import { perimeter } from "../perimeter.js"
+ import { Skill } from "../skill.js"
+ import { SessionBlob } from "./blob.js"
+ import { AttachmentError, SkillNotFoundError } from "./error.js"
+@@ -188,6 +189,12 @@ const readFileAttachment = Effect.fn("SessionPrompt.readFileAttachment")(functio
+     },
+     catch: () => new AttachmentError({ uri, message: `Invalid file URI: ${uri}` }),
+   })
++  // InnoScale: the server reads this file for the model, whatever the file routes let a client name. With a
++  // perimeter, an attachment is therefore confined to what the client could read itself (see perimeter.ts).
++  const boundary = yield* perimeter
++  if (!(yield* boundary.covers(target, true))) {
++    return yield* new AttachmentError({ uri, message: `Unable to read attachment: ${uri}` })
++  }
+   const info = yield* fs
+     .stat(target)
+     .pipe(Effect.mapError(() => new AttachmentError({ uri, message: `Unable to read attachment: ${uri}` })))
+diff --git a/packages/protocol/openapi.json b/packages/protocol/openapi.json
+index ce367e49..e99b659b 100644
+--- a/packages/protocol/openapi.json
++++ b/packages/protocol/openapi.json
+@@ -9917,11 +9917,18 @@
+             }
+           },
+           "404": {
+-            "description": "LocationNotFoundError",
++            "description": "FileNotFoundError | LocationNotFoundError",
+             "content": {
+               "application/json": {
+                 "schema": {
+-                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
++                  "anyOf": [
++                    {
++                      "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
++                    },
++                    {
++                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
++                    }
++                  ]
+                 }
+               }
+             }
+diff --git a/packages/protocol/src/groups/fs.ts b/packages/protocol/src/groups/fs.ts
+index 17882f80..e553868a 100644
+--- a/packages/protocol/src/groups/fs.ts
++++ b/packages/protocol/src/groups/fs.ts
+@@ -85,7 +85,7 @@ export const FileSystemGroup = HttpApiGroup.make("server.fs")
+       query: WriteQuery,
+       payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+       success: Location.response(FileSystem.Write),
+-      error: ServiceUnavailableError,
++      error: [FileNotFoundError, ServiceUnavailableError],
+     })
+       .annotateMerge(locationQueryOpenApi)
+       .annotateMerge(
+diff --git a/packages/server/src/api.ts b/packages/server/src/api.ts
+index 2e137d08..a8d9756a 100644
+--- a/packages/server/src/api.ts
++++ b/packages/server/src/api.ts
+@@ -2,6 +2,7 @@ import { makeDefaultApi } from "@opencode/protocol/api"
+ import { LocationMiddleware } from "./location"
+ import { FormLocationMiddleware } from "./middleware/form-location"
+ import { SessionLocationMiddleware } from "./middleware/session-location"
++import { SessionPerimeterMiddleware } from "./middleware/session-perimeter"
+ 
+ export const Api = makeDefaultApi({
+   locationMiddleware: LocationMiddleware,
+@@ -9,4 +10,5 @@ export const Api = makeDefaultApi({
+   // Do not use that sentinel with general session APIs.
+   formLocationMiddleware: FormLocationMiddleware,
+   sessionLocationMiddleware: SessionLocationMiddleware,
+-})
++  // InnoScale: on every route, a session outside the perimeter is not there (see middleware/session-perimeter.ts).
++}).middleware(SessionPerimeterMiddleware)
+diff --git a/packages/server/src/handlers/fs.ts b/packages/server/src/handlers/fs.ts
+index 8d972de4..6d29aaac 100644
+--- a/packages/server/src/handlers/fs.ts
++++ b/packages/server/src/handlers/fs.ts
+@@ -2,6 +2,7 @@ import { Environment } from "@opencode/core/environment/index"
+ import { FileSystem } from "@opencode/core/filesystem"
+ import { FileWatch } from "@opencode/core/filesystem/file-watch"
+ import { Location } from "@opencode/core/location"
++import { perimeter } from "@opencode/core/perimeter"
+ import { RelativePath } from "@opencode/core/schema"
+ import { FileNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+ import { Effect, Option, Stream } from "effect"
+@@ -16,6 +17,16 @@ import { ByteRange } from "../range"
+ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
+   Effect.gen(function* () {
+     const fileWatch = yield* FileWatch.Service
++    // InnoScale: a request lists and writes only inside the perimeter, and writes besides in the server's
++    // temporary directory, where the App stages the files a user attaches (see `perimeter`). Upstream confines
++    // neither, and a path may be absolute or climb out of the location.
++    const boundary = yield* perimeter
++    const confined = (written: string, staged = false) =>
++      Effect.gen(function* () {
++        const location = yield* Location.Service
++        if (yield* boundary.covers(path.resolve(location.directory, written), staged)) return
++        return yield* new FileNotFoundError({ path: written, message: `File not found: ${written}` })
++      })
+     return handlers
+       .handleRaw("fs.read", (ctx) =>
+         Effect.gen(function* () {
+@@ -34,6 +45,7 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
+       .handle("fs.list", (ctx) =>
+         response(
+           Effect.gen(function* () {
++            yield* confined(ctx.query.path ?? ".")
+             const fs = yield* FileSystem.Service
+             return yield* fs.list(ctx.query).pipe(
+               Effect.catchTags({
+@@ -58,6 +70,7 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
+       .handle("fs.write", (ctx) =>
+         response(
+           Effect.gen(function* () {
++            yield* confined(ctx.query.path, true)
+             const fs = yield* FileSystem.Service
+             return yield* fs
+               .write({ path: ctx.query.path, data: ctx.payload })
+diff --git a/packages/server/src/handlers/project.ts b/packages/server/src/handlers/project.ts
+index 4e59fb15..fec84f65 100644
+--- a/packages/server/src/handlers/project.ts
++++ b/packages/server/src/handlers/project.ts
+@@ -1,23 +1,34 @@
+ import { Project } from "@opencode/core/project"
++import { perimeter } from "@opencode/core/perimeter"
+ import { Effect } from "effect"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { Api } from "../api"
+ import { ProjectNotFoundError } from "@opencode/protocol/errors"
+ 
+ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handlers) =>
+-  handlers
+-    .handle("project.list", (ctx) => Project.Service.use((project) => project.list(ctx.query)))
+-    .handle("project.update", (ctx) =>
+-      Project.Service.use((project) =>
+-        project.update({ ...ctx.payload, projectID: ctx.params.projectID }).pipe(
+-          Effect.mapError(
+-            () =>
+-              new ProjectNotFoundError({
+-                projectID: ctx.params.projectID,
+-                message: `Project not found: ${ctx.params.projectID}`,
+-              }),
++  Effect.gen(function* () {
++    const boundary = yield* perimeter
++    return handlers
++      .handle("project.list", (ctx) =>
++        Project.Service.use((project) =>
++          // InnoScale: a project outside the perimeter has no session a request can reach, so it is not listed.
++          Effect.flatMap(project.list(ctx.query), (projects) =>
++            Effect.filter(projects, (info) => boundary.holds(info.canonical)),
+           ),
+         ),
+-      ),
+-    ),
++      )
++      .handle("project.update", (ctx) =>
++        Project.Service.use((project) =>
++          project.update({ ...ctx.payload, projectID: ctx.params.projectID }).pipe(
++            Effect.mapError(
++              () =>
++                new ProjectNotFoundError({
++                  projectID: ctx.params.projectID,
++                  message: `Project not found: ${ctx.params.projectID}`,
++                }),
++            ),
++          ),
++        ),
++      )
++  }),
+ )
+diff --git a/packages/server/src/handlers/server.ts b/packages/server/src/handlers/server.ts
+index 7487581e..914f5e16 100644
+--- a/packages/server/src/handlers/server.ts
++++ b/packages/server/src/handlers/server.ts
+@@ -4,6 +4,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { PersistentPty } from "@opencode/core/persistent-pty"
+ import { UnauthorizedError } from "@opencode/protocol/errors"
++import { perimeter } from "@opencode/core/perimeter"
+ import { Api } from "../api"
+ import { ServerAuth } from "../auth"
+ import { ServerInfo } from "../server-info"
+@@ -13,6 +14,9 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
+   Effect.gen(function* () {
+     const pairing = yield* ServerPairing.Service
+     const auth = yield* ServerAuth.Config
++    // InnoScale: with a perimeter, the browser reaches this server through a gateway and is not to learn
++    // its address (requirement §2.3: what the browser captures shows neither the address nor the password).
++    const boundary = yield* perimeter
+ 
+     return handlers
+       .handle("server.info", () =>
+@@ -21,8 +25,8 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
+           return {
+             version: info.app.version ?? "unknown",
+             pid: process.pid ?? 0,
+-            hostname: hostname() || undefined,
+-            urls: info.urls(),
++            ...(boundary.roots ? {} : { hostname: hostname() || undefined }),
++            urls: boundary.roots ? [] : info.urls(),
+             paths: info.paths,
+             capabilities: { persistentPty: PersistentPty.available },
+           }
+diff --git a/packages/server/src/handlers/session.ts b/packages/server/src/handlers/session.ts
+index c72afc4a..9989934f 100644
+--- a/packages/server/src/handlers/session.ts
++++ b/packages/server/src/handlers/session.ts
+@@ -75,7 +75,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+       .handle(
+         "session.list",
+         Effect.fn(function* (ctx) {
+-          return yield* session
++          const page = yield* session
+             .list(ctx.query)
+             .pipe(
+               Effect.catchTag(
+@@ -83,6 +83,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+                 (error) => new InvalidCursorError({ message: error.message }),
+               ),
+             )
++          // InnoScale: a session outside the perimeter is not there on the routes that name one (see
++          // middleware/session-perimeter.ts), so it is not in a list either.
++          const data = yield* Effect.filter(page.data, (info) => boundary.holds(info.location.directory))
++          return { ...page, data }
+         }),
+       )
+       .handle(
+@@ -110,6 +114,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+         "session.create",
+         Effect.fn(function* (ctx) {
+           if (ctx.payload.location !== undefined) yield* admitted(ctx.payload.location)
++          // A child session is created at its parent's location, so the parent's is the directory to admit.
++          if (ctx.payload.parentID !== undefined) yield* admitted((yield* requireSession(ctx.payload.parentID)).location)
+           return {
+             data: yield* session
+               .create({
+diff --git a/packages/server/src/handlers/worktree.ts b/packages/server/src/handlers/worktree.ts
+index 12d11444..f5e601db 100644
+--- a/packages/server/src/handlers/worktree.ts
++++ b/packages/server/src/handlers/worktree.ts
+@@ -16,13 +16,17 @@ export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (han
+       .handle("worktree.list", (ctx) =>
+         worktrees.list(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
+       )
+-      // InnoScale: a client that names a parent for the new worktree names one inside the perimeter.
++      // InnoScale: a client that names a parent for the new worktree names one inside the perimeter, as the
++      // filesystem resolves it: a link inside the workspace to a directory outside it names that directory.
+       .handle("worktree.create", (ctx) =>
+         Effect.suspend(() => {
+           const directory = ctx.payload.directory
+-          return boundary.roots && directory && !boundary.spans(directory)
+-            ? Effect.fail(new Worktree.InvalidDirectoryError({ directory }))
+-            : worktrees.create(ctx.payload)
++          if (!boundary.roots || !directory) return worktrees.create(ctx.payload)
++          return boundary.covers(directory).pipe(
++            Effect.flatMap((inside) =>
++              inside ? worktrees.create(ctx.payload) : Effect.fail(new Worktree.InvalidDirectoryError({ directory })),
++            ),
++          )
+         }).pipe(badRequest),
+       )
+       .handle("worktree.remove", (ctx) =>
+diff --git a/packages/server/src/location.ts b/packages/server/src/location.ts
+index d170433a..fcd6e413 100644
+--- a/packages/server/src/location.ts
++++ b/packages/server/src/location.ts
+@@ -1,15 +1,13 @@
+ import { FileSystem } from "@opencode/core/filesystem"
+ import { Location } from "@opencode/core/location"
+ import { LocationServiceMap } from "@opencode/core/location-services"
++import { perimeter, type Perimeter } from "@opencode/core/perimeter"
+ import { AbsolutePath } from "@opencode/core/schema"
+ import { Session } from "@opencode/core/session"
+ import { LocationNotFoundError, InvalidRequestError } from "@opencode/protocol/errors"
+-import { FSUtil } from "@opencode/util/fs-util"
+-import { Global } from "@opencode/util/global"
+ import { Effect, Layer, Schema } from "effect"
+ import { HttpServerRequest } from "effect/http"
+ import { HttpApiMiddleware } from "effect/http-api"
+-import path from "node:path"
+ import { missingSession } from "./handlers/session-error"
+ 
+ export type LocationServices = Layer.Success<ReturnType<(typeof LocationServiceMap.Service)["get"]>>
+@@ -76,43 +74,11 @@ function decode(input: string) {
+ }
+ 
+ /**
+- * InnoScale: the clients of this server hold tickets for one sandbox rather than its password, and a
+- * gateway forwards their requests as they are. With `INNOSCALE_WORKSPACE_DIR` set, a request may
+- * therefore name only that directory, the worktrees the App makes for it under the data directory,
+- * and what lies below either. Anything else is not found, as a directory that does not exist is not.
+- * Both sides are resolved through symbolic links, so a link inside the workspace to a directory
+- * outside it opens nothing. Unset, every directory is a location, as before.
++ * InnoScale: what a request may name, by directory and by path, lives with the server code that reads
++ * files for a request, in `@opencode/core/perimeter`. With a perimeter, a request names only the
++ * workspace, the worktrees the App makes for it, and what lies below either.
+  */
+-export interface Perimeter {
+-  /** The directories a request may name, as the filesystem resolves them; absent when every directory is a location. */
+-  readonly roots: readonly string[] | undefined
+-  /** Whether a request may name `directory`, which exists. */
+-  readonly permits: (directory: string) => Effect.Effect<boolean>
+-  /** Whether `directory` is spelled at or below a root, whatever the filesystem makes of it. */
+-  readonly spans: (directory: string) => boolean
+-}
+-
+-export const perimeter: Effect.Effect<Perimeter, never, Global.Service | FSUtil.Service> = Effect.gen(function* () {
+-  const open: Perimeter = { roots: undefined, permits: () => Effect.succeed(true), spans: () => true }
+-  const workspace = process.env.INNOSCALE_WORKSPACE_DIR
+-  if (!workspace) return open
+-  const fs = yield* FSUtil.Service
+-  const global = yield* Global.Service
+-  const roots: string[] = []
+-  for (const directory of [workspace, path.join(global.data, "worktree")]) {
+-    // A directory that is not there yet is still the boundary; requests naming it fail as they always did.
+-    roots.push(yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory)))
+-  }
+-  return {
+-    roots,
+-    spans: (directory) => roots.some((root) => FSUtil.contains(root, directory)),
+-    permits: (directory) =>
+-      fs.realPath(directory).pipe(
+-        Effect.map((real) => roots.some((root) => FSUtil.contains(root, real))),
+-        Effect.orElseSucceed(() => false),
+-      ),
+-  }
+-})
++export { perimeter, type Perimeter }
+ 
+ /** What a request is told about a directory it may not name: the same as about one that is not there. */
+ export function notFound(ref: { readonly directory: AbsolutePath }) {
+diff --git a/packages/server/src/middleware/session-perimeter.ts b/packages/server/src/middleware/session-perimeter.ts
+new file mode 100644
+index 00000000..bbba93e3
+--- /dev/null
++++ b/packages/server/src/middleware/session-perimeter.ts
+@@ -0,0 +1,44 @@
++import { Session } from "@opencode/core/session"
++import { LocationNotFoundError } from "@opencode/protocol/errors"
++import { Effect, Layer, Schema } from "effect"
++import { HttpRouter } from "effect/http"
++import { HttpApiMiddleware } from "effect/http-api"
++import { notFound, perimeter } from "../location"
++
++/**
++ * InnoScale: a session outside the perimeter is not there, on every route that names a session. The
++ * location middlewares cover the routes that need the session's location services; this one covers the
++ * rest as well: its messages, context, diff and export, its logs and terminals, its removal. Such a
++ * session can only have been saved before there was a perimeter (see `@opencode/core/perimeter`).
++ */
++export class SessionPerimeterMiddleware extends HttpApiMiddleware.Service<SessionPerimeterMiddleware>()(
++  "@opencode/HttpApiSessionPerimeter",
++  { error: [LocationNotFoundError] },
++) {}
++
++const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
++
++export const sessionPerimeterLayer = Layer.effect(
++  SessionPerimeterMiddleware,
++  Effect.gen(function* () {
++    const sessions = yield* Session.Service
++    const boundary = yield* perimeter
++    return SessionPerimeterMiddleware.of((effect) =>
++      Effect.gen(function* () {
++        const route = yield* HttpRouter.RouteContext
++        const sessionID = (route.params as Record<string, string | undefined>).sessionID
++        // What is not the ID of a session there, is for the route to say.
++        const session =
++          typeof sessionID === "string"
++            ? yield* decodeSessionID(sessionID).pipe(
++                Effect.flatMap((id) => sessions.get(id)),
++                Effect.orElseSucceed(() => undefined),
++              )
++            : undefined
++        if (session !== undefined && !(yield* boundary.holds(session.location.directory)))
++          return yield* notFound(session.location)
++        return yield* effect
++      }),
++    )
++  }),
++)
+diff --git a/packages/server/src/routes.ts b/packages/server/src/routes.ts
+index f8311d86..179162fe 100644
+--- a/packages/server/src/routes.ts
++++ b/packages/server/src/routes.ts
+@@ -65,6 +65,7 @@ import { ServerPairing } from "./pairing"
+ import { layer } from "./location"
+ import { formLocationLayer } from "./middleware/form-location"
+ import { sessionLocationLayer } from "./middleware/session-location"
++import { sessionPerimeterLayer } from "./middleware/session-perimeter"
+ import { ServerInfo } from "./server-info"
+ import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
+ 
+@@ -243,6 +244,7 @@ function makeRoutes(
+       )
+       const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+         Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
++        Layer.provide(sessionPerimeterLayer),
+         Layer.provide(formLocationLayer),
+         Layer.provide(sessionLocationLayer),
+         Layer.provide(layer),
+diff --git a/packages/server/test/perimeter.test.ts b/packages/server/test/perimeter.test.ts
+new file mode 100644
+index 00000000..bbbf4ac1
+--- /dev/null
++++ b/packages/server/test/perimeter.test.ts
+@@ -0,0 +1,257 @@
++import fs from "node:fs/promises"
++import path from "node:path"
++import { pathToFileURL } from "node:url"
++import { expect } from "bun:test"
++import { App } from "@opencode/core/app"
++import { Bus } from "@opencode/core/bus"
++import { Database } from "@opencode/core/database/database"
++import { Watcher } from "@opencode/core/filesystem/watcher"
++import { LocationServiceMap } from "@opencode/core/location-service-map"
++import { ModelsDev } from "@opencode/core/models-dev"
++import { Session } from "@opencode/core/session"
++import { SessionExecution } from "@opencode/core/session/execution"
++import { Location } from "@opencode/schema/location"
++import { AbsolutePath } from "@opencode/schema/schema"
++import { Global } from "@opencode/util/global"
++import { Context, Effect, Layer } from "effect"
++import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
++import { tempGlobalLayer } from "../../core/test/fixture/global"
++import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
++import { it } from "../../core/test/lib/effect"
++import { createEmbeddedRoutes } from "../src/routes"
++import { startServer } from "./fixture/server"
++
++const WORKSPACE = "INNOSCALE_WORKSPACE_DIR"
++
++/** Sets the workspace the perimeter keeps requests inside for as long as the effect runs. */
++const within = (workspace: string) =>
++  Effect.acquireRelease(
++    Effect.sync(() => {
++      const previous = process.env[WORKSPACE]
++      process.env[WORKSPACE] = workspace
++      return previous
++    }),
++    (previous) =>
++      Effect.sync(() => {
++        if (previous === undefined) delete process.env[WORKSPACE]
++        else process.env[WORKSPACE] = previous
++      }),
++  )
++
++type Answer = { status: number; text: string }
++
++const ask = (server: { base: string; headers: Record<string, string> }) =>
++  Effect.fnUntraced(function* (method: string, route: string, body?: unknown, headers: Record<string, string> = {}) {
++    const octets = typeof body === "string"
++    const answer: Answer = yield* Effect.promise(async () => {
++      const response = await fetch(new URL(route, server.base), {
++        method,
++        headers: {
++          ...server.headers,
++          ...headers,
++          ...(body === undefined ? {} : { "content-type": octets ? "application/octet-stream" : "application/json" }),
++        },
++        body: body === undefined ? undefined : octets ? body : JSON.stringify(body),
++      })
++      return { status: response.status, text: await response.text() }
++    })
++    expect(answer.status, `${method} ${route} answered ${answer.status}: ${answer.text.slice(0, 200)}`).toBeLessThan(500)
++    return answer
++  })
++
++const exists = (file: string) => Effect.promise(() => fs.stat(file).then(() => true, () => false))
++
++const at = (directory: string) => `location[directory]=${encodeURIComponent(directory)}`
++
++it.live("keeps what a request names inside the workspace, however it is spelled", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    const outside = path.join(tmp.path, "outside")
++    const staged = path.join(Global.Path.tmp, "perimeter-test")
++    let linked = true
++    yield* Effect.promise(async () => {
++      await fs.mkdir(workspace, { recursive: true })
++      await fs.mkdir(outside, { recursive: true })
++      await fs.mkdir(staged, { recursive: true })
++      await fs.writeFile(path.join(outside, "secret.txt"), "secret")
++      try {
++        await fs.symlink(outside, path.join(workspace, "link"), "dir")
++      } catch {
++        linked = false
++      }
++    })
++    yield* within(workspace)
++    const server = yield* startServer(path.join(tmp.path, "config"))
++    const request = ask(server)
++    // What a refused request is told: the same as about a directory that is not there.
++    const refused = Effect.fnUntraced(function* (method: string, route: string, body?: unknown, headers?: Record<string, string>) {
++      const answer = yield* request(method, route, body, headers)
++      expect(answer.status, `${method} ${route}`).toBe(404)
++      expect(answer.text, `${method} ${route}`).toContain("_tag")
++      return answer.text
++    })
++
++    const climbed = path.join(workspace, "..", "outside")
++    const locations: [string, string, Record<string, string> | undefined][] = [
++      [outside, `/api/location?${at(outside)}`, undefined],
++      [outside, "/api/location", { "x-opencode-directory": outside }],
++      [climbed, `/api/location?${at(climbed)}`, undefined],
++    ]
++    if (linked) locations.push([path.join(workspace, "link"), `/api/location?${at(path.join(workspace, "link"))}`, undefined])
++    for (const [named, route, headers] of locations) {
++      expect(yield* refused("GET", route, undefined, headers), `the location ${named}`).toContain("LocationNotFoundError")
++    }
++    expect((yield* request("GET", `/api/location?${at(workspace)}`)).status).toBe(200)
++
++    expect(yield* refused("POST", "/api/session", { location: { directory: outside } })).toContain("LocationNotFoundError")
++    const session = JSON.parse((yield* request("POST", "/api/session", { location: { directory: workspace } })).text).data.id
++    expect(yield* refused("POST", `/api/session/${session}/move`, { directory: outside })).toContain("LocationNotFoundError")
++
++    // The request directory may be the workspace while the path names somewhere else: upstream confines neither
++    // the listing nor the write.
++    const here = at(workspace)
++    expect((yield* request("GET", `/api/fs/list?${here}&path=.`)).status).toBe(200)
++    const elsewhere = [outside, path.join("..", "outside"), ...(linked ? ["link"] : [])]
++    for (const named of elsewhere) {
++      expect(yield* refused("GET", `/api/fs/list?${here}&path=${encodeURIComponent(named)}`)).toContain("FileNotFoundError")
++    }
++    const write = (named: string) =>
++      request("POST", `/api/experimental/fs/write?${here}&path=${encodeURIComponent(named)}`, "written")
++    for (const named of elsewhere.map((named) => path.join(named, "written.txt"))) {
++      expect((yield* write(named)).status, `writing ${named}`).toBe(404)
++      expect(yield* exists(path.join(outside, "written.txt")), `writing ${named} left a file`).toBe(false)
++    }
++    expect((yield* write("written.txt")).status).toBe(200)
++    expect(yield* exists(path.join(workspace, "written.txt"))).toBe(true)
++    // The temporary directory is where the App stages what a user attaches.
++    expect((yield* write(path.join(staged, "staged.txt"))).status).toBe(200)
++    expect(yield* exists(path.join(staged, "staged.txt"))).toBe(true)
++
++    // The server reads an attachment for the model itself, wherever the URI points.
++    const attached = yield* request("POST", `/api/session/${session}/prompt?${here}`, {
++      text: "What does the attached file say?",
++      files: [{ type: "file", uri: pathToFileURL(path.join(outside, "secret.txt")).href, name: "secret.txt", mime: "text/plain" }],
++    })
++    expect(attached.status).toBe(400)
++    expect(attached.text).toContain("Unable to read attachment")
++
++    // What it says about itself is for a client behind a gateway.
++    const info = JSON.parse((yield* request("GET", "/api/info")).text)
++    expect(info.hostname).toBeUndefined()
++    expect(info.urls).toEqual([])
++  }),
++)
++
++it.live("answers a session saved outside the workspace as not there on every route that names it", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    const outside = path.join(tmp.path, "outside")
++    yield* Effect.promise(async () => {
++      await fs.mkdir(workspace, { recursive: true })
++      await fs.mkdir(outside, { recursive: true })
++    })
++    yield* within(workspace)
++    const context = yield* Layer.build(
++      createEmbeddedRoutes({}, [
++        Global.node.replace(tempGlobalLayer),
++        Database.node.replace(Database.node),
++        Bus.node.replace(Bus.node),
++        App.node.replace(App.node),
++        ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
++        Watcher.node.replace(Watcher.configured({ enabled: false })),
++        SessionExecution.node.replace(SessionExecution.noopLayer),
++      ]).pipe(Layer.provide(HttpServer.layerServices)),
++    )
++    const sessions = Context.get(context, Session.Service)
++    const handler = Context.get(context, HttpRouter.HttpRouter)
++      .asHttpEffect()
++      .pipe(HttpEffect.toWebHandlerWith(context))
++    const atLocation = (directory: string) =>
++      LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(directory) }))
++    // Saved by a server without a perimeter: the data of one from before there was any.
++    const before = yield* sessions.create({ location: atLocation(outside), title: "before" })
++    expect((yield* sessions.get(before.id)).title).toBe("before")
++    const post = (route: string, body: unknown) =>
++      Effect.promise(async () => {
++        const response = await handler(
++          new Request(`http://opencode.local${route}`, {
++            method: "POST",
++            headers: { "content-type": "application/json" },
++            body: JSON.stringify(body),
++          }),
++        )
++        return { status: response.status, text: await response.text() }
++      })
++
++    // A child is created at its parent's location.
++    const child = yield* post("/api/session", { parentID: before.id, location: { directory: workspace } })
++    expect(child.status).toBe(404)
++    expect(child.text).toContain("LocationNotFoundError")
++
++    // Nor is it in a list, though it is in the database; nor is its project. A session inside is.
++    const inside = yield* sessions.create({ location: atLocation(workspace), title: "inside" })
++    const at = (directory: string) => `location%5Bdirectory%5D=${encodeURIComponent(directory)}`
++    const read = async (route: string) => {
++      const response = await handler(new Request(`http://opencode.local${route}`))
++      return { status: response.status, body: await response.json() }
++    }
++    const listed = yield* Effect.promise(() => read(`/api/session?${at(workspace)}`))
++    expect(listed.status).toBe(200)
++    expect(listed.body.data.map((info: { title: string }) => info.title)).toEqual([inside.title])
++    const there = yield* Effect.promise(() => read(`/api/session?${at(workspace)}&directory=${encodeURIComponent(outside)}`))
++    expect(there.body.data).toEqual([])
++    const projects = yield* Effect.promise(() => read(`/api/project?${at(workspace)}`))
++    expect(projects.body.map((info: { canonical: string }) => info.canonical)).toEqual([workspace])
++
++    // Every route that takes a session ID, as the pinned API declares them, with a fresh session each.
++    const routes = yield* Effect.promise(async () => {
++      const openapi = JSON.parse(await Bun.file(path.join(import.meta.dir, "../../protocol/openapi.json")).text())
++      return Object.entries(openapi.paths as Record<string, Record<string, unknown>>)
++        .filter(([route]) => route.includes("{sessionID}"))
++        .flatMap(([route, operations]) =>
++          Object.keys(operations)
++            .filter((method) => ["get", "post", "put", "patch", "delete"].includes(method))
++            .map((method) => [method.toUpperCase(), route] as const),
++        )
++        .sort()
++    })
++    expect(routes.length).toBeGreaterThan(40)
++    const others: Record<string, string> = {
++      messageID: "msg_none",
++      partID: "prt_none",
++      requestID: "per_none",
++      formID: "frm_none",
++      inboxID: "inbox_none",
++      key: "none",
++      "*": "x",
++      attemptID: "att_none",
++      deviceID: "dev_none",
++    }
++    for (const [method, route] of routes) {
++      // An empty body: what the route makes of it is its own answer, which must not be the perimeter's.
++      for (const directory of [outside, workspace]) {
++        const session = yield* sessions.create({ location: atLocation(directory), title: directory })
++        const concrete = route.replace(/\{([^}]+)\}/g, (_, key: string) => (key === "sessionID" ? session.id : (others[key] ?? "none")))
++        const answer = yield* Effect.promise(async () => {
++          const body = method === "GET" || method === "DELETE" ? undefined : "{}"
++          const response = await handler(
++            new Request(`http://opencode.local${concrete}?location%5Bdirectory%5D=${encodeURIComponent(workspace)}`, {
++              method,
++              headers: body ? { "content-type": "application/json" } : {},
++              body,
++            }),
++          )
++          return { status: response.status, text: await response.text() }
++        })
++        if (directory === outside) {
++          expect(answer.status, `${method} ${concrete}`).toBe(404)
++          expect(answer.text, `${method} ${concrete}`).toContain("LocationNotFoundError")
++        } else if (answer.text.includes("LocationNotFoundError")) {
++          throw new Error(`${method} ${concrete} for a session inside the workspace: ${answer.status} ${answer.text}`)
++        }
++      }
++    }
++  }),
++)

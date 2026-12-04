@@ -1,0 +1,14 @@
+{
+  "pinId": "v2.4.3",
+  "upstreamTag": "v2.4.3",
+  "upstreamCommit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
+  "upstreamTree": "6dd309c10bf5dba83fa8aa230c9b816fe2864ed7",
+  "runtimeImageTag": "innoscale-opencode-runtime:v2.4.3",
+  "patchesSeries": "2ebb9f6498f7d055a965ba727bc274b7820ed6a34e43a29b0c87551589e3a8ea",
+  "opencodeVersion": "2.4.3",
+  "app": {
+    "base": "/opencode-app/v2.4.3/",
+    "serverUrl": "/api/opencode"
+  },
+  "activatedAt": "2026-12-04T09:54:59.861Z"
+}

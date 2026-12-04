@@ -1,0 +1,856 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Fri, 4 Dec 2026 04:13:29 +0800
+Subject: [PATCH 10/10] serve: close the ways round the perimeter a query or a
+ body offers
+
+The perimeter keeps what a route names inside the workspace, but a few
+routes name a session or a directory somewhere other than the path, and
+those were not held to it:
+
+- `GET /api/experimental/artifacts?sessionID=` (and the create route's
+  body) resolved the session's location without asking the perimeter, so
+  a session saved outside the workspace was announced as existing
+  (403 "disabled" for one that is there, 404 for one that never was).
+- `POST /api/experimental/automation` created an automation for a
+  session outside the workspace, due to prompt it there; the list
+  showed such automations and the manage routes operated on them. And
+  with neither a session nor a directory it ran in the home directory,
+  which is not a location under a perimeter at all.
+- `GET /api/experimental/session/stats` counted every session in the
+  database, inside or not.
+- `POST /api/session` with neither a location nor a parent made the
+  session in the server's working directory without asking the
+  perimeter. The image starts the server in the workspace, but a server
+  does not have to be started there.
+- `holds` let a directory that is spelled inside but leads outside
+  through a link back in again as long as the link was there, where a
+  pruned worktree's directory had been.
+- Before the routes are up, `/api/info` answered 503 with the server's
+  addresses in its body; after they are up it omits them.
+
+An outside session is now answered as not there, as it is on every route
+that names it in the path: artifacts name no location for it, an
+automation cannot be made for it, and one made before is not listed or
+managed; a directory outside is answered as one that is not there, and
+a session asked for without a directory is made only where one asked for
+by name would be. The statistics count what was saved in the perimeter's
+directories only. A directory decides by where it leads while it is
+there, and by how it is spelled once it is gone. The not-ready answer
+carries no addresses either. `SessionStats.get` takes `directories` for
+the scope, which is the saved spelling compared lexically, unlike
+`permits`: a session whose directory was recorded through a link is not
+counted, and still listed.
+
+Also: `INNOSCALE_TICKET_PUBLIC_KEY` given as a PEM of another kind than
+Ed25519 is refused where the server starts, naming what it must be,
+instead of being accepted and verifying no ticket.
+
+Tests: the server cases and the statistics scope, each failing without
+this change.
+---
+ packages/core/src/perimeter.ts             |  14 +-
+ packages/core/src/session/stats.ts         |  41 +++-
+ packages/core/test/session-stats.test.ts   |  72 ++++++
+ packages/server/src/auth.ts                |  14 +-
+ packages/server/src/handlers/artifact.ts   |   7 +-
+ packages/server/src/handlers/automation.ts |  80 +++++--
+ packages/server/src/handlers/session.ts    |   7 +
+ packages/server/src/process.ts             |   6 +-
+ packages/server/test/auth.test.ts          |  18 ++
+ packages/server/test/perimeter.test.ts     | 265 ++++++++++++++++++++-
+ 10 files changed, 487 insertions(+), 37 deletions(-)
+
+diff --git a/packages/core/src/perimeter.ts b/packages/core/src/perimeter.ts
+index bc84deb0..1effb444 100644
+--- a/packages/core/src/perimeter.ts
++++ b/packages/core/src/perimeter.ts
+@@ -21,7 +21,8 @@ export interface Perimeter {
+   readonly spans: (directory: string) => boolean
+   /**
+    * Whether what lives at `directory` is inside: the directory is admitted, or is spelled at or below a
+-   * root though it is gone, as a pruned worktree's is. A session or a project is listed by it.
++   * root though it is gone, as a pruned worktree's is. A session, a project or an automation is listed
++   * by it.
+    */
+   readonly holds: (directory: string) => Effect.Effect<boolean>
+   /**
+@@ -45,6 +46,9 @@ export function realAncestor(target: string): Effect.Effect<string | undefined,
+   })
+ }
+ 
++/** Whether a perimeter is configured at all; see the module. Read again wherever the effect's services are not at hand. */
++export const configured = () => Boolean(process.env.INNOSCALE_WORKSPACE_DIR)
++
+ export const perimeter: Effect.Effect<Perimeter, never, FSUtil.Service> = Effect.gen(function* () {
+   const open: Perimeter = {
+     roots: undefined,
+@@ -72,7 +76,13 @@ export const perimeter: Effect.Effect<Perimeter, never, FSUtil.Service> = Effect
+     roots,
+     spans,
+     permits,
+-    holds: (directory) => permits(directory).pipe(Effect.map((permitted) => permitted || spans(directory))),
++    // Where the directory leads decides while it is there, and how it is spelled once it is gone: a link put
++    // where a pruned worktree was leads outside, and is not a way back in.
++    holds: (directory) =>
++      fs.realPath(directory).pipe(
++        Effect.map(spans),
++        Effect.orElseSucceed(() => spans(directory)),
++      ),
+     covers: (target, staged = false) =>
+       realAncestor(target).pipe(
+         Effect.provideService(FSUtil.Service, fs),
+diff --git a/packages/core/src/session/stats.ts b/packages/core/src/session/stats.ts
+index e0d9eef8..1b6156f9 100644
+--- a/packages/core/src/session/stats.ts
++++ b/packages/core/src/session/stats.ts
+@@ -19,6 +19,8 @@ type Input = {
+   readonly from?: number
+   readonly to?: number
+   readonly projectID?: Project.ID
++  /** The directories, and what lies below them, whose sessions are counted; every session's when absent. */
++  readonly directories?: ReadonlyArray<string>
+   readonly timezone?: string
+   readonly tools?: ToolMode
+ }
+@@ -83,6 +85,14 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+   const to = input.to ?? Date.now()
+   if (input.from !== undefined && input.from >= to) return yield* new InvalidRangeError({ from: input.from, to })
+   const project = input.projectID === undefined ? sql`` : sql`AND session.project_id = ${input.projectID}`
++  // InnoScale: with a perimeter, only what was saved in its directories is counted. The saved spelling is
++  // compared, as a session's directory is what a request named; what a link in there leads to is not read.
++  const inside = (input.directories ?? []).map((directory) => {
++    const root = process.platform === "win32" ? directory.replaceAll("\\", "/") : directory
++    return sql`(session.directory = ${root} OR substr(session.directory, 1, length(${root}) + 1) = ${root} || '/')`
++  })
++  const scope =
++    inside.length > 0 ? sql`AND (${sql.join(inside, sql` OR `)})` : input.directories === undefined ? sql`` : sql`AND 0`
+   const from =
+     input.from ??
+     (yield* db
+@@ -94,7 +104,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+         WHERE message.type IN ('user', 'assistant')
+           AND message.time_created < ${to}
+           AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+-          ${project}
++          ${project} ${scope}
+       `,
+       )
+       .pipe(Effect.orDie))?.time ??
+@@ -141,7 +151,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+             AND message.time_created >= ${range.from}
+             AND message.time_created < ${range.to}
+             AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+-            ${project}
++            ${project} ${scope}
+         `,
+         )
+         .pipe(
+@@ -203,7 +213,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+                 AND message.time_created < ${range.to}
+                 AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+                 AND part.type = 'tool'
+-                ${project}
++                ${project} ${scope}
+               UNION ALL
+               SELECT json_extract(content.value, '$.state.status') AS status
+               FROM ${SessionMessageTable} AS message
+@@ -215,7 +225,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+                 AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+                 AND json_array_length(message.data, '$.content') > 0
+                 AND json_extract(content.value, '$.type') = 'tool'
+-                ${project}
++                ${project} ${scope}
+             )
+             SELECT
+               count(*) AS calls,
+@@ -257,7 +267,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+             AND message.time_created < ${range.to}
+             AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+             AND part.type = 'tool'
+-            ${project}
++            ${project} ${scope}
+           UNION ALL
+           SELECT
+             json_extract(content.value, '$.name') AS name,
+@@ -276,7 +286,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+             AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+             AND json_array_length(message.data, '$.content') > 0
+             AND json_extract(content.value, '$.type') = 'tool'
+-            ${project}
++            ${project} ${scope}
+         `,
+           )
+           .pipe(
+@@ -306,12 +316,19 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
+       { concurrency: 1, discard: true },
+     )
+ 
+-  const ids = yield* db
+-    .select({ id: SessionTable.id })
+-    .from(SessionTable)
+-    .where(input.projectID === undefined ? undefined : eq(SessionTable.project_id, input.projectID))
+-    .all()
+-    .pipe(Effect.orDie)
++  const ids: ReadonlyArray<{ id: string }> =
++    inside.length > 0
++      ? yield* db
++          .all<{ id: string }>(sql`SELECT session.id FROM ${SessionTable} AS session WHERE 1 = 1 ${project} ${scope}`)
++          .pipe(Effect.orDie)
++      : input.directories === undefined
++        ? yield* db
++            .select({ id: SessionTable.id })
++            .from(SessionTable)
++            .where(input.projectID === undefined ? undefined : eq(SessionTable.project_id, input.projectID))
++            .all()
++            .pipe(Effect.orDie)
++        : []
+   const events = (yield* Effect.forEach(
+     DatabaseBatch.batches(
+       ids.map((row) => row.id),
+diff --git a/packages/core/test/session-stats.test.ts b/packages/core/test/session-stats.test.ts
+index 7e828d4a..5e08e642 100644
+--- a/packages/core/test/session-stats.test.ts
++++ b/packages/core/test/session-stats.test.ts
+@@ -330,6 +330,78 @@ describe("SessionStats", () => {
+     }),
+   )
+ 
++  it.effect("counts only what was saved in the directories it is given", () =>
++    Effect.gen(function* () {
++      const db = (yield* Database.Service).db
++      const bus = yield* Bus.Service
++      const siblingID = Session.ID.make("ses_stats_also_starting_with_stats")
++      yield* db
++        .insert(ProjectTable)
++        .values([
++          { id: projectID, worktree: AbsolutePath.make("/stats"), name: "stats", sandboxes: [] },
++          { id: otherProjectID, worktree: AbsolutePath.make("/other"), name: "other", sandboxes: [] },
++        ])
++        .run()
++        .pipe(Effect.orDie)
++      yield* db
++        .insert(SessionTable)
++        .values([
++          { id: sessionID, project_id: projectID, slug: "root", directory: "/stats", version: "test" },
++          {
++            id: childID,
++            project_id: projectID,
++            parent_id: sessionID,
++            slug: "child",
++            directory: "/stats/nested",
++            version: "test",
++          },
++          { id: otherSessionID, project_id: otherProjectID, slug: "other", directory: "/other", version: "test" },
++          { id: siblingID, project_id: otherProjectID, slug: "sibling", directory: "/stats-other", version: "test" },
++        ])
++        .run()
++        .pipe(Effect.orDie)
++      const at = Date.UTC(2026, 0, 2, 10)
++      const asked = (id: Session.ID, text: string) =>
++        messageRow(
++          id,
++          1,
++          SessionMessage.User.make({
++            id: SessionMessage.ID.make(`msg_${text}`),
++            type: "user",
++            text,
++            time: { created: DateTime.makeUnsafe(at) },
++          }),
++        )
++      yield* db
++        .insert(SessionMessageTable)
++        .values([asked(sessionID, "inside"), asked(otherSessionID, "elsewhere"), asked(siblingID, "beside")])
++        .run()
++        .pipe(Effect.orDie)
++      yield* TestClock.setTime(at + 1_000)
++      const usage = (sessionID: Session.ID, cost: number) =>
++        bus.publish(SessionEvent.UsageRecorded, {
++          sessionID,
++          source: "compaction",
++          cost: Money.USD.make(cost),
++          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
++        })
++      yield* usage(sessionID, 0.5)
++      yield* usage(otherSessionID, 0.25)
++
++      const range = { from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 1, 1), timezone: "UTC", tools: "none" as const }
++      expect((yield* SessionStats.get(range)).prompts).toBe(3)
++      expect((yield* SessionStats.get(range)).cost).toBe(Money.USD.make(0.75))
++      // `/stats` and what lies below it; not `/other`, nor a directory whose name merely starts the same way.
++      const inside = yield* SessionStats.get({ ...range, directories: ["/stats"] })
++      expect(inside.prompts).toBe(1)
++      expect(inside.tokens).toEqual({ input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
++      expect(inside.cost).toBe(Money.USD.make(0.5))
++      expect((yield* SessionStats.get({ ...range, directories: ["/stats", "/other"] })).prompts).toBe(2)
++      expect((yield* SessionStats.get({ ...range, directories: [] })).prompts).toBe(0)
++      expect((yield* SessionStats.get({ ...range, directories: [] })).cost).toBe(0)
++    }),
++  )
++
+   durableIt.effect("aggregates compaction usage across more than 100 sessions under the 100-parameter limit", () =>
+     Effect.gen(function* () {
+       const db = (yield* Database.Service).db
+diff --git a/packages/server/src/auth.ts b/packages/server/src/auth.ts
+index 844bb2ca..2d247cd6 100644
+--- a/packages/server/src/auth.ts
++++ b/packages/server/src/auth.ts
+@@ -84,13 +84,19 @@ export function ticketConfig(env: NodeJS.ProcessEnv = process.env): TicketConfig
+   return { key: ticketPublicKey(text), sandboxId: sandboxId ? Option.some(sandboxId) : Option.none() }
+ }
+ 
++const NOT_ED25519 = `${TICKET_PUBLIC_KEY} must be an Ed25519 public key: PEM, or its 32 bytes in base64url`
++
+ /** An Ed25519 public key as PEM, or as its 32 raw bytes in base64url. */
+ export function ticketPublicKey(text: string): KeyObject {
+-  if (text.startsWith("-----BEGIN")) return createPublicKey(text)
+-  const raw = Buffer.from(text, "base64url")
+-  if (raw.length !== 32) {
+-    throw new Error(`${TICKET_PUBLIC_KEY} must be an Ed25519 public key: PEM, or its 32 bytes in base64url`)
++  if (text.startsWith("-----BEGIN")) {
++    const pem = createPublicKey(text)
++    // A ticket is verified as EdDSA below, so a key of another kind would verify none: refused where the server
++    // starts, with the reason, rather than on every ticket.
++    if (pem.asymmetricKeyType !== "ed25519") throw new Error(NOT_ED25519)
++    return pem
+   }
++  const raw = Buffer.from(text, "base64url")
++  if (raw.length !== 32) throw new Error(NOT_ED25519)
+   // The DER SubjectPublicKeyInfo prefix of an Ed25519 key, in front of the raw bytes.
+   const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw])
+   return createPublicKey({ key: spki, format: "der", type: "spki" })
+diff --git a/packages/server/src/handlers/artifact.ts b/packages/server/src/handlers/artifact.ts
+index 17e96ba2..3fc1bafa 100644
+--- a/packages/server/src/handlers/artifact.ts
++++ b/packages/server/src/handlers/artifact.ts
+@@ -59,12 +59,17 @@ export const makeArtifact = Effect.gen(function* () {
+       }
+       if (options.sessionID !== undefined) {
+         const session = yield* sessions.get(options.sessionID).pipe(Effect.mapError(missingSession))
++        // InnoScale: a session outside the perimeter names no location, as it names no route (see
++        // `middleware/session-perimeter.ts`).
++        if (!(yield* boundary.holds(session.location.directory))) return yield* notFound(session.location)
+         return session.location
+       }
+       if (options.artifactID !== undefined) {
+         const directory = yield* Artifact.locate(kv, options.artifactID)
+         if (directory !== undefined) {
+-          return Location.Ref.make({ directory: AbsolutePath.make(directory) })
++          const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
++          if (!(yield* boundary.permits(ref.directory))) return yield* notFound(ref)
++          return ref
+         }
+       }
+       return yield* requestLocation(request, boundary)
+diff --git a/packages/server/src/handlers/automation.ts b/packages/server/src/handlers/automation.ts
+index 90c204a8..299f6a90 100644
+--- a/packages/server/src/handlers/automation.ts
++++ b/packages/server/src/handlers/automation.ts
+@@ -1,19 +1,69 @@
+ import { Automation } from "@opencode/core/automation"
+ import { Permission } from "@opencode/core/permission"
++import { Session } from "@opencode/core/session"
+ import { AutomationNotFoundError, ForbiddenError, InvalidRequestError } from "@opencode/protocol/errors"
+ import type { CreatePayload, ListQuery } from "@opencode/protocol/groups/automation"
+ import { Effect } from "effect"
+ import { HttpApiSchema } from "effect/http-api"
++import { perimeter } from "../location"
+ import { missingSession } from "./session-error"
+ 
+ /** `automation.*` in the `server.experimental` group. Every route requires automations to be enabled where it runs. */
+ export const makeAutomation = Effect.gen(function* () {
+   const automations = yield* Automation.Service
++  const sessions = yield* Session.Service
++  const boundary = yield* perimeter
++  // InnoScale: a session or a directory named here is under the same perimeter as everywhere else. A session
++  // outside it is not there, and a directory outside it is answered as one that is not there at all. Without a
++  // perimeter upstream runs an automation naming neither in the home directory, which is no location here.
++  const fenced = boundary.roots !== undefined
++  const sessionAt = (sessionID: Session.ID) =>
++    Effect.gen(function* () {
++      const session = yield* sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
++      if (!(yield* boundary.holds(session.location.directory)))
++        return yield* missingSession(new Session.NotFoundError({ sessionID }))
++      return session
++    })
++  const named = Effect.fnUntraced(function* (payload: CreatePayload) {
++    if (!fenced) return
++    if (payload.sessionID !== undefined) {
++      yield* sessionAt(payload.sessionID)
++      return
++    }
++    const directory = payload.directory
++    if (directory === undefined)
++      return yield* new InvalidRequestError({
++        message: "Name a session or a directory: this server runs automations inside its workspace only",
++        kind: "automation",
++      })
++    if (yield* boundary.permits(directory)) return
++    return yield* new InvalidRequestError({ message: `Directory does not exist: ${directory}`, kind: "automation" })
++  })
++
++  // An automation that runs outside the perimeter is not there to be read, paused, resumed or removed.
++  const managed = <A>(
++    id: Automation.ID,
++    effect: Effect.Effect<A, Automation.NotFoundError | Automation.DisabledError>,
++  ) =>
++    (fenced
++      ? Effect.gen(function* () {
++          const info = yield* automations.get(id)
++          if (!(yield* boundary.holds(info.directory))) return yield* new Automation.NotFoundError({ automationID: id })
++          return yield* effect
++        })
++      : effect
++    ).pipe(
++      Effect.catchTags({
++        "Automation.NotFoundError": (error) => Effect.fail(missingAutomation(error)),
++        "Automation.DisabledError": () => Effect.fail(disabled()),
++      }),
++    )
+ 
+   return {
+     create: (payload: CreatePayload) =>
+       // Stateless HTTP callers have no guaranteed UI listener to answer an interactive ask, so settle asks unattended.
+-      automations.create(payload).pipe(
++      named(payload).pipe(
++        Effect.andThen(automations.create(payload)),
+         Effect.provideService(Permission.Unattended, []),
+         Effect.map((data) => ({ data })),
+         Effect.catchTags({
+@@ -26,8 +76,15 @@ export const makeAutomation = Effect.gen(function* () {
+         }),
+       ),
+     list: (query: ListQuery) =>
+-      automations.list(query).pipe(
+-        Effect.map((data) => ({ data })),
++      Effect.gen(function* () {
++        if (fenced) {
++          if (query.sessionID !== undefined) yield* sessionAt(query.sessionID)
++          // A directory a request may not name has no automations, as one that is not there has none.
++          if (query.directory !== undefined && !(yield* boundary.permits(query.directory))) return { data: [] }
++        }
++        const data = yield* automations.list(query)
++        return { data: fenced ? yield* Effect.filter(data, (info) => boundary.holds(info.directory)) : data }
++      }).pipe(
+         Effect.catchTags({
+           "Automation.InvalidError": (error) =>
+             Effect.fail(new InvalidRequestError({ message: error.message, kind: "automation" })),
+@@ -35,22 +92,13 @@ export const makeAutomation = Effect.gen(function* () {
+           "Session.NotFoundError": (error) => Effect.fail(missingSession(error)),
+         }),
+       ),
+-    get: (id: Automation.ID) => managed(automations.get(id).pipe(Effect.map((data) => ({ data })))),
+-    pause: (id: Automation.ID) => managed(automations.pause(id).pipe(Effect.map((data) => ({ data })))),
+-    resume: (id: Automation.ID) => managed(automations.resume(id).pipe(Effect.map((data) => ({ data })))),
+-    remove: (id: Automation.ID) => managed(automations.remove(id).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
++    get: (id: Automation.ID) => managed(id, automations.get(id).pipe(Effect.map((data) => ({ data })))),
++    pause: (id: Automation.ID) => managed(id, automations.pause(id).pipe(Effect.map((data) => ({ data })))),
++    resume: (id: Automation.ID) => managed(id, automations.resume(id).pipe(Effect.map((data) => ({ data })))),
++    remove: (id: Automation.ID) => managed(id, automations.remove(id).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
+   }
+ })
+ 
+-function managed<A>(effect: Effect.Effect<A, Automation.NotFoundError | Automation.DisabledError>) {
+-  return effect.pipe(
+-    Effect.catchTags({
+-      "Automation.NotFoundError": (error) => Effect.fail(missingAutomation(error)),
+-      "Automation.DisabledError": () => Effect.fail(disabled()),
+-    }),
+-  )
+-}
+-
+ function missingAutomation(error: { readonly automationID: Automation.ID }) {
+   return new AutomationNotFoundError({
+     automationID: error.automationID,
+diff --git a/packages/server/src/handlers/session.ts b/packages/server/src/handlers/session.ts
+index 9989934f..5816fdfd 100644
+--- a/packages/server/src/handlers/session.ts
++++ b/packages/server/src/handlers/session.ts
+@@ -97,11 +97,13 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+             try: () => new Intl.DateTimeFormat("en-US", { timeZone: timezone }),
+             catch: () => new InvalidRequestError({ message: `Invalid time zone: ${timezone}` }),
+           })
++          // InnoScale: what was saved outside the perimeter is not counted, as it is not listed.
+           return {
+             data: yield* SessionStats.get({
+               from: ctx.query.from,
+               to: ctx.query.to,
+               projectID: ctx.query.project,
++              directories: boundary.roots,
+               timezone,
+               tools: ctx.query.tools,
+             }).pipe(
+@@ -116,6 +118,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+           if (ctx.payload.location !== undefined) yield* admitted(ctx.payload.location)
+           // A child session is created at its parent's location, so the parent's is the directory to admit.
+           if (ctx.payload.parentID !== undefined) yield* admitted((yield* requireSession(ctx.payload.parentID)).location)
++          // InnoScale: a session made without a directory goes to the server's own working directory, which
++          // is to be inside the perimeter as much as a directory a request names.
++          if (ctx.payload.location === undefined && ctx.payload.parentID === undefined) {
++            yield* admitted({ directory: AbsolutePath.make(process.cwd()) })
++          }
+           return {
+             data: yield* session
+               .create({
+diff --git a/packages/server/src/process.ts b/packages/server/src/process.ts
+index 43b5197f..f9a24dee 100644
+--- a/packages/server/src/process.ts
++++ b/packages/server/src/process.ts
+@@ -3,6 +3,7 @@ export * as ServerProcess from "./process"
+ import { NodeHttpServer } from "@effect/platform-node"
+ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
+ import { Bus } from "@opencode/core/bus"
++import { configured as perimeterConfigured } from "@opencode/core/perimeter"
+ import { SessionRestart } from "@opencode/core/session/execution/restart"
+ import { Automation } from "@opencode/core/automation"
+ import { SessionSearchBuild } from "@opencode/core/session/search-build"
+@@ -72,6 +73,9 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
+     return ServerInfo.connectionURLs(`http://${host}:${address.port}`, hostname)
+   }
+   const urls = () => [...localURLs(), ...(remoteURLs?.() ?? [])]
++  // InnoScale: with a perimeter the clients sit behind a gateway and are not told this server's addresses,
++  // before the routes are up (see `dispatch`) any more than after (see `handlers/server`).
++  const forClients = perimeterConfigured() ? () => [] : urls
+   const application = yield* Ref.make(Option.none<App>())
+   // Off until the routes are up, which is when the flag can be read.
+   const machinesFlag = yield* Ref.make(Effect.succeed(false))
+@@ -81,7 +85,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
+     application,
+     machinesFlag,
+     options.app?.version ?? "unknown",
+-    urls,
++    forClients,
+     Global.Path.tmp,
+   )
+   // Request fibers may continue inbound trace context, but must not inherit the server startup parent.
+diff --git a/packages/server/test/auth.test.ts b/packages/server/test/auth.test.ts
+index 7f99f81e..ea7a095c 100644
+--- a/packages/server/test/auth.test.ts
++++ b/packages/server/test/auth.test.ts
+@@ -93,3 +93,21 @@ test("takes the control plane's public key as PEM or as its 32 bytes in base64ur
+   expect(any.sandboxId).toEqual(Option.none())
+   expect(ServerAuth.ticketRejection(tickets.issue({ sandboxId: "sandbox-9", opencodeSessionId: "any", userId: "user-1", exp: now / 1000 + 30 }), any, now)).toBeUndefined()
+ })
++
++test("refuses a public key of another kind where the server starts, naming what it must be", () => {
++  const pem = (pair: { publicKey: KeyObject }) => pair.publicKey.export({ type: "spki", format: "pem" }).toString()
++  for (const other of [
++    pem(generateKeyPairSync("rsa", { modulusLength: 2048 })),
++    pem(generateKeyPairSync("ec", { namedCurve: "P-256" })),
++  ]) {
++    expect(() => ServerAuth.ticketConfig({ INNOSCALE_TICKET_PUBLIC_KEY: other })).toThrow(
++      "must be an Ed25519 public key",
++    )
++  }
++  // Twenty-five bytes, or thirty-three: not an Ed25519 key either way.
++  for (const length of [31, 33]) {
++    expect(() => ServerAuth.ticketPublicKey(Buffer.alloc(length, 1).toString("base64url"))).toThrow(
++      "must be an Ed25519 public key",
++    )
++  }
++})
+diff --git a/packages/server/test/perimeter.test.ts b/packages/server/test/perimeter.test.ts
+index 90cf9d4c..b4b63ea2 100644
+--- a/packages/server/test/perimeter.test.ts
++++ b/packages/server/test/perimeter.test.ts
+@@ -1,8 +1,11 @@
+ import fs from "node:fs/promises"
++import { createServer } from "node:http"
++import type { AddressInfo } from "node:net"
+ import path from "node:path"
+ import { pathToFileURL } from "node:url"
+ import { expect } from "bun:test"
+ import { App } from "@opencode/core/app"
++import { Automation } from "@opencode/core/automation"
+ import { Bus } from "@opencode/core/bus"
+ import { Database } from "@opencode/core/database/database"
+ import { Watcher } from "@opencode/core/filesystem/watcher"
+@@ -10,16 +13,20 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
+ import { ModelsDev } from "@opencode/core/models-dev"
+ import { Session } from "@opencode/core/session"
+ import { SessionExecution } from "@opencode/core/session/execution"
++import { SessionMessageTable } from "@opencode/core/session/sql"
+ import { Location } from "@opencode/schema/location"
++import { SessionMessage } from "@opencode/schema/session-message"
+ import { AbsolutePath } from "@opencode/schema/schema"
+ import { Global } from "@opencode/util/global"
+-import { Context, Effect, Layer } from "effect"
++import { Context, DateTime, Effect, Layer, Schema } from "effect"
+ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
+ import { initRepo } from "../../core/test/fixture/git"
+ import { tempGlobalLayer } from "../../core/test/fixture/global"
+ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+ import { it } from "../../core/test/lib/effect"
+ import { createEmbeddedRoutes } from "../src/routes"
++import { perimeter } from "../src/location"
++import { ServerProcess } from "../src/process"
+ import { startServer } from "./fixture/server"
+ 
+ const WORKSPACE = "INNOSCALE_WORKSPACE_DIR"
+@@ -191,6 +198,16 @@ it.live("answers a session saved outside the workspace as not there on every rou
+     expect(child.status).toBe(404)
+     expect(child.text).toContain("LocationNotFoundError")
+ 
++    // A session made without a directory goes to the server's working directory: this test's own, which is
++    // outside the workspace. It is not made, as one asked for by name outside would not be; with a directory
++    // inside it is.
++    const cwd = process.cwd()
++    const unnamed = yield* post("/api/session", {})
++    expect(unnamed.status).toBe(404)
++    expect(unnamed.text).toContain("LocationNotFoundError")
++    expect(unnamed.text).toContain(cwd)
++    expect((yield* post("/api/session", { location: { directory: workspace } })).status).toBe(200)
++
+     // Nor is it in a list, though it is in the database; nor is its project. A session inside is.
+     const inside = yield* sessions.create({ location: atLocation(workspace), title: "inside" })
+     const at = (directory: string) => `location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+@@ -316,3 +333,249 @@ it.live("issues no pairing code, and keeps a worktree and a project's directory
+     expect(JSON.parse(renamed.text).name).toBe("kept")
+   }),
+ )
++
++
++it.live("keeps a session named in a query or in a body, an automation and the statistics inside as well", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    const outside = path.join(tmp.path, "outside")
++    yield* Effect.promise(async () => {
++      await fs.mkdir(workspace, { recursive: true })
++      await fs.mkdir(outside, { recursive: true })
++    })
++    yield* within(workspace)
++    const context = yield* Layer.build(
++      createEmbeddedRoutes({}, [
++        Global.node.replace(tempGlobalLayer),
++        Database.node.replace(Database.node),
++        Bus.node.replace(Bus.node),
++        App.node.replace(App.node),
++        ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
++        Watcher.node.replace(Watcher.configured({ enabled: false })),
++        SessionExecution.node.replace(SessionExecution.noopLayer),
++      ]).pipe(Layer.provide(HttpServer.layerServices)),
++    )
++    const sessions = Context.get(context, Session.Service)
++    const automations = Context.get(context, Automation.Service)
++    const handler = Context.get(context, HttpRouter.HttpRouter)
++      .asHttpEffect()
++      .pipe(HttpEffect.toWebHandlerWith(context))
++    const atLocation = (directory: string) =>
++      LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(directory) }))
++    const call = (method: string, route: string, body?: unknown) =>
++      Effect.promise(async () => {
++        const response = await handler(
++          new Request(`http://opencode.local${route}`, {
++            method,
++            headers: body === undefined ? {} : { "content-type": "application/json" },
++            body: body === undefined ? undefined : JSON.stringify(body),
++          }),
++        )
++        return { status: response.status, text: await response.text() }
++      })
++    // Saved before there was a perimeter: a session outside, an automation due to prompt it, and a message in each.
++    const before = yield* sessions.create({ location: atLocation(outside), title: "before" })
++    const saved = yield* automations.create({
++      sessionID: before.id,
++      name: "saved",
++      trigger: { type: "every", every: "1 hour" },
++      action: { type: "prompt", prompt: "hello" },
++    })
++    const inside = yield* sessions.create({ location: atLocation(workspace), title: "inside" })
++    const encodeMessage = Schema.encodeSync(SessionMessage.Info)
++    yield* Context.get(context, Database.Service)
++      .db.insert(SessionMessageTable)
++      .values(
++        [before, inside].map((session, index) => {
++          const message = encodeMessage(
++            SessionMessage.User.make({
++              id: SessionMessage.ID.make(`msg_perimeter_${index}`),
++              type: "user",
++              text: session.title ?? "untitled",
++              time: { created: DateTime.makeUnsafe(Date.now()) },
++            }),
++          )
++          const { id, type, ...data } = message
++          return {
++            id: SessionMessage.ID.make(id),
++            session_id: session.id,
++            type,
++            seq: 1,
++            time_created: message.time.created,
++            data,
++          }
++        }),
++      )
++      .run()
++      .pipe(Effect.orDie)
++
++    // Artifacts, for a session named in the query: the session is not there, as one that never was.
++    const artifacts = (sessionID: string) => call("GET", `/api/experimental/artifacts?sessionID=${sessionID}`)
++    const hidden = yield* artifacts(before.id)
++    expect(hidden.status, hidden.text).toBe(404)
++    expect(hidden.text).toContain("LocationNotFoundError")
++    expect((yield* artifacts(inside.id)).text).not.toContain("LocationNotFoundError")
++    expect((yield* artifacts("ses_never")).text).toContain("SessionNotFoundError")
++
++    // An automation for a session named in the body, for a directory named in the body, and for neither.
++    const automation = {
++      name: "probe",
++      trigger: { type: "every", every: "1 hour" },
++      action: { type: "prompt", prompt: "hello", to: { session: inside.id } },
++    }
++    const forBefore = yield* call("POST", "/api/experimental/automation", { ...automation, sessionID: before.id })
++    expect(forBefore.status, forBefore.text).toBe(404)
++    expect(forBefore.text).toContain("SessionNotFoundError")
++    const elsewhere = yield* call("POST", "/api/experimental/automation", { ...automation, directory: outside })
++    expect(elsewhere.status, elsewhere.text).toBe(400)
++    expect(elsewhere.text).toContain("Directory does not exist")
++    const nowhere = yield* call("POST", "/api/experimental/automation", automation)
++    expect(nowhere.status, nowhere.text).toBe(400)
++    expect(nowhere.text).toContain("Name a session or a directory")
++    const created = yield* call("POST", "/api/experimental/automation", { ...automation, sessionID: inside.id })
++    expect(created.status, created.text).toBe(200)
++
++    // Not in a list either, and not to be read, paused, resumed or removed.
++    const listed = JSON.parse((yield* call("GET", "/api/experimental/automation")).text).data
++    expect(listed.map((info: { name: string }) => info.name)).toEqual(["probe"])
++    const ofBefore = yield* call("GET", `/api/experimental/automation?sessionID=${before.id}`)
++    expect(ofBefore.status, ofBefore.text).toBe(404)
++    const there = yield* call("GET", `/api/experimental/automation?directory=${encodeURIComponent(outside)}`)
++    expect(JSON.parse(there.text)).toEqual({ data: [] })
++    for (const [method, suffix] of [
++      ["GET", ""],
++      ["POST", "/pause"],
++      ["POST", "/resume"],
++      ["DELETE", ""],
++    ] as const) {
++      const answer = yield* call(method, `/api/experimental/automation/${saved.id}${suffix}`)
++      expect(answer.status, `${method} ${suffix}: ${answer.text}`).toBe(404)
++      expect(answer.text, `${method} ${suffix}`).toContain("AutomationNotFoundError")
++    }
++    // The data from before is left as it is.
++    expect((yield* automations.get(saved.id)).name).toBe("saved")
++
++    // The statistics count the message inside, and not the one outside.
++    const stats = JSON.parse((yield* call("GET", "/api/experimental/session/stats")).text).data
++    expect(stats.sessions).toBe(1)
++    expect(stats.prompts).toBe(1)
++  }),
++)
++
++it.live("says nothing about its addresses while it is still starting", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    yield* Effect.promise(() => fs.mkdir(workspace, { recursive: true }))
++    yield* within(workspace)
++    // The listener takes requests before the routes are up, and `ServerProcess.start` returns only once they
++    // are: so the server is started apart, and asked from the first moment it answers.
++    const port = yield* Effect.promise(
++      () =>
++        new Promise<number>((resolve, reject) => {
++          const probe = createServer()
++          probe.once("error", reject)
++          probe.listen(0, "127.0.0.1", () => {
++            const number = (probe.address() as AddressInfo).port
++            probe.close(() => resolve(number))
++          })
++        }),
++    )
++    yield* ServerProcess.start<never, never>({
++      hostname: "127.0.0.1",
++      port,
++      password: "secret",
++      app: { version: "test-version" },
++      database: { path: ":memory:" },
++      config: { directory: path.join(tmp.path, "config") },
++      fs: { filewatcher: false },
++      models: { fetch: false },
++    }).pipe(Effect.forkScoped({ startImmediately: true }))
++    const headers = { authorization: `Basic ${btoa("opencode:secret")}` }
++    const answers: { status: number; body: Record<string, unknown> }[] = []
++    for (;;) {
++      const answer = yield* Effect.promise(async () => {
++        try {
++          const response = await fetch(`http://127.0.0.1:${port}/api/info`, { headers })
++          return { status: response.status, body: (await response.json()) as Record<string, unknown> }
++        } catch {
++          return undefined
++        }
++      })
++      if (answer !== undefined) answers.push(answer)
++      if (answer?.status === 200) break
++      yield* Effect.sleep("1 millis")
++    }
++    // What it answered before it was ready is for a client behind a gateway, as what it answers after is.
++    expect(
++      answers.some((answer) => answer.status !== 200),
++      "the server was asked before it was ready",
++    ).toBe(true)
++    for (const answer of answers) {
++      expect(answer.body.urls, `while it answered ${answer.status}`).toEqual([])
++      expect(answer.body.hostname, `while it answered ${answer.status}`).toBeUndefined()
++    }
++  }),
++)
++
++it.live("does not list a session whose directory is now a link out of the workspace", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    const outside = path.join(tmp.path, "outside")
++    const pruned = path.join(workspace, "pruned")
++    yield* Effect.promise(async () => {
++      await initRepo(workspace)
++      await fs.mkdir(outside, { recursive: true })
++      await fs.mkdir(pruned, { recursive: true })
++    })
++    yield* within(workspace)
++    const context = yield* Layer.build(
++      createEmbeddedRoutes({}, [
++        Global.node.replace(tempGlobalLayer),
++        Database.node.replace(Database.node),
++        Bus.node.replace(Bus.node),
++        App.node.replace(App.node),
++        ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
++        Watcher.node.replace(Watcher.configured({ enabled: false })),
++        SessionExecution.node.replace(SessionExecution.noopLayer),
++      ]).pipe(Layer.provide(HttpServer.layerServices)),
++    )
++    const boundary = yield* Effect.provide(perimeter, context)
++    const handler = Context.get(context, HttpRouter.HttpRouter)
++      .asHttpEffect()
++      .pipe(HttpEffect.toWebHandlerWith(context))
++    const made = yield* Effect.promise(async () => {
++      const response = await handler(
++        new Request("http://opencode.local/api/session", {
++          method: "POST",
++          headers: { "content-type": "application/json" },
++          body: JSON.stringify({ location: { directory: pruned } }),
++        }),
++      )
++      return { status: response.status, text: await response.text() }
++    })
++    expect(made.status, made.text).toBe(200)
++    const session = JSON.parse(made.text).data.id as string
++    const listed = () =>
++      Effect.promise(async () => {
++        const response = await handler(new Request(`http://opencode.local/api/session?${at(workspace)}`))
++        return ((await response.json()) as { data: { id: string }[] }).data.map((info) => info.id)
++      })
++    expect(yield* listed()).toContain(session)
++    expect(yield* boundary.holds(pruned)).toBe(true)
++    // The directory is gone, as a pruned worktree's is: the session is still listed.
++    yield* Effect.promise(() => fs.rm(pruned, { recursive: true }))
++    expect(yield* boundary.holds(pruned)).toBe(true)
++    expect(yield* listed()).toContain(session)
++    // A link put where the directory was leads outside, and is not a way back in.
++    let linked = true
++    yield* Effect.promise(() => fs.symlink(outside, pruned, "dir").catch(() => (linked = false)))
++    if (linked) {
++      expect(yield* boundary.holds(pruned)).toBe(false)
++      expect(yield* boundary.permits(pruned)).toBe(false)
++      expect(yield* listed()).not.toContain(session)
++    }
++  }),
++)

@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Thu, 3 Dec 2026 15:22:07 +0800
+Subject: [PATCH 08/10] serve: keep a ticket, a worktree's name and a project
+ in place
+
+Three ways a request got past what the pin holds.
+
+`POST /api/pair` answered any authenticated client, a ticket included,
+with a code that `GET /auth/connect/<code>` then trades for a session
+token: valid for 30 days and signed with the server password, which
+nothing rotates while the server runs. A ticket good for seconds was
+thereby traded up to a credential for a month. With a perimeter on, the
+control plane issues what a client presents, so there is nothing to
+pair: the route now answers 403 ForbiddenError, an error it declares.
+
+`POST /api/worktree` joined the `name` a request gives the new worktree
+onto its parent directory as it was, so `../..` in the name put a
+checkout of the project anywhere the server's user can write, past the
+directory a request may name. A worktree is now made under its parent
+directory, with or without a perimeter.
+
+`PATCH /api/project/{id}` moved a project's canonical directory, the one
+its worktrees are made from, to any directory. With a perimeter on, one
+outside is not found.
+---
+ packages/core/src/worktree.ts           |  4 ++
+ packages/protocol/openapi.json          | 10 ++++
+ packages/protocol/src/groups/server.ts  |  3 +-
+ packages/server/src/handlers/project.ts | 26 ++++++-----
+ packages/server/src/handlers/server.ts  | 16 ++++++-
+ packages/server/test/perimeter.test.ts  | 61 +++++++++++++++++++++++++
+ 6 files changed, 106 insertions(+), 14 deletions(-)
+
+diff --git a/packages/core/src/worktree.ts b/packages/core/src/worktree.ts
+index 96def769..35c2e2b8 100644
+--- a/packages/core/src/worktree.ts
++++ b/packages/core/src/worktree.ts
+@@ -216,6 +216,10 @@ const layer = Layer.effect(
+       const name = input.name ?? Slug.create()
+       let suffix = 1
+       let worktreeDirectory = AbsolutePath.make(path.join(directory, name))
++      // InnoScale: a new worktree goes under its parent directory, nowhere else. A client names the worktree
++      // itself, and a name with `..` in it would put a checkout of the project anywhere the server's user can
++      // write, past the directory a request may name (see `perimeter`).
++      if (!FSUtil.contains(directory, worktreeDirectory)) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
+       while (yield* fs.existsSafe(worktreeDirectory)) {
+         suffix++
+         if (suffix > 10) return yield* new DestinationExistsError({ directory: worktreeDirectory })
+diff --git a/packages/protocol/openapi.json b/packages/protocol/openapi.json
+index e99b659b..ef6b822d 100644
+--- a/packages/protocol/openapi.json
++++ b/packages/protocol/openapi.json
+@@ -84,6 +84,16 @@
+                 }
+               }
+             }
++          },
++          "403": {
++            "description": "ForbiddenError",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
++                }
++              }
++            }
+           }
+         },
+         "description": "Create a short-lived, single-use code for a /auth/connect/:code pairing link.",
+diff --git a/packages/protocol/src/groups/server.ts b/packages/protocol/src/groups/server.ts
+index d78813bf..2c9bb4b2 100644
+--- a/packages/protocol/src/groups/server.ts
++++ b/packages/protocol/src/groups/server.ts
+@@ -1,6 +1,6 @@
+ import { Schema } from "effect"
+ import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+-import { UnauthorizedError } from "../errors.js"
++import { ForbiddenError, UnauthorizedError } from "../errors.js"
+ 
+ export const ServerInfo = Schema.Struct({
+   version: Schema.String,
+@@ -55,6 +55,7 @@ export const ServerGroup = HttpApiGroup.make("server.server")
+   .add(
+     HttpApiEndpoint.post("server.pair", "/api/pair", {
+       success: PairingCode,
++      error: ForbiddenError,
+     }).annotateMerge(
+       OpenApi.annotations({
+         identifier: "server.pair",
+diff --git a/packages/server/src/handlers/project.ts b/packages/server/src/handlers/project.ts
+index fec84f65..4c00c692 100644
+--- a/packages/server/src/handlers/project.ts
++++ b/packages/server/src/handlers/project.ts
+@@ -18,17 +18,21 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
+         ),
+       )
+       .handle("project.update", (ctx) =>
+-        Project.Service.use((project) =>
+-          project.update({ ...ctx.payload, projectID: ctx.params.projectID }).pipe(
+-            Effect.mapError(
+-              () =>
+-                new ProjectNotFoundError({
+-                  projectID: ctx.params.projectID,
+-                  message: `Project not found: ${ctx.params.projectID}`,
+-                }),
+-            ),
+-          ),
+-        ),
++        Effect.suspend(() => {
++          const notFound = () =>
++            new ProjectNotFoundError({
++              projectID: ctx.params.projectID,
++              message: `Project not found: ${ctx.params.projectID}`,
++            })
++          const update = Project.Service.use((project) =>
++            project.update({ ...ctx.payload, projectID: ctx.params.projectID }).pipe(Effect.mapError(notFound)),
++          )
++          // InnoScale: a client that moves a project's canonical directory names one inside the perimeter, as the
++          // filesystem resolves it; the worktrees of the project are made from that directory.
++          const canonical = ctx.payload.canonical
++          if (!boundary.roots || canonical === undefined) return update
++          return boundary.covers(canonical).pipe(Effect.flatMap((inside) => (inside ? update : Effect.fail(notFound()))))
++        }),
+       )
+   }),
+ )
+diff --git a/packages/server/src/handlers/server.ts b/packages/server/src/handlers/server.ts
+index 914f5e16..d3abe396 100644
+--- a/packages/server/src/handlers/server.ts
++++ b/packages/server/src/handlers/server.ts
+@@ -3,7 +3,7 @@ import { Duration, Effect } from "effect"
+ import { HttpServerRequest, HttpServerResponse } from "effect/http"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { PersistentPty } from "@opencode/core/persistent-pty"
+-import { UnauthorizedError } from "@opencode/protocol/errors"
++import { ForbiddenError, UnauthorizedError } from "@opencode/protocol/errors"
+ import { perimeter } from "@opencode/core/perimeter"
+ import { Api } from "../api"
+ import { ServerAuth } from "../auth"
+@@ -32,7 +32,19 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
+           }
+         }),
+       )
+-      .handle("server.pair", () => pairing.issue())
++      // InnoScale: a pairing code is exchanged for a session token that lives 30 days and is signed with the server
++      // password, which nothing rotates while the server runs. With a perimeter on, the control plane issues what a
++      // client presents (see `auth`), and a ticket good for seconds is not to be traded up to that. There is
++      // nothing to pair, so no code is issued.
++      .handle("server.pair", () =>
++        boundary.roots
++          ? Effect.fail(
++              new ForbiddenError({
++                message: "Pairing is off on this server: clients are admitted with the tickets the control plane issues",
++              }),
++            )
++          : pairing.issue(),
++      )
+       .handle(
+         "server.connect",
+         Effect.fn(function* (ctx) {
+diff --git a/packages/server/test/perimeter.test.ts b/packages/server/test/perimeter.test.ts
+index bbbf4ac1..90cf9d4c 100644
+--- a/packages/server/test/perimeter.test.ts
++++ b/packages/server/test/perimeter.test.ts
+@@ -15,6 +15,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
+ import { Global } from "@opencode/util/global"
+ import { Context, Effect, Layer } from "effect"
+ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
++import { initRepo } from "../../core/test/fixture/git"
+ import { tempGlobalLayer } from "../../core/test/fixture/global"
+ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+ import { it } from "../../core/test/lib/effect"
+@@ -255,3 +256,63 @@ it.live("answers a session saved outside the workspace as not there on every rou
+     }
+   }),
+ )
++
++it.live("issues no pairing code, and keeps a worktree and a project's directory where a request may name them", () =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped()
++    const workspace = path.join(tmp.path, "workspace")
++    const outside = path.join(tmp.path, "outside")
++    yield* Effect.promise(async () => {
++      await initRepo(workspace)
++      await fs.mkdir(outside, { recursive: true })
++    })
++    const made = (answer: Answer) => JSON.parse(answer.text).directory as string
++    const create = (request: ReturnType<typeof ask>, projectID: string, name: string) =>
++      request("POST", "/api/worktree", { projectID, from: workspace, name })
++
++    // Without a perimeter, as before: a code is issued, and it is exchanged for a session token.
++    const open = yield* startServer(path.join(tmp.path, "open-config"))
++    const anyone = ask(open)
++    const code = JSON.parse((yield* anyone("POST", "/api/pair")).text).code
++    expect(code).toBeString()
++    const exchanged = yield* anyone("GET", `/auth/connect/${code}`, undefined, { accept: "application/json" })
++    expect(exchanged.status).toBe(200)
++    expect(JSON.parse(exchanged.text).token).toBeString()
++    const before = yield* create(anyone, JSON.parse((yield* anyone("POST", "/api/session", { location: { directory: workspace } })).text).data.projectID, "../escape")
++    // The name is kept under the worktree's parent directory with or without a perimeter: it is what the
++    // checkout is named, and with `..` in it the checkout would land anywhere the server's user can write.
++    expect(before.status).toBe(400)
++    expect(before.text).toContain("Invalid worktree directory")
++
++    yield* within(workspace)
++    const server = yield* startServer(path.join(tmp.path, "config"))
++    const request = ask(server)
++
++    // A pairing code is exchanged for a token that lives 30 days: a ticket, good for seconds, is not to be
++    // traded up to it.
++    const pair = yield* request("POST", "/api/pair")
++    expect(pair.status).toBe(403)
++    expect(pair.text).toContain("ForbiddenError")
++    const connect = yield* request("GET", "/auth/connect/anything", undefined, { accept: "application/json" })
++    expect(connect.status).toBe(401)
++    expect(connect.text).not.toContain("token")
++
++    const session = JSON.parse((yield* request("POST", "/api/session", { location: { directory: workspace } })).text).data
++    const parent = path.dirname(made(yield* create(request, session.projectID, "kept")))
++    expect(yield* exists(path.join(parent, "kept"))).toBe(true)
++    for (const name of ["../escape", path.join("..", "..", "escape"), "../outside/escape"]) {
++      const answer = yield* create(request, session.projectID, name)
++      expect(answer.status, `a worktree named ${name}`).toBe(400)
++      expect(answer.text, `a worktree named ${name}`).toContain("Invalid worktree directory")
++      expect(yield* exists(path.join(parent, name)), `a worktree named ${name}`).toBe(false)
++    }
++
++    // The worktrees of a project are made from its canonical directory.
++    const moved = yield* request("PATCH", `/api/project/${session.projectID}`, { canonical: outside })
++    expect(moved.status).toBe(404)
++    expect(moved.text).toContain("ProjectNotFoundError")
++    const renamed = yield* request("PATCH", `/api/project/${session.projectID}`, { canonical: workspace, name: "kept" })
++    expect(renamed.status).toBe(200)
++    expect(JSON.parse(renamed.text).name).toBe("kept")
++  }),
++)

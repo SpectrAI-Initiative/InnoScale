@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Wed, 2 Dec 2026 21:12:05 +0800
+Subject: [PATCH 03/10] serve: accept the Gateway's Ed25519-signed tickets
+
+---
+ packages/server/src/auth.ts                   | 63 ++++++++++++++++++-
+ .../server/src/middleware/authorization.ts    | 14 +++++
+ 2 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/packages/server/src/auth.ts b/packages/server/src/auth.ts
+index 2dc0a19d..c6d9e7ee 100644
+--- a/packages/server/src/auth.ts
++++ b/packages/server/src/auth.ts
+@@ -1,7 +1,7 @@
+ export * as ServerAuth from "./auth"
+ 
+ import { Context, Layer, Option, Redacted } from "effect"
+-import { createHmac, timingSafeEqual } from "node:crypto"
++import { createHmac, createPublicKey, timingSafeEqual, verify, type KeyObject } from "node:crypto"
+ 
+ export type DecodedCredentials = {
+   readonly username: string
+@@ -54,6 +54,67 @@ export function verifySession(token: string, config: Info, now = Date.now()) {
+   return actual.length === expected.length && timingSafeEqual(actual, expected)
+ }
+ 
++// InnoScale: the Gateway's ticket. The control plane signs a JWT with Ed25519 and the Gateway sends it as
++// `Authorization: Bearer <jwt>`. Unlike the session tokens above, whose signing key is the server password and so can
++// be minted by anything that reads it, the runtime holds only the public key: nothing inside the sandbox can mint one.
++// A ticket names one sandbox and expires quickly; rotating the key pair retires every ticket at once.
++export const TICKET_CLAIMS = ["sandboxId", "opencodeSessionId", "userId"] as const
++
++export type TicketConfig = {
++  readonly key: KeyObject
++  readonly sandboxId: Option.Option<string>
++}
++
++export const TICKET_PUBLIC_KEY = "INNOSCALE_TICKET_PUBLIC_KEY"
++export const TICKET_SANDBOX_ID = "INNOSCALE_SANDBOX_ID"
++
++// Gateway and sandbox clocks are rarely the same second.
++const TICKET_LEEWAY_MS = 5_000
++
++/** From the environment; undefined when no public key is set and tickets are therefore not accepted. */
++export function ticketConfig(env: NodeJS.ProcessEnv = process.env): TicketConfig | undefined {
++  const text = env[TICKET_PUBLIC_KEY]?.trim()
++  if (!text) return undefined
++  const sandboxId = env[TICKET_SANDBOX_ID]?.trim()
++  return { key: ticketPublicKey(text), sandboxId: sandboxId ? Option.some(sandboxId) : Option.none() }
++}
++
++/** An Ed25519 public key as PEM, or as its 32 raw bytes in base64url. */
++export function ticketPublicKey(text: string): KeyObject {
++  if (text.startsWith("-----BEGIN")) return createPublicKey(text)
++  const raw = Buffer.from(text, "base64url")
++  if (raw.length !== 32) {
++    throw new Error(`${TICKET_PUBLIC_KEY} must be an Ed25519 public key: PEM, or its 32 bytes in base64url`)
++  }
++  // The DER SubjectPublicKeyInfo prefix of an Ed25519 key, in front of the raw bytes.
++  const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw])
++  return createPublicKey({ key: spki, format: "der", type: "spki" })
++}
++
++/** Why a ticket is not accepted, or undefined when it is. */
++export function ticketRejection(jwt: string, config: TicketConfig, now = Date.now()): string | undefined {
++  const [header, payload, signature, ...rest] = jwt.split(".")
++  if (!header || !payload || !signature || rest.length > 0) return "malformed"
++  let claims: Record<string, unknown>
++  try {
++    const decoded = JSON.parse(Buffer.from(header, "base64url").toString("utf8"))
++    if (decoded.alg !== "EdDSA") return "alg"
++    claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))
++  } catch {
++    return "malformed"
++  }
++  const bytes = Buffer.from(signature, "base64url")
++  if (bytes.length !== 64 || !verify(null, Buffer.from(`${header}.${payload}`), config.key, bytes)) return "signature"
++  if (typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) || claims.exp * 1000 + TICKET_LEEWAY_MS <= now) {
++    return "exp"
++  }
++  for (const claim of TICKET_CLAIMS) {
++    if (typeof claims[claim] !== "string" || claims[claim].length === 0) return claim
++  }
++  if (Option.isSome(config.sandboxId) && claims.sandboxId !== config.sandboxId.value) return "sandboxId"
++  return undefined
++}
++
+ // Browsers share cookies across ports on the same host, so the name carries the port to keep local servers apart.
+ export function sessionCookieName(host: string | undefined) {
+   const port = URL.parse(`http://${host ?? ""}`)?.port
+diff --git a/packages/server/src/middleware/authorization.ts b/packages/server/src/middleware/authorization.ts
+index b79b1d55..57d9adf0 100644
+--- a/packages/server/src/middleware/authorization.ts
++++ b/packages/server/src/middleware/authorization.ts
+@@ -59,11 +59,25 @@ export function unauthorizedResponse(request: HttpServerRequest.HttpServerReques
+ }
+ 
+ export function authorizedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
++  // InnoScale: the Gateway's ticket is accepted wherever the password is. This function is every check a request
++  // goes through, the one in front of the application in process.ts and the one in the layer below, so the ticket
++  // is accepted by both.
++  if (authorizedTicket(request)) return Effect.succeed(true)
+   return credentialFromRequest(request).pipe(
+     Effect.map((credential) => ServerAuth.authorized(credential, config) || authorizedSessionCookie(request, config)),
+   )
+ }
+ 
++// Read once, on the first request: the environment does not change after the server has started.
++let ticketConfig: ServerAuth.TicketConfig | undefined | "unread" = "unread"
++
++function authorizedTicket(request: HttpServerRequest.HttpServerRequest) {
++  if (ticketConfig === "unread") ticketConfig = ServerAuth.ticketConfig()
++  if (ticketConfig === undefined) return false
++  const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? "")
++  return bearer !== null && ServerAuth.ticketRejection(bearer[1], ticketConfig) === undefined
++}
++
+ function authorizedSessionCookie(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
+   const token = request.cookies[ServerAuth.sessionCookieName(request.headers.host)]
+   if (!token) return false

@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Thu, 3 Dec 2026 21:29:59 +0800
+Subject: [PATCH 09/10] serve: refuse a ticket made to outlive its request
+
+`ticketRejection` took a ticket's `exp` at its word as long as it had
+not passed: a ticket signed to expire in a month was accepted for a
+month. The Gateway makes a ticket for the request that carries it, as
+the protocol note says, and a ticket travels between the Gateway and
+the sandbox, where it is in the open for as long as it is good. The
+runtime now refuses a ticket whose expiry is more than an hour ahead of
+its own clock, as it refuses an expired one: a slip on the control
+plane's side cannot hand out a credential that outlives its request.
+
+The verification had no test of its own, only the smoke test through a
+running runtime. `test/auth.test.ts` now signs tickets with a generated
+key and takes one through every refusal: expired, beyond the hour,
+signed by another key, the control plane's own signature over other
+claims than those presented, signed as another algorithm, malformed,
+for another sandbox, and with each claim missing or empty. The image
+build runs it with the perimeter tests.
+---
+ packages/server/src/auth.ts       | 13 +++++-
+ packages/server/test/auth.test.ts | 71 +++++++++++++++++++++++++++++++
+ 2 files changed, 83 insertions(+), 1 deletion(-)
+
+diff --git a/packages/server/src/auth.ts b/packages/server/src/auth.ts
+index c6d9e7ee..844bb2ca 100644
+--- a/packages/server/src/auth.ts
++++ b/packages/server/src/auth.ts
+@@ -70,6 +70,11 @@ export const TICKET_SANDBOX_ID = "INNOSCALE_SANDBOX_ID"
+ 
+ // Gateway and sandbox clocks are rarely the same second.
+ const TICKET_LEEWAY_MS = 5_000
++// A ticket is made for the request that carries it. One that claims to expire further ahead than this was not
++// issued as the control plane issues them, whatever signed it: a slip there must not hand out a credential that
++// outlives the request it was made for, and one that reaches this runtime is already in the open, between the
++// Gateway and the sandbox.
++export const TICKET_MAX_LIFETIME_MS = 60 * 60_000
+ 
+ /** From the environment; undefined when no public key is set and tickets are therefore not accepted. */
+ export function ticketConfig(env: NodeJS.ProcessEnv = process.env): TicketConfig | undefined {
+@@ -105,7 +110,13 @@ export function ticketRejection(jwt: string, config: TicketConfig, now = Date.no
+   }
+   const bytes = Buffer.from(signature, "base64url")
+   if (bytes.length !== 64 || !verify(null, Buffer.from(`${header}.${payload}`), config.key, bytes)) return "signature"
+-  if (typeof claims.exp !== "number" || !Number.isSafeInteger(claims.exp) || claims.exp * 1000 + TICKET_LEEWAY_MS <= now) {
++  // Below: expired, give or take the leeway. Above: not a ticket the control plane issues.
++  if (
++    typeof claims.exp !== "number" ||
++    !Number.isSafeInteger(claims.exp) ||
++    claims.exp * 1000 + TICKET_LEEWAY_MS <= now ||
++    claims.exp * 1000 > now + TICKET_MAX_LIFETIME_MS
++  ) {
+     return "exp"
+   }
+   for (const claim of TICKET_CLAIMS) {
+diff --git a/packages/server/test/auth.test.ts b/packages/server/test/auth.test.ts
+index ebf9c8a3..7f99f81e 100644
+--- a/packages/server/test/auth.test.ts
++++ b/packages/server/test/auth.test.ts
+@@ -1,5 +1,6 @@
+ import { expect, test } from "bun:test"
+ import { ServerAuth } from "@opencode/server/auth"
++import { generateKeyPairSync, sign, type KeyObject } from "node:crypto"
+ import { Option, Redacted } from "effect"
+ 
+ test("accepts only the fixed opencode username", () => {
+@@ -22,3 +23,73 @@ test("session tokens expire, resist tampering, and are revoked by changing the p
+   expect(ServerAuth.verifySession(token, { ...config, password: Option.some("rotated") }, now)).toBe(false)
+   expect(ServerAuth.issueSession({ ...config, password: Option.none() })).toBeUndefined()
+ })
++
++// The Gateway's ticket, as the control plane signs it: Ed25519 over a header and a payload, sent as a bearer token.
++const authority = generateKeyPairSync("ed25519")
++const intruder = generateKeyPairSync("ed25519")
++const tickets = {
++  config: {
++    key: ServerAuth.ticketPublicKey(authority.publicKey.export({ type: "spki", format: "pem" }).toString()),
++    sandboxId: Option.some("sandbox-1"),
++  },
++  issue: (claims: Record<string, unknown>, key: KeyObject = authority.privateKey, alg = "EdDSA") => {
++    const header = Buffer.from(JSON.stringify({ alg, typ: "JWT" })).toString("base64url")
++    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url")
++    return `${header}.${payload}.${sign(null, Buffer.from(`${header}.${payload}`), key).toString("base64url")}`
++  },
++}
++
++test("a ticket is taken while it is current, signed by the control plane and for this sandbox", () => {
++  // A whole second, so that an expiry can be set exactly at the ceiling.
++  const now = 1_800_000_000_000
++  const claims = { sandboxId: "sandbox-1", opencodeSessionId: "any", userId: "user-1", exp: now / 1000 + 30 }
++  const rejection = (issued: Record<string, unknown>, config = tickets.config, at = now) =>
++    ServerAuth.ticketRejection(tickets.issue(issued), config, at)
++  expect(rejection(claims)).toBeUndefined()
++  // Five seconds of leeway for a clock that is behind.
++  expect(rejection(claims, tickets.config, now + 34_000)).toBeUndefined()
++  expect(rejection(claims, tickets.config, now + 36_000)).toBe("exp")
++  // A ticket made to outlive the request it was made for is not taken, whoever signed it.
++  const hour = ServerAuth.TICKET_MAX_LIFETIME_MS / 1000
++  expect(rejection({ ...claims, exp: now / 1000 + hour })).toBeUndefined()
++  expect(rejection({ ...claims, exp: now / 1000 + hour + 1 })).toBe("exp")
++  expect(rejection({ ...claims, exp: now / 1000 + 30 * 24 * 60 * 60 })).toBe("exp")
++  for (const exp of [undefined, "later", 1.5, Number.MAX_SAFE_INTEGER]) expect(rejection({ ...claims, exp }), `exp ${exp}`).toBe("exp")
++  // Signed by another key, over other claims, or not signed at all.
++  expect(ServerAuth.ticketRejection(tickets.issue(claims, intruder.privateKey), tickets.config, now)).toBe("signature")
++  const [header, payload, signature] = tickets.issue(claims).split(".")
++  expect(ServerAuth.ticketRejection(`${header}.${payload}.${"A".repeat(86)}`, tickets.config, now)).toBe("signature")
++  // The control plane's own signature, over claims it did not sign.
++  const swapped = Buffer.from(JSON.stringify({ ...claims, sandboxId: "sandbox-2" })).toString("base64url")
++  expect(ServerAuth.ticketRejection(`${header}.${swapped}.${signature}`, tickets.config, now)).toBe("signature")
++  expect(ServerAuth.ticketRejection(tickets.issue(claims, authority.privateKey, "none"), tickets.config, now)).toBe("alg")
++  expect(ServerAuth.ticketRejection(`${tickets.issue(claims)}.extra`, tickets.config, now)).toBe("malformed")
++  expect(ServerAuth.ticketRejection("not a ticket", tickets.config, now)).toBe("malformed")
++  // This sandbox, and every claim the Gateway vouches for.
++  expect(rejection({ ...claims, sandboxId: "sandbox-2" })).toBe("sandboxId")
++  expect(rejection(claims, { ...tickets.config, sandboxId: Option.none() })).toBeUndefined()
++  for (const claim of ServerAuth.TICKET_CLAIMS) {
++    expect(rejection({ ...claims, [claim]: undefined }), claim).toBe(claim)
++    expect(rejection({ ...claims, [claim]: "" }), claim).toBe(claim)
++  }
++})
++
++test("takes the control plane's public key as PEM or as its 32 bytes in base64url", () => {
++  const now = 1_800_000_000_000
++  const issued = tickets.issue({ sandboxId: "sandbox-1", opencodeSessionId: "any", userId: "user-1", exp: now / 1000 + 30 })
++  const der = authority.publicKey.export({ type: "spki", format: "der" })
++  for (const text of [authority.publicKey.export({ type: "spki", format: "pem" }).toString(), der.subarray(der.length - 32).toString("base64url")]) {
++    const config = ServerAuth.ticketConfig({ INNOSCALE_TICKET_PUBLIC_KEY: ` ${text} `, INNOSCALE_SANDBOX_ID: " sandbox-1 " })
++    if (!config) throw new Error("Expected a ticket config")
++    expect(config.sandboxId).toEqual(Option.some("sandbox-1"))
++    expect(ServerAuth.ticketRejection(issued, config, now)).toBeUndefined()
++  }
++  // Without a public key there are no tickets, and a sandbox that is not named accepts one for any sandbox.
++  expect(ServerAuth.ticketConfig({})).toBeUndefined()
++  expect(ServerAuth.ticketConfig({ INNOSCALE_TICKET_PUBLIC_KEY: " " })).toBeUndefined()
++  expect(() => ServerAuth.ticketConfig({ INNOSCALE_TICKET_PUBLIC_KEY: "not-a-key" })).toThrow()
++  const any = ServerAuth.ticketConfig({ INNOSCALE_TICKET_PUBLIC_KEY: der.subarray(der.length - 32).toString("base64url") })
++  if (!any) throw new Error("Expected a ticket config")
++  expect(any.sandboxId).toEqual(Option.none())
++  expect(ServerAuth.ticketRejection(tickets.issue({ sandboxId: "sandbox-9", opencodeSessionId: "any", userId: "user-1", exp: now / 1000 + 30 }), any, now)).toBeUndefined()
++})

@@ -1,0 +1,422 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: innoscale-pin <innoscale-pin@localhost>
+Date: Thu, 3 Dec 2026 02:17:20 +0800
+Subject: [PATCH 05/10] serve: keep requests inside the InnoScale workspace
+
+Every request named its own location: `location[directory]`, or the
+`x-opencode-directory` header, could point the file routes at any
+directory the server's user can read, and a session could be created
+in, imported into or moved to any directory in the body of a request.
+Upstream trusts whoever holds the server password with that, as with
+everything else.
+
+InnoScale's server has clients that hold a ticket for one sandbox rather
+than the password: the gateway admits a browser with tickets, and the
+browser can send any request. A location of its choosing turned the file
+routes into a reader for the whole filesystem of the server's user.
+
+With `INNOSCALE_WORKSPACE_DIR` set, a request may now name only that
+directory, the worktrees the App makes for it under the data directory,
+and what lies below either. Anything else is not found, as a directory
+that does not exist is not. Both the roots and the directory a request
+names are resolved through symbolic links first, so a link inside the
+workspace to a directory outside it opens nothing.
+
+The two middleware that provide a request's location services check
+every request, and so does the artifact handler, which resolves a
+location of its own. The session routes take their location from the
+body instead, so creating, importing and moving a session check it
+themselves, and answer the same `LocationNotFoundError`, which is now
+among the errors these routes declare. A worktree's parent, which a
+client may name for a worktree that does not exist yet, is compared as
+spelled. A heap dump, which is the server's memory, goes to the log
+directory rather than where a request names, as a file inside the
+workspace is one a request can read back. The raw routes that call
+`requestRef` themselves bind a ticket that a checked route issued.
+
+Unset, every directory is a location, as before.
+---
+ packages/protocol/openapi.json                | 33 ++++++++--
+ packages/protocol/src/groups/session.ts       |  6 +-
+ packages/server/src/handlers/artifact.ts      | 10 ++-
+ packages/server/src/handlers/debug.ts         |  6 +-
+ packages/server/src/handlers/session.ts       |  9 ++-
+ packages/server/src/handlers/worktree.ts      | 12 +++-
+ packages/server/src/location.ts               | 65 ++++++++++++++++++-
+ .../server/src/middleware/form-location.ts    |  8 ++-
+ 8 files changed, 131 insertions(+), 18 deletions(-)
+
+diff --git a/packages/protocol/openapi.json b/packages/protocol/openapi.json
+index 4a7146b1..ce367e49 100644
+--- a/packages/protocol/openapi.json
++++ b/packages/protocol/openapi.json
+@@ -1058,11 +1058,18 @@
+             }
+           },
+           "404": {
+-            "description": "SessionNotFoundError",
++            "description": "SessionNotFoundError | LocationNotFoundError",
+             "content": {
+               "application/json": {
+                 "schema": {
+-                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                  "anyOf": [
++                    {
++                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                    },
++                    {
++                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
++                    }
++                  ]
+                 }
+               }
+             }
+@@ -1310,11 +1317,18 @@
+             }
+           },
+           "404": {
+-            "description": "SessionNotFoundError",
++            "description": "SessionNotFoundError | LocationNotFoundError",
+             "content": {
+               "application/json": {
+                 "schema": {
+-                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                  "anyOf": [
++                    {
++                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                    },
++                    {
++                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
++                    }
++                  ]
+                 }
+               }
+             }
+@@ -2020,11 +2034,18 @@
+             }
+           },
+           "404": {
+-            "description": "SessionNotFoundError",
++            "description": "SessionNotFoundError | LocationNotFoundError",
+             "content": {
+               "application/json": {
+                 "schema": {
+-                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                  "anyOf": [
++                    {
++                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
++                    },
++                    {
++                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
++                    }
++                  ]
+                 }
+               }
+             }
+diff --git a/packages/protocol/src/groups/session.ts b/packages/protocol/src/groups/session.ts
+index c88a6266..1239702d 100644
+--- a/packages/protocol/src/groups/session.ts
++++ b/packages/protocol/src/groups/session.ts
+@@ -215,7 +215,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
+           }),
+         }),
+         success: Schema.Struct({ data: PublicSessionInfo }),
+-        error: SessionNotFoundError,
++        error: [SessionNotFoundError, LocationNotFoundError],
+       }).annotateMerge(
+         OpenApi.annotations({
+           identifier: "session.create",
+@@ -233,7 +233,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
+           location: Location.PublicRef.pipe(Schema.optional),
+         }),
+         success: Schema.Struct({ data: PublicSessionInfo }),
+-        error: [ConflictError, SessionNotFoundError],
++        error: [ConflictError, SessionNotFoundError, LocationNotFoundError],
+       }).annotateMerge(
+         OpenApi.annotations({
+           identifier: "experimental.session.import",
+@@ -369,7 +369,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
+         params: { sessionID: Session.ID },
+         payload: Schema.Struct({ ...Location.PublicRef.fields, delivery: SessionInbox.Delivery.pipe(Schema.optional) }),
+         success: HttpApiSchema.NoContent,
+-        error: [SessionNotFoundError, InvalidRequestError],
++        error: [SessionNotFoundError, LocationNotFoundError, InvalidRequestError],
+       }).annotateMerge(
+         OpenApi.annotations({
+           identifier: "session.move",
+diff --git a/packages/server/src/handlers/artifact.ts b/packages/server/src/handlers/artifact.ts
+index 60841d58..17e96ba2 100644
+--- a/packages/server/src/handlers/artifact.ts
++++ b/packages/server/src/handlers/artifact.ts
+@@ -15,7 +15,7 @@ import {
+ import { Effect } from "effect"
+ import { type HttpServerRequest, HttpServerResponse } from "effect/http"
+ import { HttpApiSchema } from "effect/http-api"
+-import { locationErrors, requestRef, response } from "../location"
++import { locationErrors, notFound, perimeter, requestLocation, response } from "../location"
+ import { missingSession } from "./session-error"
+ 
+ /** `artifacts.*` in the `server.experimental` group. Every route needs experimental.artifacts in the resolved Location. */
+@@ -23,6 +23,7 @@ export const makeArtifact = Effect.gen(function* () {
+   const locations = yield* LocationServiceMap.Service
+   const sessions = yield* Session.Service
+   const kv = yield* KV.Service
++  const boundary = yield* perimeter
+ 
+   const explicitDirectory = (
+     request: HttpServerRequest.HttpServerRequest,
+@@ -51,7 +52,10 @@ export const makeArtifact = Effect.gen(function* () {
+     Effect.gen(function* () {
+       const requestedDir = explicitDirectory(request, options.location)
+       if (requestedDir !== undefined) {
+-        return Location.Ref.make({ directory: AbsolutePath.make(requestedDir) })
++        const ref = Location.Ref.make({ directory: AbsolutePath.make(requestedDir) })
++        // InnoScale: a directory a request names here is under the same perimeter as everywhere else.
++        if (!(yield* boundary.permits(ref.directory))) return yield* notFound(ref)
++        return ref
+       }
+       if (options.sessionID !== undefined) {
+         const session = yield* sessions.get(options.sessionID).pipe(Effect.mapError(missingSession))
+@@ -63,7 +67,7 @@ export const makeArtifact = Effect.gen(function* () {
+           return Location.Ref.make({ directory: AbsolutePath.make(directory) })
+         }
+       }
+-      return requestRef(request)
++      return yield* requestLocation(request, boundary)
+     })
+ 
+   const inLocation = <A, E>(
+diff --git a/packages/server/src/handlers/debug.ts b/packages/server/src/handlers/debug.ts
+index c244c2f4..4e90742c 100644
+--- a/packages/server/src/handlers/debug.ts
++++ b/packages/server/src/handlers/debug.ts
+@@ -6,11 +6,13 @@ import { Effect, Option } from "effect"
+ import { HttpApiBuilder } from "effect/http-api"
+ import path from "node:path"
+ import { Api } from "../api"
++import { perimeter } from "../location"
+ import { requestRef } from "../location"
+ 
+ export const DebugHandler = HttpApiBuilder.group(Api, "server.debug", (handlers) =>
+   Effect.gen(function* () {
+     const global = yield* Global.Service
++    const boundary = yield* perimeter
+     return handlers
+       .handle(
+         "debug.heapDump",
+@@ -18,7 +20,9 @@ export const DebugHandler = HttpApiBuilder.group(Api, "server.debug", (handlers)
+           const directory = ctx.query.directory
+           if (directory !== undefined && !path.isAbsolute(directory))
+             return yield* new InvalidRequestError({ message: "directory must be an absolute path", field: "directory" })
+-          return yield* HeapSnapshot.write(directory ?? global.log).pipe(
++          // InnoScale: with a perimeter on, a session's memory goes to the log directory, where no request can
++          // read it back, never to a directory a request names inside the workspace.
++          return yield* HeapSnapshot.write(boundary.roots ? global.log : (directory ?? global.log)).pipe(
+             Effect.catch((cause) => {
+               const ref = `err_${crypto.randomUUID().slice(0, 8)}`
+               return Effect.logError("failed to write heap snapshot", { cause }).pipe(
+diff --git a/packages/server/src/handlers/session.ts b/packages/server/src/handlers/session.ts
+index 5099326a..c72afc4a 100644
+--- a/packages/server/src/handlers/session.ts
++++ b/packages/server/src/handlers/session.ts
+@@ -27,7 +27,7 @@ import {
+   SkillNotFoundError,
+ } from "@opencode/protocol/errors"
+ import { AbsolutePath } from "@opencode/core/schema"
+-import { locationErrors } from "../location"
++import { locationErrors, notFound, perimeter } from "../location"
+ import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
+ 
+ function missingForm(id: Form.ID) {
+@@ -40,6 +40,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+     const transfer = yield* SessionTransfer.Service
+     const instructions = yield* InstructionEntry.Service
+     const instances = yield* Instance.Service
++    const boundary = yield* perimeter
++    // InnoScale: a session goes where a request may name a directory (see `perimeter`), never outside it.
++    const admitted = (ref: { readonly directory: AbsolutePath }) =>
++      boundary.permits(ref.directory).pipe(Effect.flatMap((permitted) => (permitted ? Effect.void : notFound(ref))))
+     const requireSession = (sessionID: Session.ID) =>
+       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
+@@ -105,6 +109,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+       .handle(
+         "session.create",
+         Effect.fn(function* (ctx) {
++          if (ctx.payload.location !== undefined) yield* admitted(ctx.payload.location)
+           return {
+             data: yield* session
+               .create({
+@@ -125,6 +130,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+       .handle(
+         "session.import",
+         Effect.fn(function* (ctx) {
++          if (ctx.payload.location !== undefined) yield* admitted(ctx.payload.location)
+           return {
+             data: yield* transfer
+               .import({
+@@ -269,6 +275,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
+       .handle(
+         "session.move",
+         Effect.fn(function* (ctx) {
++          yield* admitted(ctx.payload)
+           yield* session
+             .move({
+               sessionID: ctx.params.sessionID,
+diff --git a/packages/server/src/handlers/worktree.ts b/packages/server/src/handlers/worktree.ts
+index 6a1b30e7..12d11444 100644
+--- a/packages/server/src/handlers/worktree.ts
++++ b/packages/server/src/handlers/worktree.ts
+@@ -6,15 +6,25 @@ import { WorktreeError } from "@opencode/protocol/groups/worktree"
+ import { Effect } from "effect"
+ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
+ import { Api } from "../api"
++import { perimeter } from "../location"
+ 
+ export const WorktreeHandler = HttpApiBuilder.group(Api, "server.worktree", (handlers) =>
+   Effect.gen(function* () {
+     const worktrees = yield* Worktree.Service
++    const boundary = yield* perimeter
+     return handlers
+       .handle("worktree.list", (ctx) =>
+         worktrees.list(ctx.query).pipe(Effect.catchTag("Project.NotFoundError", missingProject)),
+       )
+-      .handle("worktree.create", (ctx) => worktrees.create(ctx.payload).pipe(badRequest))
++      // InnoScale: a client that names a parent for the new worktree names one inside the perimeter.
++      .handle("worktree.create", (ctx) =>
++        Effect.suspend(() => {
++          const directory = ctx.payload.directory
++          return boundary.roots && directory && !boundary.spans(directory)
++            ? Effect.fail(new Worktree.InvalidDirectoryError({ directory }))
++            : worktrees.create(ctx.payload)
++        }).pipe(badRequest),
++      )
+       .handle("worktree.remove", (ctx) =>
+         worktrees.remove(ctx.payload).pipe(badRequest, Effect.as(HttpApiSchema.NoContent.make())),
+       )
+diff --git a/packages/server/src/location.ts b/packages/server/src/location.ts
+index c37979e9..d170433a 100644
+--- a/packages/server/src/location.ts
++++ b/packages/server/src/location.ts
+@@ -4,9 +4,12 @@ import { LocationServiceMap } from "@opencode/core/location-services"
+ import { AbsolutePath } from "@opencode/core/schema"
+ import { Session } from "@opencode/core/session"
+ import { LocationNotFoundError, InvalidRequestError } from "@opencode/protocol/errors"
++import { FSUtil } from "@opencode/util/fs-util"
++import { Global } from "@opencode/util/global"
+ import { Effect, Layer, Schema } from "effect"
+ import { HttpServerRequest } from "effect/http"
+ import { HttpApiMiddleware } from "effect/http-api"
++import path from "node:path"
+ import { missingSession } from "./handlers/session-error"
+ 
+ export type LocationServices = Layer.Success<ReturnType<(typeof LocationServiceMap.Service)["get"]>>
+@@ -72,14 +75,74 @@ function decode(input: string) {
+   }
+ }
+ 
++/**
++ * InnoScale: the clients of this server hold tickets for one sandbox rather than its password, and a
++ * gateway forwards their requests as they are. With `INNOSCALE_WORKSPACE_DIR` set, a request may
++ * therefore name only that directory, the worktrees the App makes for it under the data directory,
++ * and what lies below either. Anything else is not found, as a directory that does not exist is not.
++ * Both sides are resolved through symbolic links, so a link inside the workspace to a directory
++ * outside it opens nothing. Unset, every directory is a location, as before.
++ */
++export interface Perimeter {
++  /** The directories a request may name, as the filesystem resolves them; absent when every directory is a location. */
++  readonly roots: readonly string[] | undefined
++  /** Whether a request may name `directory`, which exists. */
++  readonly permits: (directory: string) => Effect.Effect<boolean>
++  /** Whether `directory` is spelled at or below a root, whatever the filesystem makes of it. */
++  readonly spans: (directory: string) => boolean
++}
++
++export const perimeter: Effect.Effect<Perimeter, never, Global.Service | FSUtil.Service> = Effect.gen(function* () {
++  const open: Perimeter = { roots: undefined, permits: () => Effect.succeed(true), spans: () => true }
++  const workspace = process.env.INNOSCALE_WORKSPACE_DIR
++  if (!workspace) return open
++  const fs = yield* FSUtil.Service
++  const global = yield* Global.Service
++  const roots: string[] = []
++  for (const directory of [workspace, path.join(global.data, "worktree")]) {
++    // A directory that is not there yet is still the boundary; requests naming it fail as they always did.
++    roots.push(yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory)))
++  }
++  return {
++    roots,
++    spans: (directory) => roots.some((root) => FSUtil.contains(root, directory)),
++    permits: (directory) =>
++      fs.realPath(directory).pipe(
++        Effect.map((real) => roots.some((root) => FSUtil.contains(root, real))),
++        Effect.orElseSucceed(() => false),
++      ),
++  }
++})
++
++/** What a request is told about a directory it may not name: the same as about one that is not there. */
++export function notFound(ref: { readonly directory: AbsolutePath }) {
++  return new LocationNotFoundError({ location: ref, message: `Location not found: ${ref.directory}` })
++}
++
++/** The location a request names, when the request may name it; see `perimeter`. */
++export function requestLocation(
++  request: HttpServerRequest.HttpServerRequest,
++  perimeter: Perimeter,
++): Effect.Effect<Location.Ref, LocationNotFoundError> {
++  return Effect.gen(function* () {
++    const ref = requestRef(request)
++    if (!(yield* perimeter.permits(ref.directory))) return yield* notFound(ref)
++    return ref
++  })
++}
++
+ export const layer = Layer.effect(
+   LocationMiddleware,
+   Effect.gen(function* () {
+     const locations = yield* LocationServiceMap.Service
++    const boundary = yield* perimeter
+     return LocationMiddleware.of((effect) =>
+       Effect.gen(function* () {
+         const request = yield* HttpServerRequest.HttpServerRequest
+-        return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))), locationErrors)
++        return yield* effect.pipe(
++          Effect.provide(locations.get(yield* requestLocation(request, boundary))),
++          locationErrors,
++        )
+       }),
+     )
+   }),
+diff --git a/packages/server/src/middleware/form-location.ts b/packages/server/src/middleware/form-location.ts
+index 3bf93b33..f0050b09 100644
+--- a/packages/server/src/middleware/form-location.ts
++++ b/packages/server/src/middleware/form-location.ts
+@@ -5,7 +5,7 @@ import { LocationNotFoundError, InvalidRequestError, SessionNotFoundError } from
+ import { Effect, Layer } from "effect"
+ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+ import { HttpApiMiddleware } from "effect/http-api"
+-import { locationErrors, requestRef, sessionInfo, type LocationServices } from "../location"
++import { locationErrors, perimeter, requestLocation, sessionInfo, type LocationServices } from "../location"
+ 
+ export class FormLocationMiddleware extends HttpApiMiddleware.Service<
+   FormLocationMiddleware,
+@@ -20,6 +20,7 @@ export const formLocationLayer = Layer.effect(
+     const sessions = yield* Session.Service
+     const instances = yield* Instance.Service
+     const locations = yield* LocationServiceMap.Service
++    const boundary = yield* perimeter
+ 
+     return FormLocationMiddleware.of((effect, options) =>
+       Effect.gen(function* () {
+@@ -29,7 +30,10 @@ export const formLocationLayer = Layer.effect(
+           // the session row lookup because some MCP elicitations cannot currently be attributed to
+           // a real session. Keep this undocumented and remove once elicitations carry session ownership.
+           const request = yield* HttpServerRequest.HttpServerRequest
+-          return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))), locationErrors)
++          return yield* effect.pipe(
++            Effect.provide(locations.get(yield* requestLocation(request, boundary))),
++            locationErrors,
++          )
+         }
+ 
+         const session = yield* sessionInfo(sessions, route.params.sessionID)
