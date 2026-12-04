@@ -141,6 +141,8 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ### 官方 App（uanu2002）
 
+**完整的需求在 [`docs/OpenCode-App构建物交接.md`](../../docs/OpenCode-App构建物交接.md)**（交付目录、怎么从上游源码构建、参数、网络规则、必须打的补丁、验收方式），开头有一段可以直接转发的版本。这一节是同一份约定的摘要。
+
 前端不 import `resource/opencode`。每个 pin 发布一个目录，放在 `opencodeAppBaseUrl/<pinId>/`（生产由 Nginx 托管；本地放到 `apps/web/public/opencode-app/<pinId>/`），里面至少有：
 
 ```json
@@ -172,7 +174,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ## 还没做的
 
-- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway，和真实运行时之间的链路要等真实构建物来了再验收。
+- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway；和真实运行时之间的链路要等真实构建物来了再验收，对运行时这一侧已经用冒烟脚本第 5 关验证过了（`docs/开发说明.md`）。
 - **Nginx / Compose 接入**（切流时做）：静态托管、深链接回退、`/api` 反代控制面、`/opencode-app` 托管。
 - **删除旧路径**（波次 4，I7）：`src/app/api/agent/**`、`src/components/agent/**`、`src/lib/agent/agent-stream-manager.ts`、`plugins/`、`bin.innoscale`、`AGENT_RUNTIME=legacy` 分支。现在生产仍走 Next，等真链路验收通过后再删。
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。
