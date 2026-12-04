@@ -15,7 +15,7 @@ OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在�
 | `src/contract.ts` | 浏览器与 Gateway 之间的约定：路径、识别产品会话的请求头、官方 App 构建物的根路径 |
 | `src/runtime-sessions.ts` | 映射表 `agent_runtime_sessions` 的读写 |
 | `src/deps.ts` | 生产环境的依赖装配（MySQL、Agent History、工作区规则），以及可选的资格检查（Billing、并发上限） |
-| `src/smoke/` | 冒烟用的控制面入口：内存版的用户、工作区和绑定，由 `scripts/opencode-smoke.sh` 构建到 `dist-smoke`；不进镜像 |
+| `src/smoke/` | 冒烟用的控制面入口：内存版的用户、工作区和绑定，由 `scripts/opencode-smoke.sh` 构建到 `dist-smoke`；不进镜像。`pages.ts` 另外答前端工作区页面要的几个接口（`browser` 模式用），`probe-app/` 是顶替官方 App 的探针页面（按 2.1.4 的协议说话，没有构建步骤） |
 | `src/testing/` | 内存版依赖、假 OpenCode 和前后端共用的响应样例 `fixtures/agent-runtime.json`（`apps/web` 的测试也读它），测试用；不进镜像 |
 
 `AGENT_RUNTIME=opencode` 时 `index.ts` 才装配依赖并注册会话运行时接口、绑定接口和 Gateway；`legacy` 下只有 `/health` 和模型中转，不连数据库。

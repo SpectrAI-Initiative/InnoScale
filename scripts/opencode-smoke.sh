@@ -11,6 +11,8 @@
 #   scripts/opencode-smoke.sh 2            # rerun one gate (needs an earlier full run)
 #   scripts/opencode-smoke.sh cleanup      # remove the smoke stack and its images
 #   scripts/opencode-smoke.sh recheck      # gate 2's assertions on the saved samples; needs no Docker
+#   scripts/opencode-smoke.sh browser      # the run for a browser (the runbook's gate 6): stack, control plane,
+#                                         # frontend; waits until Ctrl-C
 #
 # The control plane runs on the host from apps/api/dist-smoke (built by
 # `npm run build:smoke`): the real app with in-memory users, workspaces and
@@ -30,6 +32,8 @@ relay_port=18787
 base="http://127.0.0.1:${port}"
 relay="http://127.0.0.1:${relay_port}"
 gateway="$relay/api/opencode"         # OpenCode's /api/x is $gateway/api/x
+web_port=5173
+probe_pin=2.1.4                       # the probe page is published under the pin the runtime runs
 compose=(docker compose -p "$project" -f "$state/compose.yml")
 image="innoscale-smoke-opencode:2.1.4"
 
@@ -62,8 +66,41 @@ gate_done() {
   step=0
 }
 
+# probe_dir : where the frontend loads the official App of the runtime's pin
+# from (ignored by git). The browser run installs the probe page there.
+probe_dir="$root/apps/web/public/opencode-app/$probe_pin"
+probe_made_dir=false
+
+# remove_probe : take the probe page out again, if this machine's run put it
+# there. Anything else found beside it is left alone.
+remove_probe() {
+  [[ -f "$state/probe-installed" ]] || return 0
+  rm -f "$probe_dir/app.js" "$probe_dir/manifest.json" "$state/probe-installed"
+  $probe_made_dir && rmdir "$probe_dir" 2>/dev/null || true
+}
+
+# ensure_secrets : the runtime password, the relay key, the fixture users' session
+# tokens and the secret their signatures are made with. Random per machine, kept
+# in the ignored state dir so reruns and single gates use the same values.
+ensure_secrets() {
+  mkdir -p "$state"
+  if [[ ! -s "$state/password" ]]; then
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/password"
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/relay-key"
+    chmod 600 "$state/password" "$state/relay-key"
+  fi
+  relay_key="$(cat "$state/relay-key")"
+  if [[ ! -s "$state/alice-token" ]]; then
+    for name in auth-secret alice-token bob-token; do
+      head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$name"
+    done
+    chmod 600 "$state"/*-token "$state/auth-secret"
+  fi
+}
+
 cleanup() {
   say "Removing the smoke stack"
+  remove_probe
   [[ -f "$state/compose.yml" ]] && "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   info "done"
@@ -295,8 +332,44 @@ runtime_call() {
   curl -sS --max-time 30 -o "$state/g5-answer.json" -w '%{http_code}' -X "$1" "$2" "${headers[@]}" "${@:3}"
 }
 
-# relay_pid : pid of the relay this script started; empty while none runs.
+# build_runtime_image : pull the pinned upstream image through our thin Dockerfile.
+# Non-zero when it failed; the output is in $state/build.out.
+build_runtime_image() {
+  docker build -q -t "$image" \
+      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}" \
+      -f deploy/opencode/Dockerfile deploy/opencode > "$state/build.out" 2>&1
+}
+
+# write_compose : the smoke stack, only the sidecar, published on localhost so
+# curl can reach it. The relay runs on the host and is reached through
+# host.docker.internal.
+write_compose() {
+  mkdir -p "$work/research" "$work/other"
+  cat > "$state/compose.yml" <<EOF
+services:
+  opencode:
+    image: $image
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: "$(cat "$state/password")"
+      INNOSCALE_RELAY_KEY: "$relay_key"
+      INNOSCALE_RELAY_BASE_URL: "http://host.docker.internal:${relay_port}/relay/v1"
+      OPENCODE_CONFIG: /etc/opencode/opencode.json
+    ports:
+      - "127.0.0.1:${port}:4096"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - $work/research:/research
+      - $work/other:/other
+      - $root/deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
+    restart: unless-stopped
+EOF
+}
+
+# relay_pid / vite_pid : pids of the processes this script started; empty while none runs.
 relay_pid=""
+vite_pid=""
 
 # stop_relay : stop the relay this script started, if any. Also the EXIT trap,
 # so no relay outlives the script. A pid file cannot do that on Windows: a
@@ -307,7 +380,21 @@ stop_relay() {
   wait "$relay_pid" 2>/dev/null || true
   relay_pid=""
 }
-trap stop_relay EXIT
+# stop_vite : stop the frontend's dev server this script started, if any.
+stop_vite() {
+  [[ -n "$vite_pid" ]] || return 0
+  kill "$vite_pid" 2>/dev/null || true
+  wait "$vite_pid" 2>/dev/null || true
+  vite_pid=""
+}
+
+# stop_run : the EXIT trap, so nothing this script started outlives it.
+stop_run() {
+  stop_vite
+  stop_relay
+  remove_probe
+}
+trap stop_run EXIT
 trap 'exit 130' INT TERM
 
 # start_relay : run the control plane on the host as a child of this script,
@@ -359,6 +446,81 @@ mkdir -p "$state" "$work/research" "$work/other"
 run_gate() { [[ "$gate" == "all" || "$gate" == "$1" ]]; }
 needs_stack() { [[ -f "$state/compose.yml" ]] || { say "Gate $1 needs the stack: run scripts/opencode-smoke.sh first"; exit 1; }; }
 
+# ── the browser run ──────────────────────────────────────────────────────────
+# install_probe : copy the probe page (apps/api/src/smoke/probe-app) to where the
+# frontend loads the official App from. It stands in for that build and speaks
+# OpenCode 2.1.4 through the Gateway the way the App has to.
+install_probe() {
+  local source="$root/apps/api/src/smoke/probe-app"
+  if [[ -d "$probe_dir" && -n "$(ls -A "$probe_dir")" ]]; then
+    say "Something is already in apps/web/public/opencode-app/$probe_pin; the probe page would be mixed with it. Move it away first."
+    exit 1
+  fi
+  [[ -d "$probe_dir" ]] || { mkdir -p "$probe_dir"; probe_made_dir=true; }
+  cp "$source/manifest.json" "$source/app.js" "$probe_dir/"
+  touch "$state/probe-installed"
+}
+
+# start_vite : the frontend's dev server, its /api proxied to this control
+# plane. Started through node directly, for the same reason as the relay.
+start_vite() {
+  WEB_API_PROXY_TARGET="$relay" node apps/web/node_modules/vite/bin/vite.js apps/web --host 127.0.0.1 --port "$web_port" \
+    > "$state/vite.log" 2>&1 < /dev/null &
+  vite_pid=$!
+}
+
+# `browser` : the run for a browser, the runbook's gate 6 (walked by hand or by
+# a browser automation). Starts the stack, the control plane and the frontend's
+# dev server, installs the probe page, says where to go, and waits. The
+# frontend then runs for real: its own pages, the control plane's cookie checks
+# and runtime routes, the Gateway and a real OpenCode; only the official App is
+# a stand-in.
+if [[ "$gate" == "browser" ]]; then
+  [[ -f "$env_smoke" && -n "$(smoke_env DEEPSEEK_API_KEY)" ]] || { say "Missing $env_smoke with DEEPSEEK_API_KEY"; exit 1; }
+  docker info --format '{{.ServerVersion}}' > /dev/null 2>&1 || { say "Docker is not running"; exit 1; }
+  test -f apps/web/node_modules/vite/bin/vite.js || { say "The frontend's dependencies are not installed: npm --prefix apps/web ci"; exit 1; }
+
+  ensure_secrets
+  say "the runtime"
+  if docker image inspect "$image" > /dev/null 2>&1; then ok "runtime image already built"
+  else
+    say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
+    if build_runtime_image; then ok "runtime image built"
+    else
+      bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
+      info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
+      exit 1
+    fi
+  fi
+  write_compose
+  "${compose[@]}" up -d > "$state/up.out" 2>&1 || { bad "compose up"; tail -n 15 "$state/up.out"; exit 1; }
+
+  say "the control plane on the host (in-memory users and bindings, no database)"
+  start_relay
+  if wait_http "$relay/health" 20; then ok "control plane is up on $relay"
+  else bad "the control plane did not start"; tail -n 15 "$state/relay.log" | sed 's/^/      /'; exit 1; fi
+  if wait_http "$base/api/session/active" 90; then ok "opencode serve is listening on $port"
+  else bad "opencode did not start"; "${compose[@]}" logs --tail 40 opencode | sed 's/^/      /'; exit 1; fi
+
+  say "the frontend"
+  install_probe
+  ok "probe page installed in apps/web/public/opencode-app/$probe_pin"
+  start_vite
+  if wait_http "http://127.0.0.1:${web_port}/" 60; then ok "frontend dev server is up on http://127.0.0.1:${web_port}"
+  else bad "the frontend did not start"; tail -n 20 "$state/vite.log" | sed 's/^/      /'; exit 1; fi
+
+  say "Ready for the browser"
+  info "Open   http://127.0.0.1:${web_port}/workspace/ws-smoke   (signed in as alice by the smoke control plane)"
+  info "Walk   docs/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
+  info "       ask, streaming reply, allow one permission, answer, interrupt"
+  info "Stop   Ctrl-C stops the frontend and the control plane; scripts/opencode-smoke.sh cleanup removes the stack"
+  wait "$vite_pid" || true
+  say "The frontend stopped"
+  tail -n 15 "$state/vite.log" | sed 's/^/      /'
+  exit 1
+fi
+
+
 # recheck : gate 2's assertions on the samples of the previous run. Needs no
 # Docker, so the checks can be corrected against real events in between runs.
 if [[ "$gate" == "recheck" ]]; then
@@ -387,21 +549,7 @@ if run_gate 0; then
 fi
 
 # ── secrets: read once, kept in the ignored state dir so later gates can rerun ──
-if [[ ! -s "$state/password" ]]; then
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/password"
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/relay-key"
-  chmod 600 "$state/password" "$state/relay-key"
-fi
-relay_key="$(cat "$state/relay-key")"
-
-# The fixture users' session tokens and the secret their signatures are made
-# with. Random per machine; the control plane of the smoke is told both.
-if [[ ! -s "$state/alice-token" ]]; then
-  for name in auth-secret alice-token bob-token; do
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$name"
-  done
-  chmod 600 "$state"/*-token "$state/auth-secret"
-fi
+ensure_secrets
 product="ses_product1"
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -410,37 +558,14 @@ say "Gate 1 — OpenCode alone: start, auth, provider, relay, real turn"
 if run_gate 1; then
   if [[ ! -f "$env_smoke" ]]; then say "Missing $env_smoke"; exit 1; fi
   say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
-  if docker build -q -t "$image" \
-      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}" \
-      -f deploy/opencode/Dockerfile deploy/opencode > "$state/build.out" 2>&1; then ok "runtime image built"
+  if build_runtime_image; then ok "runtime image built"
   else
     bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
     info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
     exit 1
   fi
 
-  # Only the sidecar, published on localhost so curl can reach it. The relay
-  # runs on the host and is reached through host.docker.internal.
-  cat > "$state/compose.yml" <<EOF
-services:
-  opencode:
-    image: $image
-    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
-    environment:
-      OPENCODE_PASSWORD: "$(cat "$state/password")"
-      INNOSCALE_RELAY_KEY: "$relay_key"
-      INNOSCALE_RELAY_BASE_URL: "http://host.docker.internal:${relay_port}/relay/v1"
-      OPENCODE_CONFIG: /etc/opencode/opencode.json
-    ports:
-      - "127.0.0.1:${port}:4096"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - $work/research:/research
-      - $work/other:/other
-      - $root/deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
-    restart: unless-stopped
-EOF
+  write_compose
   "${compose[@]}" up -d > "$state/up.out" 2>&1 || { bad "compose up"; tail -n 15 "$state/up.out"; exit 1; }
 
   say "starting the control plane on the host (in-memory users and bindings, no database)"

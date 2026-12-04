@@ -3,6 +3,7 @@ import { buildApp } from "../app";
 import { loadConfig } from "../config";
 import { parseList } from "../deps";
 import { createMemoryDeps } from "../testing/memory-deps";
+import { registerSmokePages } from "./pages";
 
 /**
  * Control plane for the smoke run (`scripts/opencode-smoke.sh`): the real app
@@ -14,6 +15,9 @@ import { createMemoryDeps } from "../testing/memory-deps";
  * OPENCODE_BASE_URL, OPENCODE_PASSWORD, OPENCODE_FORCE_DENY for the runtime;
  * SMOKE_AUTH_SECRET, SMOKE_ALICE_TOKEN, SMOKE_BOB_TOKEN for the two fixture
  * users, whose cookies the script signs itself.
+ *
+ * For the browser run it also answers what the workspace page of apps/web asks
+ * for first (smoke/pages.ts), signing the first fixture user in for a browser.
  */
 function required(name: string): string {
   const value = process.env[name];
@@ -36,20 +40,18 @@ async function main() {
   process.env.AUTH_SECRET = required("SMOKE_AUTH_SECRET");
 
   const config = loadConfig();
-  const alice = fixture("alice", "user", required("SMOKE_ALICE_TOKEN"));
-  const bob = fixture("bob", "user", required("SMOKE_BOB_TOKEN"));
+  const tokens = { alice: required("SMOKE_ALICE_TOKEN"), bob: required("SMOKE_BOB_TOKEN") };
+  const users = [fixture("alice", "user", tokens.alice), fixture("bob", "user", tokens.bob)];
+  // Directories as the sidecar sees them: the Gateway pins runtime sessions to them.
+  const workspaces = [
+    { id: "ws-smoke", folderPath: "/research", ownerUserId: "alice" },
+    { id: "ws-other", folderPath: "/other", ownerUserId: "bob" },
+  ];
+  const productSessions = ["alice/ws-smoke/ses_product1", "alice/ws-smoke/ses_product2", "bob/ws-other/ses_bob1"];
   const { deps } = createMemoryDeps({
-    users: [alice, bob],
-    // Directories as the sidecar sees them: the Gateway pins runtime sessions to them.
-    workspaces: [
-      { id: "ws-smoke", folderPath: "/research", ownerUserId: "alice" },
-      { id: "ws-other", folderPath: "/other", ownerUserId: "bob" },
-    ],
-    productSessions: [
-      "alice/ws-smoke/ses_product1",
-      "alice/ws-smoke/ses_product2",
-      "bob/ws-other/ses_bob1",
-    ],
+    users,
+    workspaces,
+    productSessions,
     runtime: {
       baseUrl: config.OPENCODE_BASE_URL,
       password: required("OPENCODE_PASSWORD"),
@@ -60,6 +62,7 @@ async function main() {
   });
 
   const app = await buildApp({ config, deps });
+  await registerSmokePages(app, { authenticate: deps.authenticate, users, tokens, workspaces, productSessions });
   await app.listen({ host: config.HOST, port: config.PORT });
   app.log.info(`smoke control plane ready: relay and gateway for ${config.OPENCODE_BASE_URL}`);
 }

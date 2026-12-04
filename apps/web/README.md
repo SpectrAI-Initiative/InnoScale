@@ -174,7 +174,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ## 还没做的
 
-- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway；和真实运行时之间的链路要等真实构建物来了再验收，对运行时这一侧已经用冒烟脚本第 5 关验证过了（`docs/开发说明.md`）。
+- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway。和真实运行时之间的链路：对运行时这一侧已经用冒烟脚本第 5 关验证过；浏览器一级用另一个探针页面（`apps/api/src/smoke/probe-app/`，按 2.1.4 的协议说话）把这套页面接到真实控制面上走通了（第 6 关）；真实构建物到了再做原生渲染的验收。都在 `docs/开发说明.md`。
 - **Nginx / Compose 接入**（切流时做）：静态托管、深链接回退、`/api` 反代控制面、`/opencode-app` 托管。
 - **删除旧路径**（波次 4，I7）：`src/app/api/agent/**`、`src/components/agent/**`、`src/lib/agent/agent-stream-manager.ts`、`plugins/`、`bin.innoscale`、`AGENT_RUNTIME=legacy` 分支。现在生产仍走 Next，等真链路验收通过后再删。
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。
