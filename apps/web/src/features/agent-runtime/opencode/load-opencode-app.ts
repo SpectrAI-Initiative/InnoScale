@@ -146,15 +146,17 @@ export function createOpenCodeAppLoader(deps: {
 export interface IframeEntryValues {
   /** opencodeSessionId from the control-plane session mapping. */
   sessionId: string;
-  /** Same-origin Agent Gateway base. */
+  /** What the App sends as the Gateway's session request header. */
+  productSessionId: string;
+  /** Same-origin Agent Gateway base, absolute. */
   server: string;
   theme: string;
   locale: string;
 }
 
-const ENTRY_PLACEHOLDERS = ["sessionId", "server", "theme", "locale"] as const;
+const ENTRY_PLACEHOLDERS = ["sessionId", "productSessionId", "server", "theme", "locale"] as const;
 
-/** `{sessionId}`, `{server}`, `{theme}` and `{locale}` in an iframe URL are replaced, URL-encoded. */
+/** `{sessionId}`, `{productSessionId}`, `{server}`, `{theme}` and `{locale}` in an iframe URL are replaced, URL-encoded. */
 export function iframeSource(src: string, values: IframeEntryValues): string {
   return ENTRY_PLACEHOLDERS.reduce(
     (result, name) => result.replaceAll(`{${name}}`, encodeURIComponent(values[name])),

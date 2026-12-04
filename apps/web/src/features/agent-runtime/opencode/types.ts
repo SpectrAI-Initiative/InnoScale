@@ -8,8 +8,9 @@
  *   manifest.json   describes the build (see manifest.ts)
  *   <entry module>  an ES module exporting the object below (module format)
  *   <page>          a same-origin page (iframe format) that reads
- *                  `session`, `server`, `theme` and `locale` from its URL and
- *                  keeps taking them from the shell over postMessage (bridge.ts)
+ *                  `session`, `productSession`, `server`, `theme` and `locale`
+ *                  from its URL and keeps taking them from the shell over
+ *                  postMessage (bridge.ts)
  *
  * The App is the upstream Solid `@opencode/app`. It owns streaming replies,
  * tool cards, diffs, permission prompts and interruption; nothing here re-implements
@@ -20,10 +21,16 @@ import type { AppLocale, AppTheme } from "./bridge";
 import type { OpenCodeServerConnection } from "./server-connection";
 
 export interface OpenCodeAppProps {
-  /** Agent Gateway for this session. */
+  /** Agent Gateway for this session, as an absolute same-origin URL. */
   server: OpenCodeServerConnection;
   /** opencodeSessionId from the control-plane session mapping. */
   sessionId: string;
+  /**
+   * productSessionId: what the App sends as the `x-innoscale-session` request
+   * header on every request to the Gateway (server-connection.ts). The Gateway
+   * finds the session's directory and rules by it, not by `sessionId`.
+   */
+  productSessionId: string;
   /** The shell's light/dark setting. The App must not keep a theme of its own. */
   theme: AppTheme;
   /** The shell's language. */

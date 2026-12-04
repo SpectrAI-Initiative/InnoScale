@@ -88,6 +88,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
             app={runtime.app}
             serverUrl={gatewayUrl}
             sessionId={runtime.info.opencodeSessionId}
+            // The route's session is the product session the Gateway knows the binding by.
+            productSessionId={sessionId}
             runtimePin={runtimePin ?? ""}
             theme={theme}
             locale={locale}
@@ -129,7 +131,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
         content = <RuntimeStatePanel kind="busy" title={t("unauthorizedTitle")} />;
         break;
       case "unavailable":
-        // Normal until the control plane ships the runtime endpoints.
+        // The control plane answered 404: an older control plane without the runtime routes.
         content = (
           <RuntimeStatePanel
             kind="notice"

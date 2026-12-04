@@ -17,6 +17,7 @@ export function mount(slot: HTMLElement, props: OpenCodeAppProps): OpenCodeAppDi
   const [state, setState] = createStore({
     serverUrl: props.server.url,
     sessionId: props.sessionId,
+    productSessionId: props.productSessionId,
     theme: props.theme ?? "system",
     locale: props.locale ?? "en",
   });
@@ -25,7 +26,15 @@ export function mount(slot: HTMLElement, props: OpenCodeAppProps): OpenCodeAppDi
   root.dataset.mockOcRoot = "";
   slot.appendChild(root);
   const disposeRender = render(
-    () => <StandInApp serverUrl={state.serverUrl} sessionId={state.sessionId} theme={state.theme} locale={state.locale} />,
+    () => (
+      <StandInApp
+        serverUrl={state.serverUrl}
+        sessionId={state.sessionId}
+        productSessionId={state.productSessionId}
+        theme={state.theme}
+        locale={state.locale}
+      />
+    ),
     root,
   );
   const dispose: OpenCodeAppDispose = () => {
@@ -36,6 +45,7 @@ export function mount(slot: HTMLElement, props: OpenCodeAppProps): OpenCodeAppDi
     setState({
       serverUrl: next.server.url,
       sessionId: next.sessionId,
+      productSessionId: next.productSessionId,
       theme: next.theme ?? "system",
       locale: next.locale ?? "en",
     });

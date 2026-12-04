@@ -6,7 +6,7 @@ import type { Locale, Theme } from "./bridge";
 
 export interface OpenCodeServerConnection {
   type: "http";
-  /** Same-origin Agent Gateway base. */
+  /** Absolute same-origin Agent Gateway base. */
   url: string;
 }
 
@@ -15,6 +15,8 @@ export interface OpenCodeAppProps {
   server: OpenCodeServerConnection;
   /** opencodeSessionId from the control-plane session mapping. */
   sessionId: string;
+  /** Sent as the `x-innoscale-session` request header on every request to the Gateway. */
+  productSessionId: string;
   /** Follows the shell's light/dark setting. Defaults to "system". */
   theme?: Theme;
   /** Follows the shell's language. Defaults to "en". */
@@ -26,3 +28,6 @@ export interface OpenCodeAppDispose {
   (): void;
   update?(props: OpenCodeAppProps): void;
 }
+
+/** Mirrors `SESSION_HEADER` in the shell (src/features/agent-runtime/opencode/server-connection.ts). */
+export const SESSION_HEADER = "x-innoscale-session";

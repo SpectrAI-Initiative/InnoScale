@@ -142,7 +142,16 @@ export async function pumpEvents(body: ReadableStream<Uint8Array>, onEvent: (eve
   }
 }
 
-export function createOpencodeClient(baseUrl: string, fetchImpl: typeof fetch = fetch): OpencodeClient {
+/**
+ * @param headers sent on every request. The shell names the product session
+ * with `x-innoscale-session`, as the official App must: the Gateway finds the
+ * session's directory and rules by it.
+ */
+export function createOpencodeClient(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+  headers: Record<string, string> = {},
+): OpencodeClient {
   const base = baseUrl.replace(/\/+$/, "");
 
   async function call(path: string, init: RequestInit & { json?: boolean } = {}): Promise<unknown> {
@@ -151,7 +160,12 @@ export function createOpencodeClient(baseUrl: string, fetchImpl: typeof fetch = 
     try {
       response = await fetchImpl(`${base}${path}`, {
         ...init,
-        headers: { Accept: "application/json", ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+        headers: {
+          ...headers,
+          Accept: "application/json",
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+          ...init.headers,
+        },
       });
       body = (await readBody(response)) ?? "";
     } catch (error) {
@@ -176,7 +190,7 @@ export function createOpencodeClient(baseUrl: string, fetchImpl: typeof fetch = 
         try {
           const response = await fetchImpl(`${base}/global/event`, {
             signal: controller.signal,
-            headers: { Accept: "text/event-stream" },
+            headers: { ...headers, Accept: "text/event-stream" },
           });
           if (!response.ok || !response.body) {
             const detail = (await readBody(response)) ?? "";
@@ -205,7 +219,7 @@ export function createOpencodeClient(baseUrl: string, fetchImpl: typeof fetch = 
 
   return {
     health: async (signal) => {
-      const response = await fetchImpl(`${base}/global/health`, { signal });
+      const response = await fetchImpl(`${base}/global/health`, { signal, headers });
       // The same response with its body read; the status is what the connection gate looks at.
       return new Response(await readBody(response), {
         status: response.status,

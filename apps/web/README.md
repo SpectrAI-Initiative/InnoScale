@@ -48,7 +48,7 @@ PowerShell 写环境变量：`$env:VITE_API_MOCK = "1"; npm --prefix apps/web ru
 ```bash
 npm --prefix apps/web run typecheck   # tsc -b（逐个项目检查；以前的 tsc --noEmit 在这份配置下其实什么都没查）
 npm --prefix apps/web run lint        # 0 错误；6 个警告是根仓对同一批文件本来就有的
-npm --prefix apps/web test            # Vitest，19 个文件 228 个用例
+npm --prefix apps/web test            # Vitest，20 个文件 243 个用例；其中 control-plane-contract.test.ts 读控制面的样例文件，两个包要都在
 npm --prefix apps/web run build       # tsc -b && vite build
 npm --prefix apps/web run build:mock-app   # 手工重建仿真界面；平时不用，dev 服务器首次请求时会自己构建
 ```
@@ -101,17 +101,19 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ### 控制面（Xinping-Liu）
 
-以下三个端点**尚未实现**。没有它们时：配置退回构建期值；会话运行时显示「接口尚未就绪」并给出重试。实现位置 `src/api/runtime-config.ts`、`src/api/opencode-runtime.ts`，都标了 `contract(xinping-liu)`。
+三个端点**已实现**（`apps/api`，接口说明在 `docs/开发说明.md` 的「会话运行时接口」）。遇到比这套前端更旧的控制面时它回 404：配置退回构建期值；会话运行时显示「接口尚未就绪」并给出重试。前端这边的实现位置 `src/api/runtime-config.ts`、`src/api/opencode-runtime.ts`，都标了 `contract(xinping-liu)`。
 
 | 端点 | 用途 |
 |------|------|
-| `GET /api/agent-runtime/config` | 可选。返回 `{ agentRuntime, opencodeGatewayBaseUrl, opencodeAppBaseUrl, activePin, legacyAppUrl? }`。404 视为「还没上线」 |
-| `GET /api/workspaces/:workspaceId/agent-sessions/:sessionId/runtime` | 查会话运行时状态 |
-| `POST` 同一路径，body `{ intent }` | `intent: "open"` **不得**为冷会话起沙箱；`intent: "continue"` 才确保沙箱并恢复会话 |
+| `GET /api/agent-runtime/config` | 可选。返回 `{ agentRuntime, opencodeGatewayBaseUrl, opencodeAppBaseUrl, activePin }`。404 视为「还没上线」 |
+| `GET /api/workspaces/:workspaceId/agent-sessions/:sessionId/runtime` | 查会话运行时状态。界面挂上之后前端每 10 秒问一次，所以它只读映射表，不启动任何东西 |
+| `POST` 同一路径，body `{ intent }` | `intent: "open"` **不得**为冷会话起沙箱；`intent: "continue"` 才绑定会话并建好第一个运行时会话 |
 
-响应 `AgentRuntimeInfo`：`{ productSessionId, opencodeSessionId, runtimePin, gatewayBaseUrl, state, progress, error, billing }`，`state` 取 `ready / starting / restoring / cold / failed`，`billing` 可选（见下）。POST 可以直接返回终态，也可以先返回 `starting` / `restoring`，前端每 1.5s GET 一次直到终态，最长等 90 秒。
+响应 `AgentRuntimeInfo`：`{ productSessionId, opencodeSessionId, runtimePin, gatewayBaseUrl, state, progress, error, billing }`，`billing` 可选（见下）。控制面现在只会答 `cold` 和 `ready`；`starting` / `restoring` 等 Broker 接入后才会出现，前端对它们的处理（每 1.5s GET 一次直到终态，最长等 90 秒）已经就位。`ready` 一定带 `runtimePin` 和 `opencodeSessionId`，前端才会挂官方界面。
 
-错误：429 = 并发上限，402 = Billing 拒绝，403 = 跨租户，401 = 未登录。响应体里的 `code` 字段优先于状态码。
+错误：429 = 并发上限，402 = Billing 拒绝，403 = 不允许（别人的会话、不存在的会话、不存在的工作区都是这一个答案，不泄露存在性），401 = 未登录，503 = 历史存储或运行时暂时不可用（带 `code: "failed"`，不是对会话的判断）。响应体里的 `code` 字段优先于状态码。
+
+**响应样例两边共用一个文件**：`apps/api/src/testing/fixtures/agent-runtime.json`。控制面的测试断言真实响应与它逐字段一致；前端的 `src/api/control-plane-contract.test.ts` 把它喂给真实的请求客户端、解析函数和错误分类。改任何一边的形状都要改这个文件。
 
 **运行中监控。** 官方界面挂上之后，前端每 10 秒 `GET` 一次运行时接口（页面不可见时暂停，窗口回到前台、重新获得焦点、网络恢复时立刻补查）。所以这个 GET 要足够轻，并且和 POST 一样受登录态保护；单次 GET 最多等 15 秒，没有回应算一次失败的检查，不会卡住后面的复查。前端还会从官方界面自己的请求里提前发现异常（见下节），但**只有控制面的回答才会改变界面**：看到 401 / 402 / 429 这类回答，只是触发一次立刻复查；连续 3 次完全没有回应，才在界面上盖一层「与 Agent 网关的连接中断」遮罩（界面不卸载，遮罩上有「再试一次」），之后第一次得到回应的请求会让它自动消失。
 
@@ -129,7 +131,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 }
 ```
 
-`status` 必填（`insufficient` 余额不足 / `suspended` 已停用），其余可选。`since` 是欠费开始时间，卡片据此算「已欠费 X 天 X 小时」；`retainedUntil` 是执行现场保留期限；`rechargeUrl` 只接受同源路径或 http(s) 的绝对地址，其它值会被丢掉。账户被停用时，运行时 GET 也应回 402 加这一块，前端才会卸载界面换成欠费卡片；用户处理完点「已处理，继续对话」，前端发 `intent: "continue"`。解析在 `src/api/opencode-runtime.ts`。
+`status` 必填（`insufficient` 余额不足 / `suspended` 已停用），其余可选。`since` 是欠费开始时间，卡片据此算「已欠费 X 天 X 小时」；`retainedUntil` 是执行现场保留期限；`rechargeUrl` 只接受同源路径或 http(s) 的绝对地址，其它值会被丢掉。账户被停用时，控制面对 `continue` 回 402 加这一块，前端卸载界面换成欠费卡片；Billing 接入后运行时 GET 也可以这样回 402，前端的处理是同一套。用户处理完点「已处理，继续对话」，前端发 `intent: "continue"`。解析在 `src/api/opencode-runtime.ts`。
 
 **`quota` 块。** 429 的响应体可以带 `quota: { limit: 2, active: [{ productSessionId, name }] }`，卡片会列出正在占用的会话，点一下直接切过去。
 
@@ -146,13 +148,13 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 { "pinId": "v2.4.2", "version": "v2.4.2", "entry": { "format": "module", "url": "app.js" }, "css": ["app.css"] }
 ```
 
-`app.js` 是 ES 模块，默认导出 `{ pinId, mount(slot, props) }`，`mount` 把官方 App（Solid `render`）挂进 `slot` 并返回卸载函数；`css` 里的样式表会在挂载前注入一次，**写在整个 manifest 的最外层**。`props` 是 `{ server: { type: "http", url: "/api/opencode" }, sessionId, theme, locale }`。URL 都必须同源。加载器会核对 manifest 的 pin、模块的 pin、运行时的 pin 三者一致（联调点 I3）。
+`app.js` 是 ES 模块，默认导出 `{ pinId, mount(slot, props) }`，`mount` 把官方 App（Solid `render`）挂进 `slot` 并返回卸载函数；`css` 里的样式表会在挂载前注入一次，**写在整个 manifest 的最外层**。`props` 是 `{ server: { type: "http", url: "http://<当前源>/api/opencode" }, sessionId, productSessionId, theme, locale }`：`server.url` 是控制面给的 Gateway 地址，**已经是绝对地址**，原样交给上游的 ServerConnection（上游的 `normalizeServerUrl` 会给没有协议的值补 `http://`，传 `"/api/opencode"` 会变成主机名）；`sessionId` 是 `opencodeSessionId`；`productSessionId` 是产品会话，Gateway 靠它找会话的目录和规则。加载器会核对 manifest 的 pin、模块的 pin、运行时的 pin 三者一致（联调点 I3）。
 
-同页挂载走不通时，manifest 可以改成 `{ "format": "iframe", "url": "index.html?session={sessionId}&server={server}&theme={theme}&locale={locale}" }`，前端改用同源 iframe（仍然不许指向沙箱），占位符会替换成实际值。实现位置 `src/features/agent-runtime/opencode/`，标了 `contract(uanu2002)`。
+同页挂载走不通时，manifest 可以改成 `{ "format": "iframe", "url": "index.html?session={sessionId}&productSession={productSessionId}&server={server}&theme={theme}&locale={locale}" }`，前端改用同源 iframe（仍然不许指向沙箱），占位符会替换成实际值（`{productSessionId}` 对应地址栏参数 `productSession`）。实现位置 `src/features/agent-runtime/opencode/`，标了 `contract(uanu2002)`。
 
-**主题和语言。** `theme` 取 `light / dark / system`，跟随 InnoScale 的明暗设置（卡通、像素这类皮肤不会作用到官方界面）；`locale` 取 `zh / en`，跟随 InnoScale 的界面语言。同页方式下，变化通过卸载函数上的 `update(props)` 传给 App（可选，没有就只用挂载时的值）；iframe 方式下，前端用 `postMessage` 发 `{ source: "innoscale-shell", type: "theme" | "locale" | "session", ... }`，App 页面加载后回一声 `{ source: "opencode-app", type: "hello", pinId, version }`，前端拿它核对 pin。两边消息格式的参考实现是 `src/features/agent-runtime/opencode/bridge.ts` 和 `mock-app/src/bridge.ts`，以后者为准对齐。
+**主题和语言。** `theme` 取 `light / dark / system`，跟随 InnoScale 的明暗设置（卡通、像素这类皮肤不会作用到官方界面）；`locale` 取 `zh / en`，跟随 InnoScale 的界面语言。同页方式下，变化通过卸载函数上的 `update(props)` 传给 App（可选，没有就只用挂载时的值）；iframe 方式下，前端用 `postMessage` 发 `{ source: "innoscale-shell", type: "theme" | "locale" | "session", ... }`（`session` 消息带 `sessionId` 和 `productSessionId`），App 页面加载后回一声 `{ source: "opencode-app", type: "hello", pinId, version }`，前端拿它核对 pin。两边消息格式的参考实现是 `src/features/agent-runtime/opencode/bridge.ts` 和 `mock-app/src/bridge.ts`，以后者为准对齐。
 
-**两种方式都要满足。** 同源；模块的 `pinId` 等于目录名；`mount(slot, props)` 只往 `slot` 里写，卸载函数把自己挂的东西清干净；**401 时不要弹自己的密码框**（单点登录在 InnoScale 这一侧，前端会接管并自动重新登录）；连不上网关时的「无法连接，正在重试」屏可以保留，前端会尽快复查并盖住它；**每个请求的响应内容都要读完**（读完、或显式取消都算）——前端是从浏览器的请求记录里得知「网关又回应了」的，而 Chromium 只记录内容被读过的请求，一个拿了状态码就不读内容的构建，前端看得到它失败、看不到它恢复，「连接中断」遮罩就只能靠用户点「再试一次」。
+**两种方式都要满足。** 同源；模块的 `pinId` 等于目录名；`mount(slot, props)` 只往 `slot` 里写，卸载函数把自己挂的东西清干净；**每个请求都带 `x-innoscale-session: <productSessionId>`**，通过平台提供的 `fetch` 加（不带的话 Gateway 回 400；请求队列、健康检查、SDK 调用都走它，附件上传那条 XHR 不走，但那条路由本来就被 Gateway 屏蔽）；**不带 OpenCode 密码**，网关用浏览器的登录 cookie 鉴权；**401 时不要弹自己的密码框**（单点登录在 InnoScale 这一侧，前端会接管并自动重新登录）；连不上网关时的「无法连接，正在重试」屏可以保留，前端会尽快复查并盖住它；**每个请求的响应内容都要读完**（读完、或显式取消都算）——前端是从浏览器的请求记录里得知「网关又回应了」的，而 Chromium 只记录内容被读过的请求，一个拿了状态码就不读内容的构建，前端看得到它失败、看不到它恢复，「连接中断」遮罩就只能靠用户点「再试一次」。同页方式下还要在**发请求的那一刻**才取全局 `fetch`（`globalThis.fetch(...)`），不要在模块顶层把它存进变量：外壳是在 `mount` 之前才替换掉它的，存了旧引用的构建会绕过外壳的观察。
 
 **iframe 方式额外要满足。** 页面里所有资源用相对路径（`base: "./"`），因为它会被放在 `/opencode-app/<pinId>/` 这样的子路径下；不要改父页面的地址；不要注册作用域超过自己目录的 Service Worker；从地址栏参数读 `session`、`server`、`theme`、`locale`；弹窗挂在自己的页面里。前端读的是这个 iframe 的请求记录（`PerformanceResourceTiming.responseStatus`），所以有两条限制：还没结束的流式连接不会出现在记录里；被界面自己取消的请求和「没有得到回应」长得一样，连续取消 3 次请求会被短暂当成连接中断（之后任何一次得到回应的请求都会让它消失）。浏览器不支持在请求记录里写状态码时，前端什么也读不到，只剩每 10 秒一次的运行时复查。
 
@@ -170,7 +172,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ## 还没做的
 
-- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。Gateway 的具体路由名也是代表性子集，等真实的到了对齐。
+- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway，和真实运行时之间的链路要等真实构建物来了再验收。
 - **Nginx / Compose 接入**（切流时做）：静态托管、深链接回退、`/api` 反代控制面、`/opencode-app` 托管。
 - **删除旧路径**（波次 4，I7）：`src/app/api/agent/**`、`src/components/agent/**`、`src/lib/agent/agent-stream-manager.ts`、`plugins/`、`bin.innoscale`、`AGENT_RUNTIME=legacy` 分支。现在生产仍走 Next，等真链路验收通过后再删。
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。

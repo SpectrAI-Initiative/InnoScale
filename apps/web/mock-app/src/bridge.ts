@@ -21,7 +21,7 @@ export type AppToShellMessage =
 export type ShellToAppMessage =
   | { source: typeof SHELL_SOURCE; type: "theme"; theme: Theme }
   | { source: typeof SHELL_SOURCE; type: "locale"; locale: Locale }
-  | { source: typeof SHELL_SOURCE; type: "session"; sessionId: string };
+  | { source: typeof SHELL_SOURCE; type: "session"; sessionId: string; productSessionId?: string };
 
 export function parseShellMessage(value: unknown): ShellToAppMessage | null {
   const record = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -33,7 +33,12 @@ export function parseShellMessage(value: unknown): ShellToAppMessage | null {
     return { source: SHELL_SOURCE, type: "locale", locale: record.locale };
   }
   if (record.type === "session" && typeof record.sessionId === "string" && record.sessionId) {
-    return { source: SHELL_SOURCE, type: "session", sessionId: record.sessionId };
+    return {
+      source: SHELL_SOURCE,
+      type: "session",
+      sessionId: record.sessionId,
+      productSessionId: typeof record.productSessionId === "string" ? record.productSessionId : undefined,
+    };
   }
   return null;
 }

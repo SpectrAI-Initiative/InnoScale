@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
+import { GATEWAY } from "../contract";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
@@ -14,6 +15,7 @@ import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/me
 const fixture = JSON.parse(
   readFileSync(new URL("../testing/fixtures/agent-runtime.json", import.meta.url), "utf8"),
 ) as {
+  gateway: { sessionHeader: string };
   config: unknown;
   cold: unknown;
   ready: unknown;
@@ -129,6 +131,10 @@ describe("the runtime of a session, as the frontend asks for it", () => {
 
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual(fixture.config);
+    });
+
+    it("names the session header in the fixture exactly as the Gateway reads it", () => {
+      expect(fixture.gateway.sessionHeader).toBe(GATEWAY.sessionHeader);
     });
 
     it("answers 401 without a proven session", async () => {

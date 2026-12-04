@@ -1,4 +1,7 @@
 {
+  "gateway": {
+    "sessionHeader": "x-innoscale-session"
+  },
   "config": {
     "agentRuntime": "opencode",
     "opencodeGatewayBaseUrl": "/api/opencode",

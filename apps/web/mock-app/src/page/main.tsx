@@ -1,7 +1,7 @@
 /**
  * Page build: a same-origin page the shell loads in an iframe. It reads its
- * session, theme and language from the URL and keeps receiving them from the
- * shell over postMessage.
+ * session, product session, gateway, theme and language from the URL and keeps
+ * receiving changes from the shell over postMessage.
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
@@ -22,6 +22,7 @@ function parseLocale(value: string | null): Locale {
 const [state, setState] = createStore({
   serverUrl: params.get("server") || "/api/opencode",
   sessionId: params.get("session") || "",
+  productSessionId: params.get("productSession") || "",
   theme: parseTheme(params.get("theme")),
   locale: parseLocale(params.get("locale")),
 });
@@ -33,7 +34,10 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (!message) return;
   if (message.type === "theme") setState("theme", message.theme);
   else if (message.type === "locale") setState("locale", message.locale);
-  else setState("sessionId", message.sessionId);
+  else {
+    setState("sessionId", message.sessionId);
+    if (message.productSessionId) setState("productSessionId", message.productSessionId);
+  }
 });
 
 const root = document.getElementById("root");
@@ -41,7 +45,13 @@ if (root) {
   render(
     () => (
       <div class="h-dvh">
-        <StandInApp serverUrl={state.serverUrl} sessionId={state.sessionId} theme={state.theme} locale={state.locale} />
+        <StandInApp
+          serverUrl={state.serverUrl}
+          sessionId={state.sessionId}
+          productSessionId={state.productSessionId}
+          theme={state.theme}
+          locale={state.locale}
+        />
       </div>
     ),
     root,

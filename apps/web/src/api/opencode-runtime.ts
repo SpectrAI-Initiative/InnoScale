@@ -2,10 +2,10 @@ import { resolveSafeRedirectPath } from "@/lib/auth/redirect-policy";
 import { ApiError, apiRequest } from "./http";
 
 /**
- * contract(xinping-liu): control-plane endpoints for the per-session runtime.
- * Nothing here is implemented by the control plane yet. Until it is, every call
- * ends in `AgentRuntimeError` with code "not_found" and the UI says the runtime
- * interface is not ready.
+ * contract(xinping-liu): control-plane endpoints for the per-session runtime,
+ * implemented in apps/api (`binding/runtime-routes.ts`). A 404 means a control
+ * plane older than these routes: every call then ends in `AgentRuntimeError`
+ * with code "not_found" and the UI says the runtime interface is not ready.
  *
  *   GET  /api/workspaces/:workspaceId/agent-sessions/:sessionId/runtime
  *        the session's runtime, for showing state and for polling while it changes
@@ -18,8 +18,11 @@ import { ApiError, apiRequest } from "./http";
  *        403 forbidden         cross-tenant session or directory
  *        401 unauthorized
  *
- * Eligibility is checked on GET as well: a suspended account answers 402 there
- * too, so the frontend notices a suspension without waiting for the user to act.
+ * Eligibility is asked on `continue` only: nothing is started for `open`, so
+ * there is nothing to refuse there.
+ *
+ * The answers of both sides are pinned by one file, which the tests here and in
+ * the control plane read: `apps/api/src/testing/fixtures/agent-runtime.json`.
  */
 export type AgentRuntimeState = "ready" | "starting" | "restoring" | "cold" | "failed";
 

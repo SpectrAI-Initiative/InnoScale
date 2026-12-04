@@ -17,6 +17,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, 
 import { Portal } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import type { PermissionResponse } from "./bridge";
+import { SESSION_HEADER } from "./contract";
 import { GatewayError, createOpencodeClient, type GatewayEvent, type Message, type Part, type PermissionAsk } from "./client";
 import { applyTheme, inline, text, type Locale, type TextKey, type Theme } from "./runtime";
 
@@ -27,6 +28,8 @@ export interface StandInProps {
   /** Same-origin Agent Gateway. */
   serverUrl: string;
   sessionId: string;
+  /** Names the product session at the Gateway, through the `x-innoscale-session` request header. */
+  productSessionId: string;
   theme: Theme;
   locale: Locale;
 }
@@ -84,7 +87,14 @@ export const StandInApp: Component<StandInProps> = (props) => {
   return (
     <>
       <Show when={props.sessionId} keyed>
-        {(sessionId) => <SessionView serverUrl={props.serverUrl} sessionId={sessionId} locale={props.locale} />}
+        {(sessionId) => (
+          <SessionView
+            serverUrl={props.serverUrl}
+            sessionId={sessionId}
+            productSessionId={props.productSessionId}
+            locale={props.locale}
+          />
+        )}
       </Show>
       <Show when={palette()}>
         <Portal>
@@ -100,8 +110,10 @@ export const StandInApp: Component<StandInProps> = (props) => {
   );
 };
 
-const SessionView: Component<{ serverUrl: string; sessionId: string; locale: Locale }> = (props) => {
-  const client = createMemo(() => createOpencodeClient(props.serverUrl));
+const SessionView: Component<{ serverUrl: string; sessionId: string; productSessionId: string; locale: Locale }> = (props) => {
+  const client = createMemo(() =>
+    createOpencodeClient(props.serverUrl, fetch, { [SESSION_HEADER]: props.productSessionId }),
+  );
   const [store, setStore] = createStore<State>({
     phase: "checking",
     refusalStatus: null,

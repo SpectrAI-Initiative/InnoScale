@@ -22,7 +22,7 @@ export type AppToShellMessage =
 export type ShellToAppMessage =
   | { source: typeof SHELL_SOURCE; type: "theme"; theme: AppTheme }
   | { source: typeof SHELL_SOURCE; type: "locale"; locale: AppLocale }
-  | { source: typeof SHELL_SOURCE; type: "session"; sessionId: string };
+  | { source: typeof SHELL_SOURCE; type: "session"; sessionId: string; productSessionId: string };
 
 /** Accepts a message that came from the App page; anything else is ignored. */
 export function parseAppMessage(value: unknown): AppToShellMessage | null {
