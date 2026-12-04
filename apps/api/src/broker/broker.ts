@@ -306,6 +306,7 @@ export class SandboxBroker {
             runtime: this.config.runtime,
             env,
             initialState: loaded.checkpoint?.state ?? undefined,
+            restoreState: loaded.checkpoint?.providerState ?? undefined,
           },
           controller.signal,
         ),
@@ -589,8 +590,144 @@ export class SandboxBroker {
     }
   }
 
-  private async findForRelease(input: ReleaseInput): Promise<SandboxRecord> {
-    let record: SandboxRecord | null = null;
+  /* ------------------------------------------------ sandbox tools API */
+
+  /** Run a command inside the session's sandbox (Sandbox 需求 §8.1 `exec`). */
+  async exec(
+    sessionId: string,
+    command: string[],
+    options: { input?: Buffer; timeoutMs?: number; userId?: string } = {},
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+    const record = await this.requireLive(sessionId, options.userId);
+    return this.provider.exec!(record.providerRef!, command, {
+      input: options.input,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  /** Read a file from the sandbox as bytes; paths are absolute and `..` is rejected. */
+  async readFile(sessionId: string, filePath: string, options: { userId?: string; timeoutMs?: number } = {}): Promise<Buffer> {
+    this.assertSandboxPath(filePath);
+    const result = await this.exec(
+      sessionId,
+      ["sh", "-c", 'base64 -w0 -- "$1"', "sh", filePath],
+      { userId: options.userId, timeoutMs: options.timeoutMs ?? 30_000 },
+    );
+    if (result.exitCode !== 0) {
+      throw new SandboxError(`readFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_read_failed", 502);
+    }
+    return Buffer.from(result.stdout.toString("utf8").trim(), "base64");
+  }
+
+  /** Write bytes to a sandbox file, creating parent directories. 512 KiB cap per call. */
+  async writeFile(
+    sessionId: string,
+    filePath: string,
+    data: Buffer | string,
+    options: { userId?: string; timeoutMs?: number } = {},
+  ): Promise<void> {
+    this.assertSandboxPath(filePath);
+    const body = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
+    if (body.length > 512 * 1024) {
+      throw new SandboxError("writeFile is limited to 512 KiB per call", "sandbox_file_too_large", 413);
+    }
+    const encoded = body.toString("base64");
+    const script = 'mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" | base64 -d > "$1"';
+    const result = await this.exec(
+      sessionId,
+      ["sh", "-c", script, "sh", filePath, encoded],
+      { userId: options.userId, timeoutMs: options.timeoutMs ?? 30_000 },
+    );
+    if (result.exitCode !== 0) {
+      throw new SandboxError(`writeFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_write_failed", 502);
+    }
+  }
+
+  /** List one directory (not recursive), returning name/type/size. */
+  async listDirectory(
+    sessionId: string,
+    dirPath: string,
+    options: { userId?: string; timeoutMs?: number } = {},
+  ): Promise<Array<{ name: string; path: string; type: "file" | "dir" | "other"; size: number }>> {
+    this.assertSandboxPath(dirPath);
+    const script = [
+      'cd "$1" || exit 3',
+      'for f in * .[!.]*; do',
+      '  [ -e "$f" ] || continue',
+      '  if [ -d "$f" ]; then t=dir; s=0;',
+      '  elif [ -f "$f" ]; then t=file; s=$(stat -c %s -- "$f" 2>/dev/null || echo 0);',
+      '  else t=other; s=0; fi',
+      '  printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"',
+      'done',
+    ].join("\n");
+    const result = await this.exec(
+      sessionId,
+      ["sh", "-c", script, "sh", dirPath],
+      { userId: options.userId, timeoutMs: options.timeoutMs ?? 30_000 },
+    );
+    if (result.exitCode === 3) throw new SandboxError(`directory not found: ${dirPath}`, "sandbox_path_not_found", 404);
+    if (result.exitCode !== 0) {
+      throw new SandboxError(`listDirectory failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_list_failed", 502);
+    }
+    return result.stdout
+      .toString("utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [type, size, ...name] = line.split("\t");
+        const normalized = type === "file" || type === "dir" ? type : "other";
+        return {
+          name: name.join("\t"),
+          path: `${dirPath.replace(/\/+$/, "")}/${name.join("\t")}`,
+          type: normalized as "file" | "dir" | "other",
+          size: Number(size) || 0,
+        };
+      });
+  }
+
+  /** Recursive grep inside a directory; returns grep's `path:line:text` output. */
+  async grep(
+    sessionId: string,
+    pattern: string,
+    dirPath = ".",
+    options: { userId?: string; timeoutMs?: number; maxBytes?: number } = {},
+  ): Promise<string> {
+    this.assertSandboxPath(dirPath, true);
+    const result = await this.exec(
+      sessionId,
+      ["sh", "-c", 'cd "$1" || exit 3; grep -R -n -I -E -- "$2" .', "sh", dirPath, pattern],
+      { userId: options.userId, timeoutMs: options.timeoutMs ?? 60_000 },
+    );
+    if (result.exitCode === 3) throw new SandboxError(`directory not found: ${dirPath}`, "sandbox_path_not_found", 404);
+    // grep exits 1 when nothing matched; that is a successful empty result.
+    if (result.exitCode !== 0 && result.exitCode !== 1) {
+      throw new SandboxError(`grep failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_grep_failed", 502);
+    }
+    const text = result.stdout.toString("utf8");
+    const max = options.maxBytes ?? 1024 * 1024;
+    return text.length > max ? text.slice(0, max) : text;
+  }
+
+  private assertSandboxPath(value: string, allowRelative = false): void {
+    if ((!allowRelative && !value.startsWith("/")) || value.split("/").includes("..") || value.includes("\0")) {
+      throw new SandboxError(`invalid sandbox path: ${value}`, "sandbox_bad_path", 400);
+    }
+  }
+
+  private async requireLive(sessionId: string, userId?: string): Promise<SandboxRecord> {
+    const record = await this.store.findLiveBySession(sessionId);
+    if (!record || (userId && record.userId !== userId)) throw new SandboxNotFoundError();
+    if (record.status !== "bound" && record.status !== "busy") {
+      throw new SandboxError("sandbox is not running", "sandbox_not_running", 409);
+    }
+    if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
+    if (!this.provider.exec) {
+      throw new SandboxError(`provider ${this.provider.name} cannot run commands`, "sandbox_exec_unavailable", 409);
+    }
+    return record;
+  }
+
+  private async findForRelease(input: ReleaseInput): Promise<SandboxRecord> {    let record: SandboxRecord | null = null;
     if (input.sandboxId) record = await this.store.get(input.sandboxId);
     else if (input.sessionId) record = await this.store.findLiveBySession(input.sessionId);
     else throw new SandboxError("sessionId or sandboxId is required", "sandbox_bad_request", 400);

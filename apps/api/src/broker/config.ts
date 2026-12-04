@@ -25,6 +25,10 @@ export interface DockerProviderConfig {
   isolation: "required" | "off";
 }
 
+export type AgsStorageConfig =
+  | { cos: { bucketName: string; bucketPath: string; endpoint?: string } }
+  | { cfs: { fileSystemId: string; path: string } };
+
 export interface AgsConfig {
   region: string;
   toolName: string;
@@ -32,6 +36,9 @@ export interface AgsConfig {
   instanceTimeout: string;
   workspaceMount: string;
   pathMap: Array<{ from: string; to: string }>;
+  /** Needed when restoring from a snapshot, which has no tool storage mounts. */
+  workspaceStorage?: AgsStorageConfig;
+  dataStorage?: AgsStorageConfig;
 }
 
 export interface BrokerConfig {
@@ -91,6 +98,8 @@ const envSchema = z.object({
   SANDBOX_AGS_INSTANCE_TIMEOUT: z.string().trim().regex(/^\d+[smh]$/).optional().default("24h"),
   SANDBOX_AGS_WORKSPACE_MOUNT: z.string().trim().optional().default("workspace"),
   SANDBOX_AGS_PATH_MAP: z.string().trim().optional().default(""),
+  SANDBOX_AGS_WORKSPACE_STORAGE: z.string().trim().optional(),
+  SANDBOX_AGS_DATA_STORAGE: z.string().trim().optional(),
 });
 
 function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ from: string; to: string }> {
@@ -104,6 +113,24 @@ function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ fr
     }
     return { from: from.replace(/\/+$/, ""), to: to.replace(/\/+$/, "") };
   });
+}
+
+function parseAgsStorage(raw: string | undefined, name: string): AgsStorageConfig | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SandboxConfigError(`${name} must be JSON`);
+  }
+  const value = parsed as { cos?: { bucketName?: unknown; bucketPath?: unknown; endpoint?: unknown }; cfs?: { fileSystemId?: unknown; path?: unknown } };
+  if (value?.cos && typeof value.cos.bucketName === "string" && typeof value.cos.bucketPath === "string") {
+    return { cos: { bucketName: value.cos.bucketName, bucketPath: value.cos.bucketPath, ...(typeof value.cos.endpoint === "string" ? { endpoint: value.cos.endpoint } : {}) } };
+  }
+  if (value?.cfs && typeof value.cfs.fileSystemId === "string" && typeof value.cfs.path === "string") {
+    return { cfs: { fileSystemId: value.cfs.fileSystemId, path: value.cfs.path } };
+  }
+  throw new SandboxConfigError(`${name} must be {"cos":{"bucketName","bucketPath"}} or {"cfs":{"fileSystemId","path"}}`);
 }
 
 export type EnvSource = Record<string, string | undefined>;
@@ -191,6 +218,8 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       instanceTimeout: e.SANDBOX_AGS_INSTANCE_TIMEOUT,
       workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
       pathMap: parsePathMap(e.SANDBOX_AGS_PATH_MAP, "SANDBOX_AGS_PATH_MAP"),
+      workspaceStorage: parseAgsStorage(e.SANDBOX_AGS_WORKSPACE_STORAGE, "SANDBOX_AGS_WORKSPACE_STORAGE"),
+      dataStorage: parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE"),
     },
   };
 }

@@ -1,0 +1,5 @@
+{"round":1,"runId":"pause-20261203-093620","startedAt":"2026-12-03T09:36:20.200Z","instanceId":"jt2mvkfqidrv2e6a7vwpy5emj6uteoniqzoncx5m","coldMs":3216,"pauseMs":1303,"resumeRunningMs":3156,"resumeHealthyMs":3417,"status":"ok"}
+{"round":2,"runId":"pause-20261203-093620","startedAt":"2026-12-03T09:36:35.477Z","instanceId":"7i42str6hhzaqoybcbwmqopn7fvoh55226sljctx","coldMs":2825,"pauseMs":1384,"resumeRunningMs":2624,"resumeHealthyMs":2912,"status":"ok"}
+{"round":3,"runId":"pause-20261203-093620","startedAt":"2026-12-03T09:36:49.153Z","instanceId":"nsu464ftqgbarrdi5c4slxcztarfehm2l4eggebx","coldMs":2929,"pauseMs":1549,"resumeRunningMs":2700,"resumeHealthyMs":2983,"status":"ok"}
+{"round":4,"runId":"pause-20261203-093620","startedAt":"2026-12-03T09:37:04.046Z","instanceId":"2ejjks2oq7h7pz2mtk4juxqsgnzo365akcy6c7xb","coldMs":2994,"pauseMs":1412,"resumeRunningMs":2620,"resumeHealthyMs":2899,"status":"ok"}
+{"round":5,"runId":"pause-20261203-093620","startedAt":"2026-12-03T09:37:17.914Z","instanceId":"q75o32w5lgzqqa6wzpplht3gwdxz7ox65noovanz","coldMs":2859,"pauseMs":1456,"resumeRunningMs":2667,"resumeHealthyMs":2925,"status":"ok"}

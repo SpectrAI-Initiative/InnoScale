@@ -26,7 +26,7 @@ function sandboxShell(opts: { files?: string; missing?: string[]; stateTar?: Buf
     if (script.includes("pip freeze")) return out("numpy==2.1.0\n");
     if (script.includes('[ -e "$p" ] && printf')) return out(opts.stateTar ? "root/.local/share/opencode\n" : "");
     if (script.includes("tar -cf -")) return out(opts.stateTar ?? "");
-    if (script.includes("while IFS= read")) return out((opts.missing ?? []).map((m) => `${m}\n`).join(""));
+    if (script.includes('for p in "$@"')) return out((opts.missing ?? []).map((m) => `${m}\n`).join(""));
     throw new Error(`unexpected script ${script}`);
   });
   const provider = new FakeSandboxProvider();

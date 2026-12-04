@@ -177,6 +177,8 @@ export interface ProviderCreateInput {
   env: Record<string, string>;
   /** Uncompressed tar of runtime state (paths relative to /) to place before the runtime starts. */
   initialState?: Buffer;
+  /** Provider-specific restore handle (e.g. an AGS snapshot id). */
+  restoreState?: unknown;
 }
 
 export interface ProviderInstance {
@@ -210,6 +212,14 @@ export interface SandboxProvider {
     command: string[],
     options?: { input?: Buffer; timeoutMs?: number },
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }>;
+  /**
+   * Whether `create({ initialState })` can put state back before the runtime starts.
+   * A provider may support exec (so checkpoints can be exported) but not restore yet;
+   * the broker keeps checkpoints off until this is not false.
+   */
+  supportsRestore?: boolean;
+  /** Snapshot the provider state for restore (AGS); absent means no provider-native state. */
+  snapshotState?(providerRef: string): Promise<unknown>;
 }
 
 /* ---------- checkpoint (L2) ---------- */
@@ -230,6 +240,8 @@ export interface LoadedCheckpoint {
   /** Uncompressed tar of runtime state, placed into the new sandbox before start. */
   state: Buffer | null;
   manifest: unknown;
+  /** Provider-specific restore handle stored in the manifest. */
+  providerState?: unknown;
 }
 
 export interface RestoreCheck {

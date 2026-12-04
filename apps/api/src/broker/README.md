@@ -45,6 +45,24 @@ const maintenance = startBrokerMaintenance(broker); // 每 60s 一轮，每 5 �
 
 所有错误都继承 `SandboxError`，带 `httpStatus` 和 `code`，路由层直接映射。
 
+## 沙箱内工具 API
+
+控制面的 Agent 工具层直接调 Broker，不需要知道 Docker/AGS：
+
+```ts
+await broker.exec(sessionId, ["sh", "-c", "ls"], { timeoutMs: 30_000 });
+await broker.readFile(sessionId, "/workspace/a.txt");        // Buffer
+await broker.writeFile(sessionId, "/workspace/a.txt", "hi"); // 单次 ≤512 KiB
+await broker.listDirectory(sessionId, "/workspace");         // { name, path, type, size }[]
+await broker.grep(sessionId, "TODO", "/workspace");          // "path:line:text"
+```
+
+- 要求会话有 `bound` / `busy` 沙箱；`paused`、`creating`、已回收返回 409/404。
+- 路径必须是绝对路径，拒绝 `..`；目录不存在返回 404。
+- `readFile` 用 base64 传输，`writeFile` 单次上限 512 KiB（受 envd/ARG_MAX 限制）。
+- AGS 走 envd Connect RPC（49983）；Docker 走 `docker exec`。
+- `grep` 退出码 1（无匹配）视为成功；输出默认截到 1 MiB。
+
 同一会话在多个 app 实例上同时 ensure，只会建一台；同一用户的配额用 MySQL `GET_LOCK` 按用户串行判断，多实例下也成立（见 `mysql-store.integration.test.ts`）。
 
 ## 状态
@@ -103,7 +121,9 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 
 ## AGS provider
 
-`providers/ags.ts`。直接用腾讯云 API 3.0 签名调用（`providers/tencent-api.ts`，与 `scripts/ssm-env.sh` 同一套签名），不在共享的 `package.json` 里加 SDK。签名和只读接口（`DescribeSandboxToolList` / `DescribeQuotaOverview` / `DescribeSandboxInstanceList`）已对真实账号验证通过。
+`providers/ags.ts`。直接用腾讯云 API 3.0 签名调用（`providers/tencent-api.ts`，与 `scripts/ssm-env.sh` 同一套签名），不在共享的 `package.json` 里加 SDK。签名、只读接口和**真实实例起停**都已对真实账号验证通过；冷启动实测见 `docs/ags-cold-start-2026-12.md`（4C8G 自定义镜像约 3.0s，P95 3.3s；加 COS 挂载 P95 3.9s）。
+
+**默认镜像：没有隐式默认值。** `SANDBOX_MODE=remote` 时 `SANDBOX_RUNTIME_IMAGE` 必填，缺了直接报 `SandboxConfigError`。镜像层已交付 pin `v2.4.3`：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`（digest `sha256:9c4b79b8…`），镜像内带 `/usr/bin/envd`、OpenCode 2.4.3、端口 4096；SQLite 在 `/data/opencode/data/opencode/opencode.db`，checkpoint 范围是 `/data/opencode`。AGS 工具必须用 `Command=/usr/bin/tini`、`Args=["--","/usr/local/bin/innoscale-opencode-entrypoint"]`、Probe 走 49983 `/health`，并给 `INNOSCALE_ENVD=on`；`buildAgsToolSpec()` 已支持 `args`、`env`、`probePort`、`dataStorage` 和 `privileged`。真实镜像实测见 `docs/ags-cold-start-2026-12.md`（10 轮均值 5.0s，P95 5.8s）。本地 Docker e2e 仍用 `busybox:1.36` 顶替，不是产品镜像。部署 env `config/secrets/docker.{local,online}.env` 里尚未写入 `SANDBOX_*`/`TENCENTCLOUD_*`，接控制面前要补。
 
 模型：
 - 每个环境一个**沙箱工具**（模板），由运维一次性创建，内容用 `buildAgsToolSpec()` 生成：runtime 镜像、4C/8Gi/10Gi、端口与健康检查、网络、名为 `workspace` 的存储挂载（COS 或 CFS），不开特权。
@@ -113,10 +133,15 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 
 账号当前配额（2026-12-01 查询）：实例 50、CPU 50 核、内存 100 GiB、暂停实例 20、工具 10。按 4C/8G，**同时最多 12 台沙箱**，即最多 6 个用户各开满 2 台；超过要提额（Sandbox 需求 §6.3）。
 
-还需要在真实实例上确认的（文档没写清楚）：
-1. `AcquireSandboxInstanceToken` 返回的 `TrafficToken` 是否就是访问普通端口用的 token（代码先用它，没有再退回 `Token`）。
-2. 自定义镜像里是否自动有 envd（49983 端口，E2B 协议）。有了它才能在沙箱里执行命令 → AGS 上的 checkpoint；在此之前 AGS 上 checkpoint 自动关闭（`SANDBOX_CHECKPOINTS=cos` 会启动失败）。
-3. 有没有 VPC 内网访问域名；目前只知道公网域名。
+已在真实实例上确认的：
+1. `Token` 用于 envd 49983，`TrafficToken` 用于其他端口；`ensure` 的 runtime 端口（4096）用 `TrafficToken`，健康检查和 exec 走 envd 时必须用 `Token`。
+2. 自定义镜像**必须**自带 `/usr/bin/envd`；AGS 要求 `Command` 必填，通常是“后台起 envd + 前台起 runtime”的启动脚本。AGS 的 `exec` 已通过 envd Connect RPC 接上；checkpoint 会同时写 COS manifest/tar 和 AGS 快照，restore 从快照启动并刷新每会话 env（已验证 `/data/opencode` 保留和新 Relay token 生效）。
+3. 公网域名可用；VPC 内网域名还没有验证。
+
+创建自定义工具时踩过的坑（已在 `buildAgsToolSpec()` 修正）：
+- `Metadata` 的键名是 `Name`，不是 `Key`；写成 `Key` 会 `UnknownParameter`，对账也永远匹配不到。
+- `Probe.ReadyTimeoutMs` 最大 30000；`ProbeTimeoutMs` 至少 100；`SuccessThreshold` 必须为 1。
+- 从 CCR/TCR 拉镜像必须带 CAM `RoleArn`；`Command` 必填。
 
 ## 网络隔离（docker provider）
 
@@ -163,7 +188,7 @@ networks:
 | `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
 | `SANDBOX_CHECKPOINTS` | `auto` | `auto`：配了 `COS_*` 就开；`cos`：必须开（没配 COS 启动失败）；`off`：不做 |
-| `SANDBOX_RUNTIME_STATE_PATHS` | 空 | 沙箱内要随 checkpoint 保存的绝对路径，逗号分隔（OpenCode SQLite 所在目录，**等 uanu2002 确认**） |
+| `SANDBOX_RUNTIME_STATE_PATHS` | 空 | 沙箱内要随 checkpoint 保存的绝对路径，逗号分隔；OpenCode v2.4.3 用 `/data/opencode`（SQLite 在 `/data/opencode/data/opencode/opencode.db`） |
 | `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 空闲（bound）沙箱的周期 checkpoint 间隔；0 = 只在回收前做。busy 的不做 |
 | `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出 |
 | `SANDBOX_RUNTIME_PIN` | 从 tag 推出 | 覆盖 pin |
@@ -176,6 +201,8 @@ networks:
 | `SANDBOX_AGS_INSTANCE_TIMEOUT` | `24h` | AGS 自动回收时限（最长 24h）；正常由 Broker 的空闲回收先动手 |
 | `SANDBOX_AGS_WORKSPACE_MOUNT` | `workspace` | 工具里存工作区的挂载名 |
 | `SANDBOX_AGS_PATH_MAP` | — | `ags` 时必填：`/research=/workspaces`，工作区路径 → 挂载内 SubPath |
+| `SANDBOX_AGS_WORKSPACE_STORAGE` | — | 可选 JSON：`{"cos":{"bucketName","bucketPath"}}` 或 `{"cfs":{"fileSystemId","path"}}`；从快照 restore 时用来重新挂 L0 |
+| `SANDBOX_AGS_DATA_STORAGE` | — | 可选 JSON，同上；从快照 restore 时挂 `/data/opencode` |
 | `TENCENTCLOUD_SECRET_ID` / `_KEY` | — | `ags` 时必填，控制面用（SSM 物化），**不会进沙箱** |
 | `SANDBOX_BREAKER_*` | 300s / 20 次 / 60s | 熔断窗口、最少样本、冷却 |
 | `SANDBOX_DOCKER_ALLOWED` | `false` | 允许 docker provider（只在本地 env 模板里设） |
@@ -189,8 +216,8 @@ networks:
 
 ## 尚未完成
 
-- AGS：在真实实例上跑通（上面 3 个待确认项），以及经 envd 的 exec → AGS 上的 checkpoint
+- AGS：真实镜像起停、envd exec、checkpoint、快照 restore、`ensure → release → ensure` 端到端已跑通；还需要快照保留/清理策略，以及带 L0 存储挂载的 restore 实测（`SANDBOX_AGS_WORKSPACE_STORAGE` / `SANDBOX_AGS_DATA_STORAGE`）
 - CVM provider（AGS 不够用时才做）
-- 用真实 COS 桶跑一次 checkpoint（目前在 Docker 上用内存存储验证；COS 读写用模拟请求测过签名和二进制往返）
-- 管理与用户 API 路由（路由在 `apps/api`，由控制面挂载）
-- 换成 uanu2002 的真 OpenCode 镜像后的 I8 联调（Docker 端到端已用 busybox 顶替镜像验证过）
+- 用真实 COS 桶跑 checkpoint：已在 AGS + daily 桶 `sandbox-coldstart/` 前缀验证通过（manifest/tar/latest 写入并回读）
+- 管理与用户 HTTP 路由（Broker 的 `exec/readFile/writeFile/listDirectory/grep` 已提供；HTTP 路由在 `apps/api`，由控制面挂载）
+- 真实 OpenCode 镜像已在 AGS 上起停、exec、checkpoint；I8 联调还等 Gateway / Relay（Docker e2e 仍用 busybox 顶替）

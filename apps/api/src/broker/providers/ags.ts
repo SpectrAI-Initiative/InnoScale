@@ -24,6 +24,8 @@ import { TencentApiClient, TencentApiError, type TencentCredentials } from "./te
  *
  * Not yet: exec inside the sandbox (envd), so L2 checkpoints are off on AGS.
  */
+export type AgsStorage = { cos: { bucketName: string; bucketPath: string; endpoint?: string } } | { cfs: { fileSystemId: string; path: string } };
+
 export interface AgsProviderConfig {
   region: string;
   /** Sandbox tool (template) name for this environment. */
@@ -36,6 +38,9 @@ export interface AgsProviderConfig {
   workspaceMount: string;
   /** Map from stored workspace path prefix to the SubPath inside that mount. */
   pathMap: Array<{ from: string; to: string }>;
+  /** Optional full mount definitions, needed when restoring from a snapshot. */
+  workspaceStorage?: AgsStorage;
+  dataStorage?: AgsStorage;
 }
 
 /** The one API method the provider needs; injectable for tests. */
@@ -48,6 +53,7 @@ export interface AgsProviderOptions {
   credentials: TencentCredentials;
   client?: AgsApi;
   probe?: (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<boolean>;
+  fetchImpl?: typeof fetch;
   healthIntervalMs?: number;
   now?: () => number;
 }
@@ -55,12 +61,66 @@ export interface AgsProviderOptions {
 interface AgsInstance {
   InstanceId: string;
   Status: string;
-  Metadata?: Array<{ Key?: string; Value?: string }>;
+  Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
 const SANDBOX_ID_KEY = "innoscale-sandbox-id";
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+const CONNECT_COMPRESSED_FLAG = 0x01;
+const CONNECT_END_STREAM_FLAG = 0x02;
+
+function storageSourceFor(storage: AgsStorage) {
+  return "cos" in storage
+    ? { Cos: { BucketName: storage.cos.bucketName, BucketPath: storage.cos.bucketPath, Endpoint: storage.cos.endpoint } }
+    : { Cfs: { FileSystemId: storage.cfs.fileSystemId, Path: storage.cfs.path } };
+}
+
+function encodeConnectEnvelope(data: Buffer): Buffer {
+  const header = Buffer.alloc(5);
+  header.writeUInt8(0, 0);
+  header.writeUInt32BE(data.length, 1);
+  return Buffer.concat([header, data]);
+}
+
+async function* readConnectFrames(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<{ flags: number; payload: Buffer }> {
+  const reader = body.getReader();
+  let buffer = Buffer.alloc(0);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (value?.length) buffer = Buffer.concat([buffer, Buffer.from(value)]);
+      while (buffer.length >= 5) {
+        const flags = buffer.readUInt8(0);
+        const size = buffer.readUInt32BE(1);
+        if (buffer.length < 5 + size) break;
+        const payload = buffer.subarray(5, 5 + size);
+        buffer = buffer.subarray(5 + size);
+        yield { flags, payload };
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (buffer.length) throw new Error("envd Connect stream ended with a partial frame");
+}
+
+function raiseConnectEndStream(payload: Buffer): void {
+  if (!payload.length) return;
+  try {
+    const parsed = JSON.parse(payload.toString("utf8")) as { error?: { code?: string; message?: string } };
+    if (parsed.error) {
+      throw new SandboxProviderError(`envd stream error: ${parsed.error.code ?? ""} ${parsed.error.message ?? ""}`.trim());
+    }
+  } catch (error) {
+    if (error instanceof SandboxProviderError) throw error;
+    // A non-JSON trailer is not an error by itself.
+  }
+}
 
 async function probeWithHeaders(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
   try {
@@ -74,12 +134,17 @@ async function probeWithHeaders(url: string, headers: Record<string, string>, si
 
 export class AgsSandboxProvider implements SandboxProvider {
   readonly name = "ags" as const;
+  /** envd exec for checkpoints; restore uses an AGS snapshot captured at checkpoint time. */
+  readonly supportsRestore = true;
   private readonly config: AgsProviderConfig;
   private readonly client: AgsApi;
   private readonly probe: NonNullable<AgsProviderOptions["probe"]>;
+  private readonly fetchImpl: typeof fetch;
   private readonly healthIntervalMs: number;
   private readonly now: () => number;
   private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
+  private readonly envdTokens = new Map<string, { token: string; expiresAt: number }>();
+  private readonly envdReady = new Set<string>();
   private readonly ports = new Map<string, number>();
 
   constructor(options: AgsProviderOptions) {
@@ -88,6 +153,7 @@ export class AgsSandboxProvider implements SandboxProvider {
       options.client ??
       new TencentApiClient({ credentials: options.credentials, service: "ags", version: "2025-09-20", region: options.config.region });
     this.probe = options.probe ?? probeWithHeaders;
+    this.fetchImpl = options.fetchImpl ?? fetch;
     this.healthIntervalMs = options.healthIntervalMs ?? 1000;
     this.now = options.now ?? Date.now;
   }
@@ -116,11 +182,16 @@ export class AgsSandboxProvider implements SandboxProvider {
   }
 
   async create(input: ProviderCreateInput, signal?: AbortSignal): Promise<ProviderInstance> {
+    const restore = input.restoreState as { kind?: string; snapshotId?: string } | undefined;
+    if (restore?.kind === "ags-snapshot" && restore.snapshotId) {
+      return this.createFromSnapshot(input, restore.snapshotId, signal);
+    }
     if (input.initialState) {
       // Needs exec/file upload through envd before the runtime starts; not wired yet.
       throw new SandboxProviderError("Restoring runtime state is not supported on AGS yet");
     }
     let instanceId: string | null = null;
+    const subPath = this.subPathFor(input.workspacePath);
     try {
       const started = await this.api<{ Instance?: AgsInstance }>("StartSandboxInstance", {
         ToolName: this.config.toolName,
@@ -128,12 +199,14 @@ export class AgsSandboxProvider implements SandboxProvider {
         // Idempotent per sandbox: a retried ensure cannot start a second instance.
         ClientToken: input.sandboxId.slice(0, 64),
         AuthMode: "TOKEN",
-        MountOptions: [{ Name: this.config.workspaceMount, SubPath: this.subPathFor(input.workspacePath) }],
+        ...(this.config.workspaceStorage
+          ? { MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }] }
+          : {}),
         Metadata: [
-          { Key: SANDBOX_ID_KEY, Value: input.sandboxId },
-          { Key: "innoscale-user", Value: input.userId },
-          { Key: "innoscale-session", Value: input.sessionId },
-          { Key: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
+          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: "innoscale-user", Value: input.userId },
+          { Name: "innoscale-session", Value: input.sessionId },
+          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
         ],
         CustomConfiguration: {
           Env: [
@@ -162,6 +235,90 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
+  /**
+   * Start from an AGS snapshot captured by {@link snapshotState}. AGS forbids
+   * ToolName together with SnapshotId; per-instance env is re-applied so a new
+   * Relay token / sandbox id can replace the one frozen in the snapshot.
+   */
+  private async createFromSnapshot(
+    input: ProviderCreateInput,
+    snapshotId: string,
+    signal?: AbortSignal,
+  ): Promise<ProviderInstance> {
+    let instanceId: string | null = null;
+    const subPath = this.subPathFor(input.workspacePath);
+    try {
+      const started = await this.api<{ Instance?: AgsInstance }>("StartSandboxInstance", {
+        SnapshotId: snapshotId,
+        Timeout: this.config.instanceTimeout,
+        ClientToken: input.sandboxId.slice(0, 64),
+        AuthMode: "TOKEN",
+        ...(this.config.workspaceStorage
+          ? {
+              StorageMounts: [
+                { Name: this.config.workspaceMount, MountPath: "/workspace", ReadOnly: false, StorageSource: storageSourceFor(this.config.workspaceStorage) },
+                ...(this.config.dataStorage
+                  ? [{ Name: "data", MountPath: "/data/opencode", ReadOnly: false, StorageSource: storageSourceFor(this.config.dataStorage) }]
+                  : []),
+              ],
+              MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }],
+            }
+          : {}),
+        Metadata: [
+          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: "innoscale-user", Value: input.userId },
+          { Name: "innoscale-session", Value: input.sessionId },
+          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
+        ],
+        CustomConfiguration: {
+          Env: [
+            { Name: "INNOSCALE_SANDBOX_ID", Value: input.sandboxId },
+            ...Object.entries(input.env)
+              .filter(([Name]) => Name !== "INNOSCALE_SANDBOX_ID")
+              .map(([Name, Value]) => ({ Name, Value })),
+          ],
+        },
+      });
+      instanceId = started.Instance?.InstanceId ?? null;
+      if (!instanceId) throw new Error("StartSandboxInstance from snapshot returned no instance");
+      this.ports.set(instanceId, input.runtime.port);
+      await this.waitRunning(instanceId, signal);
+      const endpoint = this.endpointFor(instanceId, input.runtime.port);
+      await this.waitHealthy(instanceId, `${endpoint}${input.runtime.healthPath}`, signal);
+      // The restored disk is now the live instance; the snapshot is no longer needed.
+      await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshotId }).catch(() => undefined);
+      return { providerRef: instanceId, endpoint };
+    } catch (error) {
+      if (instanceId) await this.destroy(instanceId).catch(() => undefined);
+      if (error instanceof SandboxConfigError || error instanceof SandboxProviderError) throw error;
+      throw new SandboxProviderError(error instanceof Error ? error.message : String(error), error);
+    }
+  }
+
+  /** Create an AGS snapshot of the running instance for restore. */
+  async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
+    const created = await this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {
+      InstanceId: providerRef,
+      SnapshotName: `innoscale-${providerRef.slice(0, 24)}-${Date.now()}`,
+      Memory: false,
+    });
+    const snapshotId = created.Snapshot?.SnapshotId;
+    if (!snapshotId) throw new SandboxProviderError("CreateSandboxSnapshot returned no SnapshotId");
+    for (let i = 0; i < 300; i++) {
+      const page = await this.api<{ SnapshotSet?: Array<{ SnapshotId?: string; Status?: string }> }>(
+        "DescribeSandboxSnapshotList",
+        { SnapshotIds: [snapshotId] },
+      );
+      const status = page.SnapshotSet?.[0]?.Status;
+      if (status === "ACTIVE") return { kind: "ags-snapshot", snapshotId };
+      if (status === "FAILED" || status === "ERROR" || status === "DELETED") {
+        throw new SandboxProviderError(`AGS snapshot ${snapshotId} is ${status}`);
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    throw new SandboxProviderError(`AGS snapshot ${snapshotId} did not become ACTIVE`);
+  }
+
   async destroy(providerRef: string): Promise<void> {
     this.tokens.delete(providerRef);
     try {
@@ -182,7 +339,7 @@ export class AgsSandboxProvider implements SandboxProvider {
       });
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
-        const sandboxId = instance.Metadata?.find((m) => m.Key === SANDBOX_ID_KEY)?.Value ?? null;
+        const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
         // Instances without our metadata belong to someone else on the account; never touch them.
         if (!sandboxId) continue;
         out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
@@ -231,12 +388,119 @@ export class AgsSandboxProvider implements SandboxProvider {
       "AcquireSandboxInstanceToken",
       { InstanceId: providerRef },
     );
-    // TrafficToken covers ports other than envd (49983); older responses only carry Token.
-    const token = result.TrafficToken || result.Token;
+    // TrafficToken covers ports other than envd (49983); envd needs Token.
+    const port = this.ports.get(providerRef);
+    const token = port === 49983 ? result.Token : (result.TrafficToken || result.Token);
     if (!token) throw new SandboxProviderError("AcquireSandboxInstanceToken returned no token");
     const expiresAt = result.ExpiresAt ? Date.parse(result.ExpiresAt) : this.now() + 30 * 60 * 1000;
     this.tokens.set(providerRef, { token, expiresAt });
     return { "X-Access-Token": token };
+  }
+
+  /**
+   * Run a command through envd's Connect RPC process API (port 49983).
+   * AGS has no Docker-style exec; envd is the only way to checkpoint/restore.
+   */
+  async exec(
+    providerRef: string,
+    command: string[],
+    options: { input?: Buffer; timeoutMs?: number } = {},
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+    if (!command.length) throw new SandboxProviderError("ags exec needs a command");
+    if (options.input?.length) throw new SandboxProviderError("ags exec does not support stdin yet");
+    const token = await this.envdToken(providerRef);
+    await this.initEnvd(providerRef, token);
+
+    const payload = {
+      process: { cmd: command[0], args: command.slice(1), envs: {} },
+      stdin: false,
+    };
+    const body = encodeConnectEnvelope(Buffer.from(JSON.stringify(payload), "utf8"));
+    const headers: Record<string, string> = {
+      "Content-Type": "application/connect+json",
+      "Connect-Protocol-Version": "1",
+      "Connect-Content-Encoding": "identity",
+      "X-Access-Token": token,
+    };
+    const timeoutMs = options.timeoutMs ?? 60_000;
+    if (timeoutMs > 0) headers["Connect-Timeout-Ms"] = String(Math.trunc(timeoutMs));
+
+    const response = await this.fetchImpl(`${this.envdBase(providerRef)}/process.Process/Start`, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(body),
+      signal: AbortSignal.timeout(timeoutMs + 5_000),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new SandboxProviderError(`ags exec failed: HTTP ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+    }
+    if (!response.body) throw new SandboxProviderError("ags exec returned no stream");
+
+    let stdout: Buffer[] = [];
+    let stderr: Buffer[] = [];
+    let exitCode: number | null = null;
+    for await (const { flags, payload: frame } of readConnectFrames(response.body)) {
+      if (flags & CONNECT_COMPRESSED_FLAG) throw new SandboxProviderError("ags exec returned a compressed frame");
+      if (flags & CONNECT_END_STREAM_FLAG) {
+        raiseConnectEndStream(frame);
+        break;
+      }
+      const event = (JSON.parse(frame.toString("utf8")) as { event?: Record<string, unknown> }).event ?? {};
+      const data = (event.data ?? {}) as { stdout?: string; stderr?: string };
+      if (data.stdout) stdout.push(Buffer.from(data.stdout, "base64"));
+      if (data.stderr) stderr.push(Buffer.from(data.stderr, "base64"));
+      const end = event.end as { exitCode?: number; exit_code?: number; status?: string; error?: string } | undefined;
+      if (end) {
+        if (end.exitCode !== undefined) exitCode = Number(end.exitCode);
+        else if (end.exit_code !== undefined) exitCode = Number(end.exit_code);
+        else if (typeof end.status === "string" && /exit(?:ed)?(?:\s+status)?\s+(-?\d+)/i.test(end.status)) {
+          exitCode = Number(/exit(?:ed)?(?:\s+status)?\s+(-?\d+)/i.exec(end.status)![1]);
+        } else if (end.error) throw new SandboxProviderError(`ags exec failed: ${end.error}`);
+        else exitCode = 0;
+      }
+    }
+    if (exitCode === null) throw new SandboxProviderError("ags exec stream ended without an exit code");
+    return { stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString("utf8"), exitCode };
+  }
+
+  private envdBase(providerRef: string): string {
+    return `https://49983-${providerRef}.${this.config.domain}`;
+  }
+
+  private async envdToken(providerRef: string): Promise<string> {
+    const cached = this.envdTokens.get(providerRef);
+    if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > this.now()) return cached.token;
+    const result = await this.api<{ Token?: string; ExpiresAt?: string }>("AcquireSandboxInstanceToken", {
+      InstanceId: providerRef,
+    });
+    if (!result.Token) throw new SandboxProviderError("AcquireSandboxInstanceToken returned no envd Token");
+    const expiresAt = result.ExpiresAt ? Date.parse(result.ExpiresAt) : this.now() + 30 * 60 * 1000;
+    this.envdTokens.set(providerRef, { token: result.Token, expiresAt });
+    return result.Token;
+  }
+
+  private async initEnvd(providerRef: string, token: string): Promise<void> {
+    if (this.envdReady.has(providerRef)) return;
+    const body = JSON.stringify({ accessToken: token, defaultUser: "opencode", defaultWorkdir: "/workspace" });
+    const attempts: Array<Record<string, string>> = [
+      { "Content-Type": "application/json", "X-Access-Token": token },
+      { "Content-Type": "application/json" },
+    ];
+    for (const headers of attempts) {
+      const response = await this.fetchImpl(`${this.envdBase(providerRef)}/init`, { method: "POST", headers, body });
+      if (response.ok) {
+        this.envdReady.add(providerRef);
+        return;
+      }
+      // 401 before the first init is expected to disappear on the second try;
+      // any other status is a real failure.
+      if (response.status !== 401) {
+        const detail = await response.text().catch(() => "");
+        throw new SandboxProviderError(`ags envd init failed: HTTP ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`);
+      }
+    }
+    throw new SandboxProviderError("ags envd init failed: 401 after retry");
   }
 
   private async status(instanceId: string): Promise<string | null> {
@@ -275,43 +539,76 @@ export class AgsSandboxProvider implements SandboxProvider {
 export function buildAgsToolSpec(options: {
   toolName: string;
   image: string;
-  imageRegistryType: "enterprise" | "personal";
+  imageRegistryType: "enterprise" | "personal" | "custom";
   port: number;
   healthPath: string;
-  command?: string[];
+  /** Required by AGS for custom tools; must start envd in the background and the runtime in the foreground. */
+  command: string[];
+  /** Arguments for `command`. The OpenCode image uses `["--", "/usr/local/bin/innoscale-opencode-entrypoint"]`. */
+  args?: string[];
+  /** Static env for every sandbox from this tool (Relay URL, ticket public key, INNOSCALE_ENVD=on, …). */
+  env?: Record<string, string>;
+  /** AGS envd management port; the probe must hit this, not the runtime port. */
+  probePort?: number;
+  /** Probe path on the envd port. */
+  probePath?: string;
+  /** AGS defaults to true; the OpenCode image runs unprivileged. */
+  privileged?: boolean;
+  /** Required when pulling from CCR/TCR. */
+  roleArn?: string;
   /** COS bucket (or CFS) holding workspaces, mounted at /workspace. */
   workspaceStorage: { cos: { bucketName: string; bucketPath: string; endpoint?: string } } | { cfs: { fileSystemId: string; path: string } };
+  /** Optional L2 data directory, mounted at /data/opencode. */
+  dataStorage?: { cos: { bucketName: string; bucketPath: string; endpoint?: string } } | { cfs: { fileSystemId: string; path: string } };
   network: { mode: "PUBLIC" } | { mode: "VPC"; subnetIds: string[]; securityGroupIds: string[] };
   defaultTimeout?: string;
 }): Record<string, unknown> {
-  const storageSource =
-    "cos" in options.workspaceStorage
-      ? { Cos: { BucketName: options.workspaceStorage.cos.bucketName, BucketPath: options.workspaceStorage.cos.bucketPath, Endpoint: options.workspaceStorage.cos.endpoint } }
-      : { Cfs: { FileSystemId: options.workspaceStorage.cfs.fileSystemId, Path: options.workspaceStorage.cfs.path } };
+  const storageSource = (storage: typeof options.workspaceStorage) =>
+    "cos" in storage
+      ? { Cos: { BucketName: storage.cos.bucketName, BucketPath: storage.cos.bucketPath, Endpoint: storage.cos.endpoint } }
+      : { Cfs: { FileSystemId: storage.cfs.fileSystemId, Path: storage.cfs.path } };
+  const mounts = [
+    { Name: "workspace", MountPath: "/workspace", ReadOnly: false, StorageSource: storageSource(options.workspaceStorage) },
+    ...(options.dataStorage
+      ? [{ Name: "data", MountPath: "/data/opencode", ReadOnly: false, StorageSource: storageSource(options.dataStorage) }]
+      : []),
+  ];
+  const probePort = options.probePort ?? 49983;
   return {
     ToolName: options.toolName,
     ToolType: "custom",
     Description: "InnoScale OpenCode runtime (general 4C/8Gi/10Gi)",
     DefaultTimeout: options.defaultTimeout ?? "24h",
+    ...(options.roleArn ? { RoleArn: options.roleArn } : {}),
     NetworkConfiguration:
       options.network.mode === "VPC"
         ? { NetworkMode: "VPC", VpcConfig: { SubnetIds: options.network.subnetIds, SecurityGroupIds: options.network.securityGroupIds } }
         : { NetworkMode: "PUBLIC" },
-    StorageMounts: [{ Name: "workspace", MountPath: "/workspace", ReadOnly: false, StorageSource: storageSource }],
+    StorageMounts: mounts,
     CustomConfiguration: {
       Image: options.image,
       ImageRegistryType: options.imageRegistryType,
-      ...(options.command ? { Command: options.command } : {}),
-      Ports: [{ Name: "runtime", Port: options.port, Protocol: "TCP" }],
+      Command: options.command,
+      Args: options.args ?? [],
+      ...(options.env && Object.keys(options.env).length
+        ? { Env: Object.entries(options.env).map(([Name, Value]) => ({ Name, Value })) }
+        : {}),
+      Ports: [
+        { Name: "runtime", Port: options.port, Protocol: "TCP" },
+        ...(probePort !== options.port ? [{ Name: "probe", Port: probePort, Protocol: "TCP" }] : []),
+      ],
       Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" },
       Probe: {
-        HttpGet: { Path: options.healthPath, Port: options.port, Scheme: "HTTP" },
-        ReadyTimeoutMs: 60_000,
+        HttpGet: { Path: options.probePath ?? options.healthPath, Port: probePort, Scheme: "HTTP" },
+        // AGS limits: ReadyTimeoutMs <= 30000, ProbeTimeoutMs >= 100, SuccessThreshold must be 1.
+        ReadyTimeoutMs: 30_000,
+        ProbeTimeoutMs: 1_000,
         ProbePeriodMs: 1_000,
         FailureThreshold: 3,
+        SuccessThreshold: 1,
       },
-      // Sandbox 需求 §7 / §10.6: never privileged.
-      SecurityContext: { Privileged: false },
+      // Sandbox 需求 §7 / §10.6: never privileged unless the operator explicitly opts in.
+      SecurityContext: { Privileged: options.privileged ?? false },
     },
   };
 }

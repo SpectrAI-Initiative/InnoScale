@@ -434,3 +434,47 @@ describe("store and lock behaviour", () => {
     expect(order).toEqual(["a:start", "a:end", "b:start", "b:end"]);
   });
 });
+
+describe("SandboxBroker tools API", () => {
+  function withExec(result: { stdout: Buffer; stderr?: string; exitCode?: number }) {
+    const provider = new FakeSandboxProvider();
+    provider.exec = vi.fn(async () => ({ stdout: result.stdout, stderr: result.stderr ?? "", exitCode: result.exitCode ?? 0 }));
+    const ctx = setup({}, {}, provider);
+    return { ...ctx, provider };
+  }
+
+  it("forwards exec to the provider for a live session", async () => {
+    const { broker, provider } = withExec({ stdout: Buffer.from("ok") });
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.exec("s1", ["sh", "-c", "echo ok"])).resolves.toMatchObject({ exitCode: 0, stderr: "" });
+    expect(provider.exec).toHaveBeenCalledWith("fake-1", ["sh", "-c", "echo ok"], { input: undefined, timeoutMs: undefined });
+  });
+
+  it("reads a file as base64 and writes one back", async () => {
+    const { broker } = withExec({ stdout: Buffer.from(Buffer.from("hello").toString("base64")) });
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.readFile("s1", "/workspace/a.txt")).resolves.toEqual(Buffer.from("hello"));
+    await expect(broker.writeFile("s1", "/workspace/b.txt", "world")).resolves.toBeUndefined();
+  });
+
+  it("lists a directory and greps", async () => {
+    const list = withExec({ stdout: Buffer.from("file\t3\ta.txt\ndir\t0\tsub\n") });
+    await list.broker.ensure(req("u1", "s1"));
+    await expect(list.broker.listDirectory("s1", "/workspace")).resolves.toEqual([
+      { name: "a.txt", path: "/workspace/a.txt", type: "file", size: 3 },
+      { name: "sub", path: "/workspace/sub", type: "dir", size: 0 },
+    ]);
+
+    const grep = withExec({ stdout: Buffer.from("a.txt:1:hello\n") });
+    await grep.broker.ensure(req("u1", "s1"));
+    await expect(grep.broker.grep("s1", "hello", "/workspace")).resolves.toBe("a.txt:1:hello\n");
+  });
+
+  it("rejects paths with .. and non-running sessions", async () => {
+    const { broker } = withExec({ stdout: Buffer.alloc(0) });
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.readFile("s1", "/workspace/../etc/passwd")).rejects.toMatchObject({ code: "sandbox_bad_path" });
+    await broker.release({ sessionId: "s1", reason: "user" });
+    await expect(broker.exec("s1", ["true"])).rejects.toBeInstanceOf(SandboxNotFoundError);
+  });
+});

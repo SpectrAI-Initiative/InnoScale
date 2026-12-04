@@ -49,6 +49,8 @@ export interface CheckpointManifest {
   openTasks: string[];
   memoryStoreEtag: string | null;
   runtimeState: { paths: string[]; bytes: number } | null;
+  /** Provider-native restore handle (AGS snapshot id); null for Docker. */
+  providerState: unknown | null;
   reason: CheckpointContext["reason"];
   createdAt: string;
 }
@@ -133,6 +135,9 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     const lockfiles = await this.hashLockfiles(record.providerRef, files.files.map((f) => f.path));
     const pythonPackages = await this.pythonPackages(record.providerRef);
     const state = await this.exportState(record.providerRef);
+    const providerState = this.options.provider.snapshotState
+      ? await this.options.provider.snapshotState(record.providerRef)
+      : null;
     const described = (await this.options.describeSession?.(record)) ?? {};
 
     const manifest: CheckpointManifest = {
@@ -151,6 +156,7 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       openTasks: described.openTasks ?? [],
       memoryStoreEtag: described.memoryStoreEtag ?? null,
       runtimeState: state ? { paths: state.paths, bytes: state.tar.length } : null,
+      providerState,
       reason,
       createdAt: createdAt.toISOString(),
     };
@@ -185,7 +191,7 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       if (!packed) throw new Error(`checkpoint ${checkpointId} is missing its runtime state archive`);
       state = await gunzip(packed);
     }
-    return { checkpointId, state, manifest };
+    return { checkpointId, state, manifest, providerState: (manifest as CheckpointManifest).providerState ?? null };
   }
 
   async verify({ record, checkpoint }: { record: SandboxRecord; checkpoint: LoadedCheckpoint }): Promise<RestoreCheck> {
@@ -280,9 +286,8 @@ find . \\( ${prune} \\) -prune -o -type f -print 2>/dev/null | head -n "$2" | se
     if (!paths.length) return [];
     const result = await this.exec(
       providerRef,
-      'cd "$1" || exit 3; while IFS= read -r p; do [ -e "$p" ] || printf "%s\\n" "$p"; done; exit 0',
-      [root],
-      Buffer.from(paths.join("\n") + "\n"),
+      'cd "$1" || exit 3; shift; for p in "$@"; do [ -e "$p" ] || printf "%s\\n" "$p"; done; exit 0',
+      [root, ...paths],
     );
     if (result.exitCode === 3) return paths;
     return result.stdout.toString().split("\n").filter(Boolean);

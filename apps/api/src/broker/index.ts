@@ -53,11 +53,14 @@ export function createCheckpoints(
   describeSession?: (record: SandboxRecord) => Promise<SessionDescription>,
 ): CheckpointHooks | undefined {
   if (config.checkpoints === "off") return undefined;
-  if (!provider.exec) {
+  if (!provider.exec || provider.supportsRestore === false) {
+    const why = provider.supportsRestore === false
+      ? "cannot restore runtime state before the runtime starts"
+      : "cannot run commands in a sandbox yet";
     if (config.checkpoints === "cos") {
-      throw new SandboxConfigError(`SANDBOX_CHECKPOINTS=cos is not available with SANDBOX_PROVIDER=${provider.name} yet`);
+      throw new SandboxConfigError(`SANDBOX_CHECKPOINTS=cos is not available with SANDBOX_PROVIDER=${provider.name} yet: ${why}`);
     }
-    console.warn(`[sandbox-broker] checkpoints are off: provider ${provider.name} cannot run commands in a sandbox yet`);
+    console.warn(`[sandbox-broker] checkpoints are off: provider ${provider.name} ${why}`);
     return undefined;
   }
   const cos = readCosConfig(env);
