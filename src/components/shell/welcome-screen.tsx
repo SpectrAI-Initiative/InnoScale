@@ -4,6 +4,8 @@ import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
+import { AuthShell } from "@/components/auth/auth-shell";
+import { GuestHome } from "@/components/shell/guest-home";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
@@ -52,7 +54,7 @@ export function WelcomeScreen({ workspaceRoots, onCreated }: WelcomeScreenProps)
   }
   if (!user) return null;
 
-  // 无空间：创建第一个空间（逻辑保留，视觉对齐 demo onboard）
+  // Create the first workspace in the account setup flow.
   const createFirst = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -118,22 +120,22 @@ export function WelcomeScreen({ workspaceRoots, onCreated }: WelcomeScreenProps)
     onCreated?.();
   };
 
-  // 无空间 → demo「创建工作空间」页视觉
   if (workspaces.length === 0) {
     return (
-      <main className="ib-onboard">
-        <div className="ob-in">
-          <h1 className="ob-title">创建你的 <span className="ob-grad">工作空间</span></h1>
-          <form onSubmit={createFirst}>
-            <div className="ob-sec">
-              <div className="ob-secl">工作空间名称</div>
-              <input className="ob-in-name" name="name" required maxLength={24} placeholder="例如：钙钛矿稳定性" />
-            </div>
-            <p className="ob-err">{workspaceRoots.length === 0 ? t("needWorkspaceRoot") : ""}</p>
-            <button className="ob-btn" type="submit" disabled={pending || workspaceRoots.length === 0}>创建并进入</button>
+      <>
+        <div inert><GuestHome /></div>
+        <AuthShell overlay labelledBy="first-workspace-title">
+          <h1 className="lgs-title" id="first-workspace-title">创建工作空间</h1>
+          <form className="lgs-formbody" onSubmit={createFirst}>
+            <label htmlFor="first-workspace-name">工作空间名称</label>
+            <input id="first-workspace-name" name="name" required maxLength={24} placeholder="例如：我的工作空间" />
+            {workspaceRoots.length === 0 && <p className="lgs-err">{t("needWorkspaceRoot")}</p>}
+            <button className="gld-primary" type="submit" disabled={pending || workspaceRoots.length === 0}>
+              {pending ? "正在创建…" : "创建并进入"}
+            </button>
           </form>
-        </div>
-      </main>
+        </AuthShell>
+      </>
     );
   }
 
@@ -186,7 +188,7 @@ export function WelcomeScreen({ workspaceRoots, onCreated }: WelcomeScreenProps)
                   {editingId === workspace.id ? (
                     <input className="ws-inp" value={draft} autoFocus onClick={(e) => e.stopPropagation()} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") void rename(workspace); if (e.key === "Escape") setEditingId(null); }} />
                   ) : (
-                    <span className="wsc-nm">{workspace.name}</span>
+                    <span className="wsc-nm" title={workspace.name}>{workspace.name}</span>
                   )}
                   {index === 0 && <span className="wsc-cur">当前</span>}
                 </div>

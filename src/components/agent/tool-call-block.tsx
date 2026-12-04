@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 import {
   Terminal,
   FileText,
@@ -13,6 +13,7 @@ import {
   Loader2,
   Check,
   AlertCircle,
+  BookOpen,
 } from "lucide-react";
 
 // AI SDK v6 ToolUIPart: type is "tool-{name}" or "dynamic-tool",
@@ -40,6 +41,7 @@ export function getToolNameFromPart(part: ToolInvocationPart): string {
 }
 
 const TOOL_ICONS: Record<string, React.ReactNode> = {
+  getSkillInstructions: <BookOpen className="h-3.5 w-3.5" />,
   bash: <Terminal className="h-3.5 w-3.5" />,
   readFile: <FileText className="h-3.5 w-3.5" />,
   writeFile: <Pencil className="h-3.5 w-3.5" />,
@@ -418,55 +420,40 @@ function ToolCallBlockImpl({ part }: { part: ToolInvocationPart }) {
   const softFail = detectToolFailure(toolName, part.state, part.output);
   const isError = part.state === "output-error" || softFail.failed;
   const isRunning = !isDone && !isError;
-  // 失败的步骤默认展开，让用户第一眼就能看到失败原因，而不是一个不起眼的小红图标。
-  const [expanded, setExpanded] = useState(isError);
+  const [expandedOverride, setExpanded] = useState<boolean | null>(null);
+  const expanded = expandedOverride ?? isError;
+  const detailsId = useId();
 
   return (
-    <div className={`tool-call-block my-1.5 overflow-hidden rounded-[9px] border text-xs transition-colors ${
-      isRunning
-        ? "tool-running border-[#d9ddfb] bg-[#f7f8ff]"
-        : isError
-          ? "tool-error border-[#f0d7d4] bg-[#fdf6f5]"
-          : "tool-done border-[#e3e5df] bg-[#fbfcfa]"
-    }`}>
-      {/* Header */}
+    <div className="my-0.5 min-w-0 text-[11px] text-muted-foreground">
       <button
+        type="button"
         onClick={() => setExpanded(!expanded)}
-        className="tool-call-head flex w-full items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-[#f2f4ee]"
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailsId : undefined}
+        className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left focus-visible:outline-ring"
       >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9aa096]" />
+        <span className={`flex shrink-0 items-center ${isError ? "text-destructive" : "text-muted-foreground"}`} aria-hidden="true">
+          {isRunning ? <Loader2 className="size-3.5 animate-spin" /> : icon}
+        </span>
+        <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground" title={toolName}>
+          {toolLabel ?? toolName}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={summary}>{summary}</span>
+        {isError ? (
+          <span className="flex shrink-0 items-center gap-1 text-destructive"><AlertCircle className="size-3" />失败</span>
+        ) : isRunning ? (
+          <span className="shrink-0 text-muted-foreground">运行中</span>
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9aa096]" />
+          <Check className="size-3 shrink-0 text-muted-foreground" aria-label="完成" />
         )}
-        <span className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] ${
-          isRunning ? "bg-[#e6e9ff] text-[#4f5bd5]" : isError ? "bg-[#fbe9e7] text-[#c2453d]" : "bg-[#ecefe8] text-[#5c6258]"
-        }`}>{icon}</span>
-        {toolLabel && (
-          <span className="shrink-0 font-sans text-[12.5px] font-semibold text-[#1c1e1b]">{toolLabel}</span>
-        )}
-        <span className={`shrink-0 font-mono text-[11px] ${toolLabel ? "text-[#8a8f88]" : "font-semibold text-[#1c1e1b]"}`}>{toolName}</span>
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-[#8a8f88]">{summary}</span>
-        {isRunning && (
-          <span className="flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium text-[#4f5bd5]">
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />运行中
-          </span>
-        )}
-        {isDone && !isError && (
-          <span className="flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[#2f9e6b]">
-            <Check className="h-3 w-3 shrink-0" />完成
-          </span>
-        )}
-        {isDone && isError && (
-          <span className="flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[#c2453d]">
-            <AlertCircle className="h-3 w-3 shrink-0" />失败
-          </span>
-        )}
+        {expanded
+          ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
       </button>
 
-      {/* Expanded content */}
       {expanded && (
-        <div className="border-t border-agent-border px-3 py-2 space-y-2">
+        <div id={detailsId} className="ml-4 min-w-0 space-y-2 break-words border-l border-border py-1.5 pl-3 pr-2 text-[11px] leading-relaxed">
           {/* Tool-specific rendering */}
           {toolName === "bash" && args && (
             <div className="text-agent-success">$ {String(args.command)}</div>

@@ -1,17 +1,18 @@
 "use client";
 
-import { useMemo, useState, useCallback, useEffect, useRef } from "react";
+import { useMemo, useState, useCallback, useEffect, useRef, type CSSProperties } from "react";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { CREDIT_LIMIT_LABEL, CREDIT_SUPPORT_URL } from "@/lib/billing/client-notice";
-import { Zap, FileText, Copy, ExternalLink, Share2, PanelRightClose, Eye, Info, ArrowLeft, Pencil, Trash2, Plus } from "lucide-react";
+import { Zap, FileText, ArrowLeft, Pencil, Trash2, Plus } from "lucide-react";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { AgentPanel } from "@/components/agent/agent-panel";
 import { DeepResearchPanel } from "@/components/deep-research/deep-research-panel";
-import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
+import { resolveWorkspacePreviewPath } from "@/lib/shell/conclusion-files";
+import { WorkspaceFileSidebar } from "@/components/preview/workspace-file-sidebar";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
 import { useDeepResearchSessions } from "@/lib/hooks/use-deep-research";
@@ -27,6 +28,7 @@ import { LibraryView } from "./library-view";
 import { SettingsView, type SettingsSection } from "./settings-view";
 import { SkillsView } from "./skills-view";
 import { WorkspaceRail } from "./workspace-rail";
+import { SidebarResizeHandle, type SidebarSide } from "./sidebar-resize-handle";
 
 interface WorkspaceScreenProps {
   workspace: Workspace;
@@ -40,6 +42,18 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
   // 当前空间名用本地 state 覆盖服务端 prop：重命名成功后即时更新左栏，
   // 不必等 router.refresh() 或手动刷新页面。
+  const workspaceContainer = useRef<HTMLDivElement>(null);
+  const [sidebarWidths, setSidebarWidths] = useState<Partial<Record<SidebarSide, number>>>({});
+  const resizeSidebar = useCallback((side: SidebarSide, width: number) => {
+    const [minimum, maximum] = side === "left" ? [150, 420] : [260, 800];
+    const limit = workspaceContainer.current ? workspaceContainer.current.clientWidth : maximum;
+    const bounded = Math.round(Math.max(minimum, Math.min(maximum, limit, width)));
+    setSidebarWidths((current) => current[side] === bounded ? current : { ...current, [side]: bounded });
+  }, []);
+  const sidebarStyle = {
+    "--workspace-rail-user": sidebarWidths.left === undefined ? undefined : `${sidebarWidths.left}px`,
+    "--workspace-preview-user": sidebarWidths.right === undefined ? undefined : `${sidebarWidths.right}px`,
+  } as CSSProperties;
   const [currentName, setCurrentName] = useState(workspace.name);
   useEffect(() => { setCurrentName(workspace.name); }, [workspace.id, workspace.name]);
   const { workspaces, mutate: mutateWorkspaces } = useWorkspaces();
@@ -105,8 +119,8 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const surfaceRef = useRef(surface);
   surfaceRef.current = surface;
   const openFileInPreview = useCallback((path: string) => {
-    goRef.current(openPreview(surfaceRef.current, path));
-  }, []);
+    goRef.current(openPreview(surfaceRef.current, resolveWorkspacePreviewPath(workspace.folderPath, path)));
+  }, [workspace.folderPath]);
   const showView = (view: ShellView) => go({ ...surface, view, previewPath: view === "agent" ? surface.previewPath : null });
   const settingsReturnRef = useRef<ShellSurface | null>(null);
   const settingsReturnKey = scopeKey(scope ?? "anonymous", `innoscale:settings-return:${workspace.id}`);
@@ -235,16 +249,20 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
 
   const inResearchIntake = surface.view === "research" && focus.intake;
   const activeResearch = researchSessions.find((s) => s.id === surface.researchSessionId) ?? null;
+  const [restoredTitle, setRestoredTitle] = useState<{ id: string; savedName: string; fullName: string } | null>(null);
+  const agentTitle = activeSession && restoredTitle?.id === activeSession.id && restoredTitle.savedName === activeSession.name
+    ? restoredTitle.fullName
+    : activeSession?.name;
   const headerTitle =
     inResearchIntake ? "新建深度研究" :
-    surface.view === "agent" ? (activeSession?.name ?? t("agentGroup")) :
+    surface.view === "agent" ? (agentTitle ?? t("agentGroup")) :
     surface.view === "research" ? (activeResearch?.title ?? "") :
     surface.view === "skills" ? "技能库" :
     surface.view === "library" ? "文献库" :
     surface.view === "settings" ? "设置" : "";
 
   return (
-    <div className={`app${surface.previewPath ? " cf-open" : ""}${surface.view === "settings" ? " app-settings" : ""}`}>
+    <div ref={workspaceContainer} style={sidebarStyle} className={`app workspace-resizable${surface.previewPath ? " cf-open" : ""}${surface.view === "settings" ? " app-settings" : ""}`}>
       <WorkspaceRail
         workspaces={workspaces}
         current={{ ...workspace, name: currentName }}
@@ -327,6 +345,8 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         logoutPending={logoutPending}
       />
 
+      {surface.view !== "settings" && <SidebarResizeHandle side="left" container={workspaceContainer} onResize={resizeSidebar} />}
+      {surface.previewPath && <SidebarResizeHandle side="right" container={workspaceContainer} onResize={resizeSidebar} />}
       <main className="mid">
         {/* 对话 / 深度研究会话页共用同一条顶栏：左任务名+重命名+删除，右技能库+文献库。 */}
         {!inResearchIntake && (
@@ -356,7 +376,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
                 <button type="button" className="hd-rename-cancel" title="取消" onClick={() => setRenameTarget(null)}>✕</button>
               </div>
             ) : (
-              <span className="mtitle">{headerTitle}</span>
+              <span className="mtitle" title={headerTitle}>{headerTitle}</span>
             )}
             {surface.view === "agent" && activeSession && (
               <div className="hd-acts">
@@ -434,6 +454,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               seedInput={seedInput}
               onSeedInputConsumed={consumeSeed}
               onOpenFile={openFileInPreview}
+              onRestoreHeaderTitle={setRestoredTitle}
               onFirstUserMessage={(title) => {
                 if (activeSession && title) void renameSession(activeSession.id, title);
               }}
@@ -470,28 +491,12 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         </div>
       </main>
 
-      {/* 右侧文件预览面板 —— demo cfp-* 视觉，保留 FilePreviewPanel 内容与关闭回调 */}
-      {surface.previewPath && (
-        <aside className="cfp-panel">
-          <div className="cfp-hd">
-            <span className="cfp-ic"><FileText /></span>
-            <span className="cfp-nm">{surface.previewPath.split("/").pop()}</span>
-            <div className="cfp-acts">
-              <button className="cfp-ab" type="button" data-tip="复制路径" aria-label="复制路径" onClick={() => { navigator.clipboard?.writeText(surface.previewPath ?? ""); toast.success("已复制"); }}><Copy /></button>
-              <button className="cfp-ab" type="button" data-tip="打开原文件" aria-label="打开原文件"><ExternalLink /></button>
-              <button className="cfp-ab" type="button" data-tip="分享" aria-label="分享" onClick={() => toast("分享：演示版未接入")}><Share2 /></button>
-            </div>
-            <button className="cfp-x" type="button" data-tip="收起" aria-label="收起" onClick={() => go(closePreview(surface))}><PanelRightClose /></button>
-          </div>
-          <div className="cfp-tabs">
-            <button className="cfp-tab on" type="button" data-tip="查看渲染后的文档"><Eye />预览</button>
-            <button className="cfp-tab" type="button" data-tip="查看文件名、格式与操作说明"><Info />信息</button>
-          </div>
-          <div className="cfp-body">
-            <FilePreviewPanel filePath={surface.previewPath} onClose={() => go(closePreview(surface))} />
-          </div>
-        </aside>
-      )}
+      <WorkspaceFileSidebar
+        key={workspace.id}
+        activePath={surface.previewPath}
+        onSelect={path => go(path ? openPreview(surface, path) : closePreview(surface))}
+        workspaceHref={buildWorkspaceHref(workspace.id, surface)}
+      />
 
       <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} workspaceRoots={workspaceRoots} defaultBrowsePath={workspaceRoots[0]} />
 

@@ -1,29 +1,38 @@
 "use client";
 
+import { formatReplyUsage } from "@/lib/billing/reply-usage-types";
+
 import { useState } from "react";
-import { Copy, ThumbsUp, ThumbsDown, Volume2, Share2, Gem, Sparkles } from "lucide-react";
+import { Copy, ThumbsUp, ThumbsDown, Volume2, Gem, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { REPLY_FEEDBACK_REASONS, type FeedbackReason, type FeedbackTarget } from "@/lib/reply-feedback";
+import { ReplyShareDialog } from "./reply-share-dialog";
+import { useReplyFeedback } from "./use-reply-feedback";
 
 /**
  * 助手回答底部统一操作栏：复制 / 赞 / 踩 / 朗读 / 转发 / 更多，
- * 右侧展示 token 消耗、模型名与时间。没有真实 token 统计时显示「--」，不编造数字。
+ * 右侧展示 Credit 消耗、模型名与时间。
  */
 export function MessageActionBar({
   text,
   modelName,
-  tokenCost,
   billingUsage,
   createdAt,
   durationMs,
+  feedbackTarget,
+  persistReply,
 }: {
   text: string;
   modelName?: string;
   billingUsage?: import("@/lib/billing/reply-usage-types").ReplyUsage;
-  tokenCost?: string | number;
   createdAt?: string | Date;
   durationMs?: number;
+  feedbackTarget?: FeedbackTarget;
+  persistReply?: () => Promise<void>;
 }) {
-  const [vote, setVote] = useState<"up" | "down" | null>(null);
+  const usageText = formatReplyUsage(billingUsage);
+  const feedback = useReplyFeedback(feedbackTarget, persistReply);
+  const vote = feedback.current?.vote;
   const [speaking, setSpeaking] = useState(false);
 
   const copy = () => {
@@ -48,19 +57,6 @@ export function MessageActionBar({
     setSpeaking(true);
   };
 
-  const share = async () => {
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: "InnoScale 回答", text });
-        return;
-      }
-      await navigator.clipboard.writeText(text);
-      toast.success("已复制，可粘贴转发");
-    } catch {
-      // 用户取消分享时保持静默
-    }
-  };
-
   const time = createdAt
     ? new Date(createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
     : "";
@@ -68,29 +64,29 @@ export function MessageActionBar({
   return (
     <div className="msg-actionbar">
       <button type="button" className="msg-actionbar-btn" title="复制" aria-label="复制" onClick={copy}><Copy /></button>
-      <button
-        type="button"
-        className={`msg-actionbar-btn${vote === "up" ? " on" : ""}`}
-        title="有帮助"
-        aria-label="有帮助"
-        onClick={() => { setVote((v) => (v === "up" ? null : "up")); toast.success("感谢反馈"); }}
-      ><ThumbsUp /></button>
-      <button
-        type="button"
-        className={`msg-actionbar-btn${vote === "down" ? " on" : ""}`}
-        title="没帮助"
-        aria-label="没帮助"
-        onClick={() => { setVote((v) => (v === "down" ? null : "down")); toast.success("感谢反馈"); }}
-      ><ThumbsDown /></button>
+      {feedback.enabled && (
+        <>
+          <button type="button" className={`msg-actionbar-btn${vote === "up" ? " on" : ""}`}
+            title="有帮助" aria-label="有帮助" aria-pressed={vote === "up"} disabled={feedback.saving || feedback.loading}
+            onClick={() => void feedback.save(vote === "up" ? null : "up")}><ThumbsUp /></button>
+          <button type="button" className={`msg-actionbar-btn${vote === "down" ? " on" : ""}`}
+            title="没帮助" aria-label="没帮助" aria-pressed={vote === "down"} disabled={feedback.saving || feedback.loading}
+            onClick={() => void feedback.save(vote === "down" ? null : "down")}><ThumbsDown /></button>
+          {vote === "down" && (
+            <select className="max-w-28 rounded border bg-background px-1 text-xs text-foreground"
+              aria-label="点踩原因（选填）" value={feedback.current?.reason ?? ""} disabled={feedback.saving}
+              onChange={event => void feedback.save("down", (event.target.value || null) as FeedbackReason | null)}>
+              <option value="">选填原因</option>
+              {Object.entries(REPLY_FEEDBACK_REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          )}
+        </>
+      )}
       <button type="button" className={`msg-actionbar-btn${speaking ? " on" : ""}`} title={speaking ? "停止朗读" : "朗读"} aria-label="朗读" onClick={speak}><Volume2 /></button>
-      <button type="button" className="msg-actionbar-btn" title="转发" aria-label="转发" onClick={() => void share()}><Share2 /></button>
+      <ReplyShareDialog text={text} />
 
       <span className="msg-actionbar-sp" />
-      <span className="msg-actionbar-meta" title={billingUsage?.status === "pending" ? "部分模型调用尚未结算" : !billingUsage && tokenCost === undefined ? "暂无已结算用量" : undefined}>
-        共消耗 <Gem /> {billingUsage?.status === "settled"
-          ? `${billingUsage.tokens.toLocaleString()} Token · ${billingUsage.credits.toLocaleString()} Credit`
-          : billingUsage?.status === "pending" ? "结算待确认" : tokenCost ?? "--"}
-      </span>
+      {usageText && <span className="msg-actionbar-meta"><Gem /> {usageText}</span>}
       {modelName ? <span className="msg-actionbar-meta"><Sparkles /> {modelName}</span> : null}
       {typeof durationMs === "number" ? (
         <span className="msg-actionbar-meta">{durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`}</span>

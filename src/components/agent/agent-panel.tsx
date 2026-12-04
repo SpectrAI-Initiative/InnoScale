@@ -2,7 +2,7 @@
 
 import { CreditLimitNotice } from "@/components/shell/credit-limit-notice";
 import { CREDIT_LIMIT_MESSAGE, isCreditLimitMessage, readCreditLimitDetails } from "@/lib/billing/client-notice";
-import React, { useRef, useEffect, useState, useMemo, useCallback } from "react";
+import React, { useRef, useEffect, useLayoutEffect, useState, useMemo, useCallback } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
@@ -49,17 +49,17 @@ import { ParticleEffect, FloatingOrbs } from "@/components/ui/particle-effect";
 import type { Skill } from "@/types";
 import { swrFetcher as fetcher } from "@/lib/fetcher";
 import { useModelSelection } from "@/lib/hooks/use-model-selection";
-import { useCostTracking } from "@/lib/hooks/use-cost-tracking";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import {
   readStyle,
   styleStorageKey,
   STYLE_CHANGE_EVENT,
 } from "@/lib/conversation-style-store";
+import { WorkspaceAttachmentList } from "./workspace-attachment-list";
+import { readWorkspaceAttachments } from "@/lib/agent/workspace-attachments";
 import { AgentMessage } from "./agent-message";
 import { detectToolFailure, getToolNameFromPart } from "./tool-call-block";
 import type { ToolInvocationPart } from "./tool-call-block";
-import { CostDisplay } from "./cost-display";
 import { MemoryPanel } from "./memory-panel";
 import { BuddyAvatar } from "./buddy-avatar";
 import { BuddyHatchDialog } from "./buddy-hatch-dialog";
@@ -75,6 +75,7 @@ import {
   hydrateMessages,
   persistAgentMessages,
 } from "@/lib/agent/agent-history-client";
+import { getAgentTurnTotals, isAgentContinuation } from "@/lib/billing/reply-usage-types";
 import { isEmptyAssistantMessage, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
 import { ImageAttachmentGrid } from "@/components/ui/image-attachment-grid";
 import {
@@ -93,7 +94,7 @@ import {
   saveConversationMemoryNote,
 } from "@/lib/agent/conversation-compaction";
 import { getMessageText } from "./message-utils";
-import { deriveSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
+import { MAX_STORED_AGENT_SESSION_NAME, deriveAgentSessionTitle, deriveSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
 import { useDraggableDialog, ResizeHandles } from "./use-draggable-dialog";
 import { getWorkspaceImageMimeType } from "./workspace-image-picker-utils";
 import { focusAgentInputAfterDialogClose } from "./workspace-image-picker-utils";
@@ -160,6 +161,7 @@ interface AgentPanelProps {
   onNewSession?: () => void;
   /** 首条提问发送成功后回调，用于把默认的「任务N」改成有意义的任务名。 */
   onFirstUserMessage?: (text: string) => void;
+  onRestoreHeaderTitle?: (title: { id: string; savedName: string; fullName: string }) => void;
 }
 
 export function AgentPanel({
@@ -175,6 +177,7 @@ export function AgentPanel({
   onOpenFile,
   onNewSession,
   onFirstUserMessage,
+  onRestoreHeaderTitle,
 }: AgentPanelProps) {
   const t = useTranslations("agent");
   const tShell = useTranslations("shell");
@@ -189,6 +192,8 @@ export function AgentPanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [input, setInput] = useState("");
   const [pendingImages, setPendingImages] = useState<FileUIPart[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [mode, setMode] = useState<AgentMode>("agent");
 
   // Draggable input area height
@@ -231,7 +236,6 @@ export function AgentPanel({
 
   // Memory panel state
   const [showMemoryPanel, setShowMemoryPanel] = useState(false);
-  const [showCostDisplay, setShowCostDisplay] = useState(true);
 
   // Buddy companion state
   const [showBuddyHatch, setShowBuddyHatch] = useState(false);
@@ -284,7 +288,7 @@ export function AgentPanel({
   // Default composer model: SciReasoner, with DeepSeek V4.1 available as an
   // explicit alternative. A persisted user choice still wins in the hook.
   const settingsFallback = useMemo<ModelSelection | null>(
-    () => ({ provider: "scireasoner", model: "sci-reasoner" }),
+    () => ({ provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL }),
     [],
   );
 
@@ -350,6 +354,9 @@ export function AgentPanel({
   // not change the key under which the active stream is registered.
   const streamKey = `${workspaceId}:${sessionId}`;
   const streamKeyRef = useRef(streamKey);
+  // The background reader can finish one tick after the UI reader. Re-render
+  // so the thinking indicator always clears even if useChat is already ready.
+  const [streamCompletionVersion, refreshStreamStatus] = useState(0);
   const storageKeyForManagerRef = useRef(scopeKey(scopePrefix, `agent-messages:${workspaceId}:${sessionId}`));
   useEffect(() => {
     streamKeyRef.current = streamKey;
@@ -369,11 +376,13 @@ export function AgentPanel({
           init?: RequestInit,
         ): Promise<Response> => {
           // Use the component's abort signal for the network request itself
-          const { signal: _componentSignal, ...restInit } = init ?? {};
+          const { signal, ...restInit } = init ?? {};
+          const requestStreamKey = streamKeyRef.current;
+          const requestStorageKey = storageKeyForManagerRef.current;
 
           const response = await globalThis.fetch(input, {
             ...restInit,
-            signal: _componentSignal,
+            signal,
           });
 
           // If the response is not OK or has no body, do not register with the manager
@@ -387,14 +396,16 @@ export function AgentPanel({
 
           // Only register with the agent stream manager once we know we have a streaming body
           agentStreamManager.register(
-            streamKeyRef.current,
-            storageKeyForManagerRef.current,
+            requestStreamKey,
+            requestStorageKey,
           );
           // Tee the response body — component gets one branch, manager gets the other
           const [managerBranch, componentBranch] = response.body.tee();
 
           // Manager reads its branch in the background (fire-and-forget)
-          agentStreamManager.consumeInBackground(streamKeyRef.current, managerBranch);
+          void agentStreamManager.consumeInBackground(requestStreamKey, managerBranch).finally(() => {
+            if (streamKeyRef.current === requestStreamKey) refreshStreamStatus(value => value + 1);
+          });
 
           // Return a Response with the component branch for DefaultChatTransport
           return new Response(componentBranch, {
@@ -521,13 +532,13 @@ export function AgentPanel({
       restoreGenRef.current--;
       return;
     }
-    if (status === "streaming" || status === "submitted") return;
+    if (status === "streaming" || status === "submitted" || agentStreamManager.isActive(streamKey)) return;
     const toSave = stripFilePartsForStorage(sanitizeStoredMessages(messages));
     writeLocalMessages(toSave);
     void persistAgentMessages(workspaceId, sessionId, toSave, {
       replace: toSave.length === 0,
     });
-  }, [messages, storageKey, status, workspaceId, sessionId]);
+  }, [messages, storageKey, status, streamKey, streamCompletionVersion, workspaceId, sessionId]);
 
   // Force-save messages to localStorage on unmount, even during streaming.
   // This ensures the latest state is persisted when navigating away.
@@ -558,28 +569,26 @@ export function AgentPanel({
   useEffect(() => {
     if (!agentStreamManager.isActive(streamKey)) return;
 
-    const readFromStorage = () => {
-      try {
-        const saved = localStorage.getItem(storageKey);
-        if (saved) {
-          const parsed = JSON.parse(saved) as UIMessage[];
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            restoreGenRef.current++;
-            setMessages(parsed);
-          }
-        }
-      } catch { /* ignore */ }
+    const mergeStreamMessages = () => {
+      const latest = agentStreamManager.getMessages(streamKey);
+      if (latest.length === 0) return;
+      restoreGenRef.current++;
+      setMessages(current => {
+        const updates = new Map(latest.map(message => [message.id, message]));
+        const merged = current.map(message => {
+          const update = updates.get(message.id);
+          updates.delete(message.id);
+          return update ?? message;
+        });
+        return [...merged, ...updates.values()];
+      });
     };
 
-    // Read immediately on mount to pick up what accumulated while away
-    readFromStorage();
+    mergeStreamMessages();
 
-    // Subscribe to manager updates (fires whenever the manager persists)
     const unsub = agentStreamManager.subscribe(
       streamKey,
-      // onUpdate: read latest messages from localStorage
-      readFromStorage,
-      // onDone: final read + scrub any stuck tool parts
+      mergeStreamMessages,
       () => {
         try {
           const saved = localStorage.getItem(storageKey);
@@ -594,6 +603,7 @@ export function AgentPanel({
           }
         } catch { /* ignore */ }
         agentStreamManager.cleanup(streamKey);
+        refreshStreamStatus(value => value + 1);
       },
     );
 
@@ -604,23 +614,48 @@ export function AgentPanel({
   const prevStatusRef = useRef(status);
   const autoContinueCountRef = useRef(0);
   const autoContinueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [continuationQueued, setContinuationQueued] = useState(false);
+  const userTurnRef = useRef<string | undefined>(undefined);
+  const cancelQueuedContinuation = useCallback(() => {
+    if (autoContinueTimerRef.current) clearTimeout(autoContinueTimerRef.current);
+    autoContinueTimerRef.current = null;
+    setContinuationQueued(false);
+  }, []);
+  useEffect(() => () => {
+    if (autoContinueTimerRef.current) clearTimeout(autoContinueTimerRef.current);
+    autoContinueTimerRef.current = null;
+  }, [streamKey]);
   const maxAutoContinues = mode === "long-agent" ? 100 : 20; // long-agent supports extended interactions
 
   // --- Auto-retry on stream errors ---
   const errorRetryCountRef = useRef(0);
   const MAX_ERROR_RETRIES = 3;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const wasActive = prevStatusRef.current === "streaming" || prevStatusRef.current === "submitted";
     const isNowReady = status === "ready";
     const isNowError = status === "error";
     prevStatusRef.current = status;
 
-    // Reset counters when user sends a new message
-    if (status === "submitted") {
+    const userTurn = messages.findLast(message => message.role === "user" && !isAgentContinuation(message))?.id;
+    if (userTurnRef.current !== userTurn) {
+      userTurnRef.current = userTurn;
       autoContinueCountRef.current = 0;
-      return;
+      errorRetryCountRef.current = 0;
+      if (autoContinueTimerRef.current) cancelQueuedContinuation();
     }
+    if (status === "submitted") return;
+
+    const queueContinuation = (delay: number) => {
+      const timer = setTimeout(() => {
+        if (!summarizingRef.current) {
+          void sendMessage({ text: t("autoContinue"), metadata: { autoContinuation: true } });
+        }
+        cancelQueuedContinuation();
+      }, delay);
+      autoContinueTimerRef.current = timer;
+      setContinuationQueued(true);
+    };
 
     // Reset error retries on successful completion
     if (wasActive && isNowReady) {
@@ -637,16 +672,7 @@ export function AgentPanel({
       }
       errorRetryCountRef.current++;
       const delay = Math.pow(2, errorRetryCountRef.current) * 1000;
-      autoContinueTimerRef.current = setTimeout(() => {
-        if (summarizingRef.current) return;
-        sendMessage({ text: t("autoContinue") });
-      }, delay);
-      return () => {
-        if (autoContinueTimerRef.current) {
-          clearTimeout(autoContinueTimerRef.current);
-          autoContinueTimerRef.current = null;
-        }
-      };
+      return queueContinuation(delay);
     }
 
     // Only trigger auto-continue on transition from streaming to ready
@@ -687,17 +713,8 @@ export function AgentPanel({
     }
 
     autoContinueCountRef.current++;
-    autoContinueTimerRef.current = setTimeout(() => {
-      if (summarizingRef.current) return;
-      sendMessage({ text: t("autoContinue") });
-    }, 500);
-    return () => {
-      if (autoContinueTimerRef.current) {
-        clearTimeout(autoContinueTimerRef.current);
-        autoContinueTimerRef.current = null;
-      }
-    };
-  }, [status, messages, sendMessage, t, maxAutoContinues, chatError]);
+    return queueContinuation(500);
+  }, [status, messages, sendMessage, t, maxAutoContinues, chatError, cancelQueuedContinuation]);
 
   // Resolved provider/model (avoids repeating fallback chain)
   const resolvedProvider = selectedProvider ?? settings?.llmProvider ?? DEFAULT_PROVIDER;
@@ -735,13 +752,6 @@ export function AgentPanel({
     () => Math.min(Math.round((totalMessageChars / contextWindowChars) * 100), 100),
     [totalMessageChars, contextWindowChars]
   );
-
-  const { costSnapshot } = useCostTracking({
-    storageKey: scopeKey(scopePrefix, `agent-cost:${workspaceId}:${sessionId}`),
-    messages,
-    status,
-    resolvedModel,
-  });
 
   // Extract <memory> tags from assistant messages and save to daily log
   const lastMemoryExtractRef = useRef(0);
@@ -786,10 +796,7 @@ export function AgentPanel({
   ) => {
     if (summarizingRef.current) return;
     // Cancel any pending auto-continue to prevent race with summarization
-    if (autoContinueTimerRef.current) {
-      clearTimeout(autoContinueTimerRef.current);
-      autoContinueTimerRef.current = null;
-    }
+    cancelQueuedContinuation();
     summarizingRef.current = true;
     failedAtCountRef.current = -1;
     setIsSummarizing(true);
@@ -882,9 +889,28 @@ export function AgentPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, status, isSummarizing, showMessageSelect, showMemoryPreview]);
 
+  const turnUsage = useMemo(() => getAgentTurnTotals(messages), [messages]);
   const lastVisibleMessage = messages.findLast(message => !isEmptyAssistantMessage(message));
   const retryMessageId = lastVisibleMessage?.role === "user" ? lastVisibleMessage.id : undefined;
-  const isLoading = status === "submitted" || status === "streaming" || agentStreamManager.isActive(streamKey);
+  const isLoading = continuationQueued || status === "submitted" || status === "streaming" || agentStreamManager.isActive(streamKey);
+  const finalAssistantIds = useMemo(() => {
+    const ids = new Set<string>();
+    let seenAssistant = false;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "user" && !isAgentContinuation(message)) {
+        seenAssistant = false;
+      } else if (message.role === "assistant" && !seenAssistant && !isEmptyAssistantMessage(message)) {
+        ids.add(message.id);
+        seenAssistant = true;
+      }
+    }
+    return ids;
+  }, [messages]);
+  const lastUserTurnIndex = messages.findLastIndex(message => message.role === "user" && !isAgentContinuation(message));
+
+  const feedbackScope = useMemo(() => ({ source: "agent" as const, workspaceId, sessionId }), [workspaceId, sessionId]);
+  const persistReplyForFeedback = useCallback(() => persistAgentMessages(workspaceId, sessionId, messagesRef.current), [workspaceId, sessionId]);
 
   // Notify parent of loading state changes (use ref to avoid effect re-triggering)
   const onLoadingChangeRef = useRef(onLoadingChange);
@@ -931,7 +957,7 @@ export function AgentPanel({
     if (viewport) {
       viewport.scrollTop = viewport.scrollHeight;
     }
-  }, [messages, status, getViewport]);
+  }, [messages, status, continuationQueued, getViewport]);
 
   // Slash command detection
   const handleInputChange = (value: string) => {
@@ -943,10 +969,23 @@ export function AgentPanel({
     }
   };
 
+  useEffect(() => {
+    if (!sessionName || !onRestoreHeaderTitle) return;
+    const firstUserMessage = messages.find((message) => message.role === "user" && !isAgentContinuation(message));
+    const text = firstUserMessage?.parts.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ");
+    if (!text) return;
+    const fullName = deriveAgentSessionTitle(text);
+    if (fullName !== sessionName && (
+      deriveSessionTitle(text) === sessionName || fullName.slice(0, MAX_STORED_AGENT_SESSION_NAME) === sessionName
+    )) {
+      onRestoreHeaderTitle({ id: sessionId, savedName: sessionName, fullName });
+    }
+  }, [messages, onRestoreHeaderTitle, sessionId, sessionName]);
+
   // Skill selected from autocomplete
   const autoNameFromFirstMessage = useCallback((text: string) => {
     if (!onFirstUserMessage || messages.length > 0 || !isDefaultSessionName(sessionName)) return;
-    onFirstUserMessage(deriveSessionTitle(text));
+    onFirstUserMessage(deriveAgentSessionTitle(text));
   }, [messages.length, onFirstUserMessage, sessionName]);
 
   const handleSkillSelect = (skill: Skill) => {
@@ -975,9 +1014,6 @@ export function AgentPanel({
         } else {
           toast.info("Not enough messages to compact");
         }
-        break;
-      case "cost":
-        setShowCostDisplay((prev) => !prev);
         break;
       case "memory":
         setShowMemoryPanel(true);
@@ -1022,9 +1058,11 @@ export function AgentPanel({
     }
 
     const files = pendingImages;
+    const workspaceAttachments = pendingAttachments;
     const skillText = `/${skill.slug}${Object.keys(paramValues).length > 0 ? " " + Object.entries(paramValues).map(([k, v]) => `${k}="${v}"`).join(" ") : ""}`;
     setInput("");
     setPendingImages([]);
+    setPendingAttachments([]);
     setActiveSkill(null);
 
     // Inject skill context into the mutable body before sending
@@ -1038,14 +1076,15 @@ export function AgentPanel({
     let sent = false;
     try {
       if (files.length > 0) {
-        await sendMessage({ text: skillText, files });
+        await sendMessage({ text: skillText, files, metadata: { workspaceAttachments } });
       } else {
-        await sendMessage({ text: skillText });
+        await sendMessage({ text: skillText, metadata: { workspaceAttachments } });
       }
       sent = true;
     } catch {
       setInput(skillText);
       setPendingImages(files);
+      setPendingAttachments(workspaceAttachments);
     } finally {
       if (sent) autoNameFromFirstMessage(skillText);
       // Clear skill context after sending, even if sendMessage throws
@@ -1054,70 +1093,39 @@ export function AgentPanel({
     }
   };
 
-  // “+” 入口：上传普通文件到工作区，并在输入框里插入 @文件名 供提问引用。
   const handleGenericUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const all = Array.from(files);
-    // 图片：作为视觉附件直接交给模型分析（data URL 经远程代理转发，实测可用）。
-    const imageFiles = all.filter((f) => f.type.startsWith("image/"));
-    // 其它文件：上传到工作区，模型可通过文件工具读取分析。
-    const otherFiles = all.filter((f) => !f.type.startsWith("image/"));
-
-    if (imageFiles.length > 0) {
-      if (!supportsVision) {
-        toast.error(t("imageInputUnsupported"));
-      } else {
-        try {
-          const nextImages = await createImageFileParts(imageFiles);
-          setPendingImages((current) => [...current, ...nextImages]);
-        } catch {
-          toast.error(t("imagePasteFailed"));
-        }
-      }
-    }
-
-    if (otherFiles.length === 0) return;
+    if (!files?.length || uploadingAttachments) return;
     if (!folderPath) {
       toast.error("当前工作区未设置上传目录");
       return;
     }
-    let uploaded = 0;
-    for (const file of otherFiles) {
-      let ok = false;
-      // 本地预览 + 远程 Agent：上传到线上工作区，模型才能读取分析。
-      try {
-        const remoteForm = new FormData();
-        remoteForm.append("file", file);
-        const remoteRes = await fetch("/api/files/upload-remote", { method: "POST", body: remoteForm });
-        ok = remoteRes.ok;
-      } catch {
-        ok = false;
-      }
-      // 回退：上传到本地工作区（本地直连模型场景）。
-      if (!ok) {
+
+    setUploadingAttachments(true);
+    try {
+      for (const file of Array.from(files)) {
         try {
-          const formData = new FormData();
-          formData.append("file", file);
-          formData.append("targetDir", folderPath);
-          const response = await fetch("/api/files/upload", { method: "POST", body: formData });
-          ok = response.ok;
+          const body = new FormData();
+          body.append("file", file);
+          body.append("targetDir", folderPath);
+          body.append("purpose", "agent-attachment");
+          const response = await fetch("/api/files/upload", { method: "POST", body });
+          if (!response.ok) throw new Error("Attachment upload failed");
+          const result = await response.json();
+          const paths = readWorkspaceAttachments({ workspaceAttachments: [result.attachmentPath] });
+          if (paths.length !== 1) throw new Error("Missing attachment path");
+          setPendingAttachments(current => [...current, ...paths]);
         } catch {
-          ok = false;
+          toast.error(`上传失败：${file.name}`);
         }
       }
-      if (ok) {
-        uploaded += 1;
-        setInput((current) => `${current}${current && !current.endsWith("\n") ? "\n" : ""}@${file.name}`);
-      } else {
-        toast.error(`上传失败：${file.name}`);
-      }
+    } finally {
+      setUploadingAttachments(false);
     }
-    if (uploaded > 0) toast.success(`已上传 ${uploaded} 个文件，模型可读取分析`);
   };
 
   const handleSend = async () => {
     const text = input.trim();
-    if ((!text && pendingImages.length === 0) || isLoading || !aiEnabled || isSummarizing) return;
+    if ((!text && !pendingImages.length && !pendingAttachments.length) || isLoading || !aiEnabled || isSummarizing || uploadingAttachments) return;
     if (pendingImages.length > 0 && !supportsVision) {
       toast.error(t("imageInputUnsupported"));
       return;
@@ -1157,11 +1165,14 @@ export function AgentPanel({
     }
 
     const files = pendingImages;
+    const workspaceAttachments = pendingAttachments;
     setInput("");
     setPendingImages([]);
+    setPendingAttachments([]);
     setShowAutocomplete(false);
     // 首条提问发出即重命名，不等待整段回答结束。
-    if (text) autoNameFromFirstMessage(text);
+    const title = text || workspaceAttachments[0]?.split("/").at(-1);
+    if (title) autoNameFromFirstMessage(title);
     agentBody.mode = mode; // ensure mode is current before every request
     agentBody.llmProvider = selectedProvider;
     agentBody.llmModel = selectedModel;
@@ -1171,18 +1182,22 @@ export function AgentPanel({
       llmProvider: selectedProvider,
       llmModel: selectedModel,
       modelDisplayName: resolvedModelDisplayName,
-    } as never;
+      workspaceAttachments,
+    };
     try {
       if (text && files.length > 0) {
         await sendMessage({ text, files, metadata: modelMeta });
       } else if (text) {
         await sendMessage({ text, metadata: modelMeta });
-      } else {
+      } else if (files.length > 0) {
         await sendMessage({ files, metadata: modelMeta });
+      } else {
+        await sendMessage({ role: "user", parts: [], metadata: modelMeta });
       }
     } catch {
       setInput(text);
       setPendingImages(files);
+      setPendingAttachments(workspaceAttachments);
     }
   };
 
@@ -1244,6 +1259,8 @@ export function AgentPanel({
   };
 
   const handleStop = () => {
+    prevStatusRef.current = "ready";
+    cancelQueuedContinuation();
     stop();
     // Also stop the background stream manager
     agentStreamManager.stop(streamKey);
@@ -1261,6 +1278,8 @@ export function AgentPanel({
   );
 
   const handleClear = () => {
+    prevStatusRef.current = "ready";
+    cancelQueuedContinuation();
     if (status === "streaming" || status === "submitted") stop();
     agentStreamManager.stop(streamKey);
     // 直接清空上下文，不再走"整理为记忆笔记"流程。
@@ -1268,6 +1287,7 @@ export function AgentPanel({
     setMessages([]);
     setInput("");
     setPendingImages([]);
+    setPendingAttachments([]);
   };
 
   // Step 2: generate preview from selected messages
@@ -1358,7 +1378,8 @@ export function AgentPanel({
     aiEnabled &&
     !isSummarizing &&
     !isLoading &&
-    (input.trim().length > 0 || pendingImages.length > 0);
+    !uploadingAttachments &&
+    (input.trim().length > 0 || pendingImages.length > 0 || pendingAttachments.length > 0);
 
   // 空态与有对话是两种布局：空态把输入框一起居中；有对话则消息从顶部往下排。
   const shellEmpty = shell && aiEnabled && messages.length === 0;
@@ -1449,28 +1470,23 @@ export function AgentPanel({
                   }
                 }
               }
-              // 生成中：最后一条 assistant 消息尚未定稿，隐藏底部操作栏，
-              // 待状态回到 ready 后再显示，避免对半截内容点赞/复制/朗读。
-              // 用 useChat 的 status 而非 isLoading：后者含 streamManager 标志，
-              // 流结束后可能残留 true，会导致操作栏一直不出现。
-              const isGenerating = status === "streaming" || status === "submitted";
-              const isLastAssistant =
-                message.role === "assistant" &&
-                message === messages[messages.length - 1];
-              return <AgentMessage key={message.id} message={message} onOpenFile={onOpenFile} modelName={message.role === "assistant" ? messageModel : undefined} hideActions={isGenerating && isLastAssistant} />;
+              const inLatestTurn = messages.indexOf(message) > lastUserTurnIndex;
+              const hideActions = !finalAssistantIds.has(message.id) || (inLatestTurn && (isLoading || status === "error"));
+              if (isAgentContinuation(message)) return null;
+              return <AgentMessage key={message.id} message={message} onOpenFile={onOpenFile} workspacePath={folderPath}
+                modelName={message.role === "assistant" ? messageModel : undefined}
+                hideActions={hideActions} billingUsage={hideActions ? undefined : turnUsage.get(message.id)}
+                feedbackScope={feedbackScope} persistReply={persistReplyForFeedback} />;
             })
           )}
 
-          {/* Loading indicator with enhanced effects */}
-          {isLoading &&
-            messages.length > 0 &&
-            messages[messages.length - 1].role === "user" && (
-              <div className="ib-thinking" role="status" aria-live="polite">
-                <span className="ib-thinking-orb" aria-hidden="true" />
-                <span>InnoScale 正在思考</span>
-                <span className="ib-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
-              </div>
-            )}
+          {isLoading && (
+            <div className="ib-thinking" role="status">
+              <span className="ib-thinking-orb" aria-hidden="true" />
+              <span>InnoScale 正在思考</span>
+              <span className="ib-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
+            </div>
+          )}
 
           {/* Chat error indicator */}
           {chatError && !isLoading && (
@@ -1482,7 +1498,7 @@ export function AgentPanel({
             ) : (
               <div role="alert" className="flex items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                 <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-                <span>{chatError.message || "Request failed. Try again."}</span>
+                <span>本次任务未完成，请重试或换一种描述再试。</span>
               </div>
             )
           )}
@@ -1558,6 +1574,17 @@ export function AgentPanel({
         )}
       <div className="ib-agent-composer relative z-10 flex shrink-0 flex-col overflow-visible bg-agent-bg/80 backdrop-blur-sm" style={{ "--ib-input-height": `${inputHeight}px` } as React.CSSProperties}>
 
+        {folderPath && (pendingAttachments.length > 0 || uploadingAttachments) && (
+          <div className="max-h-32 overflow-y-auto px-3 pt-2">
+            <WorkspaceAttachmentList
+              paths={pendingAttachments}
+              workspacePath={folderPath}
+              onOpenFile={onOpenFile}
+              onRemove={path => setPendingAttachments(current => current.filter(value => value !== path))}
+            />
+            {uploadingAttachments && <p className="text-xs text-muted-foreground" role="status">正在上传附件…</p>}
+          </div>
+        )}
         <ImageAttachmentGrid
           attachments={pendingImages}
           onRemove={removePendingImage}
@@ -1730,7 +1757,6 @@ export function AgentPanel({
               lastAssistantMessage={lastAssistantMessage}
               onHatchRequest={() => setShowBuddyHatch(true)}
             />
-            {showCostDisplay && <CostDisplay snapshot={costSnapshot} />}
             </>
             )}
             {isLoading && (

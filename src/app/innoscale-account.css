@@ -78,4 +78,132 @@
 .gld-native { position: fixed; inset: 0; margin: 0; padding: 0; border: 0; background: transparent; }
 .gld-native[open] { width: 100vw; height: 100dvh; max-width: none; max-height: none; overflow: visible; }
 .gld-native::backdrop { background: transparent; }
-.gld-native .gld-identity-frame { display: block; width: 100%; height: 244px; border: 0; }
+.gld-auth-overlay { overflow-y: auto; }
+.gld-auth-window {
+  position: relative;
+  width: min(920px, 100%);
+  margin-block: auto;
+}
+.gld-auth-window iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 20px;
+  background: white;
+  box-shadow: 0 38px 90px -38px rgba(18, 20, 16, .4);
+}
+@media (max-width: 760px) {
+  .gld-auth-window { width: min(420px, 100%); }
+}
+
+/* Registration completion opened from a mail link uses the same account card. */
+.gld-profile-completion {
+  position: static;
+  min-height: 100dvh;
+  background: #f2f3ef;
+}
+.gld-profile-completion .gld-card { max-height: none; }
+.gld-profile-completion .gld-form .lgs-title { margin: 0 0 8px; font-size: 22px; }
+.gld-profile-completion .gld-form .lgs-sub { margin: 0 0 20px; }
+.gld-profile-completion .gld-form .lgs-btn { width: 100%; }
+
+.gld-profile-overlay { overflow-y: auto; }
+.gld-profile-overlay .gld-card {
+  --is-ink: var(--gld-ink);
+  max-height: none;
+  margin-block: auto;
+  color: var(--gld-ink);
+  color-scheme: light;
+}
+
+.gld-profile-overlay .gld-form .lgs-title {
+  margin: 0 0 24px;
+  color: var(--gld-ink);
+  font-size: 20px;
+}
+.gld-profile-overlay .gld-panel { overflow: visible; }
+
+/* Workspace pane sizes share the same tracks and divider positions. */
+.app.workspace-resizable {
+  position: relative;
+  --workspace-rail-width: clamp(150px, var(--workspace-rail-user, var(--is-rail-w, 248px)), min(420px, 32%));
+  --workspace-preview-width: clamp(260px, var(--workspace-preview-user, clamp(330px, 30vw, 520px)), min(800px, 100% - var(--workspace-rail-width) - 300px));
+}
+@media (min-width: 721px) {
+  .app.workspace-resizable:not(.app-settings) { grid-template-columns: var(--workspace-rail-width) minmax(0, 1fr) !important; }
+  .app.workspace-resizable:not(.app-settings) > .rail { width: auto !important; min-width: 0; }
+}
+@media (min-width: 921px) {
+  .app.workspace-resizable.cf-open { grid-template-columns: var(--workspace-rail-width) minmax(0, 1fr) var(--workspace-preview-width) !important; }
+}
+.workspace-sidebar-handle {
+  position: absolute;
+  inset-block: 0;
+  z-index: 8;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.workspace-sidebar-handle-left { left: calc(var(--workspace-rail-width) - 5px); }
+.workspace-sidebar-handle-right { right: calc(var(--workspace-preview-width) - 5px); }
+.workspace-sidebar-handle::after {
+  position: absolute;
+  inset: 0 4px;
+  background: var(--primary);
+  opacity: 0;
+  content: "";
+}
+.workspace-sidebar-handle:is(:hover, :focus-visible, :active)::after { opacity: .65; }
+@media (max-width: 920px) {
+  .workspace-resizable > .cfp-panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 9;
+    width: min(100%, 480px);
+    box-shadow: -12px 0 32px rgb(0 0 0 / 18%);
+  }
+  .workspace-sidebar-handle-right { display: none; }
+}
+@media (max-width: 720px) {
+  .workspace-sidebar-handle-left { display: none; }
+}
+
+html.dark .workspace-resizable > .cfp-panel {
+  background: var(--background);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+html.dark .workspace-resizable > .cfp-panel :is(.cfp-hd, .cfp-tabs) {
+  background: var(--card);
+  border-color: var(--border);
+}
+html.dark .workspace-resizable > .cfp-panel :is(.cfp-nm, .cfp-tab.on) { color: var(--foreground); }
+html.dark .workspace-resizable > .cfp-panel :is(.cfp-ic, .cfp-ab, .cfp-x, .cfp-tab:not(.on)) {
+  color: var(--muted-foreground);
+}
+.workspace-markdown-preview {
+  background: var(--background);
+  color: var(--foreground);
+}
+.workspace-markdown-preview :is(h1, h2, h3, strong) { color: var(--foreground); }
+.workspace-markdown-preview :is(th, td, hr, blockquote) { border-color: var(--border); }
+.workspace-markdown-preview :is(thead th, code:not(pre code)) { background: var(--muted); }
+.workspace-markdown-preview pre { background: var(--card); }
+.workspace-markdown-preview :is(th, td, pre, code) { color: var(--foreground); }
+
+.workspace-resizable > .file-workbench.cfp-panel {
+  background: var(--background);
+}
+.workspace-resizable > .file-workbench .cfp-hd,
+html.dark .workspace-resizable > .file-workbench .cfp-hd {
+  height: 40px;
+  padding-inline: 10px;
+  background: var(--background);
+  border-color: var(--border);
+}
+.workspace-resizable > .file-workbench .cfp-ic,
+html.dark .workspace-resizable > .file-workbench .cfp-ic {
+  background: transparent;
+  color: var(--muted-foreground);
+}

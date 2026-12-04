@@ -2,23 +2,25 @@
 
 import React, { useState } from "react";
 import { useTranslations } from "next-intl";
-import { AlertCircle, Brain, ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
+import { Brain, ChevronDown, ChevronRight, Copy, Sparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import type { UIMessage } from "ai";
-import { ToolCallBlock, detectToolFailure } from "./tool-call-block";
+import { ToolCallBlock } from "./tool-call-block";
 import type { ToolInvocationPart } from "./tool-call-block";
-import { BreathingBorder, ThinkingParticles } from "@/components/ui/particle-effect";
 import {
   remarkPlugins,
   rehypePlugins,
   markdownComponents,
 } from "@/lib/markdown/shared-components";
+import { WorkspaceAttachmentList } from "./workspace-attachment-list";
+import { readWorkspaceAttachments } from "@/lib/agent/workspace-attachments";
 import { getImageFileParts } from "@/lib/ai/message-attachments";
 import { ImageAttachmentGrid } from "@/components/ui/image-attachment-grid";
 import { toast } from "sonner";
-import { conclusionFilesFromToolInputs } from "@/lib/shell/conclusion-files";
+import { conclusionFilesFromToolParts } from "@/lib/shell/conclusion-files";
 import { isEmptyAssistantMessage } from "@/lib/agent/sanitize-agent-messages";
-import { readReplyUsage } from "@/lib/billing/reply-usage-types";
+import { formatReplyUsage, type ReplyUsage } from "@/lib/billing/reply-usage-types";
+import type { FeedbackTarget } from "@/lib/reply-feedback";
 import { MessageActionBar } from "@/components/shell/message-action-bar";
 
 /** XML tag used to identify compacted context summary messages. */
@@ -81,15 +83,23 @@ function ContextSummaryBlock({ text }: { text: string }) {
 function AgentMessageImpl({
   message,
   onOpenFile,
+  workspacePath,
   modelName,
   hideActions,
+  billingUsage,
+  feedbackScope,
+  persistReply,
 }: {
   message: UIMessage;
   onOpenFile?: (path: string) => void;
+  workspacePath?: string;
   /** Shown at the end of an answer so the row has context, not just a copy link. */
   modelName?: string;
   /** 回答仍在生成中时隐藏底部操作栏，生成完毕后再显示。 */
   hideActions?: boolean;
+  billingUsage?: ReplyUsage;
+  feedbackScope?: Omit<FeedbackTarget, "replyId">;
+  persistReply?: () => Promise<void>;
 }) {
   const t = useTranslations("agent");
   const tShell = useTranslations("shell");
@@ -104,6 +114,8 @@ function AgentMessageImpl({
         .map((p) => p.text)
         .join("") ?? "";
 
+    const attachments = readWorkspaceAttachments(message.metadata);
+
     // Render context summary messages with special UI
     if (isContextSummaryMessage(text)) {
       return <ContextSummaryBlock text={text} />;
@@ -112,7 +124,7 @@ function AgentMessageImpl({
     return (
       <div className="group flex justify-end animate-slide-in-up">
         <div className="ib-askwrap">
-          <button
+          {!!text && <button
             type="button"
             className="ib-msgcopy"
             aria-label="复制这条提问"
@@ -122,9 +134,10 @@ function AgentMessageImpl({
             }}
           >
             <Copy className="h-3 w-3" />
-          </button>
+          </button>}
           <div className="ib-user-bubble min-w-0 max-w-full rounded-[13px] rounded-br-[4px] border border-[#e2e5dd] bg-[#eceee8] px-3.5 py-2.5">
             <div className="space-y-2">
+              {workspacePath && <WorkspaceAttachmentList paths={attachments} workspacePath={workspacePath} onOpenFile={onOpenFile} />}
               <ImageAttachmentGrid
                 attachments={getImageFileParts(message)}
                 imageClassName="h-32 w-32"
@@ -140,34 +153,24 @@ function AgentMessageImpl({
     );
   }
 
-  // Find the last reasoning part index so only it gets the active animation
-  const lastReasoningIndex = message.parts
-    ? message.parts.reduce((acc, part, idx) => part.type === "reasoning" ? idx : acc, -1)
-    : -1;
+  const isTool = (part: UIMessage["parts"][number]) =>
+    part.type.startsWith("tool-") || part.type === "dynamic-tool";
+  const isExecution = (part: UIMessage["parts"][number]) =>
+    isTool(part) || part.type === "reasoning" || part.type === "step-start";
+  const parts = message.parts ?? [];
   const assistantText = (message.parts ?? [])
     .filter((part): part is { type: "text"; text: string } => part.type === "text")
     .map((part) => part.text)
     .join("\n\n")
     .trim();
   const conclusionFiles = onOpenFile
-    ? conclusionFilesFromToolInputs(
+    ? conclusionFilesFromToolParts(
         (message.parts ?? [])
-          .filter((part) => part.type.startsWith("tool-") || part.type === "dynamic-tool")
-          .map((part) => (part as { input?: unknown }).input),
+          .filter((part) => part.type.startsWith("tool-") || part.type === "dynamic-tool"),
       )
     : [];
 
-  // 检测本条消息内失败的工具步骤：任意一步失败就在消息顶部主动告知，
-  // 避免用户只看文本答复而漏掉折叠区里的红色失败提示。
-  const failedTools = (message.parts ?? [])
-    .filter((part) => part.type.startsWith("tool-") || part.type === "dynamic-tool")
-    .map((part) => {
-      const tp = part as unknown as ToolInvocationPart;
-      const toolName = tp.toolName ?? (tp.type.startsWith("tool-") ? tp.type.slice(5) : "工具");
-      return { ...detectToolFailure(toolName, tp.state, tp.output), toolName, state: tp.state };
-    })
-    .filter((x) => x.failed);
-  const hasFailedTool = failedTools.length > 0;
+  const usageText = formatReplyUsage(billingUsage);
   if (isEmptyAssistantMessage(message)) return null;
 
   // Assistant message — render parts
@@ -177,21 +180,6 @@ function AgentMessageImpl({
         <Sparkles className="h-[17px] w-[17px]" strokeWidth={2.2} />
       </div>
       <div className="min-w-0 flex-1 space-y-2">
-      {hasFailedTool && (
-        <div className="ib-msg-fail-banner" role="alert">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <div className="min-w-0">
-            <div className="ib-msg-fail-title">
-              {failedTools.length === 1
-                ? "有一步执行失败，本次任务未完成"
-                : "多个步骤执行失败，本次任务未完成"}
-            </div>
-            {failedTools[0]?.reason && (
-              <div className="ib-msg-fail-reason">{failedTools[0].reason}</div>
-            )}
-          </div>
-        </div>
-      )}
       {message.parts?.map((part, i) => {
         if (part.type === "text") {
           const text = (part as { type: "text"; text: string }).text;
@@ -199,7 +187,7 @@ function AgentMessageImpl({
           return (
             <div
               key={i}
-              className="chat-prose text-sm max-w-none text-agent-foreground [&_p]:my-1.5 [&_pre]:bg-agent-card-bg [&_pre]:border [&_pre]:border-agent-border [&_pre]:rounded-lg [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_code]:text-agent-code [&_code]:break-all [&_h1]:text-agent-foreground [&_h2]:text-agent-foreground [&_h3]:text-agent-foreground [&_a]:text-agent-accent [&_strong]:text-agent-foreground [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 dark:prose-invert"
+              className="chat-prose agent-answer-prose text-sm max-w-none text-agent-foreground [&_p]:my-1.5 [&_pre]:bg-agent-card-bg [&_pre]:border [&_pre]:border-agent-border [&_pre]:rounded-lg [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_code]:text-agent-code [&_code]:break-all [&_h1]:text-agent-foreground [&_h2]:text-agent-foreground [&_h3]:text-agent-foreground [&_a]:text-agent-accent [&_strong]:text-agent-foreground [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 dark:prose-invert"
             >
               <ReactMarkdown
                 remarkPlugins={remarkPlugins}
@@ -210,52 +198,33 @@ function AgentMessageImpl({
           );
         }
 
-        // Tool invocation parts — type starts with "tool-"
-        if (
-          part.type.startsWith("tool-") ||
-          part.type === "dynamic-tool"
-        ) {
-          const previous = message.parts?.[i - 1];
-          const startsExecution = !previous || !(previous.type.startsWith("tool-") || previous.type === "dynamic-tool");
-          return (
-            <React.Fragment key={i}>
-              {startsExecution && (
-                <div className="ib-execution-label text-[12px] text-[#57574f]">{tShell("execution")}</div>
-              )}
-              <ToolCallBlock
-                part={part as unknown as ToolInvocationPart}
-              />
-            </React.Fragment>
-          );
-        }
+        if (isExecution(part)) {
+          if (i > 0 && isExecution(parts[i - 1])) return null;
+          let end = i + 1;
+          while (end < parts.length && isExecution(parts[end])) end++;
+          const steps = parts.slice(i, end);
+          const toolCount = steps.filter(isTool).length;
+          if (!steps.some(step => step.type !== "step-start")) return null;
 
-        // Reasoning part
-        if (part.type === "reasoning") {
-          const reasoning = (part as { type: "reasoning"; text: string }).text;
-          const isLatest = i === lastReasoningIndex;
           return (
-            <BreathingBorder key={i} isActive={isLatest}>
-              <details className="ib-reasoning text-agent-muted text-xs rounded-lg p-2 relative min-h-[60px]">
-                <ThinkingParticles isActive={isLatest} />
-                <summary className="cursor-pointer hover:text-agent-accent flex items-center gap-2 relative z-10">
-                  <div className="relative flex items-center justify-center">
-                    {/* Rotating ring */}
-                    <div className="absolute h-5 w-5 animate-spin rounded-full border border-transparent border-t-[#4f5bd5]/60" style={{ animationDuration: '1.5s' }} />
-                    {/* Pulsing core */}
-                    <span className="inline-block h-2.5 w-2.5 rounded-full bg-gradient-to-r from-[#4f5bd5] to-[#7f8bff] animate-pulse" />
-                  </div>
-                  <span className="font-medium text-[#4f5bd5]">Thinking...</span>
-                  <div className="flex gap-0.5 ml-1">
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#4f5bd5] [animation-delay:-0.3s]" />
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#4f5bd5] [animation-delay:-0.15s]" />
-                    <span className="h-1 w-1 animate-bounce rounded-full bg-[#4f5bd5]" />
-                  </div>
-                </summary>
-                <pre className="whitespace-pre-wrap mt-2 pl-3 border-l-2 border-[#d9ddfb] text-agent-muted relative z-10">
-                  {reasoning}
-                </pre>
-              </details>
-            </BreathingBorder>
+            <details key={i} className="group/run my-2 min-w-0 text-[11px] text-muted-foreground">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded px-1 py-1 font-medium focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="size-3.5 transition-transform group-open/run:rotate-90" aria-hidden="true" />
+                {toolCount ? `执行记录 · ${toolCount} 次工具调用` : "思考记录"}
+              </summary>
+              <div className="ml-2.5 min-w-0 border-l border-border pl-2">
+                {steps.map((step, index) => {
+                  if (isTool(step)) return <ToolCallBlock key={index} part={step as unknown as ToolInvocationPart} />;
+                  if (step.type !== "reasoning" || !step.text.trim()) return null;
+                  return <details key={index} className="px-2 py-1">
+                    <summary className="cursor-pointer truncate">
+                      {step.state === "streaming" ? "思考中" : "已思考"} · {step.text.replace(/\s+/g, " ").trim()}
+                    </summary>
+                    <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words py-1">{step.text}</div>
+                  </details>;
+                })}
+              </div>
+            </details>
           );
         }
 
@@ -291,10 +260,14 @@ function AgentMessageImpl({
       {assistantText && !hideActions ? (
         <MessageActionBar
           text={assistantText}
-          billingUsage={readReplyUsage(message.metadata)}
+          billingUsage={billingUsage}
+          feedbackTarget={feedbackScope ? { ...feedbackScope, replyId: message.id } : undefined}
+          persistReply={persistReply}
           modelName={modelName}
           createdAt={(message as { createdAt?: Date | string }).createdAt}
         />
+      ) : !hideActions && usageText ? (
+        <p className="px-1 text-right text-xs text-muted-foreground" role="status">{usageText}</p>
       ) : null}
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  deriveAgentSessionTitle,
   deriveSessionTitle,
   isDefaultSessionName,
   isDefaultResearchName,
@@ -9,6 +10,11 @@ import {
 describe("deriveSessionTitle", () => {
   it("去请求前缀并取第一个分句", () => {
     expect(deriveSessionTitle("帮我分析一下时间序列 Transformer 的架构，顺便对比 CNN。")).toMatch(/^时间序列/);
+  });
+
+  it("Agent 保留完整分句，用于顶栏和已有会话标题还原", () => {
+    expect(deriveAgentSessionTitle("Retrive smiles of aspirin and compute its QED score"))
+      .toBe("Retrive smiles of aspirin and compute its QED score");
   });
 
   it("保留短问题原文", () => {

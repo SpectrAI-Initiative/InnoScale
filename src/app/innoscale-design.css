@@ -135,6 +135,7 @@
 .viewbody .ib-answer h3 {letter-spacing: -0.02em !important; color: var(--is-ink) !important;}
 
 .viewbody .chat-prose {font-size: 13.5px !important; line-height: 1.72 !important; color: var(--is-ink) !important;}
+html:not(.dark) .viewbody :is(.agent-answer-prose, .ib-user-text) { color: #141414 !important; }
 
 .viewbody .chat-prose code:not(pre code) {font-size: 12px !important; background: var(--chat-inline-code, #f0f2ec) !important; border: 1px solid var(--is-line-soft) !important; border-radius: 5px !important; padding: 1px 5px !important;}
 
@@ -636,6 +637,12 @@
   box-shadow: none !important;
   transition: border-color .14s ease, box-shadow .14s ease;
 }
+
+.wl-page .ws-card .wsc-nm {
+  min-width: 0;
+  color: var(--is-ink);
+}
+html.dark .wl-page .ws-card .wsc-nm { color: var(--foreground); }
 
 .ws-card:hover { border-color: var(--is-accent-line) !important; box-shadow: var(--is-sh-2) !important; }
 

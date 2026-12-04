@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 import type { UIMessage } from "ai";
 import { mergeMessageLists, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
+import { MAX_STORED_AGENT_SESSION_NAME } from "@/lib/agent/session-title";
 import { stripFilePartsForStorage } from "@/lib/ai/message-attachments";
 import {
   CosPreconditionError,
@@ -12,7 +13,6 @@ import {
 import { requireCosConfig, type CosConfig } from "./cos-config";
 
 export const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const MAX_SESSION_NAME = 80;
 const INDEX_RETRIES = 8;
 const ANONYMOUS_OWNER = "anonymous";
 
@@ -82,7 +82,7 @@ export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
 function trimName(name: string | undefined, fallback: string): string {
   const trimmed = name?.trim() ?? "";
   if (!trimmed) return fallback;
-  return trimmed.slice(0, MAX_SESSION_NAME);
+  return trimmed.slice(0, MAX_STORED_AGENT_SESSION_NAME);
 }
 
 function nowIso(): string {

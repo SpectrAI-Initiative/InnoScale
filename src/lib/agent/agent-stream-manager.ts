@@ -114,6 +114,7 @@ class AgentStreamManager {
   ): Promise<void> {
     const entry = this.streams.get(key);
     if (!entry) return;
+    let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 
     try {
       // Step 1: Parse raw bytes into UIMessageChunk stream
@@ -140,6 +141,7 @@ class AgentStreamManager {
       // Step 3: Iterate over the message stream – each yield is the latest
       // snapshot of the assistant message being built.
       for await (const message of messageStream) {
+        if (this.streams.get(key) !== entry) continue;
         // Update or add this message in the entry
         const existingIdx = entry.messages.findIndex((m) => m.id === message.id);
         if (existingIdx >= 0) {
@@ -148,30 +150,21 @@ class AgentStreamManager {
           entry.messages.push(message);
         }
 
-        // Periodically persist to localStorage (time-based; content may change without part-count changes)
+        // Remounted panels receive live snapshots independently of disk writes.
         const now = Date.now();
+        if (entry.subscribers.size && notifyTimer === undefined) {
+          notifyTimer = setTimeout(() => {
+            notifyTimer = undefined;
+            if (this.streams.get(key) === entry) this.notifySubscribers(entry);
+          }, 50);
+        }
+
         if (now - lastSaveTime > SAVE_INTERVAL) {
           lastSaveTime = now;
-          // Defer non-critical saves to idle time to avoid blocking the main thread,
-          // and only notify listeners after the save has completed so they see
-          // the latest persisted state in localStorage.
           const runSaveAndNotify = () => {
+            if (this.streams.get(key) !== entry || entry.status !== "streaming") return;
             this.saveToLocalStorage(entry);
-            // Only dispatch the cross-tab event when the panel is unmounted
-            // (no direct subscribers). Otherwise the mounted panel handles updates.
-            if (entry.subscribers.size === 0) {
-              this.notifyUpdate(entry);
-            } else {
-              // When there are subscribers, notify them directly while avoiding
-              // the global cross-tab event.
-              for (const callback of entry.subscribers) {
-                try {
-                  callback();
-                } catch {
-                  // Swallow subscriber errors to avoid breaking the stream loop.
-                }
-              }
-            }
+            if (entry.subscribers.size === 0) this.notifyUpdate(entry);
           };
           if (typeof requestIdleCallback !== "undefined") {
             requestIdleCallback(() => runSaveAndNotify(), { timeout: 3000 });
@@ -181,6 +174,7 @@ class AgentStreamManager {
         }
       }
 
+      if (this.streams.get(key) !== entry) return;
       // Final persist
       this.saveToLocalStorage(entry);
       entry.status = "done";
@@ -189,6 +183,7 @@ class AgentStreamManager {
       // Auto-cleanup completed entries to prevent memory leaks
       this.scheduleCleanup(key);
     } catch (err) {
+      if (this.streams.get(key) !== entry) return;
       const isAbort =
         err instanceof DOMException && err.name === "AbortError";
       if (!isAbort) {
@@ -207,6 +202,8 @@ class AgentStreamManager {
       this.notifyDone(entry);
       // Auto-cleanup completed entries to prevent memory leaks
       this.scheduleCleanup(key);
+    } finally {
+      clearTimeout(notifyTimer);
     }
   }
 
@@ -266,10 +263,14 @@ class AgentStreamManager {
     };
   }
 
-  private notifyUpdate(entry: StreamEntry): void {
+  private notifySubscribers(entry: StreamEntry): void {
     for (const cb of entry.subscribers) {
       try { cb(); } catch { /* ignore */ }
     }
+  }
+
+  private notifyUpdate(entry: StreamEntry): void {
+    this.notifySubscribers(entry);
     // Fire the cross-tab event used by the existing persistence logic
     try {
       window.dispatchEvent(

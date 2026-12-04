@@ -6,6 +6,7 @@ import { jsonException, requiredSearchParam } from "@/lib/api-errors";
 
 const MIME_TYPES: Record<string, string> = {
   pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",

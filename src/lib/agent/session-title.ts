@@ -1,9 +1,11 @@
+export const MAX_STORED_AGENT_SESSION_NAME = 80;
+
 /**
  * 从用户第一条提问中提取简洁的任务名。
  * 纯文本提取，不依赖模型调用：去掉常见请求前缀，取第一个完整分句，
  * 并限制长度，保证侧栏窄列能完整显示。
  */
-export function deriveSessionTitle(input: string): string {
+export function deriveSessionTitle(input: string, maxLength = 14): string {
   const cleaned = input
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`[^`]*`/g, " ")
@@ -25,7 +27,12 @@ export function deriveSessionTitle(input: string): string {
     core = next;
   }
   core = core || firstClause;
-  return core.length > 14 ? `${core.slice(0, 14)}…` : core;
+  return core.length > maxLength ? `${core.slice(0, maxLength)}…` : core;
+}
+
+/** Keep the complete task name visible in the conversation header. */
+export function deriveAgentSessionTitle(input: string): string {
+  return deriveSessionTitle(input, Infinity);
 }
 
 /** 只有默认名（任务1 / 任务2 …）才允许被首条提问自动覆盖。 */
