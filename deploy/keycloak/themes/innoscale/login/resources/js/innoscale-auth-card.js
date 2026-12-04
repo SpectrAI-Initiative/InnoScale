@@ -20,7 +20,7 @@ if (window.self !== window.top) {
 
 document.addEventListener("DOMContentLoaded", () => {
   const header = document.getElementById("kc-header");
-  if (header && window.self === window.top) {
+  if (header) {
     const intro = document.createElement("section");
     intro.className = "innoscale-auth-intro";
     const title = document.createElement("h2");
@@ -40,6 +40,26 @@ document.addEventListener("DOMContentLoaded", () => {
     intro.append(title, summary, list);
     header.append(intro);
     header.classList.add("innoscale-has-intro");
+    const card = header.closest(".pf-v5-c-login__container");
+    if (card && window.self === window.top) {
+      const close = document.createElement("a");
+      close.className = "innoscale-auth-close";
+      close.href = "/";
+      close.setAttribute("aria-label", document.documentElement.lang.startsWith("zh") ? "关闭" : "Close");
+      close.textContent = "×";
+      card.append(close);
+    }
+  }
+
+  const title = document.getElementById("kc-page-title");
+  const subtitle = document.querySelector("#kc-form-login")
+    ? "使用机构邮箱和密码，直接进入你的工作空间"
+    : document.querySelector("#kc-register-form") ? "输入邮箱，验证后完成注册" : "";
+  if (title && subtitle) {
+    const description = document.createElement("p");
+    description.className = "innoscale-auth-subtitle";
+    description.textContent = subtitle;
+    title.after(description);
   }
 
   const form = document.getElementById("kc-passwd-update-form");

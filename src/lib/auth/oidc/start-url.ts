@@ -20,7 +20,7 @@ export function buildIdentityStartHref(
   const params = new URLSearchParams({
     next: parseCliHandoffParams(source)
       ? accountEntryHref("login", source)
-      : action === "register" ? `/enter?${onboarding}` : destination,
+      : action === "register" && source.get("embedded") !== "1" ? `/enter?${onboarding}` : destination,
   });
   if (action === "register") params.set("action", "register");
   if (email) params.set("email", email);

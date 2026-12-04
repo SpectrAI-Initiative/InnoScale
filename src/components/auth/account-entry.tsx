@@ -37,11 +37,16 @@ export function AccountEntry({ action }: { action: "login" | "register" }) {
       if (embedded && window.top && window.top !== window) window.top.location.replace(destination);
       else window.location.replace(destination);
     } else if (!user && !oidcUnavailable && !oidcError && !embedded) {
-      window.location.replace(start);
+      const modal = new URLSearchParams({ account: action });
+      if (next) modal.set("next", next);
+      const email = params.get("email");
+      if (email) modal.set("email", email);
+      window.location.replace(cliHandoff ? start : `/?${modal}`);
     }
-  }, [cliHandoff, embedded, isAuthDisabled, isLoading, next, oidcError, oidcUnavailable, start, user, signedOut]);
+  }, [action, params, cliHandoff, embedded, isAuthDisabled, isLoading, next, oidcError, oidcUnavailable, start, user, signedOut]);
 
   if (signedOut || isLoading || isAuthDisabled || (user && !cliHandoff)) {
+    if (embedded) return null;
     return <AuthShell><p role="status" className="lgs-redirect">正在准备账号服务…</p></AuthShell>;
   }
 

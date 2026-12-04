@@ -5,7 +5,7 @@ import { oidcRepository } from "./repository";
 import { attachAuthCookies, createAuthSession } from "../server";
 import { isAuthDisabled } from "../mode";
 import { resolveRoleAwareRedirectPath } from "../redirect-policy";
-import { resolveSafeRedirectPath } from "../cli-handoff";
+import { parseCliHandoffParams, resolveSafeRedirectPath } from "../cli-handoff";
 import { ACCOUNT_EMAIL_PATTERN } from "./start-url";
 
 function noCache(response: NextResponse) {
@@ -53,6 +53,30 @@ export async function startOidc(request: NextRequest) {
   }
 }
 
+function completeBrowserLogin(returnTo: string, role: "admin" | "user", origin: string, iframe: boolean, needsNickname: boolean) {
+  const destination = new URL(resolveRoleAwareRedirectPath(returnTo, role, "/"), origin);
+  const embedded = destination.pathname === "/login" && destination.searchParams.get("embedded") === "1";
+  let next = embedded
+    ? resolveRoleAwareRedirectPath(destination.searchParams.get("next"), role, "/enter")
+    : destination.pathname + destination.search + destination.hash;
+  if (needsNickname && !parseCliHandoffParams(destination.searchParams)) {
+    const params = new URLSearchParams({ register: "complete", next });
+    next = `/enter?${params}`;
+  }
+  if (!embedded && !iframe) return NextResponse.redirect(new URL(next, origin));
+
+  // Email action links also run inside the homepage's dialog. Finish in
+  // the top-level page even if the original auth request was not embedded.
+  const nonce = randomValue();
+  const target = JSON.stringify(next).replace(/</g, "\\u003c");
+  return new NextResponse(`<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace(${target}); } catch { location.replace(${target}); }</script>`, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+    },
+  });
+}
+
 export async function callbackOidc(request: NextRequest) {
   let response: NextResponse;
   let secure = true;
@@ -68,10 +92,11 @@ export async function callbackOidc(request: NextRequest) {
     const tx = await oidcRepository.consume(digest(state), digest(binding));
     if (!tx || params.has("error") || !params.get("code")) throw new Error("Invalid or expired login");
     const identity = await exchange(config, params.get("code")!, tx);
-    const user = await oidcRepository.resolve(identity);
+    const keycloak = isKeycloakMode();
+    const user = await oidcRepository.resolve(keycloak ? { ...identity, name: "" } : identity);
     const session = await createAuthSession(user.id);
-    const destination = resolveRoleAwareRedirectPath(tx.returnTo, user.role, "/");
-    response = attachAuthCookies(NextResponse.redirect(new URL(destination, new URL(config.redirectUri).origin)), session);
+    response = attachAuthCookies(completeBrowserLogin(tx.returnTo, user.role, new URL(config.redirectUri).origin,
+      request.headers.get("sec-fetch-dest") === "iframe", keycloak && user.needsNickname), session);
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
     response = redirectTo("/login?oidc_error=1");

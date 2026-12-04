@@ -1,47 +1,61 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isCompletedEmailAction } from "@/lib/auth/oidc/action-completion";
 import { X } from "lucide-react";
-import { accountEntryHref, buildIdentityStartHref } from "@/lib/auth/oidc/start-url";
-import { AuthIntro } from "./auth-shell";
 
-export function QuickAuthDialog({ open, onClose, next }: { open: boolean; onClose: () => void; next: string }) {
+export function QuickAuthDialog({ href, onClose, resumeEmailAction = false }: { href: string | null; onClose: () => void; resumeEmailAction?: boolean }) {
+  const resumed = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const entry = new URLSearchParams({ next });
-  const finish = new URLSearchParams({ embedded: "1", next });
-  const source = new URLSearchParams({ next: `/login?${finish}` });
+  const observer = useRef<ResizeObserver | null>(null);
+  const [height, setHeight] = useState(520);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    resumed.current = false;
     const element = dialog.current;
-    if (open && element && !element.open) element.showModal();
-    if (!open && element?.open) element.close();
-  }, [open]);
+    if (!href || !element) return;
+    if (!element.open) element.showModal();
+    return () => {
+      observer.current?.disconnect();
+      element.close();
+    };
+  }, [href]);
 
+  if (!href) return null;
   return (
-    <dialog ref={dialog} className="gld-native" aria-labelledby="gld-login-title"
+    <dialog ref={dialog} className="gld-native" aria-label="InnoScale 账号"
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
-      {open && <div className="gld-backdrop" onMouseDown={(event) => {
+      <div className="gld-backdrop gld-auth-overlay" onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}>
-        <div className="gld-card">
-          <button type="button" className="gld-close" onClick={onClose} aria-label="关闭登录弹窗">
+        <div className="gld-auth-window">
+          <button type="button" className="gld-close" onClick={onClose} aria-label="关闭账号弹窗">
             <X aria-hidden="true" />
           </button>
-          <section className="gld-intro"><AuthIntro /></section>
-          <section className="gld-panel">
-            <div className="gld-form">
-              <h3 id="gld-login-title">登录 InnoScale</h3>
-              <p className="gld-sub">使用机构邮箱和密码，直接进入你的工作空间</p>
-              <iframe className="gld-identity-frame" title="InnoScale 登录表单"
-                referrerPolicy="no-referrer" src={buildIdentityStartHref("login", source)} />
-              <p className="gld-alt">
-                还没有账号？
-                <button type="button" onClick={() => window.location.assign(accountEntryHref("register", entry))}>创建账号</button>
-              </p>
-            </div>
-          </section>
+          <iframe key={href} title="InnoScale 账号" referrerPolicy="no-referrer" src={href}
+            style={{ height }} onLoad={(event) => {
+              observer.current?.disconnect();
+              const frame = event.currentTarget;
+              const document = frame.contentDocument;
+              const info = document?.querySelector("#kc-info-message .instruction");
+              const actionPage = document?.location.pathname.startsWith("/auth/realms/innoscale/login-actions/");
+              if (resumeEmailAction && !resumed.current && actionPage &&
+                isCompletedEmailAction(info?.textContent ?? "")) {
+                resumed.current = true;
+                const completion = new URLSearchParams({ embedded: "1", next: "/enter" });
+                const next = new URLSearchParams({ next: `/login?${completion}` });
+                frame.contentWindow?.location.replace(`/api/auth/oidc/start?${next}`);
+                return;
+              }
+              const card = document?.querySelector(".pf-v5-c-login__container");
+              if (!card) return;
+              const resize = () => setHeight(Math.ceil(card.getBoundingClientRect().height));
+              observer.current = new ResizeObserver(resize);
+              observer.current.observe(card);
+              resize();
+            }} />
         </div>
-      </div>}
+      </div>
     </dialog>
   );
 }

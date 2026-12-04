@@ -570,8 +570,6 @@ a:hover,
 /* 注册表单较长：把两侧标题固定在同一水平线，避免右栏被顶到卡片最上沿 */
 .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main {justify-content: flex-start !important;}
 .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header {padding-top: 127px !important;}
-/* 注册页左侧品牌区整体下移到与右栏标题齐平（用户截图要求：红框 → 绿框位置）。 */
-.pf-v5-c-login__container:has(#kc-register-form) #kc-header {padding-top: 127px !important;}
 .pf-v5-c-login__container > .pf-v5-c-login__main-footer:empty {display: none !important;}
 .pf-v5-c-login__container > .pf-v5-c-login__footer {display: none !important;}
 
@@ -609,9 +607,6 @@ a:hover,
   border: 0 !important;
   border-radius: 0 !important;
 }
-.pf-v5-c-login__container:has(#kc-register-form) #kc-header {
-  padding-top: 78px !important;
-}
 .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main {
   justify-content: center !important;
 }
@@ -624,22 +619,7 @@ a:hover,
   margin-inline: auto !important;
 }
 .innoscale-confirmation-hidden { display: none !important; }
-.innoscale-embedded .pf-v5-c-login__container {
-  display: block !important;
-  box-shadow: none !important;
-}
-.innoscale-embedded #kc-header,
-.innoscale-embedded #kc-registration-container {
-  display: none !important;
-}
-.innoscale-embedded .pf-v5-c-login__main { padding-top: 20px !important; }
-.innoscale-embedded .pf-v5-c-login__main-header,
-.innoscale-embedded .pf-v5-c-login__main-body {
-  padding-inline: 12px !important;
-}
-
 @media (max-width: 760px) {
-  .pf-v5-c-login__container:has(#kc-register-form) #kc-header { padding-top: 22px !important; }
   .pf-v5-c-login__container:has(#kc-register-form) .pf-v5-c-login__main-header { padding-top: 26px !important; }
   .pf-v5-c-login__container { align-content: start; }
 }
@@ -726,7 +706,137 @@ a:hover,
 
 .innoscale-signing-out #kc-logout-confirm { visibility: hidden; }
 
-/* The surrounding handoff modal owns the headline, introduction and footer. */
-.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main-header { display: none !important; }
-.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main { padding-top: 0 !important; }
-.innoscale-embedded body:has(#kc-form-login) .pf-v5-c-login__main-body { padding: 4px 3px 8px !important; }
+/* Keep Keycloak verification and resend actions in the existing auth layout. */
+#keycloak-bg:has(#kc-info .instruction) .pf-v5-c-login__main-body > .instruction {
+  margin: 8px 0 12px !important;
+  padding: 16px !important;
+  border: 1px solid var(--is-line);
+  border-radius: 12px;
+  background: var(--innoscale-register-surface, #fff);
+  color: var(--is-ink);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+#keycloak-bg:has(.pf-v5-c-login__main-body > .instruction) #kc-info,
+#keycloak-bg:has(.pf-v5-c-login__main-body > .instruction) #kc-info-wrapper {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 3px !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+#keycloak-bg:has(.pf-v5-c-login__main-body > .instruction) #kc-info .instruction {
+  margin: 6px 0 0 !important;
+  font-size: 13px;
+  line-height: 1.65;
+}
+#keycloak-bg:has(.pf-v5-c-login__main-body > .instruction) #kc-info .instruction a {
+  display: inline-flex;
+  margin-top: 5px;
+  color: var(--is-accent);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* The same single card wraps every hosted identity step. */
+body#keycloak-bg {
+  background: #f2f3ef !important;
+}
+.pf-v5-c-login {
+  display: grid !important;
+  place-items: center !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-height: 100dvh !important;
+  padding: 32px 16px !important;
+}
+.pf-v5-c-login__container {
+  box-sizing: border-box !important;
+  position: relative;
+  width: min(920px, 100%) !important;
+  min-height: 520px !important;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr) !important;
+  overflow: hidden !important;
+  border: 1px solid var(--is-line) !important;
+  border-radius: 20px !important;
+  background: #fff !important;
+  box-shadow: 0 38px 90px -38px rgba(18, 20, 16, .4) !important;
+}
+.pf-v5-c-login__main {
+  min-width: 0;
+  padding: 32px 0 !important;
+}
+.pf-v5-c-login__main-body > .pf-v5-u-mb-md-on-md:has(.subtitle) {
+  display: none;
+}
+.innoscale-auth-close {
+  position: absolute;
+  z-index: 2;
+  inset: 12px 14px auto auto;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--is-muted);
+  font-size: 24px;
+  text-decoration: none;
+}
+.innoscale-auth-close:hover { background: var(--is-accent-soft); }
+@media (max-width: 760px) {
+  .pf-v5-c-login__container {
+    grid-template-columns: minmax(0, 1fr) !important;
+    min-height: 0 !important;
+    max-width: 420px !important;
+  }
+  #kc-header { display: none !important; }
+  .pf-v5-c-login__main {
+    grid-row: 1 !important;
+    padding: 42px 0 24px !important;
+  }
+  .pf-v5-c-login__main-header { padding-top: 0 !important; }
+}
+
+.innoscale-embedded .pf-v5-c-login {
+  padding: 0 !important;
+  min-height: 0 !important;
+}
+.innoscale-embedded .pf-v5-c-login__container {
+  width: 100% !important;
+  margin: 0 !important;
+}
+
+/* The app owns the backdrop; match the handoff dialog inside it. */
+.innoscale-embedded #kc-header {
+  padding: 38px 36px !important;
+  background: radial-gradient(80% 55% at 0% 0%, rgba(79, 91, 213, .13), transparent 70%),
+    linear-gradient(160deg, #f8f9f6 0%, #f1f3ff 100%) !important;
+}
+.innoscale-embedded .innoscale-auth-intro h2 { margin-top: 56px; }
+.innoscale-embedded .innoscale-auth-intro p { margin-top: 18px; font-size: 12.5px; }
+.innoscale-embedded .innoscale-auth-intro ul { margin-top: 30px; }
+.innoscale-embedded .innoscale-auth-intro li { font-size: 11.5px; }
+.innoscale-embedded :is(.pf-v5-c-login__main-header, .pf-v5-c-login__main-body) {
+  width: min(100%, 452px) !important;
+  padding-inline: 56px !important;
+}
+.innoscale-embedded #kc-page-title {
+  font-size: 20px !important;
+  line-height: 1.35 !important;
+  font-weight: 680 !important;
+}
+.innoscale-auth-subtitle {
+  margin: 8px 0 0;
+  color: var(--is-muted);
+  font-size: 12.5px;
+}
+.innoscale-embedded #kc-register-form > .pf-v5-c-login__main-footer-band {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #eef0e9;
+}
+@media (max-width: 760px) {
+  .innoscale-embedded :is(.pf-v5-c-login__main-header, .pf-v5-c-login__main-body) {
+    padding-inline: 24px !important;
+  }
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { QuickAuthDialog } from "@/components/auth/quick-auth-dialog";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import {
   ArrowUp,
@@ -17,7 +18,6 @@ import {
   UserRound,
   Zap,
 } from "lucide-react";
-import { QuickAuthDialog } from "@/components/auth/quick-auth-dialog";
 
 const BRAND_LOGO =
   "/innoscale-logo.png";
@@ -30,23 +30,27 @@ const CHIPS = [
 
 /**
  * Signed-out surface: the same conversation shell a signed-in user sees, with
- * empty data. All affordances open the in-page login dialog; only the identity
- * verification step leaves for the OIDC provider.
+ * empty data. Authentication actions open the branded OneID card.
  */
 /** 新手引导第 1 步「下一步」触发的全局登录事件 */
 export const OPEN_LOGIN_EVENT = "innoscale:open-login";
 
-export function GuestHome() {
-  const [authOpen, setAuthOpen] = useState(false);
-  const goLogin = useCallback(() => setAuthOpen(true), []);
-  const closeAuth = useCallback(() => setAuthOpen(false), []);
-
-  // 接收新手引导的「下一步」请求，直接拉起登录弹窗
-  useEffect(() => {
-    const handler = () => setAuthOpen(true);
-    window.addEventListener(OPEN_LOGIN_EVENT, handler);
-    return () => window.removeEventListener(OPEN_LOGIN_EVENT, handler);
+export function GuestHome({ authHref }: { authHref?: string } = {}) {
+  const [href, setHref] = useState<string | null>(authHref ?? null);
+  const goLogin = useCallback(() => {
+    const finish = new URLSearchParams({ embedded: "1", next: "/enter" });
+    const start = new URLSearchParams({ next: `/login?${finish}` });
+    setHref(`/api/auth/oidc/start?${start}`);
   }, []);
+  const closeAuth = () => {
+    setHref(null);
+    if (authHref) window.history.replaceState(null, "", "/");
+  };
+
+  useEffect(() => {
+    window.addEventListener(OPEN_LOGIN_EVENT, goLogin);
+    return () => window.removeEventListener(OPEN_LOGIN_EVENT, goLogin);
+  }, [goLogin]);
 
   return (
     <main className="app guest-app">
@@ -144,7 +148,7 @@ export function GuestHome() {
         </div>
       </section>
 
-      <QuickAuthDialog open={authOpen} onClose={closeAuth} next="/enter" />
+      <QuickAuthDialog href={href} onClose={closeAuth} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
     </main>
   );
 }

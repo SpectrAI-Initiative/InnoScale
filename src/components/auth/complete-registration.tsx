@@ -34,16 +34,15 @@ export function CompleteRegistration({ destination }: { destination: string }) {
   }
 
   return (
-    <AuthShell>
-      <h1 className="lgs-title">设置昵称</h1>
-      <p className="lgs-sub">邮箱已验证。昵称可重复，你仍使用邮箱登录。</p>
+    <AuthShell overlay labelledBy="complete-registration-title">
+      <h1 className="lgs-title" id="complete-registration-title">设置昵称</h1>
       <form className="lgs-formbody" onSubmit={submit}>
         <label className="lgs-label" htmlFor="register-name">昵称</label>
-        <input id="register-name" name="name" className="lgs-input" autoComplete="nickname"
+        <input id="register-name" name="name" autoComplete="nickname"
           maxLength={40} disabled={saving} required />
         {error && <p className="lgs-err" role="alert">{error}</p>}
-        <button className="lgs-btn" type="submit" disabled={saving}>
-          {saving ? "正在保存…" : "完成注册"}
+        <button className="gld-primary" type="submit" disabled={saving}>
+          {saving ? "正在保存…" : "继续"}
         </button>
       </form>
     </AuthShell>

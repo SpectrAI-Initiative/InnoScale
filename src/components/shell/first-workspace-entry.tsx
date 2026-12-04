@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { AuthShell } from "@/components/auth/auth-shell";
+import { GuestHome } from "./guest-home";
 import { normalizeWorkspaceBrowseSettings, type WorkspaceBrowseSettingsResponse } from "@/lib/workspace-settings";
 
 const DEFAULT_WORKSPACE = "我的空间";
@@ -54,12 +56,14 @@ export function FirstWorkspaceEntry() {
   }, [attempt]);
 
   return (
-    <main className="workspace-entry">
+    <>
+      <div inert><GuestHome /></div>
+      <AuthShell overlay labelledBy="workspace-entry-title">
+        <h1 className="lgs-title" id="workspace-entry-title">准备工作空间</h1>
       {error ? (
         <>
-          <h1>没能进入工作空间</h1>
           <p role="alert">{error}</p>
-          <button className="lgs-btn" type="button" onClick={() => {
+          <button className="gld-primary" type="button" onClick={() => {
             request.current = null;
             setError("");
             setAttempt((value) => value + 1);
@@ -67,6 +71,7 @@ export function FirstWorkspaceEntry() {
           <Link className="workspace-entry-link" href="/">返回工作空间列表</Link>
         </>
       ) : <p role="status">正在准备你的第一个工作空间…</p>}
-    </main>
+      </AuthShell>
+    </>
   );
 }

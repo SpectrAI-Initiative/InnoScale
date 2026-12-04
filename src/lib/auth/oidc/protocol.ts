@@ -3,7 +3,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { validateEndpoint, type OidcConfig } from "./config";
 
 export const OIDC_COOKIE = "INNOSCALE_oidc_binding";
-export const TRANSACTION_SECONDS = 600;
+export const TRANSACTION_SECONDS = 1200;
 export const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
 export const randomValue = () => randomBytes(32).toString("base64url");
 export interface Identity { issuer: string; subject: string; email: string; name: string }
@@ -114,5 +114,5 @@ export async function exchange(config: OidcConfig, code: string, tx: Transaction
     throw new Error("A verified email claim is required");
   }
   return { issuer: config.issuer, subject: payload.sub, email,
-    name: (name ?? "Researcher").slice(0, 200) };
+    name: (name ?? "").slice(0, 200) };
 }

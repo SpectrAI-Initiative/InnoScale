@@ -29,16 +29,15 @@ export function AuthIntro() {
   );
 }
 
-export function AuthShell({ children }: { children: ReactNode }) {
+export function AuthShell({ children, labelledBy, overlay }: { children: ReactNode; labelledBy?: string; overlay?: boolean }) {
   return (
-    <main className="lgs">
-      <section className="lgs-hero gld-intro">
-        <AuthIntro />
-      </section>
-
-      <section className="lgs-panel">
-        <div className="lgs-form">{children}</div>
-      </section>
+    <main className={overlay ? "gld-backdrop gld-profile-overlay" : "gld-backdrop gld-profile-completion"} aria-labelledby={labelledBy} role={overlay ? "dialog" : undefined} aria-modal={overlay || undefined}>
+      <div className="gld-card">
+        <section className="gld-intro"><AuthIntro /></section>
+        <section className="gld-panel">
+          <div className="gld-form">{children}</div>
+        </section>
+      </div>
     </main>
   );
 }
