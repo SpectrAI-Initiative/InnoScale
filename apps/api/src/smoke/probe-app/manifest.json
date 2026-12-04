@@ -1,0 +1,5 @@
+{
+  "pinId": "2.1.4",
+  "version": "probe",
+  "entry": { "format": "module", "url": "app.js" }
+}

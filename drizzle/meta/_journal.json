@@ -19,8 +19,15 @@
     {
       "idx": 2,
       "version": "5",
-      "when": 1796112211758,
-      "tag": "0002_agent_runtime_sessions",
+      "when": 1796055798118,
+      "tag": "0002_sandbox_broker",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1796410648279,
+      "tag": "0003_agent_runtime_sessions",
       "breakpoints": true
     }
   ]

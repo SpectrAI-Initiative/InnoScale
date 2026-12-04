@@ -7,14 +7,17 @@
 # be corrected against what the runtime really sends.
 #
 # Usage:
-#   scripts/opencode-smoke.sh              # gates 0-4 in order; stops at the first failure
+#   scripts/opencode-smoke.sh              # gates 0-5 in order; stops at the first failure
 #   scripts/opencode-smoke.sh 2            # rerun one gate (needs an earlier full run)
 #   scripts/opencode-smoke.sh cleanup      # remove the smoke stack and its images
 #   scripts/opencode-smoke.sh recheck      # gate 2's assertions on the saved samples; needs no Docker
+#   scripts/opencode-smoke.sh browser      # the run for a browser (the runbook's gate 6): stack, control plane,
+#                                         # frontend; waits until Ctrl-C
 #
 # The control plane runs on the host from apps/api/dist-smoke (built by
 # `npm run build:smoke`): the real app with in-memory users, workspaces and
-# bindings, so gate 4 exercises the real cookie and binding checks.
+# bindings, so gate 4 exercises the real cookie and binding checks, and gate 5
+# the routes the frontend calls and the requests the official App makes first.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +32,8 @@ relay_port=18787
 base="http://127.0.0.1:${port}"
 relay="http://127.0.0.1:${relay_port}"
 gateway="$relay/api/opencode"         # OpenCode's /api/x is $gateway/api/x
+web_port=5173
+probe_pin=2.1.4                       # the probe page is published under the pin the runtime runs
 compose=(docker compose -p "$project" -f "$state/compose.yml")
 image="innoscale-smoke-opencode:2.1.4"
 
@@ -61,8 +66,41 @@ gate_done() {
   step=0
 }
 
+# probe_dir : where the frontend loads the official App of the runtime's pin
+# from (ignored by git). The browser run installs the probe page there.
+probe_dir="$root/apps/web/public/opencode-app/$probe_pin"
+probe_made_dir=false
+
+# remove_probe : take the probe page out again, if this machine's run put it
+# there. Anything else found beside it is left alone.
+remove_probe() {
+  [[ -f "$state/probe-installed" ]] || return 0
+  rm -f "$probe_dir/app.js" "$probe_dir/manifest.json" "$state/probe-installed"
+  $probe_made_dir && rmdir "$probe_dir" 2>/dev/null || true
+}
+
+# ensure_secrets : the runtime password, the relay key, the fixture users' session
+# tokens and the secret their signatures are made with. Random per machine, kept
+# in the ignored state dir so reruns and single gates use the same values.
+ensure_secrets() {
+  mkdir -p "$state"
+  if [[ ! -s "$state/password" ]]; then
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/password"
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/relay-key"
+    chmod 600 "$state/password" "$state/relay-key"
+  fi
+  relay_key="$(cat "$state/relay-key")"
+  if [[ ! -s "$state/alice-token" ]]; then
+    for name in auth-secret alice-token bob-token; do
+      head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$name"
+    done
+    chmod 600 "$state"/*-token "$state/auth-secret"
+  fi
+}
+
 cleanup() {
   say "Removing the smoke stack"
+  remove_probe
   [[ -f "$state/compose.yml" ]] && "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   info "done"
@@ -97,13 +135,14 @@ jget() {
   ' "$1" "$2"
 }
 
-# assistant_text FILE : concatenated text of the last assistant message.
+# assistant_text FILE : the text of every assistant message, concatenated. A
+# turn with a tool call has two assistant messages, one per step; the list is
+# newest first, so "the last one" would be the tool step, which has no text.
 assistant_text() {
   node -e '
     const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const m = v.data.filter((x) => x.type === "assistant").pop();
-    if (!m) process.exit(1);
-    process.stdout.write(m.content.filter((c) => c.type === "text").map((c) => c.text || "").join(""));
+    const text = (m) => (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
+    process.stdout.write(v.data.filter((x) => x.type === "assistant").map(text).join(""));
   ' "$1"
 }
 
@@ -240,8 +279,97 @@ binding_ids() {
   jget "$state/g4-binding.json" opencodeSessionIds
 }
 
-# relay_pid : pid of the relay this script started; empty while none runs.
+# same_json FILE FILE : exit 0 when two JSON files hold the same value. The
+# order of object keys does not count.
+same_json() {
+  node -e '
+    const fs = require("fs");
+    const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+    const sort = (v) =>
+      Array.isArray(v) ? v.map(sort)
+      : v !== null && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])]))
+      : v;
+    const canon = (file) => JSON.stringify(sort(read(file)));
+    process.exit(canon(process.argv[1]) === canon(process.argv[2]) ? 0 : 1);
+  ' "$1" "$2"
+}
+
+# fixture_answer PATH [PRODUCT_SESSION [OPENCODE_SESSION]] -> stdout : one
+# answer of apps/api/src/testing/fixtures/agent-runtime.json, the file the
+# frontend's tests read too. PATH is dotted: `config`, `cold`, `ready`,
+# `refusals.forbidden.body`. The two ids are replaced when given.
+fixture_answer() {
+  node -e '
+    const value = process.argv[1].split(".").reduce((node, key) => node[key], require("./apps/api/src/testing/fixtures/agent-runtime.json"));
+    if (process.argv[2] && value && typeof value === "object") {
+      if ("productSessionId" in value) value.productSessionId = process.argv[2];
+      if (process.argv[3] && "opencodeSessionId" in value) value.opencodeSessionId = process.argv[3];
+    }
+    process.stdout.write(JSON.stringify(value));
+  ' "$@"
+}
+
+# runtime_ids -> the ids of the sessions the runtime lists, sorted, one a line.
+# Newest first upstream, so a session created in between shows in the
+# difference even when the page is cut.
+runtime_ids() {
+  oc GET "/api/session?limit=100" > "$state/runtime-sessions.json"
+  node -e '
+    const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const list = Array.isArray(v) ? v : (v.data ?? []);
+    process.stdout.write(list.map((s) => s.id).sort().join("\n"));
+  ' "$state/runtime-sessions.json"
+}
+
+# runtime_call COOKIE METHOD URL [curl args...] -> the status; the body lands
+# in g5-answer.json. An empty COOKIE sends none. Used for the routes the
+# frontend calls (the runtime of one product session), which sit beside the
+# Next app's workspace routes, so `api` does not reach them.
+runtime_call() {
+  local cookie="$1"; shift
+  local headers=()
+  [[ -n "$cookie" ]] && headers=(-H "Cookie: $cookie")
+  curl -sS --max-time 30 -o "$state/g5-answer.json" -w '%{http_code}' -X "$1" "$2" "${headers[@]}" "${@:3}"
+}
+
+# build_runtime_image : pull the pinned upstream image through our thin Dockerfile.
+# Non-zero when it failed; the output is in $state/build.out.
+build_runtime_image() {
+  docker build -q -t "$image" \
+      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}" \
+      -f deploy/opencode/Dockerfile deploy/opencode > "$state/build.out" 2>&1
+}
+
+# write_compose : the smoke stack, only the sidecar, published on localhost so
+# curl can reach it. The relay runs on the host and is reached through
+# host.docker.internal.
+write_compose() {
+  mkdir -p "$work/research" "$work/other"
+  cat > "$state/compose.yml" <<EOF
+services:
+  opencode:
+    image: $image
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: "$(cat "$state/password")"
+      INNOSCALE_RELAY_KEY: "$relay_key"
+      INNOSCALE_RELAY_BASE_URL: "http://host.docker.internal:${relay_port}/relay/v1"
+      OPENCODE_CONFIG: /etc/opencode/opencode.json
+    ports:
+      - "127.0.0.1:${port}:4096"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - $work/research:/research
+      - $work/other:/other
+      - $root/deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
+    restart: unless-stopped
+EOF
+}
+
+# relay_pid / vite_pid : pids of the processes this script started; empty while none runs.
 relay_pid=""
+vite_pid=""
 
 # stop_relay : stop the relay this script started, if any. Also the EXIT trap,
 # so no relay outlives the script. A pid file cannot do that on Windows: a
@@ -252,7 +380,21 @@ stop_relay() {
   wait "$relay_pid" 2>/dev/null || true
   relay_pid=""
 }
-trap stop_relay EXIT
+# stop_vite : stop the frontend's dev server this script started, if any.
+stop_vite() {
+  [[ -n "$vite_pid" ]] || return 0
+  kill "$vite_pid" 2>/dev/null || true
+  wait "$vite_pid" 2>/dev/null || true
+  vite_pid=""
+}
+
+# stop_run : the EXIT trap, so nothing this script started outlives it.
+stop_run() {
+  stop_vite
+  stop_relay
+  remove_probe
+}
+trap stop_run EXIT
 trap 'exit 130' INT TERM
 
 # start_relay : run the control plane on the host as a child of this script,
@@ -304,6 +446,81 @@ mkdir -p "$state" "$work/research" "$work/other"
 run_gate() { [[ "$gate" == "all" || "$gate" == "$1" ]]; }
 needs_stack() { [[ -f "$state/compose.yml" ]] || { say "Gate $1 needs the stack: run scripts/opencode-smoke.sh first"; exit 1; }; }
 
+# ── the browser run ──────────────────────────────────────────────────────────
+# install_probe : copy the probe page (apps/api/src/smoke/probe-app) to where the
+# frontend loads the official App from. It stands in for that build and speaks
+# OpenCode 2.1.4 through the Gateway the way the App has to.
+install_probe() {
+  local source="$root/apps/api/src/smoke/probe-app"
+  if [[ -d "$probe_dir" && -n "$(ls -A "$probe_dir")" ]]; then
+    say "Something is already in apps/web/public/opencode-app/$probe_pin; the probe page would be mixed with it. Move it away first."
+    exit 1
+  fi
+  [[ -d "$probe_dir" ]] || { mkdir -p "$probe_dir"; probe_made_dir=true; }
+  cp "$source/manifest.json" "$source/app.js" "$probe_dir/"
+  touch "$state/probe-installed"
+}
+
+# start_vite : the frontend's dev server, its /api proxied to this control
+# plane. Started through node directly, for the same reason as the relay.
+start_vite() {
+  WEB_API_PROXY_TARGET="$relay" node apps/web/node_modules/vite/bin/vite.js apps/web --host 127.0.0.1 --port "$web_port" \
+    > "$state/vite.log" 2>&1 < /dev/null &
+  vite_pid=$!
+}
+
+# `browser` : the run for a browser, the runbook's gate 6 (walked by hand or by
+# a browser automation). Starts the stack, the control plane and the frontend's
+# dev server, installs the probe page, says where to go, and waits. The
+# frontend then runs for real: its own pages, the control plane's cookie checks
+# and runtime routes, the Gateway and a real OpenCode; only the official App is
+# a stand-in.
+if [[ "$gate" == "browser" ]]; then
+  [[ -f "$env_smoke" && -n "$(smoke_env DEEPSEEK_API_KEY)" ]] || { say "Missing $env_smoke with DEEPSEEK_API_KEY"; exit 1; }
+  docker info --format '{{.ServerVersion}}' > /dev/null 2>&1 || { say "Docker is not running"; exit 1; }
+  test -f apps/web/node_modules/vite/bin/vite.js || { say "The frontend's dependencies are not installed: npm --prefix apps/web ci"; exit 1; }
+
+  ensure_secrets
+  say "the runtime"
+  if docker image inspect "$image" > /dev/null 2>&1; then ok "runtime image already built"
+  else
+    say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
+    if build_runtime_image; then ok "runtime image built"
+    else
+      bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
+      info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
+      exit 1
+    fi
+  fi
+  write_compose
+  "${compose[@]}" up -d > "$state/up.out" 2>&1 || { bad "compose up"; tail -n 15 "$state/up.out"; exit 1; }
+
+  say "the control plane on the host (in-memory users and bindings, no database)"
+  start_relay
+  if wait_http "$relay/health" 20; then ok "control plane is up on $relay"
+  else bad "the control plane did not start"; tail -n 15 "$state/relay.log" | sed 's/^/      /'; exit 1; fi
+  if wait_http "$base/api/session/active" 90; then ok "opencode serve is listening on $port"
+  else bad "opencode did not start"; "${compose[@]}" logs --tail 40 opencode | sed 's/^/      /'; exit 1; fi
+
+  say "the frontend"
+  install_probe
+  ok "probe page installed in apps/web/public/opencode-app/$probe_pin"
+  start_vite
+  if wait_http "http://127.0.0.1:${web_port}/" 60; then ok "frontend dev server is up on http://127.0.0.1:${web_port}"
+  else bad "the frontend did not start"; tail -n 20 "$state/vite.log" | sed 's/^/      /'; exit 1; fi
+
+  say "Ready for the browser"
+  info "Open   http://127.0.0.1:${web_port}/workspace/ws-smoke   (signed in as alice by the smoke control plane)"
+  info "Walk   docs/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
+  info "       ask, streaming reply, allow one permission, answer, interrupt"
+  info "Stop   Ctrl-C stops the frontend and the control plane; scripts/opencode-smoke.sh cleanup removes the stack"
+  wait "$vite_pid" || true
+  say "The frontend stopped"
+  tail -n 15 "$state/vite.log" | sed 's/^/      /'
+  exit 1
+fi
+
+
 # recheck : gate 2's assertions on the samples of the previous run. Needs no
 # Docker, so the checks can be corrected against real events in between runs.
 if [[ "$gate" == "recheck" ]]; then
@@ -332,21 +549,7 @@ if run_gate 0; then
 fi
 
 # ── secrets: read once, kept in the ignored state dir so later gates can rerun ──
-if [[ ! -s "$state/password" ]]; then
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/password"
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/relay-key"
-  chmod 600 "$state/password" "$state/relay-key"
-fi
-relay_key="$(cat "$state/relay-key")"
-
-# The fixture users' session tokens and the secret their signatures are made
-# with. Random per machine; the control plane of the smoke is told both.
-if [[ ! -s "$state/alice-token" ]]; then
-  for name in auth-secret alice-token bob-token; do
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$state/$name"
-  done
-  chmod 600 "$state"/*-token "$state/auth-secret"
-fi
+ensure_secrets
 product="ses_product1"
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -355,37 +558,14 @@ say "Gate 1 — OpenCode alone: start, auth, provider, relay, real turn"
 if run_gate 1; then
   if [[ ! -f "$env_smoke" ]]; then say "Missing $env_smoke"; exit 1; fi
   say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
-  if docker build -q -t "$image" \
-      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}" \
-      -f deploy/opencode/Dockerfile deploy/opencode > "$state/build.out" 2>&1; then ok "runtime image built"
+  if build_runtime_image; then ok "runtime image built"
   else
     bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
     info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
     exit 1
   fi
 
-  # Only the sidecar, published on localhost so curl can reach it. The relay
-  # runs on the host and is reached through host.docker.internal.
-  cat > "$state/compose.yml" <<EOF
-services:
-  opencode:
-    image: $image
-    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
-    environment:
-      OPENCODE_PASSWORD: "$(cat "$state/password")"
-      INNOSCALE_RELAY_KEY: "$relay_key"
-      INNOSCALE_RELAY_BASE_URL: "http://host.docker.internal:${relay_port}/relay/v1"
-      OPENCODE_CONFIG: /etc/opencode/opencode.json
-    ports:
-      - "127.0.0.1:${port}:4096"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - $work/research:/research
-      - $work/other:/other
-      - $root/deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
-    restart: unless-stopped
-EOF
+  write_compose
   "${compose[@]}" up -d > "$state/up.out" 2>&1 || { bad "compose up"; tail -n 15 "$state/up.out"; exit 1; }
 
   say "starting the control plane on the host (in-memory users and bindings, no database)"
@@ -434,8 +614,8 @@ EOF
 fi
 
 sid="$(cat "$state/g1-session-id" 2>/dev/null || true)"
-# Gates 2 to 4 run real turns through the sidecar; make sure the relay answers.
-if run_gate 2 || run_gate 3 || run_gate 4; then needs_stack 2; ensure_relay; fi
+# Gates 2 to 5 run real turns through the sidecar; make sure the relay answers.
+if run_gate 2 || run_gate 3 || run_gate 4 || run_gate 5; then needs_stack 2; ensure_relay; fi
 
 # ═══════════════════════════════════════════════════════════════════════════
 say "Gate 2 — the real event stream"
@@ -738,6 +918,192 @@ if run_gate 4; then
   ids="$(binding_ids)"
   [[ "$ids" != *"$long_id"* ]] && ok "the deleted session is forgotten ($ids)" || bad "the deleted session is still recorded: $ids"
   gate_done 4
+fi
+
+# ═══════════════════════════════════════════════════════════════════════════
+say "Gate 5 — the frontend's contract: config, the runtime routes, the App's first requests"
+# ═══════════════════════════════════════════════════════════════════════════
+# What apps/web asks before it mounts the official App, and what the App then
+# asks the Gateway first, every request carrying the session header. The
+# answers are compared with apps/api/src/testing/fixtures/agent-runtime.json,
+# the file the frontend's own tests read.
+if run_gate 5; then
+  needs_stack 5
+  alice="$(cookie_for alice)"
+  bob="$(cookie_for bob)"
+  fresh="ses_product2"                       # alice's; in Agent History, never bound by gate 4
+  routes="$relay/api/workspaces/ws-smoke/agent-sessions"
+
+  say "the addresses the frontend starts from"
+  code="$(runtime_call "$alice" GET "$relay/api/agent-runtime/config")"
+  [[ "$code" == "200" ]] && ok "GET /api/agent-runtime/config: 200" || bad "GET /api/agent-runtime/config: expected 200, got $code"
+  fixture_answer config > "$state/g5-config.want"
+  check "the config is the shared fixture's, field for field" same_json "$state/g5-answer.json" "$state/g5-config.want"
+  code="$(runtime_call "" GET "$relay/api/agent-runtime/config")"
+  [[ "$code" == "401" ]] && ok "the config without cookies: 401" || bad "the config without cookies: expected 401, got $code"
+
+  say "opening a session starts nothing"
+  runtime_ids > "$state/g5-ids-0.txt"
+  code="$(runtime_call "$alice" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d '{"intent":"open"}')"
+  [[ "$code" == "200" ]] && ok "POST …/runtime { intent: \"open\" }: 200" || bad "open: expected 200, got $code"
+  fixture_answer cold "$fresh" > "$state/g5-cold.want"
+  check "a session that is not running answers cold, as in the fixture" same_json "$state/g5-answer.json" "$state/g5-cold.want"
+  code="$(runtime_call "$alice" GET "$routes/$fresh/runtime")"
+  [[ "$code" == "200" ]] && check "GET …/runtime answers the same cold" same_json "$state/g5-answer.json" "$state/g5-cold.want" \
+    || bad "GET …/runtime: expected 200, got $code"
+  runtime_ids > "$state/g5-ids-1.txt"
+  started="$(comm -13 "$state/g5-ids-0.txt" "$state/g5-ids-1.txt" | tr '\n' ' ')"
+  [[ -z "$started" ]] && ok "and the runtime has no session it did not have before" || bad "opening a session started something on the runtime: $started"
+
+  say "continuing the session: the control plane asks the runtime for the first session"
+  code="$(runtime_call "$alice" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d '{"intent":"continue"}')"
+  [[ "$code" == "200" ]] && ok "POST …/runtime { intent: \"continue\" }: 200" || bad "continue: expected 200, got $code"
+  cp "$state/g5-answer.json" "$state/g5-ready.json"
+  oc_id="$(jget "$state/g5-ready.json" opencodeSessionId || true)"
+  [[ -n "$oc_id" ]] && ok "the answer names the runtime session: $oc_id" || bad "the ready answer has no opencodeSessionId"
+  # The fixture's ids are examples; the real ones are whatever this run produced.
+  fixture_answer ready "$fresh" "$oc_id" > "$state/g5-ready.want"
+  check "a running session answers ready, as in the fixture" same_json "$state/g5-ready.json" "$state/g5-ready.want"
+  oc_dir /research GET "/api/session/$oc_id" > "$state/g5-oc-session.json"
+  [[ "$(jget "$state/g5-oc-session.json" data.location.directory)" == "/research" ]] \
+    && ok "on the runtime, the session lives in the workspace directory /research" || bad "the runtime session is not in /research"
+  if grep -q '"action":"webfetch","resource":"\*","effect":"deny"' "$state/g5-oc-session.json"; then
+    ok "and it carries the forced deny rule, although no browser sent rules"
+  else bad "the session the control plane created has no forced deny rule"; fi
+  api "$alice" GET "/sessions/$fresh" > "$state/g5-binding.json"
+  [[ "$(jget "$state/g5-binding.json" opencodeSessionIds)" == *"$oc_id"* ]] \
+    && ok "the binding records the runtime session" || bad "the binding does not record $oc_id"
+  runtime_ids > "$state/g5-ids-2.txt"
+  started="$(comm -13 "$state/g5-ids-1.txt" "$state/g5-ids-2.txt" | tr '\n' ' ')"
+  [[ "$started" == "$oc_id " ]] && ok "exactly one session was started on the runtime" || bad "continue started: '$started' (expected only $oc_id)"
+  code="$(runtime_call "$alice" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d '{"intent":"continue"}')"
+  [[ "$code" == "200" && "$(jget "$state/g5-answer.json" opencodeSessionId)" == "$oc_id" ]] \
+    && ok "continuing again keeps the same runtime session" || bad "a second continue: HTTP $code"
+  runtime_ids > "$state/g5-ids-3.txt"
+  [[ -z "$(comm -13 "$state/g5-ids-2.txt" "$state/g5-ids-3.txt")" ]] && ok "and starts nothing more" || bad "the second continue started another session"
+
+  say "the official App's first requests, each with the session header, through the Gateway"
+  product="$fresh"                         # `gw` names the product session in its header
+  # Read from the 2.1.4 sources (packages/client/src/solid/data.ts): the health
+  # probe; on server.connected the active sessions; then the workspace's
+  # resources, each scoped with location[directory], and the session's documents.
+  for route in "/api/info" "/api/session/active" "/api/project" \
+                "/api/agent?location[directory]=/research" "/api/command?location[directory]=/research" \
+                "/api/model?location[directory]=/research" "/api/provider?location[directory]=/research" \
+                "/api/skill?location[directory]=/research" \
+                "/api/session/$oc_id" "/api/session/$oc_id/message?order=desc&limit=50" \
+                "/api/session/$oc_id/inbox" "/api/session/$oc_id/permission"; do
+    code="$(code_of "$gateway$route" -g -H "Cookie: $alice" -H "x-innoscale-session: $fresh")"
+    [[ "$code" == "200" ]] && ok "GET $route: 200" || bad "GET $route: expected 200, got $code"
+  done
+  # Reported, not judged. The session list is what the App's own index reads:
+  # upstream's list is not scoped by location[directory], and the Gateway
+  # leaves it so (a multi-user item), so the App sees the titles of sessions
+  # that are not this binding's. What Settings reads is refused as designed.
+  gw "$alice" GET "/api/session?limit=100" > "$state/g5-list.json"
+  # No backticks and no apostrophes inside: bash reads the quotes of $(...) first.
+  info "$(node -e '
+    const fs = require("fs");
+    const listed = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data;
+    const mine = new Set(JSON.parse(fs.readFileSync(process.argv[2], "utf8")).opencodeSessionIds);
+    const dirs = new Set(listed.map((s) => s.location && s.location.directory));
+    const own = listed.filter((s) => mine.has(s.id)).length;
+    console.log("the session list of the App, read through the Gateway: " + listed.length + " sessions, " + own + " of this binding, in " + dirs.size + " directories");
+  ' "$state/g5-list.json" "$state/g5-binding.json")"
+  code="$(code_of "$gateway/api/config/shells" -H "Cookie: $alice" -H "x-innoscale-session: $fresh")"
+  info "what Settings reads, GET /api/config/shells, answers $code (the App catches its failure)"
+
+  say "a real turn on the session the control plane created, read from the Gateway's stream"
+  curl -sS -N --max-time 400 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $fresh" > "$state/g5-global.sse" 2>/dev/null &
+  feed_pid=$!
+  wait_feed "$state/g5-global.sse" || info "NOTE: no server.connected yet; the first events may be missing"
+  check "the stream's first frame is server.connected" bash -c "head -c 400 '$state/g5-global.sse' | grep -q 'server.connected'"
+  # The App has the runtime approve shell commands with a rule on the session.
+  code="$(code_of "$gateway/api/session/$oc_id" -X PATCH -H "Cookie: $alice" -H "x-innoscale-session: $fresh" \
+    -H 'content-type: application/json' -d '{"permissions":[{"action":"shell","resource":"*","effect":"ask"}]}')"
+  [[ "$code" == "204" ]] && ok "the App's rule (shell asks) is set through the Gateway: 204" || bad "PATCH rules: expected 204, got $code"
+  gw "$alice" GET "/api/session/$oc_id" > "$state/g5-rules.json"
+  if grep -q '"action":"shell","resource":"\*","effect":"ask"' "$state/g5-rules.json" && grep -q '"action":"webfetch","resource":"\*","effect":"deny"' "$state/g5-rules.json"; then
+    ok "the session's rules are [shell asks, webfetch denied]"
+  else bad "the session's rules are not [app's rule, forced deny]"; head -c 600 "$state/g5-rules.json" | sed 's/^/      /'; fi
+
+  ended="$(ends_of "$state/g5-global.sse" "$oc_id")"
+  code="$(code_of "$gateway/api/session/$oc_id/prompt" -X POST -H "Cookie: $alice" -H "x-innoscale-session: $fresh" \
+    -H 'content-type: application/json' \
+    -d '{"text":"Run the shell command `ls -la` in the current directory and tell me what you see. End your answer with the words: contract-ok","delivery":"queue"}')"
+  [[ "$code" == 2* ]] && ok "the prompt was accepted through the Gateway (HTTP $code)" || bad "prompt through the Gateway: HTTP $code"
+  per=""
+  for ((i = 0; i < 60; i++)); do
+    gw "$alice" GET "/api/session/$oc_id/permission" > "$state/g5-permission.json"
+    per="$(jget "$state/g5-permission.json" 'data.0.id' || true)"
+    [[ -n "$per" ]] && break
+    [[ "$(ends_of "$state/g5-global.sse" "$oc_id")" -gt "$ended" ]] && break
+    sleep 2
+  done
+  [[ -n "$per" ]] && ok "the runtime asked for permission: $per" || bad "no permission was asked for the shell command"
+  sleep 1
+  session_events "$state/g5-global.sse" "$oc_id" > "$state/g5-turn.sse"
+  check "permission.asked was on the Gateway's stream" grep -q 'permission\.asked' "$state/g5-turn.sse"
+  if [[ -n "$per" ]]; then
+    code="$(code_of "$gateway/api/session/$oc_id/permission/$per/reply" -X POST -H "Cookie: $alice" -H "x-innoscale-session: $fresh" \
+      -H 'content-type: application/json' -d '{"decision":"once"}')"
+    [[ "$code" == "204" ]] && ok "the reply (once) was accepted: 204" || bad "permission reply: expected 204, got $code"
+  fi
+  if wait_end_after "$state/g5-global.sse" "$oc_id" "$ended"; then ok "the run finished after the reply"
+  else bad "the run did not finish within 240s after the permission reply"; fi
+  session_events "$state/g5-global.sse" "$oc_id" > "$state/g5-turn.sse"
+  # The text comes after the tool ran, so it is looked for only now.
+  check "the reply's text deltas came through the Gateway" grep -q 'session\.text\.delta' "$state/g5-turn.sse"
+  check "the tool ran after the reply (session.tool.success)" grep -q 'session\.tool\.success' "$state/g5-turn.sse"
+  check "permission.replied was recorded" grep -q 'permission\.replied' "$state/g5-turn.sse"
+  check "the run ended with session.execution.succeeded" grep -q 'session\.execution\.succeeded' "$state/g5-turn.sse"
+  gw "$alice" GET "/api/session/$oc_id/message?order=desc&limit=5" > "$state/g5-messages.json"
+  got="$(assistant_text "$state/g5-messages.json" || true)"
+  [[ "$got" == *"contract-ok"* ]] && ok "the assistant's reply came back through the Gateway: \"$got\"" || { bad "assistant reply through the Gateway"; head -c 700 "$state/g5-messages.json" | sed 's/^/      /'; }
+
+  say "interrupting a running turn through the Gateway"
+  gw "$alice" POST "/api/session/$oc_id/prompt" -H 'content-type: application/json' \
+    -d '{"text":"Write a 3000-word essay about the history of the Roman Empire, one paragraph at a time.","delivery":"queue"}' > /dev/null
+  sleep 6
+  intr="$(gw "$alice" POST "/api/session/$oc_id/interrupt")"
+  sleep 3
+  check "interrupt reports interrupted=true" grep -q '"interrupted":true' <<< "$intr"
+  session_events "$state/g5-global.sse" "$oc_id" > "$state/g5-interrupt.sse"
+  check "session.execution.interrupted came through the Gateway" grep -q 'session\.execution\.interrupted' "$state/g5-interrupt.sse"
+  kill $feed_pid 2>/dev/null || true; wait $feed_pid 2>/dev/null || true
+
+  say "the read the mounted App repeats every 10 seconds"
+  code="$(runtime_call "$alice" GET "$routes/$fresh/runtime")"
+  [[ "$code" == "200" ]] && check "still ready, with the same runtime session" same_json "$state/g5-answer.json" "$state/g5-ready.want" \
+    || bad "GET …/runtime after the turn: expected 200, got $code"
+
+  say "what the runtime routes refuse, and that none of it starts anything"
+  code="$(runtime_call "" GET "$routes/$fresh/runtime")"
+  [[ "$code" == "401" ]] && ok "GET without cookies: 401" || bad "GET without cookies: expected 401, got $code"
+  code="$(runtime_call "" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d '{"intent":"continue"}')"
+  [[ "$code" == "401" ]] && ok "continue without cookies: 401" || bad "continue without cookies: expected 401, got $code"
+  for intent in start OPEN; do
+    code="$(runtime_call "$alice" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d "{\"intent\":\"$intent\"}")"
+    [[ "$code" == "400" ]] && ok "an intent the routes do not know (\"$intent\"): 400" || bad "intent \"$intent\": expected 400, got $code"
+  done
+  code="$(runtime_call "$alice" POST "$routes/$fresh/runtime")"
+  [[ "$code" == "400" ]] && ok "no body at all: 400" || bad "a POST without a body: expected 400, got $code"
+  # One answer for everything the caller may not use: the frontend reads a 404
+  # as "the control plane has no such interface yet".
+  fixture_answer refusals.forbidden.body > "$state/g5-forbidden.want"
+  code="$(runtime_call "$bob" GET "$routes/$fresh/runtime")"
+  [[ "$code" == "403" ]] && ok "another user's session: 403, not 404" || bad "bob reading alice's session: expected 403, got $code"
+  check "the refusal is the fixture's" same_json "$state/g5-answer.json" "$state/g5-forbidden.want"
+  code="$(runtime_call "$bob" POST "$routes/$fresh/runtime" -H 'content-type: application/json' -d '{"intent":"continue"}')"
+  [[ "$code" == "403" ]] && ok "another user cannot continue it either: 403" || bad "bob continuing alice's session: expected 403, got $code"
+  code="$(runtime_call "$alice" GET "$routes/ses_missing/runtime")"
+  [[ "$code" == "403" ]] && ok "a session that does not exist: 403, the same answer" || bad "an unknown session: expected 403, got $code"
+  check "so that its existence stays private" same_json "$state/g5-answer.json" "$state/g5-forbidden.want"
+  code="$(runtime_call "$alice" GET "$relay/api/workspaces/ws-nope/agent-sessions/$fresh/runtime")"
+  [[ "$code" == "403" ]] && ok "a workspace that does not exist: 403" || bad "an unknown workspace: expected 403, got $code"
+  runtime_ids > "$state/g5-ids-4.txt"
+  [[ -z "$(comm -13 "$state/g5-ids-3.txt" "$state/g5-ids-4.txt")" ]] && ok "none of it started anything on the runtime" || bad "a refused call started a session"
+  gate_done 5
 fi
 
 printf '\n\033[1mSmoke finished: %s passed, %s failed. Samples in %s\033[0m\n' "$pass" "$fail" "$state"

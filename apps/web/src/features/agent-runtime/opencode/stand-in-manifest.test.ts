@@ -28,7 +28,13 @@ describe("the stand-in App's manifests", () => {
     expect(entry.format).toBe("iframe");
     if (entry.format !== "iframe") throw new Error("expected the page build");
     expect(entry.url).toContain("/opencode-app/mock-v1/index.html?");
-    for (const placeholder of ["session={sessionId}", "server={server}", "theme={theme}", "locale={locale}"]) {
+    for (const placeholder of [
+      "session={sessionId}",
+      "productSession={productSessionId}",
+      "server={server}",
+      "theme={theme}",
+      "locale={locale}",
+    ]) {
       expect(entry.url).toContain(placeholder);
     }
   });

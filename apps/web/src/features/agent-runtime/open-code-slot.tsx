@@ -4,15 +4,18 @@ import { iframeSource, type LoadedOpenCodeApp } from "./opencode/load-opencode-a
 import { installGatewayWatch, observeGatewayResources, type GatewaySignal } from "./gateway-watch";
 import { OpenCodeAppError } from "./opencode/manifest";
 import { parseAppMessage, SHELL_SOURCE, type AppLocale, type AppTheme } from "./opencode/bridge";
+import { absoluteServerUrl, type OpenCodeServerConnection } from "./opencode/server-connection";
 import type { OpenCodeAppDispose, OpenCodeAppProps } from "./opencode/types";
 import { RuntimeStatePanel } from "./runtime-state-panel";
 
 interface OpenCodeSlotProps {
   app: LoadedOpenCodeApp;
-  /** Same-origin Agent Gateway for this session. */
+  /** The Agent Gateway's same-origin path for this session. The App receives it as an absolute URL. */
   serverUrl: string;
   /** opencodeSessionId from the control-plane session mapping. */
   sessionId: string;
+  /** What the App names the product session by at the Gateway (`x-innoscale-session`). */
+  productSessionId: string;
   runtimePin: string;
   /** The shell's light/dark setting and language; the App follows them. */
   theme: AppTheme;
@@ -53,6 +56,7 @@ function OpenCodeSlotMount({
   app,
   serverUrl,
   sessionId,
+  productSessionId,
   runtimePin,
   theme,
   locale,
@@ -68,9 +72,12 @@ function OpenCodeSlotMount({
   useEffect(() => {
     const slot = slotRef.current;
     if (!slot) return;
+    // Upstream 2.1.4 reads the Gateway's base as an absolute URL (server-connection.ts).
+    const server: OpenCodeServerConnection = { type: "http", url: absoluteServerUrl(serverUrl) };
     const props: OpenCodeAppProps = {
-      server: { type: "http", url: serverUrl },
+      server,
       sessionId,
+      productSessionId,
       theme: latest.current.theme,
       locale: latest.current.locale,
     };
@@ -94,7 +101,13 @@ function OpenCodeSlotMount({
       // The fallback named in the design doc: a same-origin page, never the sandbox.
       const iframe = slot.ownerDocument.createElement("iframe");
       iframe.title = "OpenCode";
-      iframe.src = iframeSource(app.src, { sessionId, server: serverUrl, theme: props.theme, locale: props.locale });
+      iframe.src = iframeSource(app.src, {
+        sessionId,
+        productSessionId,
+        server: server.url,
+        theme: props.theme,
+        locale: props.locale,
+      });
       iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads");
       iframe.style.cssText = "display:block;width:100%;height:100%;border:0";
       iframeRef.current = iframe;
@@ -132,18 +145,19 @@ function OpenCodeSlotMount({
         iframeRef.current = null;
       }
     };
-  }, [app, serverUrl, sessionId, onGatewaySignal, onAppPin]);
+  }, [app, serverUrl, sessionId, productSessionId, onGatewaySignal, onAppPin]);
 
   useEffect(() => {
     latest.current = { theme, locale };
     if (app.format === "module") {
-      disposeRef.current?.update?.({ server: { type: "http", url: serverUrl }, sessionId, theme, locale });
+      const server: OpenCodeServerConnection = { type: "http", url: absoluteServerUrl(serverUrl) };
+      disposeRef.current?.update?.({ server, sessionId, productSessionId, theme, locale });
       return;
     }
     const target = iframeRef.current?.contentWindow;
     target?.postMessage({ source: SHELL_SOURCE, type: "theme", theme }, window.location.origin);
     target?.postMessage({ source: SHELL_SOURCE, type: "locale", locale }, window.location.origin);
-  }, [app.format, serverUrl, sessionId, theme, locale]);
+  }, [app.format, serverUrl, sessionId, productSessionId, theme, locale]);
 
   return (
     <div

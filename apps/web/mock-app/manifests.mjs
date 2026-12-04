@@ -3,7 +3,8 @@
  * reads (`src/features/agent-runtime/opencode/manifest.ts`, contract(uanu2002)).
  * Kept apart from the build so a test can feed them to the shell's parser.
  */
-const PAGE_ENTRY = "index.html?session={sessionId}&server={server}&theme={theme}&locale={locale}";
+const PAGE_ENTRY =
+  "index.html?session={sessionId}&productSession={productSessionId}&server={server}&theme={theme}&locale={locale}";
 
 /** `[file name, manifest]` pairs for one pin: the page build, then the module build. */
 export function standInManifests(pin) {

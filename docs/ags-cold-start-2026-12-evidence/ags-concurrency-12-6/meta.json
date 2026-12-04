@@ -1,0 +1,15 @@
+{
+  "runId": "run-20261203-094107-bbc813",
+  "date": "2026-12-03T09:41:07.096Z",
+  "region": "ap-shanghai",
+  "toolName": "innoscale-coldstart-custom",
+  "toolType": "custom",
+  "image": "ccr.ccs.tencentyun.com/ags-image/sandbox-code:latest",
+  "registryType": "personal",
+  "port": 49983,
+  "healthPath": "/health",
+  "timeout": "10m",
+  "mountBucket": null,
+  "mountPath": null,
+  "roleArn": null
+}

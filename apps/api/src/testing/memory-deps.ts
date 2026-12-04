@@ -23,6 +23,8 @@ export interface MemoryDepsOptions {
   /** Product sessions that exist in Agent History, as `ownerUserId/workspaceId/productSessionId`. */
   productSessions?: string[];
   runtime: RuntimeTarget;
+  /** What Billing and the Broker would answer; absent means nothing is refused. */
+  eligibility?: AppDeps["checkEligibility"];
 }
 
 /**
@@ -93,6 +95,7 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
       );
     },
     runtime: options.runtime,
+    checkEligibility: options.eligibility,
   };
 
   return { deps, runtimeSessions };

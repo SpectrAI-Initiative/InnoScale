@@ -145,14 +145,26 @@ describe("createOpenCodeAppLoader", () => {
 });
 
 describe("iframeSource", () => {
-  it("substitutes the session, gateway, theme and language placeholders, URL-encoded", () => {
-    expect(
-      iframeSource("/opencode-app/p/index.html?session={sessionId}&server={server}&theme={theme}&locale={locale}", {
+  it("substitutes the session, product session, gateway, theme and language placeholders, URL-encoded", () => {
+    const filled = iframeSource(
+      "/opencode-app/p/index.html?session={sessionId}&productSession={productSessionId}&server={server}&theme={theme}&locale={locale}",
+      {
         sessionId: "oc a/1",
-        server: "/api/opencode",
+        productSessionId: "ses 1",
+        server: "http://localhost:3000/api/opencode",
         theme: "dark",
         locale: "zh",
-      }),
-    ).toBe("/opencode-app/p/index.html?session=oc%20a%2F1&server=%2Fapi%2Fopencode&theme=dark&locale=zh");
+      },
+    );
+    expect(filled).toBe(
+      "/opencode-app/p/index.html?session=oc%20a%2F1&productSession=ses%201&server=http%3A%2F%2Flocalhost%3A3000%2Fapi%2Fopencode&theme=dark&locale=zh",
+    );
+  });
+
+  it("leaves a page URL that has no product session placeholder as it is", () => {
+    const older = "/opencode-app/p/index.html?session={sessionId}&server={server}&theme={theme}&locale={locale}";
+    expect(iframeSource(older, { sessionId: "oc_1", productSessionId: "ses_1", server: "/api/opencode", theme: "dark", locale: "en" })).toBe(
+      "/opencode-app/p/index.html?session=oc_1&server=%2Fapi%2Fopencode&theme=dark&locale=en",
+    );
   });
 });

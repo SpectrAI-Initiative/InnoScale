@@ -1,6 +1,7 @@
 # Local same-origin gateway: browser stays on http://127.0.0.1:3000
-# / → app, /auth/ → cloud daily Keycloak, /api/opencode and /api/agent-runtime
-# → control plane (api, resolved per request: optional until the "opencode" profile is on).
+# / → app, /auth/ → cloud daily Keycloak, /api/opencode, /api/agent-runtime and a
+# session's /api/workspaces/<id>/agent-sessions/<id>/runtime → control plane
+# (api, resolved per request: optional until the "opencode" profile is on).
 # Requires Docker Compose >= 2.24.4 (!override).
 services:
   innoscale:

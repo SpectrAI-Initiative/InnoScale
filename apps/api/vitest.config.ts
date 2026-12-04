@@ -15,6 +15,8 @@ export default defineConfig({
       "@": path.resolve(here, "../../src"),
       // One drizzle-orm instance for both apps/api and src/lib during tests.
       "drizzle-orm": path.resolve(here, "../../node_modules/drizzle-orm"),
+      // One mysql2 instance to go with it.
+      mysql2: path.resolve(here, "../../node_modules/mysql2"),
     },
   },
 });

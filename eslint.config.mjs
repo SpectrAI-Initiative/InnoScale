@@ -37,6 +37,10 @@ const eslintConfig = defineConfig([
     "apps/*/dist/**",
     // Local Sphinx virtual environment
     ".venv-docs/**",
+    // Scratch git worktrees (AGENTS.md): each is a whole copy of the repository.
+    ".worktrees/**",
+    // Local runtime scratch of the same list (logs, samples, throwaway scripts).
+    ".runtime/**",
   ]),
 ]);
 

@@ -21,7 +21,7 @@
 
 | 产物 | 对应的 manifest | 用途 |
 |------|----------------|------|
-| `index.html` + `assets/` | `manifest.json`（`format: "iframe"`） | 整页应用，由外壳放进同源 iframe。从地址栏读 `session`、`server`、`theme`、`locale`，用 `postMessage` 和外壳同步主题 / 语言，加载后回一声 `hello` |
+| `index.html` + `assets/` | `manifest.json`（`format: "iframe"`） | 整页应用，由外壳放进同源 iframe。从地址栏读 `session`、`productSession`、`server`、`theme`、`locale`，用 `postMessage` 和外壳同步主题 / 语言，加载后回一声 `hello` |
 | `embed.js` + `embed.css` | `manifest.module.json`（`format: "module"`） | 同页挂载。默认导出 `{ pinId, version, mount }`，`mount(slot, props)` 返回带 `update(props)` 的卸载函数 |
 
 默认 pin 是 `mock-v1`；`mock-v2` 是同一份构建的别名（只改写 manifest 里的 `pinId`，用来演示「官方界面与运行时不是同一个 pin」）。两个 manifest 的形状写在不参与构建的 `manifests.mjs` 里，`src/features/agent-runtime/opencode/stand-in-manifest.test.ts` 会把它们喂给外壳的解析器，保证两边对得上。
@@ -54,6 +54,10 @@ mock-app/
 仿真界面不是放静态画面，它调的是 mock Gateway 的 OpenCode 接口子集：`GET /global/health`、`GET /session/:id/message`、`POST /session/:id/prompt`、`POST /session/:id/abort`、`POST /permission/:id/reply`，并通过 `GET /global/event`（SSE）接收 `message.part.updated`、`permission.asked`、`session.idle` 等事件。一轮对话的脚本（思考 → 工具调用请求授权 → 执行 → 流式回复）在 `src/api/mock/opencode-gateway.ts` 里。
 
 客户端（`src/client.ts`）会把每个响应的内容读到结尾，这一条不是可有可无的：外壳在 iframe 方式下靠浏览器的请求记录判断网关是否恢复，而 Chromium 只记录内容被读过的请求。真实的官方界面构建物同样要做到这一点，已写进 `apps/web/README.md` 对官方 App 的要求。
+
+外壳传进来的 `productSessionId` 会作为 `x-innoscale-session` 请求头跟着每一个请求发出去，和真实构建物要做的一样（`SESSION_HEADER`，`src/contract.ts`）。mock Gateway 从地址里取会话，不读这个请求头，所以这一条在 mock 模式下看不出来。
+
+**仿真界面说的是 OpenCode 1.x 的接口**（`/global/health`、`/global/event`、`parts`、`/abort`），2.1.4 里已经换成 `/api/...` 和另一套事件。它只配 mock Gateway 用，接不到真实的 Gateway 上。
 
 ## 检查
 

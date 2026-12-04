@@ -86,7 +86,10 @@ function loaderFor(app: OpenCodeAppModule): OpenCodeAppLoader {
 }
 
 /** The page build of the same pin, as the manifest of the iframe format names it. */
-const PAGE_SRC = "/opencode-app/v2.4.2/index.html?session={sessionId}&server={server}&theme={theme}&locale={locale}";
+const PAGE_SRC =
+  "/opencode-app/v2.4.2/index.html?session={sessionId}&productSession={productSessionId}&server={server}&theme={theme}&locale={locale}";
+/** The Gateway path, as the App receives it: absolute (upstream needs it, see server-connection.ts). */
+const GATEWAY_ABSOLUTE = new URL("/api/opencode", document.baseURI).href;
 const pageLoader: OpenCodeAppLoader = vi.fn().mockResolvedValue({ format: "iframe", pinId: "v2.4.2", version: null, src: PAGE_SRC });
 
 function renderView(options: {
@@ -176,8 +179,14 @@ describe("AgentRuntimeView in opencode mode", () => {
     await waitFor(() => expect(app.mount).toHaveBeenCalledTimes(1));
     const [slotElement, props] = app.mount.mock.calls[0] as [HTMLElement, OpenCodeAppProps];
     expect(slotElement).toBe(slot);
-    expect(props).toEqual({ server: { type: "http", url: "/api/opencode" }, sessionId: "oc_ses-1", theme: "light", locale: "zh" });
-    expect(slot).toHaveTextContent("app v2.4.2 on http /api/opencode for oc_ses-1");
+    expect(props).toEqual({
+      server: { type: "http", url: GATEWAY_ABSOLUTE },
+      sessionId: "oc_ses-1",
+      productSessionId: "ses-1",
+      theme: "light",
+      locale: "zh",
+    });
+    expect(slot).toHaveTextContent(`app v2.4.2 on http ${GATEWAY_ABSOLUTE} for oc_ses-1`);
     expect(slot).toHaveAttribute("data-runtime-pin", "v2.4.2");
     expect(slot).toHaveAttribute("data-app-pin", "v2.4.2");
     expect(screen.getByTestId("agent-runtime-bar")).toHaveTextContent("OpenCode · pin v2.4.2");
@@ -201,14 +210,23 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(app.mount).toHaveBeenCalledTimes(1);
   });
 
-  it("loads the page build in a same-origin iframe with session, gateway, theme and language", async () => {
+  it("hands the App the Gateway the control plane named for this session, as an absolute URL", async () => {
+    const app = mockApp("v2.4.2");
+    renderView({ loader: loaderFor(app), api: runtimeApi({ open: vi.fn().mockResolvedValue(ready({ gatewayBaseUrl: "/api/opencode-eu" })) }) });
+
+    await waitFor(() => expect(app.mount).toHaveBeenCalledTimes(1));
+    const [, props] = app.mount.mock.calls[0] as [HTMLElement, OpenCodeAppProps];
+    expect(props.server.url).toBe(new URL("/api/opencode-eu", document.baseURI).href);
+  });
+
+  it("loads the page build in a same-origin iframe with both sessions, the gateway, theme and language", async () => {
     renderView({ loader: pageLoader });
     const slot = await screen.findByTestId("opencode-slot");
     await waitFor(() => expect(slot).toHaveAttribute("data-app-format", "iframe"));
     const iframe = slot.querySelector("iframe");
     expect(iframe).not.toBeNull();
     expect(iframe!.getAttribute("src")).toBe(
-      "/opencode-app/v2.4.2/index.html?session=oc_ses-1&server=%2Fapi%2Fopencode&theme=light&locale=zh",
+      `/opencode-app/v2.4.2/index.html?session=oc_ses-1&productSession=ses-1&server=${encodeURIComponent(GATEWAY_ABSOLUTE)}&theme=light&locale=zh`,
     );
     expect(iframe!.getAttribute("sandbox")).toContain("allow-scripts");
   });
@@ -655,7 +673,7 @@ describe("AgentRuntimeView while the App is mounted", () => {
     await act(async () => { window.dispatchEvent(new Event("online")); });
 
     const slot = await screen.findByTestId("opencode-slot");
-    await waitFor(() => expect(slot).toHaveTextContent("app v2.5.0 on http /api/opencode for oc_ses-2"));
+    await waitFor(() => expect(slot).toHaveTextContent(`app v2.5.0 on http ${GATEWAY_ABSOLUTE} for oc_ses-2`));
     expect(slot).toHaveAttribute("data-app-pin", "v2.5.0");
     expect(loader).toHaveBeenCalledWith("v2.5.0");
   });
