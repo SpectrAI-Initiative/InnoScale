@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders } from "node:http";
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
 import { parseModelMap, relayPlugin } from "./plugin";
@@ -204,6 +204,58 @@ describe("model relay", () => {
     expect(response.statusCode).toBe(502);
     expect(response.json()).toEqual({ error: { message: "Relay upstream unavailable", type: "server_error" } });
     await app.close();
+  });
+
+  it("takes a client that goes away mid-stream as that, not as a failure of the relay", async () => {
+    // What happens when the runtime interrupts a turn: it stops reading the
+    // model's answer. The upstream has started answering and stays open.
+    let hanging: ServerResponse | undefined;
+    const slow = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: {\"choices\":[]}\n\n");
+      hanging = response;
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    const address = slow.address();
+    if (!address || typeof address === "string") throw new Error("no upstream address");
+
+    const logged: string[] = [];
+    const app = Fastify({ logger: { level: "info", stream: { write(chunk: string) { logged.push(chunk); } } } });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: `http://127.0.0.1:${address.port}/v1`,
+      upstreamApiKey: "provider-key",
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const local = app.server.address();
+    if (!local || typeof local === "string") throw new Error("no relay address");
+
+    try {
+      const client = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${local.port}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: "Bearer k", "content-type": "application/json" },
+        body: JSON.stringify({ model: "m", stream: true, messages: [] }),
+        signal: client.signal,
+      });
+      const reader = response.body!.getReader();
+      // The answer has started to arrive; then the runtime walks away.
+      await reader.read();
+      client.abort();
+
+      for (let waited = 0; waited < 50 && !logged.some((line) => line.includes("relay client went away")); waited += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      // Let whatever the handler still throws be logged before it is looked for.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(logged.some((line) => line.includes("relay client went away"))).toBe(true);
+      expect(logged.filter((line) => line.includes('"level":50') || line.includes("Promise errored"))).toEqual([]);
+    } finally {
+      hanging?.end();
+      await app.close();
+      await new Promise<void>((resolve) => slow.close(() => resolve()));
+    }
   });
 });
 

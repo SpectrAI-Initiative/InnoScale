@@ -143,6 +143,11 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
         if (done) break;
         if (!reply.raw.write(Buffer.from(value))) await once(reply.raw, "drain");
       }
+    } catch (error) {
+      // The runtime closes its side when a turn is interrupted; the upstream read
+      // is then aborted. That is the client going away, not a failure of the relay.
+      if (!abort.signal.aborted) throw error;
+      request.log.info({ err: error }, "relay client went away; the upstream request was aborted");
     } finally {
       reply.raw.end();
     }
