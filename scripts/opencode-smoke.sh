@@ -273,6 +273,60 @@ wait_end_after() {
   return 1
 }
 
+# shell_calls FILE SESSION_ID : how many shell commands the model has called
+# for the session on a captured feed.
+shell_calls() {
+  session_events "$1" "$2" | grep '"type":"session.tool.called"' | grep -c '"input":{"command":' || true
+}
+
+# ask_shell_permission COOKIE SESSION_HEADER SESSION_ID FEED PERM_FILE MARK :
+# the permission request the runtime raises for one shell command, reported
+# through permission_id (empty when there is none), permission_base (the runs
+# of the session that had ended when the last turn began) and
+# permission_prompt_code (the first prompt's HTTP status). The model does not
+# always run the command it is asked for — on 2026-12-05 it listed its tools
+# and answered that there is no shell tool — so a turn in which it tried
+# nothing is asked again, more directly, up to three times. A turn in which a
+# command was called without a request is not repeated: that would be the
+# runtime's failure, and it is reported as such. Never fails itself.
+ask_shell_permission() {
+  local cookie="$1" header="$2" sid="$3" feed="$4" perm="$5" mark="$6"
+  local text="Run the shell command \`ls -la\` in the current directory and tell me what you see. End your answer with the words: $mark"
+  local firm="Call your bash tool with the command \`ls -la\` now; that call is the whole task. Do not list your tools and do not say what you cannot do; call the tool first, then tell me what it printed and end your answer with the words: $mark"
+  local attempt i code per base calls outcome=""
+  permission_id=""; permission_base=0; permission_prompt_code=""
+  for ((attempt = 1; attempt <= 3; attempt++)); do
+    [[ $outcome == "declined" ]] && info "the model did not try the shell command in turn $((attempt - 1)); asking again, more directly"
+    [[ $attempt -gt 1 ]] && text="$firm"
+    outcome=""
+    base="$(ends_of "$feed" "$sid")"
+    permission_base="$base"
+    calls="$(shell_calls "$feed" "$sid")"
+    code="$(code_of "$gateway/api/session/$sid/prompt" -X POST -H "Cookie: $cookie" -H "x-innoscale-session: $header" \
+      -H 'content-type: application/json' -d '{"text":"'"$text"'","delivery":"queue"}')"
+    [[ $attempt -eq 1 ]] && permission_prompt_code="$code"
+    for ((i = 0; i < 60; i++)); do
+      curl -sS --max-time 30 "$gateway/api/session/$sid/permission" -H "Cookie: $cookie" -H "x-innoscale-session: $header" > "$perm"
+      per="$(jget "$perm" 'data.0.id' || true)"
+      [[ -n "$per" ]] && { permission_id="$per"; return 0; }
+      if [[ "$(ends_of "$feed" "$sid")" -gt "$base" ]]; then
+        if [[ "$(shell_calls "$feed" "$sid")" -gt "$calls" ]]; then
+          bad "a shell command was called and no permission was asked"
+          return 0
+        fi
+        outcome="declined"
+        break
+      fi
+      sleep 2
+    done
+  done
+  if [[ $outcome == "declined" ]]; then
+    bad "no permission was asked for the shell command in $((attempt - 1)) turns: the model tried no command"
+  else
+    bad "no permission was asked for the shell command and the turn did not end within 120s"
+  fi
+}
+
 # binding_ids : the runtime session ids recorded on $product, as a JSON array.
 binding_ids() {
   api "$(cookie_for alice)" GET "/sessions/$product" > "$state/g4-binding.json"
@@ -798,7 +852,8 @@ if run_gate 4; then
 
   say "one real turn, read from the event stream the browser would read"
   # The stream is connected first: it has no replay.
-  curl -sS -N --max-time 400 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $product" > "$state/g4-global.sse" 2>/dev/null &
+  # The capture outlasts up to three permission turns and the interrupt turn.
+  curl -sS -N --max-time 900 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $product" > "$state/g4-global.sse" 2>/dev/null &
   feed_pid=$!
   wait_feed "$state/g4-global.sse" || info "NOTE: no server.connected yet; the first events may be missing"
   check "the stream's first frame is server.connected" bash -c "head -c 400 '$state/g4-global.sse' | grep -q 'server.connected'"
@@ -832,18 +887,9 @@ if run_gate 4; then
   [[ "$got" == *"gateway-ok"* ]] && ok "the assistant's reply came back through the Gateway: \"$got\"" || { bad "assistant reply through the Gateway"; head -c 700 "$state/g4-messages.json" | sed 's/^/      /'; }
 
   say "a permission request, answered once through the Gateway"
-  ended="$(ends_of "$state/g4-global.sse" "$g4sid")"
-  gw "$alice" POST "/api/session/$g4sid/prompt" -H 'content-type: application/json' \
-    -d '{"text":"Run the shell command `ls -la` in the current directory and tell me what you see. End your answer with the words: tools-done","delivery":"queue"}' > /dev/null
-  per=""
-  for ((i = 0; i < 60; i++)); do
-    gw "$alice" GET "/api/session/$g4sid/permission" > "$state/g4-permission.json"
-    per="$(jget "$state/g4-permission.json" 'data.0.id' || true)"
-    [[ -n "$per" ]] && break
-    [[ "$(ends_of "$state/g4-global.sse" "$g4sid")" -gt "$ended" ]] && break
-    sleep 2
-  done
-  [[ -n "$per" ]] && ok "the runtime asked for permission: $per" || bad "no permission was asked for the shell command"
+  ask_shell_permission "$alice" "$product" "$g4sid" "$state/g4-global.sse" "$state/g4-permission.json" "tools-done"
+  per="$permission_id"; ended="$permission_base"
+  [[ -n "$per" ]] && ok "the runtime asked for permission: $per"
   sleep 1
   session_events "$state/g4-global.sse" "$g4sid" > "$state/g4-asked.sse"
   check "permission.asked was on the Gateway's stream" grep -q 'permission\.asked' "$state/g4-asked.sse"
@@ -1014,7 +1060,7 @@ if run_gate 5; then
   info "what Settings reads, GET /api/config/shells, answers $code (the App catches its failure)"
 
   say "a real turn on the session the control plane created, read from the Gateway's stream"
-  curl -sS -N --max-time 400 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $fresh" > "$state/g5-global.sse" 2>/dev/null &
+  curl -sS -N --max-time 900 "$gateway/api/event" -H "Cookie: $alice" -H "x-innoscale-session: $fresh" > "$state/g5-global.sse" 2>/dev/null &
   feed_pid=$!
   wait_feed "$state/g5-global.sse" || info "NOTE: no server.connected yet; the first events may be missing"
   check "the stream's first frame is server.connected" bash -c "head -c 400 '$state/g5-global.sse' | grep -q 'server.connected'"
@@ -1027,20 +1073,11 @@ if run_gate 5; then
     ok "the session's rules are [shell asks, webfetch denied]"
   else bad "the session's rules are not [app's rule, forced deny]"; head -c 600 "$state/g5-rules.json" | sed 's/^/      /'; fi
 
-  ended="$(ends_of "$state/g5-global.sse" "$oc_id")"
-  code="$(code_of "$gateway/api/session/$oc_id/prompt" -X POST -H "Cookie: $alice" -H "x-innoscale-session: $fresh" \
-    -H 'content-type: application/json' \
-    -d '{"text":"Run the shell command `ls -la` in the current directory and tell me what you see. End your answer with the words: contract-ok","delivery":"queue"}')"
+  ask_shell_permission "$alice" "$fresh" "$oc_id" "$state/g5-global.sse" "$state/g5-permission.json" "contract-ok"
+  code="$permission_prompt_code"
   [[ "$code" == 2* ]] && ok "the prompt was accepted through the Gateway (HTTP $code)" || bad "prompt through the Gateway: HTTP $code"
-  per=""
-  for ((i = 0; i < 60; i++)); do
-    gw "$alice" GET "/api/session/$oc_id/permission" > "$state/g5-permission.json"
-    per="$(jget "$state/g5-permission.json" 'data.0.id' || true)"
-    [[ -n "$per" ]] && break
-    [[ "$(ends_of "$state/g5-global.sse" "$oc_id")" -gt "$ended" ]] && break
-    sleep 2
-  done
-  [[ -n "$per" ]] && ok "the runtime asked for permission: $per" || bad "no permission was asked for the shell command"
+  per="$permission_id"; ended="$permission_base"
+  [[ -n "$per" ]] && ok "the runtime asked for permission: $per"
   sleep 1
   session_events "$state/g5-global.sse" "$oc_id" > "$state/g5-turn.sse"
   check "permission.asked was on the Gateway's stream" grep -q 'permission\.asked' "$state/g5-turn.sse"
