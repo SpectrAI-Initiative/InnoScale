@@ -1,6 +1,6 @@
 # 交付说明：在沙箱里运行 OpenCode Runtime（pin v2.4.3）
 
-给沙箱分配这条线的一份自足的说明：拿到镜像文件之后，怎么让它在云上的沙箱里跑起来（腾讯云 AGS 见第 4 节）、它对环境要什么、怎么确认它好了、出问题看哪里。镜像合同的全貌（全部变量、挂载、Ticket、审批规则、凭证边界）在同目录的 [README.md](./README.md)；这里是拉起一个沙箱用得到的部分，加上实测记录。
+给沙箱分配这条线的一份自足的说明：镜像已经推到你们的镜像仓库（4.1），这里是怎么让它在云上的沙箱里跑起来（腾讯云 AGS 见第 4 节）、它对环境要什么、怎么确认它好了、出问题看哪里。镜像合同的全貌（全部变量、挂载、Ticket、审批规则、凭证边界）在同目录的 [README.md](./README.md)；这里是拉起一个沙箱用得到的部分，加上实测记录。
 
 ## 1. 交付物
 
@@ -10,7 +10,7 @@
 | `innoscale-opencode-runtime-v2.4.3.tar.gz.sha256` | 上面这个文件的 SHA-256 |
 | `innoscale-opencode-runtime-v2.4.3.tar.gz.json` | 清单：`imageId`（镜像 ID；用 containerd 镜像存储的 Docker 和 containerd 显示的就是它）、`configDigest`（用经典镜像存储的 Docker 显示的那个 ID）、平台、上游 commit、补丁系列、OpenCode 版本、可执行文件哈希、envd 的版本和来源、文件哈希 |
 
-这一版：镜像 ID `sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`（配置摘要 `sha256:6c32e65809264745f5f9538403373fa1042f8bbb10874a9dde86a4788fd43b0c`），linux/amd64（AGS 的自定义镜像只接受 amd64），解压后 731MB，压缩后 202MiB（211,768,859 字节，sha256 `5cf92138d005d41bab73f8eb7935e287aa1bb9be1dfbeb0cf08645aeabb91345`）；OpenCode 2.4.3，10 个补丁（补丁系列 `2ebb9f6498f7`），可执行文件 sha256 `7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109`；envd v0.5.14，sha256 `5e4d3de93d42989207cb55b5d7eabeeac8108289916a32dd05c2c7c37c706f6f`。打包时逐个数据块核对过哈希，传输中坏了的文件加载不进去；对方拿到后先 `sha256sum -c innoscale-opencode-runtime-v2.4.3.tar.gz.sha256`。
+这一版：镜像 ID `sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`（配置摘要 `sha256:6c32e65809264745f5f9538403373fa1042f8bbb10874a9dde86a4788fd43b0c`），linux/amd64（AGS 的自定义镜像只接受 amd64），解压后 731MB，压缩后 202MiB（211,768,859 字节，sha256 `5cf92138d005d41bab73f8eb7935e287aa1bb9be1dfbeb0cf08645aeabb91345`）；OpenCode 2.4.3，10 个补丁（补丁系列 `2ebb9f6498f7`），可执行文件 sha256 `7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109`；envd v0.5.14，sha256 `5e4d3de93d42989207cb55b5d7eabeeac8108289916a32dd05c2c7c37c706f6f`。打包时逐个数据块核对过哈希，传输中坏了的文件加载不进去；对方拿到后先 `sha256sum -c innoscale-opencode-runtime-v2.4.3.tar.gz.sha256`。镜像也已经推到你们账号（100012702329）的个人版镜像仓库：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`，仓库登记的摘要就是上面的 `imageId`（4.1）。
 
 镜像里有什么：Ubuntu 24.04，OpenCode 2.4.3（一个可执行文件，内嵌官方 App），`git`、`curl`、`jq`、`ripgrep`、`python3`、`unzip`、CA 证书，`tini` 做 PID 1，以及腾讯云 AGS 的管理进程 envd（腾讯发布的原样二进制，取自它文档指定的镜像，按摘要固定）。没有别的服务，也没有需要在运行时下载的东西：模型目录是内嵌的，不查更新，不发遥测。镜像里没有平台的任何长期密钥；Relay 之外的模型凭证一概没有。镜像内部逐项查过（第八轮）：没有构建留下的源码树和缓存，没有任何证书或密钥文件，没有 `sudo`；`root` 和 `opencode` 两个账号都没有能登录的口令。
 
@@ -80,27 +80,34 @@ docker run -d --name opencode-<沙箱 ID> \
 | 健康检查 `GET /health`，端口 49983 | envd 答 `204`。入口脚本等 OpenCode 服务就绪后才启动它（最多等 10 秒），所以 AGS 把沙箱判为就绪时，运行时也在应答 |
 | 镜像里有 `/bin/bash`、`/bin/sh`、`/usr/bin/nice`（SDK 的命令被 envd 包成 `/bin/sh -c 'echo 100 > /proc/$$/oom_score_adj && exec /usr/bin/nice …'` 执行） | 都有；这个包装在本镜像里实测能跑（命令里的 `oom_score_adj` 读出来是 100） |
 | 运行沙箱时以工具配置里的启动命令和启动参数为准；即使镜像里有 ENTRYPOINT，也建议在工具里显式填写 | 配置里显式写了 `tini`、`--`、入口脚本三项，和镜像的 ENTRYPOINT 一样，见 4.2 |
-| 镜像放在镜像仓库里，按地址拉取 | 这份是文件，要有人先推进去，见 4.1 |
+| 镜像放在镜像仓库里，按地址拉取 | 已经推到你们账号的个人版镜像仓库：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`，见 4.1 |
 
-**最短路径（四步）。**
+**最短路径（三步）。** 镜像已经在仓库里（4.1），不用再推。
 
-1. 校验、加载、推仓库：4.1 的五条命令。
-2. 建沙箱工具：请求体照 4.2 的 JSON，尖括号里换成你们的值（控制台里对应的是同样几项，见 4.2 第一条）。
-3. 起实例：每个沙箱各不相同的两个值在启动实例时给（4.2 的 `Env` 一条）。
-4. 确认：实例到 `RUNNING`；启动日志里有一行以 `innoscale-opencode:` 开头；带 AGS 令牌请求 4096 的 `/api/info`，不带 Ticket 答 `401`（第 5 节）。能聊天还要控制面的 Gateway（4.4）。
+1. 建沙箱工具：请求体照 4.2 的 JSON，尖括号里换成你们的值（控制台里对应的是同样几项，见 4.2 第一条）。
+2. 起实例：每个沙箱各不相同的两个值在启动实例时给（4.2 的 `Env` 一条）。
+3. 确认：实例到 `RUNNING`；启动日志里有一行以 `innoscale-opencode:` 开头；带 AGS 令牌请求 4096 的 `/api/info`，不带 Ticket 答 `401`（第 5 节）。能聊天还要控制面的 Gateway（4.4）。
 
 只想先看它能不能起来（不接控制面）：`Env` 里 Relay 的地址和凭证随便填一个（运行时启动时不联系 Relay），不给 Ticket 公钥，改给 `OPENCODE_SERVER_PASSWORD=<随便一个口令>`。起来之后 `curl -u opencode:<口令> -H 'X-Access-Token: <AGS 令牌>' https://4096-<实例 ID>.<地域>.tencentags.com/api/info` 答 200。正式使用时不要这样给口令（第 2 节）。
 
 ### 4.1 镜像推进仓库
 
-AGS 不能直接导入 tar 文件，只能从仓库拉。以 CCR 个人版为例（企业版 TCR 把域名换成实例自己的域名，`ImageRegistryType` 填 `enterprise`）：
+AGS 不能直接导入 tar 文件，只能从仓库拉。**这一版已经推到你们账号（100012702329）的个人版镜像仓库**：
+
+```
+ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3
+```
+
+命名空间是 `innoscale`。推送报告的摘要是 `sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`，和清单里的 `imageId` 相同（推送它的那台机器用的是 containerd 镜像存储，层原样上传）。推完之后把本地镜像删掉、从仓库拉回来核对过：镜像 ID 是清单里的 `imageId`，可执行文件的哈希是清单里的 `binarySha256`。个人版仓库是用账号的 API 开通的（2026-12-04）；它的登录凭证（账号 ID 加仓库密码）由平台同学保管，AGS 拉镜像不走这个登录，走的是 `RoleArn` 的角色（4.2）。
+
+以后换一个版本、或要推到别的仓库时，命令是下面这几条（以 CCR 个人版为例；企业版 TCR 把域名换成实例自己的域名，`ImageRegistryType` 填 `enterprise`）：
 
 ```bash
 sha256sum -c innoscale-opencode-runtime-v2.4.3.tar.gz.sha256
 docker load -i innoscale-opencode-runtime-v2.4.3.tar.gz
 docker login ccr.ccs.tencentyun.com        # 腾讯云控制台「容器镜像服务」里的访问凭证
-docker tag innoscale-opencode-runtime:v2.4.3 ccr.ccs.tencentyun.com/<命名空间>/innoscale-opencode-runtime:v2.4.3
-docker push ccr.ccs.tencentyun.com/<命名空间>/innoscale-opencode-runtime:v2.4.3
+docker tag innoscale-opencode-runtime:v2.4.3 ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3
+docker push ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3
 ```
 
 `docker push` 最后一行里的 `digest: sha256:…` 是不是清单里的 `imageId`（这一版是 `sha256:9c4b79b8…`），看推送的那台机器的 Docker 用哪种镜像存储（`docker info` 里的 `Storage Driver`）：
@@ -108,9 +115,9 @@ docker push ccr.ccs.tencentyun.com/<命名空间>/innoscale-opencode-runtime:v2.
 - `overlayfs`（containerd 镜像存储，新版 Docker 的默认值）：是。推送原样上传打包时的层，摘要不变，推送不改镜像。
 - `overlay2`（经典存储，旧版 Docker 的默认值）：不是。加载时层被解压，推送时重新压缩，摘要就变了（实测 Engine 24.0.9 和 28.5.2 推上去都是 `sha256:3654e2438acf…`），镜像内容不变——拉回来显示的 ID 还是清单里的 `configDigest`。这是正常的，不是镜像坏了。
 
-工具配置里的镜像地址写 `…:v2.4.3` 最省事；想不怕标签被覆盖，就写 `…@sha256:<你自己那次 `docker push` 报告的摘要>`（带摘要时不写标签），不要照抄清单里的 `imageId`。想核对加载或拉回来的是不是这份镜像，有一个和存储方式无关的办法：`docker run --rm --entrypoint sha256sum <镜像> /usr/local/bin/opencode` 打印清单里的 `binarySha256`（`7c057926…`）。
+工具配置里的镜像地址写 `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3` 最省事；想不怕标签被覆盖，就写 `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime@sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`（带摘要时不写标签；这是这次推送报告的摘要）。换一个仓库或自己重推之后，摘要以那次 `docker push` 报告的为准，不要照抄清单里的 `imageId`。想核对加载或拉回来的是不是这份镜像，有一个和存储方式无关的办法：`docker run --rm --entrypoint sha256sum <镜像> /usr/local/bin/opencode` 打印清单里的 `binarySha256`（`7c057926…`）。
 
-本机在一个本地的镜像仓库上把这一段演练过，两种存储各一遍：这台机器（containerd 存储）推送报告的摘要就是 `imageId`；Docker-in-Docker 里全新的 Engine 24.0.9 和 28.5.2（经典存储）上，从交付文件加载、推送、删掉、拉回来、按 4.2 的方式启动，一路通过（第 7 节）。推到你们的仓库这一步本机没有做（没有你们的仓库和账号）。
+本机在一个本地的镜像仓库上把这一段演练过，两种存储各一遍：这台机器（containerd 存储）推送报告的摘要就是 `imageId`；Docker-in-Docker 里全新的 Engine 24.0.9 和 28.5.2（经典存储）上，从交付文件加载、推送、删掉、拉回来、按 4.2 的方式启动，一路通过（第 7 节）。推到你们的仓库这一步在 2026-12-04 做了（本节开头）；在 TCR 企业版上没有推过。
 
 ### 4.2 沙箱工具的配置
 
@@ -125,9 +132,9 @@ docker push ccr.ccs.tencentyun.com/<命名空间>/innoscale-opencode-runtime:v2.
     "NetworkMode": "VPC",
     "VpcConfig": { "SubnetIds": ["subnet-<子网>"], "SecurityGroupIds": ["sg-<安全组>"] }
   },
-  "RoleArn": "qcs::cam::uin/<主账号 UIN>:roleName/<能拉镜像的角色>",
+  "RoleArn": "qcs::cam::uin/100012702329:roleName/<能拉镜像的角色>",
   "CustomConfiguration": {
-    "Image": "ccr.ccs.tencentyun.com/<命名空间>/innoscale-opencode-runtime:v2.4.3",
+    "Image": "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3",
     "ImageRegistryType": "personal",
     "Command": ["/usr/bin/tini"],
     "Args": ["--", "/usr/local/bin/innoscale-opencode-entrypoint"],
@@ -256,7 +263,7 @@ envd 只能是 root。本机实测：它以 `opencode` 运行时，AGS 或 SDK �
 | 交付文件 | 标签删掉、只从 tar.gz `docker load` 回来的镜像 ID 与清单一致；加载回来的镜像冒烟 91/91（断网、带密码）；从本机的镜像仓库拉回来的那一份也冒烟 90/90（`--no-egress`） |
 | 另外的引擎（Docker-in-Docker，Engine 24.0.9 和 28.5.2） | 交付文件加载，按 Broker 的方式在完全没有网络的容器里启动：`/api/info` 不带凭证答 401，envd 的 `/health` 答 204，进程属主和 4.3 的表一样；containerd 自己（v1.7.13 和 v1.7.28）导入同一份文件并运行 `opencode --version`，都是 `v2.4.3` |
 | 照沙箱同学的路走一遍（4.1、4.2、第 4 节开头的快速试法） | 在两台全新的引擎上（Docker-in-Docker，Engine 24.0.9 和 28.5.2，经典存储，引擎里一个镜像都没有）：交付文件是引擎拿到的唯一输入。`sha256sum -c` 通过；`docker load` 得到 `innoscale-opencode-runtime:v2.4.3`；推到本机的仓库、删掉、拉回来是同一个镜像，可执行文件的哈希是清单里的 `binarySha256`；按工具配置的 `Command` + `Args` 在 `/` 里启动，从沙箱外面看：运行时先应答 `/api/info` 401（启动后 0.4–0.9 秒），envd 再过 0.1–0.2 秒应答 `/health` 204（所以沙箱判为就绪时运行时已在应答）；快速试法 `curl -u opencode:<口令> …/api/info` 答 200、`version` 是 `2.4.3`；envd 的 `/init` 两种写法都答 204，之后经它执行的命令（带 SDK 的包装）都以 0 退出，包装里的 `oom_score_adj` 读出 100，指定默认用户 `opencode` 时命令以 uid 1000 在 `/workspace` 里运行；tini 和 envd 是 root，运行时是 uid 1000。再给四个真值、完全不联网（只有 `lo`）：运行时起来、答 401，envd 答 204，一张为这个沙箱签的 Ticket 答 200；从沙箱里请求公网地址不通。每台 21 项，都通过。脚本是仓库外的一次性演练，没有留在仓库里 |
-| 推仓库 | 在本机的镜像仓库上，两种存储各一遍。这台机器（containerd 存储）：`docker push` 报告的摘要就是清单里的 `imageId`（`sha256:9c4b79b89a8a…`）；删掉本地镜像再从仓库拉回来是同一个镜像，拉回来的那一份冒烟 90/90（`--no-egress`）。全新的 Engine 24.0.9 和 28.5.2（经典存储，Docker-in-Docker）：推上去的摘要是另一个（`sha256:3654e2438acf…`，层重新压缩，见 4.1），按标签和按摘要各拉回来一次，都是加载时的那个镜像，之后按 4.2 的方式启动一路通过（上一行）。推上去的是标准的 OCI 镜像（单平台清单、gzip 层），声明 amd64、linux、用户 root、ENTRYPOINT `tini -- 入口脚本`。推到你们的仓库这一步没有做 |
+| 推仓库 | 在本机的镜像仓库上，两种存储各一遍。这台机器（containerd 存储）：`docker push` 报告的摘要就是清单里的 `imageId`（`sha256:9c4b79b89a8a…`）；删掉本地镜像再从仓库拉回来是同一个镜像，拉回来的那一份冒烟 90/90（`--no-egress`）。全新的 Engine 24.0.9 和 28.5.2（经典存储，Docker-in-Docker）：推上去的摘要是另一个（`sha256:3654e2438acf…`，层重新压缩，见 4.1），按标签和按摘要各拉回来一次，都是加载时的那个镜像，之后按 4.2 的方式启动一路通过（上一行）。推上去的是标准的 OCI 镜像（单平台清单、gzip 层），声明 amd64、linux、用户 root、ENTRYPOINT `tini -- 入口脚本`。2026-12-04 又推到了你们账号的个人版镜像仓库（`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`，从这台机器推，125 秒）：仓库登记的摘要是 `sha256:9c4b79b8…`（就是 `imageId`）、配置摘要是清单里的 `configDigest`、amd64/linux、212 MB；推完把本地镜像删掉再拉回来，镜像 ID 和可执行文件的哈希都与清单一致 |
 | 按 AGS 的做法排演 | 不用镜像的 ENTRYPOINT，按工具配置的 `Command` + `Args`、在 `/` 里启动：OpenCode 服务 0.5–0.9 秒应答 `/api/info`（不带凭证 401），envd 再过约 0.2 秒从容器外应答 `/health`（204）。平台初始化的三种写法（只给令牌；给令牌和默认用户 `opencode`；再加默认工作目录 `/workspace`）之后，经 envd 的命令分别落在 `/root`（root）、`/home/opencode`（uid 1000）、`/workspace`（uid 1000）；SDK 的包装（`oom_score_adj` 加 `nice`）能跑，读出 100；文件读和写都通；`SIGTERM` 停得下来。4.3 的几条规矩就是这一轮量出来的 |
 | 工作目录 | 以 `--workdir /` 启动：服务在 `/workspace` 里，`/api/location` 和不带目录新建的会话都给 `/workspace` |
 | 空的 root 属目录 | 以 root 启动、工作区或数据目录的上级是空的 root 属目录（tmpfs 和命名卷两种都试过）：变成 `1000:1000`，uid 1000 能写，冒烟全过；以 uid 1000 启动：拒绝启动，日志说明原因。目录里有东西（放了一个文件的 root 属卷）就不动它，照旧拒绝启动，卷的内容原样 |
@@ -267,11 +274,11 @@ envd 只能是 root。本机实测：它以 `opencode` 运行时，AGS 或 SDK �
 | 测试 | 构建镜像时跑了补丁自带的测试（围栏 6 项、验票 5 项、会话统计 4 项，全过）；上游服务端的全部测试（235 项：234 通过、1 项跳过）在这一轮补丁最后一次改动之后跑过；工具自身的单测 105 项，和仓库根目录的 lint、test、tsc、build 的结果记在 [README.md](./README.md) 的「状态」里 |
 | 离线构建（需求 F2） | 本机在 `--network=none` 下用离线包构建：`opencode` 可执行文件与在线构建逐字节相同（sha256 `7c057926209cb716e8c…`），入口脚本相同，官方 App 的内容哈希相同；镜像 ID 不同（每一次构建都不同，原因见 [README.md](./README.md) 的「离线构建」）。在两台全新的引擎上（Docker-in-Docker，Engine 24.0.9 和 28.5.2：没有任何镜像、没有构建缓存、`--network=none`）各用同一个离线包构建一次：都成功，可执行文件和入口脚本的哈希都与本机相同，层摘要和镜像 ID 与本机的离线镜像不同。离线构建的镜像冒烟 89/89 和 91/91（两种凭证方式）、浏览器端到端 16/16 |
 
-**没有验证的**：腾讯云 AGS 实机（4.5 的清单）、把镜像推进仓库、真实的控制面 Gateway、真实的 Relay 和模型。上面凡是写「实测」的都是在 Docker Engine 29 上做的；「另外的引擎」那一行是在 Docker-in-Docker 里做的。
+**没有验证的**：腾讯云 AGS 实机（4.5 的清单）、真实的控制面 Gateway、真实的 Relay 和模型。上面凡是写「实测」的都是在 Docker Engine 29 上做的；「另外的引擎」那一行是在 Docker-in-Docker 里做的。
 
 ## 8. 请沙箱同学确认的几件事
 
-1. 镜像仓库：用 CCR 个人版还是 TCR 企业版、命名空间是什么、谁来推（4.1）。
+1. 镜像仓库：现在在你们账号的个人版镜像仓库里（4.1）。要换到 TCR 企业版或别的命名空间的话告诉平台同学，重推一次即可；个人版仓库的登录凭证（账号 ID 加密码）也向平台同学要。
 2. L0 和 L2 怎么挂进 AGS 的沙箱（COS、CFS 还是别的），挂进来之后 uid 1000 能不能写（4.5 第 4 条）。
 3. Relay 在 VPC 内网还是公网；AGS 实例所在的子网和安全组。
 4. AGS 访问令牌由谁保管：Gateway 要用它访问 4096，它不下发给浏览器（4.4）。
