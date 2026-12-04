@@ -26,6 +26,16 @@ export interface RuntimeTarget {
 }
 
 /**
+ * Why the control plane refuses to start a runtime for a caller: Billing's
+ * decision (402) or the sandbox limit (429). The body is what the browser
+ * receives; the frontend classifies by its `code` field first.
+ */
+export interface EligibilityRefusal {
+  status: 402 | 429;
+  body: Record<string, unknown>;
+}
+
+/**
  * Everything the control plane needs from the outside. `index.ts` wires the
  * real implementations (MySQL, COS, the workspace rules); tests and the smoke
  * run pass in-memory ones.
@@ -42,6 +52,16 @@ export interface AppDeps {
     productSessionId: string;
   }): Promise<boolean>;
   runtime: RuntimeTarget;
+  /**
+   * Billing eligibility and the sandbox limit, asked before a runtime is
+   * started for a session. Absent until Billing and the Broker are wired in:
+   * nothing is refused then.
+   */
+  checkEligibility?(input: {
+    auth: AuthContext;
+    workspaceId: string;
+    productSessionId: string;
+  }): Promise<EligibilityRefusal | null>;
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */

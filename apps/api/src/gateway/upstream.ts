@@ -165,3 +165,15 @@ export function targetFor(runtime: RuntimeTarget, path: string, directory: strin
   target.search = query.toString();
   return target;
 }
+
+/**
+ * Headers of a request the control plane makes to the runtime on its own
+ * behalf (not forwarding a browser request): the runtime's credentials and
+ * directory, and nothing compressed, because the answer is read here.
+ */
+export function ownHeaders(runtime: RuntimeTarget, directory: string): Headers {
+  const headers: Headers = { accept: "application/json", "accept-encoding": "identity" };
+  headers["x-opencode-directory"] = encodeURIComponent(directory);
+  if (runtime.password) headers["authorization"] = basicAuth(runtime.password);
+  return headers;
+}

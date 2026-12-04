@@ -1,5 +1,6 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import { bindingPlugin } from "./binding/plugin";
+import { runtimeRoutesPlugin } from "./binding/runtime-routes";
 import type { Config } from "./config";
 import type { AppDeps } from "./deps";
 import { gatewayPlugin } from "./gateway/plugin";
@@ -31,14 +32,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   if (deps) {
-    await app.register(bindingPlugin, {
-      prefix: "/api/agent-runtime",
+    const sessionRoutes = {
       authenticate: deps.authenticate,
       runtimeSessions: deps.runtimeSessions,
       resolveWorkspace: deps.resolveWorkspace,
       productSessionExists: deps.productSessionExists,
       runtime: deps.runtime,
-    });
+    };
+    await app.register(bindingPlugin, { prefix: "/api/agent-runtime", ...sessionRoutes });
+    // No prefix: the frontend's paths sit beside the Next app's workspace routes.
+    await app.register(runtimeRoutesPlugin, { ...sessionRoutes, checkEligibility: deps.checkEligibility });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
       authenticate: deps.authenticate,
