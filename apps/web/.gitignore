@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Official OpenCode App builds are copied here from resource/opencode/dist-app for local runs.
+public/opencode-app/
+
+# Stand-in App builds for the mock (mock-app/build.mjs).
+.mock-app/

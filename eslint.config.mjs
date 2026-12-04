@@ -30,6 +30,8 @@ const eslintConfig = defineConfig([
     "docs/_build/**",
     // Generated administrator CLI output
     ".admin-cli/**",
+    // The SPA lints itself with its own config (apps/web/eslint.config.mjs)
+    "apps/**",
     // Local Sphinx virtual environment
     ".venv-docs/**",
   ]),
