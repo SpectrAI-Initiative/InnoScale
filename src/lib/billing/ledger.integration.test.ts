@@ -67,8 +67,8 @@ describeMysql("billing transactions", () => {
     meter.settled("reply-call-1", 10000, 1);
     const load = (user = "billing-u1", workspace = "workspace", session = "session") =>
       loadAgentReplyUsage(user, workspace, session, messages);
-    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending" } });
-    expect(meter.usage()).toEqual({ status: "pending" });
+    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending", tokens: 10000, credits: 1 } });
+    expect(meter.usage()).toEqual({ status: "pending", tokens: 10000, credits: 1 });
     await ledger.commit("billing-u1", "reply-call-2", 10000);
     await ledger.commit("billing-u1", "reply-call-2", 10000);
     meter.settled("reply-call-2", 10000, 1);
@@ -79,6 +79,42 @@ describeMysql("billing transactions", () => {
     for (const result of [await load("billing-u2"), await load("billing-u1", "another"), await load("billing-u1", "workspace", "another")]) {
       expect(result[0].metadata).toEqual({ other: true });
     }
+  });
+  it("settles a completed Agent turn once and leaves an aborted turn without a charge", async () => {
+    const user = "billing-agent-turn";
+    const { users } = await import("@/lib/db/schema");
+    await database.db.insert(users).values({ id: user, email: "agent-turn@billing.test", name: "Agent turn", passwordHash: "not-a-login" });
+    await ledger.grantCredits(user, 1, { actorUserId: "billing-u1", reason: "agent turn test", idempotencyKey: "agent-turn-topup" });
+    const attribution = { agentRunId: "e6b33750-ed87-45e2-96a9-eed80c1bf56a", agentWorkspaceId: "workspace", agentSessionId: "session" };
+    const before = await ledger.getUsage(user);
+    await expect(ledger.settleAgentTurn(user, attribution, { tokens: 20001, credits: 3 }, AbortSignal.abort())).rejects.toThrow();
+    expect((await ledger.getUsage(user)).balanceCredits).toBe(before.balanceCredits);
+    await Promise.all([
+      ledger.settleAgentTurn(user, attribution, { tokens: 20001, credits: 3 }, new AbortController().signal),
+      ledger.settleAgentTurn(user, attribution, { tokens: 20001, credits: 3 }, new AbortController().signal),
+    ]);
+    const after = await ledger.getUsage(user);
+    expect(after.balanceCredits).toBe(before.balanceCredits - 3);
+    expect(after.reservedCredits).toBe(before.reservedCredits);
+    expect(after.entries.filter(row => row.idempotencyKey === `settle:agent-turn:${attribution.agentRunId}`))
+      .toEqual([expect.objectContaining({ tokens: 20001, deltaCredits: -3 })]);
+  });
+  it("releases terminal unverified holds and charges confirmed late usage exactly once", async () => {
+    const user = "billing-u1";
+    const before = await ledger.getUsage(user);
+    await ledger.reserve(user, "unverified-qa", 1);
+    await ledger.releaseUnverifiedReservation(user, "unverified-qa");
+    await ledger.releaseUnverifiedReservation(user, "unverified-qa");
+    expect(await ledger.getUsage(user)).toMatchObject({
+      balanceCredits: before.balanceCredits, reservedCredits: before.reservedCredits,
+    });
+    const input = { userId: user, reservationId: "unverified-qa", tokens: 20001,
+      actorUserId: user, reason: "confirmed provider usage" };
+    await ledger.reconcileReservation(input);
+    await ledger.reconcileReservation(input);
+    expect(await ledger.getUsage(user)).toMatchObject({
+      balanceCredits: before.balanceCredits - 2, reservedCredits: before.reservedCredits,
+    });
   });
   it("grants once per Shanghai month, issues user-bound AK and stops after deadline", async () => {
     process.env.BILLING_FREE_GRANT_ENABLED = "true";
@@ -121,6 +157,20 @@ describeMysql("billing transactions", () => {
     delete process.env.BILLING_FREE_GRANT_ENABLED;
     delete process.env.BILLING_FREE_GRANT_UNTIL;
     delete process.env.BILLING_PERIOD_FREE_CREDITS;
+  });
+
+  it("settles beyond the starting balance with no hold and admits each continuation once", async () => {
+    const user = "billing-u2";
+    await ledger.grantCredits(user, 1, { idempotencyKey: "no-hold-start", actorUserId: user, reason: "integration test" });
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
+    await ledger.openUsage(user, "no-hold-call");
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
+    await ledger.commit(user, "no-hold-call", 20001);
+    await ledger.openUsage(user, "no-hold-final-step");
+    await ledger.commit(user, "no-hold-final-step", 1);
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -2, availableCredits: -2, reservedCredits: 0 });
+    const claims = await Promise.all([ledger.consumeAgentContinuation(user, "run"), ledger.consumeAgentContinuation(user, "run")]);
+    expect(claims.sort()).toEqual([false, true]);
   });
 
   it("shows real usage by Shanghai date without leaking other users' rows or AccessKeys", async () => {

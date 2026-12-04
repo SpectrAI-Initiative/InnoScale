@@ -1,3 +1,4 @@
+import { billingDb, usesSeparateBillingDatabase } from "@/lib/billing/database";
 import { hashAccessKey } from "@/lib/billing/access-keys";
 import crypto from "crypto";
 import { cookies } from "next/headers";
@@ -227,11 +228,20 @@ export async function getAuthContext(request?: NextRequest): Promise<AuthContext
   if (authorization) {
     const match = /^Bearer (isk_[A-Za-z0-9_-]{43})$/.exec(authorization);
     if (!match) return null;
-    const [row] = await db.select({ user: users }).from(userAccessKeys)
-      .innerJoin(users, eq(userAccessKeys.userId, users.id))
-      .where(and(eq(userAccessKeys.tokenHash, hashAccessKey(match[1])), isNull(userAccessKeys.revokedAt), eq(users.isActive, true))).limit(1);
-    if (!row) return null;
-    return { user: toPublicUser(row.user), session: { id: "access-key", expiresAt: "9999-12-31T00:00:00.000Z" }, token: match[1] };
+    const keyCondition = and(eq(userAccessKeys.tokenHash, hashAccessKey(match[1])), isNull(userAccessKeys.revokedAt));
+    let user;
+    if (usesSeparateBillingDatabase) {
+      const [key] = await billingDb.select({ userId: userAccessKeys.userId }).from(userAccessKeys).where(keyCondition).limit(1);
+      if (!key) return null;
+      [user] = await db.select().from(users).where(and(eq(users.id, key.userId), eq(users.isActive, true))).limit(1);
+    } else {
+      const [row] = await db.select({ user: users }).from(userAccessKeys)
+        .innerJoin(users, eq(userAccessKeys.userId, users.id))
+        .where(and(keyCondition, eq(users.isActive, true))).limit(1);
+      user = row?.user;
+    }
+    if (!user) return null;
+    return { user: toPublicUser(user), session: { id: "access-key", expiresAt: "9999-12-31T00:00:00.000Z" }, token: match[1] };
   }
   const token = request ? getTokenFromRequest(request) : await getTokenFromCookies();
   if (!token) {

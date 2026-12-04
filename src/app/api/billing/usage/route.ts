@@ -1,6 +1,6 @@
 import { billingPeriodId } from "@/lib/billing/credits";
 import { usageView } from "@/lib/billing/presentation";
-import { db } from "@/lib/db";
+import { billingDb as db } from "@/lib/billing/database";
 import { userAccessKeys } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { decryptAccessKey } from "@/lib/billing/access-keys";

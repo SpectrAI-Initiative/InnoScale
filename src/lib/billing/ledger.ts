@@ -1,9 +1,10 @@
 import { ensureAccessKeyForUser, type BillingTx } from "./access-keys";
 import { freeGrantPolicy } from "./config";
 import { billingPeriodId, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { db } from "@/lib/db";
+import { db as businessDb } from "@/lib/db";
+import { billingDb as db, ensureBillingSubject } from "./database";
 import { billingAccounts, billingLedger, billingPeriodGrants, billingReservations, users } from "@/lib/db/schema";
 
 export class InsufficientCreditsError extends Error {
@@ -25,8 +26,10 @@ export async function grantCredits(
   if (!meta.reason.trim() || !meta.idempotencyKey.trim() || meta.idempotencyKey.length > 191) {
     throw new Error("A reason and idempotency key are required");
   }
-  const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
+  const [target] = await businessDb.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
   if (!target) throw new Error("Billing user not found");
+  await ensureBillingSubject(userId);
+  await ensureBillingSubject(meta.actorUserId);
   return db.transaction(async (tx) => {
     await tx.insert(billingAccounts).values({ userId })
       .onDuplicateKeyUpdate({ set: { userId: sql`${billingAccounts.userId}` } });
@@ -63,7 +66,7 @@ export async function getUsage(userId: string) {
   return {
     balanceCredits: account?.balanceCredits ?? 0,
     reservedCredits: account?.reservedCredits ?? 0,
-    availableCredits: (account?.balanceCredits ?? 0) - (account?.reservedCredits ?? 0),
+    availableCredits: account?.balanceCredits ?? 0,
     tokensPerCredit: TOKENS_PER_CREDIT, entries,
   };
 }
@@ -71,6 +74,7 @@ export async function getUsage(userId: string) {
 export async function ensurePeriodFreeGrant(userId: string, now = new Date()) {
   const policy = freeGrantPolicy(now);
   if (!policy.active) return { granted: false, accessKey: null };
+  await ensureBillingSubject(userId);
   const periodId = billingPeriodId(now);
   return db.transaction(async (tx) => {
     await lockAccount(tx, userId);
@@ -101,9 +105,66 @@ export type AgentBillingAttribution = {
   agentSessionId: string | null;
 };
 
+/** A durable settlement record with no credit hold. Request handlers enforce admission. */
+export async function openUsage(userId: string, id: string, attribution?: AgentBillingAttribution) {
+  await ensureBillingSubject(userId);
+  await db.insert(billingReservations).values({ id, userId, credits: 0, status: "reserved", ...attribution });
+}
+
+/** Commit one completed Agent turn atomically; failed and abandoned turns never enter the ledger. */
+export async function settleAgentTurn(userId: string, attribution: AgentBillingAttribution, usage: {
+  tokens: number;
+  credits: number;
+}, signal: AbortSignal) {
+  const { tokens, credits } = usage;
+  if (!Number.isSafeInteger(tokens) || tokens < 0 || !Number.isSafeInteger(credits) || credits < 0) {
+    throw new RangeError("Invalid Agent turnover usage");
+  }
+  signal.throwIfAborted();
+  await ensureBillingSubject(userId);
+  const id = `agent-turn:${attribution.agentRunId}`;
+  await db.transaction(async tx => {
+    const account = await lockAccount(tx, userId);
+    signal.throwIfAborted();
+    const [existing] = await tx.select().from(billingReservations).where(eq(billingReservations.id, id));
+    if (existing) {
+      if (existing.userId !== userId || existing.status !== "committed" || existing.tokens !== tokens
+        || existing.agentWorkspaceId !== attribution.agentWorkspaceId || existing.agentSessionId !== attribution.agentSessionId) {
+        throw new Error("Agent settlement conflict");
+      }
+      return;
+    }
+    const balanceCredits = account.balanceCredits - credits;
+    if (!Number.isSafeInteger(balanceCredits)) throw new RangeError("Credit balance overflow");
+    const updatedAt = new Date().toISOString();
+    await tx.update(billingAccounts).set({ balanceCredits, updatedAt }).where(eq(billingAccounts.userId, userId));
+    await tx.insert(billingReservations).values({ id, userId, credits: 0, status: "committed", tokens, ...attribution });
+    await tx.insert(billingLedger).values({
+      id: nanoid(), userId, idempotencyKey: `settle:${id}`, kind: "usage", deltaCredits: -credits, balanceCredits, tokens,
+    });
+    signal.throwIfAborted();
+  });
+}
+
+/** Claim one server-approved continuation, once, without creating a charge. */
+export async function consumeAgentContinuation(userId: string, runId: string) {
+  await ensureBillingSubject(userId);
+  try {
+    await db.insert(billingReservations).values({
+      id: `continue:${runId}`, userId, credits: 0, status: "refunded",
+    });
+    return true;
+  } catch (error) {
+    const details = error instanceof Error && error.cause ? error.cause : error;
+    if (details && typeof details === "object" && "code" in details && details.code === "ER_DUP_ENTRY") return false;
+    throw error;
+  }
+}
+
 export async function reserve(userId: string, reservationId: string, credits: number, attribution?: AgentBillingAttribution) {
   if (!Number.isSafeInteger(credits) || credits <= 0) throw new RangeError("Invalid reservation credits");
   if (!reservationId || reservationId.length > 191) throw new RangeError("Invalid reservation id");
+  await ensureBillingSubject(userId);
   return db.transaction(async (tx) => {
     const account = await lockAccount(tx, userId);
     const [existing] = await tx.select().from(billingReservations).where(eq(billingReservations.id, reservationId)).for("update");
@@ -130,26 +191,43 @@ export async function commit(userId: string, reservationId: string, tokens: numb
 export async function refund(userId: string, reservationId: string) {
   return settle(userId, reservationId, 0, 0, "refunded");
 }
+/** End the live hold without recording an invented usage or refund. */
+export async function releaseUnverifiedReservation(userId: string, reservationId: string) {
+  await db.transaction(async tx => {
+    const account = await lockAccount(tx, userId);
+    const [reservation] = await tx.select().from(billingReservations)
+      .where(eq(billingReservations.id, reservationId)).for("update");
+    if (!reservation || reservation.userId !== userId) throw new Error("Reservation not found");
+    if (reservation.status !== "reserved") return;
+    const updatedAt = new Date().toISOString();
+    await tx.update(billingAccounts)
+      .set({ reservedCredits: account.reservedCredits - reservation.credits, updatedAt })
+      .where(eq(billingAccounts.userId, userId));
+    await tx.update(billingReservations).set({ status: "unverified", updatedAt })
+      .where(eq(billingReservations.id, reservationId));
+  });
+}
+
 async function settle(userId: string, reservationId: string, credits: number, tokens: number, status: "committed" | "refunded", audit?: { actorUserId: string; reason: string }) {
   return db.transaction(async (tx) => {
     const account = await lockAccount(tx, userId);
     const [reservation] = await tx.select().from(billingReservations).where(eq(billingReservations.id, reservationId)).for("update");
     if (!reservation || reservation.userId !== userId) throw new Error("Reservation not found");
-    if (reservation.status !== "reserved") {
+    if (reservation.status !== "reserved" && reservation.status !== "unverified") {
       if (reservation.status !== status || reservation.tokens !== tokens) throw new Error("Reservation settlement conflict");
       return;
     }
-    if (credits > reservation.credits) throw new Error("Provider usage exceeded reserved credits; manual reconciliation required");
     const balanceCredits = account.balanceCredits - credits;
+    const heldCredits = reservation.status === "reserved" ? reservation.credits : 0;
     const updatedAt = new Date().toISOString();
-    await tx.update(billingAccounts).set({ balanceCredits, reservedCredits: account.reservedCredits - reservation.credits, updatedAt }).where(eq(billingAccounts.userId, userId));
+    await tx.update(billingAccounts).set({ balanceCredits, reservedCredits: account.reservedCredits - heldCredits, updatedAt }).where(eq(billingAccounts.userId, userId));
     await tx.update(billingReservations).set({ status, tokens, updatedAt }).where(eq(billingReservations.id, reservationId));
     await tx.insert(billingLedger).values({ id: nanoid(), userId, idempotencyKey: `settle:${reservationId}`, kind: status === "committed" ? "usage" : "refund", deltaCredits: -credits, balanceCredits, tokens, ...audit });
   });
 }
 
 export async function listPendingReservations() {
-  return db.select().from(billingReservations).where(eq(billingReservations.status, "reserved"))
+  return db.select().from(billingReservations).where(inArray(billingReservations.status, ["reserved", "unverified"]))
     .orderBy(billingReservations.createdAt).limit(200);
 }
 
@@ -157,6 +235,7 @@ export async function reconcileReservation(input: {
   userId: string; reservationId: string; tokens: number | null; actorUserId: string; reason: string;
 }) {
   if (!input.reason.trim()) throw new Error("Reconciliation reason required");
+  await ensureBillingSubject(input.actorUserId);
   const credits = input.tokens === null ? 0 : tokensToCredits(input.tokens);
   return settle(input.userId, input.reservationId, credits, input.tokens ?? 0,
     input.tokens === null ? "refunded" : "committed", { actorUserId: input.actorUserId, reason: input.reason });

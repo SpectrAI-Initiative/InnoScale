@@ -170,7 +170,11 @@ if [[ "${INNOSCALE_LOCAL_ENV_ONLY:-false}" == "true" && ! -f "$env_file" ]]; the
 fi
 
 if [[ -f "$sealed_file" && "${INNOSCALE_LOCAL_ENV_ONLY:-false}" != "true" ]]; then
-  bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+  if [[ -n "$(read_env_value BILLING_DATABASE_URL)" ]] && ! grep -q '^BILLING_DATABASE_URL=.' "$sealed_file"; then
+    echo "[ok] keeping local Daily configuration after billing cutover"
+  else
+    bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+  fi
 fi
 
 if [[ ! -f "$sealed_file" && ! -f "$env_file" ]]; then

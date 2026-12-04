@@ -58,12 +58,6 @@ function ContactCard({ contact }: { contact: SubscriptionView["contact"] }) {
   </div>;
 }
 
-function tokenLabel(tokens: number) {
-  if (tokens >= 100_000_000) return `${number.format(tokens / 100_000_000)} 亿 Token`;
-  if (tokens >= 10_000) return `${number.format(Math.round(tokens / 10_000))} 万 Token`;
-  return `${number.format(tokens)} Token`;
-}
-
 export function SubscriptionSettings({ userId }: { userId?: string }) {
   const { data, error, mutate } = useSWR<SubscriptionView, Error>(userId ? ["/api/billing/subscription", userId] as const : null,
     ([url]) => fetchBilling(url));
@@ -81,17 +75,15 @@ export function SubscriptionSettings({ userId }: { userId?: string }) {
             {plan.status === "active" && plan.freeWindowUntil &&
               <span className="bl2-badge">免费窗口至 {date.format(new Date(plan.freeWindowUntil))}</span>}
           </div>
-          <p>{plan.status === "active" ? "无需订阅与付款。账期开始自动入账，额度按实际 token 用量折算扣除。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
+          <p>{plan.status === "active" ? "无需订阅与付款。账期开始自动入账，使用后按实际消耗扣除 Credit。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
         </div>
         <div className="bl2-hero-quota">
-          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>算力额度 / 账期</span></div>
-          <div className="bl2-hero-eq"><b>≈ {tokenLabel(plan.tokenEquivalent)}</b>
-            <span>1 credit = {number.format(plan.tokensPerCredit)} token</span></div>
+          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>Credit / 账期</span></div>
+
         </div>
         <div className="bl2-hero-perks">
           {plan.status === "active" && <>
-            <div><Check />每账期 {number.format(plan.periodCredits)} 算力额度，按实际 token 用量折算扣除</div>
-            <div><Check />约 {tokenLabel(plan.tokenEquivalent)}，覆盖长程科研任务的研究与验证</div>
+            <div><Check />每账期 {number.format(plan.periodCredits)} Credit，按实际消耗扣除</div>
           </>}
           <div><Check />SciReasoner 科研模型与通用模型自由切换</div>
           <div><Check />证据链可追溯，结论如何成立、下一步怎么验证一目了然</div>
@@ -100,7 +92,6 @@ export function SubscriptionSettings({ userId }: { userId?: string }) {
       </div>
       <div className="bl2-minigrid">
         <div className="bl2-mini"><span>账本主单位</span><b>Credit</b></div>
-        <div className="bl2-mini"><span>Token 换算</span><b>1 : {number.format(plan.tokensPerCredit)}</b></div>
         <div className="bl2-mini"><span>自然月 · 上海时间</span><b>{data.period}</b>
           {plan.nextGrantAt && <i>下次发放 {date.format(new Date(plan.nextGrantAt))}</i>}
         </div>
@@ -148,10 +139,10 @@ function TrendChart({ trend }: { trend: UsageView["trend"] }) {
         <text x="44" y={y(value) + 4} textAnchor="end" fontSize="10" fill="currentColor">{value}</text>
       </g>)}
       <path d={area} fill={`url(#${fillId})`} />
-      <polyline points={line} fill="none" stroke="#6d7cff" strokeWidth="2" />
+      <polyline points={line} fill="none" stroke="#6d7cff" strokeWidth="2" strokeLinejoin="round" />
       {trend.map((point, i) => <g key={point.label}>
-        <circle cx={x(i)} cy={y(point.credits)} r="3" fill="#6d7cff">
-          <title>{point.label} · {number.format(point.credits)} Credit · {number.format(point.tokens)} Token</title>
+        <circle cx={x(i)} cy={y(point.credits)} r="3" fill="#fff" stroke="#6d7cff" strokeWidth="2">
+          <title>{point.label} · {number.format(point.credits)} Credit</title>
         </circle>
         {i % labelEvery === 0 && <text x={x(i)} y="148" textAnchor="middle" fontSize="10" fill="currentColor">{point.label}</text>}
       </g>)}
@@ -167,10 +158,9 @@ function Ledger({ data }: { data: UsageView }) {
   const [expanded, setExpanded] = useState(false);
   if (!data.ledger.length) return <p className="bl2-detail">此时间范围暂无流水。</p>;
   return <div className="bl2-detail">
-    <table><thead><tr><th>类型与时间</th><th>Token</th><th>Credit 变动</th><th>账面余额</th></tr></thead>
+    <table><thead><tr><th>类型与时间</th><th>Credit 变动</th><th>账面余额</th></tr></thead>
       <tbody>{data.ledger.slice(0, expanded ? 50 : 5).map(row => <tr key={row.id}>
         <td><div className="bl2-detail-req">{kinds[row.kind] ?? row.kind}</div><time>{ledgerTime(row.at)}</time></td>
-        <td>{row.tokens == null ? "—" : number.format(row.tokens)}</td>
         <td>{row.deltaCredits > 0 ? "+" : ""}{number.format(row.deltaCredits)}</td>
         <td>{number.format(row.balanceAfter)}</td>
       </tr>)}</tbody>
@@ -194,22 +184,22 @@ export function UsageSettings({ userId }: { userId?: string }) {
     {!userId ? <p>请登录后查看用量。</p> : error || !data ? <LoadState error={error} retry={() => void mutate()} /> : <>
       <div className="bl2-hero bl2-usage-hero">
         <div className="bl2-usage-top"><span>本期剩余额度</span>
-          <span className="bl2-period"><CalendarDays size={13} />{data.period}</span></div>
+          <span className="bl2-period"><CalendarDays size={13} />账期 {data.period}</span></div>
         <div className="bl2-usage-num"><b>{number.format(data.availableCredits)}</b><span>Credit</span></div>
-        <div className="bl2-usage-eq"><span>约 {tokenLabel(data.balanceTokens)} 可用</span>
-          {data.accountStatus === "exhausted" ? <em className="bl2-remain">额度不足</em> :
-            data.usedPercent !== null && <em className="bl2-remain">剩余 {100 - data.usedPercent}%</em>}</div>
-        {data.usedPercent !== null && <div className="bl2-progress" role="progressbar" aria-label="本期 Credit 已使用"
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={data.usedPercent}>
-          <i style={{ width: `${data.usedPercent}%` }} /></div>}
-        <div className="bl2-progress-legend">
-          <span><em />已使用 {number.format(data.usedCredits)} Credit{data.usedPercent !== null && ` · ${data.usedPercent}%`}</span>
+        <div className="bl2-usage-eq bl2-usage-summary">
+          <div className="bl2-usage-summary-used">
+            <span>已使用 {number.format(data.usedCredits)} Credit</span>
+            {data.accountStatus === "exhausted" ? <strong className="bl2-remain">额度不足</strong> :
+              data.usedPercent !== null && <strong className="bl2-remain">剩余 {Math.max(0, 100 - data.usedPercent)}%</strong>}
+          </div>
           <span>总额度 {number.format(data.totalCredits)} Credit</span>
         </div>
-        {data.reservedCredits > 0 && <p className="bl2-usage-foot">账面余额 {number.format(data.balanceCredits)} Credit · 预占 {number.format(data.reservedCredits)} Credit</p>}
+        {data.usedPercent !== null && <div className="bl2-progress" role="progressbar" aria-label="本期 Credit 已使用"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, data.usedPercent))}>
+          <i style={{ width: `${Math.min(100, Math.max(0, data.usedPercent))}%` }} /></div>}
         <div className="bl2-usage-foot"><CalendarDays size={13} />
           {data.nextGrantAt ? `下次发放：${date.format(new Date(data.nextGrantAt))} · ` :
-            !data.freeWindowActive ? "免费窗口已结束 · " : ""}
+            "暂无下次发放 · "}
           已发放余额不清零
         </div>
       </div>

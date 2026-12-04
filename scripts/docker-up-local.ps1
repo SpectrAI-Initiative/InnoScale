@@ -168,7 +168,13 @@ if ($env:INNOSCALE_LOCAL_ENV_ONLY -eq "true" -and -not (Test-Path $EnvFile)) {
 }
 
 if ((Test-Path $SealedFile) -and $env:INNOSCALE_LOCAL_ENV_ONLY -ne "true") {
-  & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
+  $CurrentConfig = Read-EnvMap $EnvFile
+  $SealedConfig = Read-EnvMap $SealedFile
+  if ($CurrentConfig["BILLING_DATABASE_URL"] -and -not $SealedConfig["BILLING_DATABASE_URL"]) {
+    Write-Host "[ok] keeping local Daily configuration after billing cutover"
+  } else {
+    & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
+  }
 }
 
 if (-not (Test-Path $SealedFile) -and -not (Test-Path $EnvFile)) {

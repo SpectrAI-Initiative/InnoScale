@@ -1,5 +1,5 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
-import { db } from "@/lib/db";
+import { billingDb as db } from "./database";
 import { billingAccounts, billingLedger, userAccessKeys } from "@/lib/db/schema";
 import { billingPeriodId, PERIOD_TIME_ZONE, TOKENS_PER_CREDIT } from "./credits";
 import { freeGrantPolicy } from "./config";
@@ -107,7 +107,7 @@ export async function usageView(userId: string, range: TrendRange, requestedPeri
   }
   const balanceCredits = account?.balanceCredits ?? 0;
   const reservedCredits = account?.reservedCredits ?? 0;
-  const availableCredits = balanceCredits - reservedCredits;
+  const availableCredits = balanceCredits;
   const totalCredits = balanceCredits + usedCredits;
   return {
     ...policy, period, accountStatus: availableCredits > 0 ? "active" : "exhausted",

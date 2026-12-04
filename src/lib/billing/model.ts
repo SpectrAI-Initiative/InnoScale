@@ -2,8 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelV3, LanguageModelV3Usage } from "@ai-sdk/provider";
-import { commit, ensurePeriodFreeGrant, reserve } from "./ledger";
+import { commit, openUsage, releaseUnverifiedReservation } from "./ledger";
 import type { AgentReplyMeter } from "./agent-reply-usage";
+import { recordResearchSettlement } from "./research-reply-usage";
 import { tokensToCredits } from "./credits";
 
 const owners = new AsyncLocalStorage<{ userId: string; reply?: AgentReplyMeter }>();
@@ -18,12 +19,12 @@ export function billingEnforced() {
 function usageTokens(usage: LanguageModelV3Usage) {
   const input = usage.inputTokens.total;
   const output = usage.outputTokens.total;
-  if (input === undefined || output === undefined) throw new Error("Provider omitted usage; billing reservation retained for reconciliation");
+  if (input === undefined || output === undefined) throw new Error("Provider omitted usage; billing requires reconciliation");
   const tokens = input + output;
   tokensToCredits(tokens);
   return tokens;
 }
-/** Each model request reserves separately; tool loops cannot reuse spent credits. */
+/** Meter provider usage after a request has been admitted. */
 export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
   return wrapLanguageModel({ model, middleware: {
     specificationVersion: "v3",
@@ -35,51 +36,80 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
       }
       return { ...params, maxOutputTokens: Math.min(params.maxOutputTokens ?? 8192, 8192) };
     },
-    async wrapGenerate({ doGenerate, params }) {
+    async wrapGenerate({ doGenerate }) {
       if (!billingEnforced()) return doGenerate();
       const context = owners.getStore();
       const userId = explicitUserId ?? context?.userId;
       const reply = context?.userId === userId ? context?.reply : undefined;
       if (!userId) throw new Error("Missing billing user context");
-      await ensurePeriodFreeGrant(userId);
       const id = randomUUID();
-      const tokenBound = Buffer.byteLength(JSON.stringify({ prompt: params.prompt, tools: params.tools })) * 4 + 4096 + (params.maxOutputTokens ?? 8192);
-      await reserve(userId, id, tokensToCredits(tokenBound), reply?.attribution);
+      if (!reply?.deferSettlement) await openUsage(userId, id, reply?.attribution);
       reply?.started(id);
-      // Unknown provider failures retain the hold: refunding could permit free retries.
-      const result = await doGenerate();
-      const tokens = usageTokens(result.usage);
-      await commit(userId, id, tokens);
-      reply?.settled(id, tokens, tokensToCredits(tokens));
-      return result;
+      try {
+        const result = await doGenerate();
+        const tokens = usageTokens(result.usage);
+        if (!reply?.deferSettlement) await commit(userId, id, tokens);
+        reply?.settled(id, tokens, tokensToCredits(tokens));
+        if (!reply?.deferSettlement) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+        return result;
+      } catch (error) {
+        if (!reply?.deferSettlement) await releaseUnverifiedReservation(userId, id);
+        throw error;
+      }
     },
-    async wrapStream({ doStream, params }) {
+    async wrapStream({ doStream }) {
       if (!billingEnforced()) return doStream();
       const context = owners.getStore();
       const userId = explicitUserId ?? context?.userId;
       const reply = context?.userId === userId ? context?.reply : undefined;
       if (!userId) throw new Error("Missing billing user context");
-      await ensurePeriodFreeGrant(userId);
       const id = randomUUID();
-      const tokenBound = Buffer.byteLength(JSON.stringify({ prompt: params.prompt, tools: params.tools })) * 4 + 4096 + (params.maxOutputTokens ?? 8192);
-      await reserve(userId, id, tokensToCredits(tokenBound), reply?.attribution);
+      if (!reply?.deferSettlement) await openUsage(userId, id, reply?.attribution);
       reply?.started(id);
-      const result = await doStream();
+      let result;
+      try {
+        result = await doStream();
+      } catch (error) {
+        if (!reply?.deferSettlement) await releaseUnverifiedReservation(userId, id);
+        throw error;
+      }
+      const reader = result.stream.getReader();
       let finished = false;
-      return { ...result, stream: result.stream.pipeThrough(new TransformStream({
-        async transform(chunk, controller) {
-          if (chunk.type === "finish") {
-            const tokens = usageTokens(chunk.usage);
-            await commit(userId, id, tokens);
-            reply?.settled(id, tokens, tokensToCredits(tokens));
-            finished = true;
+      const releaseIfUnverified = () => finished || reply?.deferSettlement
+        ? Promise.resolve()
+        : releaseUnverifiedReservation(userId, id);
+
+      return { ...result, stream: new ReadableStream({
+        async pull(controller) {
+          try {
+            const { done, value: chunk } = await reader.read();
+            if (done) {
+              if (!finished) throw new Error("Stream ended without usage; billing requires reconciliation");
+              controller.close();
+              return;
+            }
+            if (chunk.type === "finish" && !finished) {
+              const tokens = usageTokens(chunk.usage);
+              if (!reply?.deferSettlement) await commit(userId, id, tokens);
+              reply?.settled(id, tokens, tokensToCredits(tokens));
+              if (!reply?.deferSettlement) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+              finished = true;
+            }
+            controller.enqueue(chunk);
+          } catch (error) {
+            await releaseIfUnverified();
+            await reader.cancel(error).catch(() => undefined);
+            controller.error(error);
           }
-          controller.enqueue(chunk);
         },
-        flush() {
-          if (!finished) throw new Error("Stream ended without usage; billing reservation retained for reconciliation");
+        async cancel(reason) {
+          try {
+            await reader.cancel(reason);
+          } finally {
+            await releaseIfUnverified();
+          }
         },
-      })) };
+      }) };
     },
   } });
 }

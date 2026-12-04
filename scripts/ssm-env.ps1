@@ -20,6 +20,7 @@ $SecretNames = @{
   COS_SECRET_ID = $true
   COS_SECRET_KEY = $true
   DATABASE_URL = $true
+  BILLING_DATABASE_URL = $true
   DEEPSEEK_API_KEY = $true
   EMBEDDING_API_KEY = $true
   GITHUB_TOKEN = $true

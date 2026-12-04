@@ -54,6 +54,22 @@ export const users = mysqlTable("users", {
   uniqueIndex("users_email_unique_idx").on(table.email),
 ]);
 
+export const replyFeedback = mysqlTable("reply_feedback", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  userId: id("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  workspaceId: id("workspace_id").notNull(),
+  source: varchar("source", { length: 16, enum: ["agent", "research"] }).notNull(),
+  sessionId: id("session_id").notNull(),
+  replyId: id("reply_id").notNull(),
+  vote: varchar("vote", { length: 8, enum: ["up", "down"] }).notNull(),
+  reason: varchar("reason", { length: 24, enum: ["inaccurate", "incomplete", "irrelevant", "other"] }),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  index("reply_feedback_session_user_idx").on(table.source, table.workspaceId, table.sessionId, table.userId),
+  index("reply_feedback_analysis_idx").on(table.source, table.vote, table.reason, table.updatedAt),
+]);
+
 export const userSessions = mysqlTable("user_sessions", {
   id: id("id").primaryKey(),
   userId: id("user_id")
@@ -668,7 +684,7 @@ export const billingReservations = mysqlTable("billing_reservations", {
   id: id("id").primaryKey(),
   userId: id("user_id").notNull().references(() => users.id),
   credits: bigint("credits", { mode: "number" }).notNull(),
-  status: varchar("status", { length: 24, enum: ["reserved", "committed", "refunded"] }).notNull(),
+  status: varchar("status", { length: 24, enum: ["reserved", "committed", "refunded", "unverified"] }).notNull(),
   tokens: bigint("tokens", { mode: "number" }),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),

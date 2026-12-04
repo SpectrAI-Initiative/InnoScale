@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { UIMessage } from "ai";
-import { db } from "@/lib/db";
+import { billingDb as db } from "./database";
 import { billingLedger, billingReservations } from "@/lib/db/schema";
 import type { AgentBillingAttribution } from "./ledger";
 import { withReplyUsage, type ReplyUsage } from "./reply-usage-types";
@@ -9,19 +9,24 @@ type Settlement = { tokens: number; credits: number } | null;
 
 function summarize(calls: Iterable<Settlement>): ReplyUsage | undefined {
   let total: Extract<ReplyUsage, { status: "settled" }> | undefined;
+  let hasPending = false;
   for (const call of calls) {
-    if (!call) return { status: "pending" };
+    if (!call) { hasPending = true; continue; }
     total ??= { status: "settled", tokens: 0, credits: 0 };
     total.tokens += call.tokens;
     total.credits += call.credits;
   }
-  return total;
+  return hasPending ? {
+    status: "pending",
+    ...(total ? { tokens: total.tokens, credits: total.credits } : {}),
+  } : total;
 }
 
-export function createAgentReplyMeter(attribution: AgentBillingAttribution) {
+export function createAgentReplyMeter(attribution: AgentBillingAttribution, deferSettlement = false) {
   const calls = new Map<string, Settlement>();
   return {
     attribution,
+    deferSettlement,
     started: (id: string) => calls.set(id, null),
     settled: (id: string, tokens: number, credits: number) => calls.set(id, { tokens, credits }),
     usage: () => summarize(calls.values()),

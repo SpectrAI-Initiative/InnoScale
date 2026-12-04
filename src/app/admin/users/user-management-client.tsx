@@ -56,7 +56,7 @@ export function UserManagementClient() {
   }
 
   async function deleteUser(userId: string) {
-    if (!window.confirm("Delete this user and transfer their data to your admin account?")) {
+    if (!window.confirm("删除这个用户的 OneID 登录身份和业务账号，并将业务资源转给你的管理员账号？")) {
       return;
     }
     setError("");
@@ -78,13 +78,13 @@ export function UserManagementClient() {
     : users;
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="h-dvh overflow-y-auto bg-background">
       <Header />
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8">
         <div>
           <h1 className="text-2xl font-semibold">User management</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Accounts are created in Keycloak. Here you only manage business roles and access.
+            Manage business access and delete the corresponding OneID login identity.
           </p>
         </div>
 

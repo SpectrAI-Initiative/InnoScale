@@ -84,6 +84,18 @@
 
 /* --------------------------------------------------- 用量：剩余百分比 --- */
 .bl2-usage-eq {display: flex !important; align-items: baseline !important; gap: 12px !important;}
+.bl2-usage-summary,
+.bl2-usage-summary-used {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.bl2-usage-eq.bl2-usage-summary {
+  justify-content: space-between;
+  gap: 4px 12px !important;
+}
+.bl2-usage-summary .bl2-remain { white-space: nowrap; }
 .bl2-remain {font-style: normal !important; font-size: 13px !important; font-weight: 700 !important; color: var(--is-ink-2) !important;}
 .bl2-usage-eq, .bl2-usage-eq span {color: var(--is-muted) !important;}
 
