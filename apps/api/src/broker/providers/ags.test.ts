@@ -69,7 +69,7 @@ describe("AgsSandboxProvider", () => {
       Timeout: "24h",
       ClientToken: "sbx_abc",
       AuthMode: "TOKEN",
-      MountOptions: [{ Name: "workspace", SubPath: "/workspaces/u1/proj" }],
+      MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
     });
     expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
@@ -143,7 +143,7 @@ describe("AgsSandboxProvider", () => {
     expect(start).toMatchObject({
       SnapshotId: "snapshot-123",
       ClientToken: "sbx_abc",
-      MountOptions: [{ Name: "workspace", SubPath: "/workspaces/u1/proj" }],
+      MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
     });
     expect(start).not.toHaveProperty("ToolName");

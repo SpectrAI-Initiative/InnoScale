@@ -171,7 +171,8 @@ export class AgsSandboxProvider implements SandboxProvider {
     for (const { from, to } of this.config.pathMap) {
       if (normalized === from || normalized.startsWith(`${from}/`)) {
         const rest = normalized.slice(from.length);
-        return `${to.replace(/\/+$/, "")}${rest}` || "/";
+        // AGS MountOptions.SubPath is relative to the mount root; a leading / is rejected.
+        return `${to.replace(/\/+$/, "")}${rest}`.replace(/^\/+/, "") || ".";
       }
     }
     throw new SandboxConfigError(`Workspace path "${workspacePath}" is outside SANDBOX_AGS_PATH_MAP; refusing to mount it`);

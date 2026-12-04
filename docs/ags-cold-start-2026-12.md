@@ -2,7 +2,7 @@
 
 > 目的：回答“腾讯云 sandbox 冷启动一个要多久 / 多测几轮取均值 / 预留策略”，并顺带确认真实 AGS 接口与 Broker 代码的差异。
 >
-> 结论先行：**真实 OpenCode v2.4.3 镜像冷启动约 5.0s，P95 5.8s；AGS envd exec、真实 COS checkpoint、快照 restore 和 Broker 的 ensure→release→ensure 端到端都已在真实实例打通。** 远低于需求 §9.2 P2 的 15s 门禁，**不需要为了时延做运行池/暂停池预留**。
+> 结论先行：**真实 OpenCode v2.4.3 镜像冷启动约 5.0s；AGS envd exec、真实 COS checkpoint、快照 restore、L0 COS 挂载 restore 和 Broker 的 ensure→release→ensure 端到端都已打通；P1/P2/P3/P4/P5/P6/P8 全部通过。**
 
 ## 1. 环境与方法
 
@@ -117,6 +117,30 @@ uid=1000(opencode) gid=1000(opencode) groups=1000(opencode)
 
 结论：**L2 已用真实 COS 桶跑通**，不是只测了签名或内存存储。测试对象在 `sandbox-coldstart/u1/w1/...`，不写 agent history 前缀。
 
+### 2.10 带 L0 COS 挂载的 restore（1 轮）
+
+| 项 | 结果 |
+|---|---|
+| tool | `innoscale-opencode-v243-l0`，COS 挂载 `/workspace` |
+| ensure → exec | `/workspace` 可写（`l0-ok`），Broker `writeFile`/`readFile` 正常 |
+| release → ensure | `runtimeStatus: restored`，`/workspace` 文件还在 |
+
+结论：L0 COS 挂载 + restore 可用。**前提是 AGS 拉镜像/挂载用的 CAM 角色要有 COS 写权限**；只给 `QcloudCOSReadOnlyAccess` 时 `/workspace` 写入会报 `Input/output error`，这是实测踩到的坑。
+
+### 2.11 性能门禁（AGS 真实镜像 + L0）
+
+| 门禁 | 实测 | 要求 |
+|---|---|---|
+| P1 热绑定 → 首条命令 | **464ms** | ≤2s |
+| P2 冷启动可 exec | **5461ms** | ≤15s |
+| P3 已绑定 exec 往返 | mean **58ms**，P95 **63ms** | ≤500ms |
+| P4 回收完成并可再 ensure | release **1725ms** | ≤30s |
+| P5 含 restore 的冷 ensure | **5917ms**，`restored` | ≤20s |
+| P6 第 3 会话拒绝 | **1ms**，429 `sandbox_quota_exceeded` | 快速返回 |
+| P8 回收后无租约泄漏 | 活跃实例 **0** | 归零 |
+
+全部通过。
+
 ## 3. 结论
 
 1. **时延结论：自定义占位镜像约 3.0s；真实 OpenCode v2.4.3 约 5.0s、P95 5.8s，仍满足 P2 ≤15s。**
@@ -127,7 +151,9 @@ uid=1000(opencode) gid=1000(opencode) groups=1000(opencode)
 6. **官方 2C1G 工具 0.64s** 说明平台本身可以很快；自定义 4C8G 的 ~2.5s 调度开销是当前基线，不是镜像问题。
 7. **Broker 管理 API 已补齐**：`exec` / `readFile` / `writeFile` / `listDirectory` / `grep` 都走 provider，Docker 和 AGS 共用；Broker 测试 **96 passed / 13 skipped**。
 
-8. **AGS 侧 checkpoint + restore + Broker 端到端已打通**：checkpoint 写真实 COS 的 manifest/tar + AGS 快照 id；restore 从快照启动并刷新每会话 env；`ensure → release → ensure` 返回 `restored`。快照是平台特有资源，需要做保留/清理；带 L0 存储挂载时要在 provider config 里声明 storage。
+8. **P1/P2/P3/P4/P5/P6/P8 全部通过**：热绑定首命令 464ms、冷启动 5.46s、exec 往返 P95 63ms、release 1.7s、restore 5.9s、第 3 会话 1ms 拒绝、回收后活跃实例 0。
+
+9. **AGS 侧 checkpoint + restore + Broker 端到端已打通**：checkpoint 写真实 COS 的 manifest/tar + AGS 快照 id；restore 从快照启动并刷新每会话 env；`ensure → release → ensure` 返回 `restored`。快照是平台特有资源，需要做保留/清理；带 L0 存储挂载时要在 provider config 里声明 storage。
 
 ## 4. 预留策略建议
 
@@ -177,7 +203,7 @@ node scripts/ags-cold-start.mjs --cleanup
 
 ## 7. 证据
 
-- 原始样本：`docs/ags-cold-start-2026-12-evidence/ags-cold-start-20261203-093525`（T0）、`.../ags-cold-start-20261203-093222`（T1）、`.../ags-cold-start-20261203-093419`（T2）、`.../ags-cold-start-20261203-093620`（pause/resume）、`.../ags-concurrency-b-1..6`（6 并发）、`.../ags-concurrency-12-1..12`（12 并发）、`.../ags-snapshot-test-2`（快照）、`.../ags-cold-start-20261204-141920`（T4 真实镜像）、`.../ags-envd-exec.txt`（envd exec）、`.../ags-checkpoint.txt`（AGS checkpoint）、`.../ags-snapshot-restore.txt`、`.../ags-l2-restore.txt`（完整 L2 restore）、`.../ags-broker-e2e.txt`（Broker 端到端）、`.../ags-cos-checkpoint.txt`（真实 COS）。
+- 原始样本：`docs/ags-cold-start-2026-12-evidence/ags-cold-start-20261203-093525`（T0）、`.../ags-cold-start-20261203-093222`（T1）、`.../ags-cold-start-20261203-093419`（T2）、`.../ags-cold-start-20261203-093620`（pause/resume）、`.../ags-concurrency-b-1..6`（6 并发）、`.../ags-concurrency-12-1..12`（12 并发）、`.../ags-snapshot-test-2`（快照）、`.../ags-cold-start-20261204-141920`（T4 真实镜像）、`.../ags-envd-exec.txt`（envd exec）、`.../ags-checkpoint.txt`（AGS checkpoint）、`.../ags-snapshot-restore.txt`、`.../ags-l2-restore.txt`（完整 L2 restore）、`.../ags-broker-e2e.txt`（Broker 端到端）、`.../ags-cos-checkpoint.txt`（真实 COS）、`.../ags-l0-restore.txt`（L0 挂载 restore）、`.../ags-perf.txt`（性能门禁）。
 - 工具 ID：`sdt-kuqy6gci`（官方）、`sdt-rcigcdd8`（自定义）、`sdt-8w9v4lvw`（COS 挂载）、`sdt-rb003tla`（envd）、`sdt-5qmu5jya`（真实 OpenCode）；T0–T4 已全部删除；测试 CAM 角色也已删除。
 - 镜像 digest：`sha256:21b067114e8615b607b7b377e7a2e5ef8e6160c6525059f1d9628a9ec637003a`（sandbox-code）；`sha256:339efc1a2186ae32b9cbe388c0069c33f9c844361d7dcbc830f4e9863d6e8e51`（envd）；`sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`（真实 OpenCode v2.4.3）。
 - 真实镜像的 SQLite：`/data/opencode/data/opencode/opencode.db`；checkpoint 范围是 `/data/opencode` 整个目录。

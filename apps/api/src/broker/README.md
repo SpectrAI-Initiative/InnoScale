@@ -216,8 +216,7 @@ networks:
 
 ## 尚未完成
 
-- AGS：真实镜像起停、envd exec、checkpoint、快照 restore、`ensure → release → ensure` 端到端已跑通；还需要快照保留/清理策略，以及带 L0 存储挂载的 restore 实测（`SANDBOX_AGS_WORKSPACE_STORAGE` / `SANDBOX_AGS_DATA_STORAGE`）
+- AGS：真实镜像起停、envd exec、真实 COS checkpoint、快照 restore、L0 COS 挂载 restore、`ensure → release → ensure` 端到端已跑通；P1/P2/P3/P4/P5/P6/P8 实测通过。还需要快照保留/清理策略（恢复成功会删，失败/长期不恢复的旧快照需定期清理）
 - CVM provider（AGS 不够用时才做）
-- 用真实 COS 桶跑 checkpoint：已在 AGS + daily 桶 `sandbox-coldstart/` 前缀验证通过（manifest/tar/latest 写入并回读）
 - 管理与用户 HTTP 路由（Broker 的 `exec/readFile/writeFile/listDirectory/grep` 已提供；HTTP 路由在 `apps/api`，由控制面挂载）
 - 真实 OpenCode 镜像已在 AGS 上起停、exec、checkpoint；I8 联调还等 Gateway / Relay（Docker e2e 仍用 busybox 顶替）
