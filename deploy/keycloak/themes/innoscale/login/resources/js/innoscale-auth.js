@@ -19,7 +19,7 @@ if (window.self !== window.top) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  const EYEBROW = { entry: "Sign in", password: "Email", register: "Create account", reset: "Reset" };
+  const EYEBROW = { entry: "登录", password: "邮箱", register: "创建账号", reset: "重置密码" };
 
   // ------------------------------------------------------------ 左栏 --
   const header = document.getElementById("kc-header");
@@ -28,36 +28,20 @@ document.addEventListener("DOMContentLoaded", () => {
     intro.className = "innoscale-auth-intro";
 
     const title = document.createElement("h2");
-    title.append("让实验", document.createElement("br"), "自己跑起来");
+    title.append("不止给答案，", document.createElement("br"), "更给出清晰的科学推理。");
 
     const summary = document.createElement("p");
-    summary.textContent = "文献、数据与自动化实验在同一个工作台里闭环，把重复劳动交给智能体。";
-
-    const ICONS = {
-      doc:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-        '<path d="M7 3.5h7l4 4V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M13.5 3.6V8h4.2"/>' +
-        '<path d="M9 12.5h6M9 16h4"/></svg>',
-      flask:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-        '<path d="M9.5 3h5M10.5 3v5.4L5.9 17a2.4 2.4 0 0 0 2.1 3.6h8a2.4 2.4 0 0 0 2.1-3.6l-4.6-8.6V3"/>' +
-        '<path d="M7.8 14h8.4"/></svg>',
-      loop:
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
-        '<path d="M4 9.5A5.5 5.5 0 0 1 9.5 4H16"/><path d="m13.2 1.6 3 2.4-3 2.4"/>' +
-        '<path d="M20 14.5A5.5 5.5 0 0 1 14.5 20H8"/><path d="m10.8 22.4-3-2.4 3-2.4"/></svg>',
-    };
+    summary.textContent = "每个问题都有可追溯的推理链：证据从哪来、结论如何成立、下一步怎么验证。";
 
     const list = document.createElement("ul");
-    for (const [icon, text] of [
-      ["doc", "文献解析与知识库沉淀"],
-      ["flask", "自动合成、表征与配方迭代"],
-      ["loop", "全链路可复现的实验记录"],
+    for (const text of [
+      "连续检索、阅读与验证，把问题推进到结论。",
+      "长程记忆保留研究方向，跨会话不必重复交代。",
+      "具有强大主动思考能力，在遇到瓶颈时推你一把。",
     ]) {
       const li = document.createElement("li");
       const dot = document.createElement("span");
       dot.className = "is-dot";
-      dot.innerHTML = ICONS[icon];
       const label = document.createElement("span");
       label.textContent = text;
       li.append(dot, label);
@@ -111,50 +95,194 @@ document.addEventListener("DOMContentLoaded", () => {
     pageTitle.before(eyebrow);
 
     const copy = {
-      // 手机号注册本版未上线：文案只保留邮箱；.is-hint 样式仍留在 CSS 里。
-      entry: "使用邮箱继续。首次使用会引导你完成注册。",
+      entry: "首次使用会自动创建账号，不必单独注册。",
       password: "输入密码继续。",
       register: "输入邮箱，我们会发一封验证邮件；点开链接后设置密码。",
-      reset: "输入注册邮箱，我们会发送重置链接。",
+      reset: "",
     };
-    const description = document.createElement("p");
-    description.className = "innoscale-auth-subtitle";
-    description.textContent = copy[page];
-    pageTitle.after(description);
+    if (copy[page]) {
+      const description = document.createElement("p");
+      description.className = "innoscale-auth-subtitle";
+      description.textContent = copy[page];
+      pageTitle.after(description);
+    }
   }
 
-  // 统一入口：识别图标 + 邮箱占位。手机号验证码 hint 本版不注入（样式组件 .is-hint 仍保留）。
+  // 统一入口：识别图标 + 占位符
   if (isEntry && usernameField) {
     const control = usernameField.closest(".pf-v5-c-form-control");
     if (control) control.classList.add("is-with-icon");
     usernameField.placeholder = "邮箱";
-    for (const label of document.querySelectorAll('label[for="username"] .pf-v5-c-form__label-text, label[for="username"]')) {
-      if (/手机号/.test(label.textContent || "")) label.textContent = "邮箱";
-    }
   }
 
-  // 密码步骤：显示已识别的邮箱，允许返回修改
-  if (isPasswordStep && usernameField) {
-    const body = document.querySelector(".pf-v5-c-login__main-body");
-    if (body && !body.querySelector(".is-who")) {
-      const who = document.createElement("div");
-      who.className = "is-who";
-      who.innerHTML =
-        '<span class="is-who-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
-        '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="m3.5 7.5 8.5 6 8.5-6"/></svg></span>';
-      const value = document.createElement("b");
-      value.textContent = usernameField.value || "";
-      const back = document.createElement("a");
-      const loginUrl = document.getElementById("is-login-url");
-      back.href = loginUrl ? loginUrl.getAttribute("href") : "#";
-      back.textContent = "修改";
-      who.append(value, back);
-      body.prepend(who);
+  // 密码步骤：显示已识别的账号，允许返回修改
+  if (isPasswordStep) {
+    const who = document.getElementById("is-who");
+    const value = document.getElementById("is-who-value");
+    if (who && value) {
+      if (!value.textContent.trim()) {
+        try { value.textContent = sessionStorage.getItem("is:identifier") || ""; } catch { /* ignore */ }
+      }
+      if (value.textContent.trim()) who.hidden = false;
     }
   }
 
   // 账号不存在时自动进入注册：用户视角就是"继续 → 收到验证邮件"
   if (isEntry) {
+    if (loginForm && usernameField) {
+      loginForm.addEventListener("submit", () => {
+        try { sessionStorage.setItem("is:identifier", usernameField.value.trim()); } catch { /* ignore */ }
+      });
+    }
+
+    // 生产不支持手机号登录；手机号 mock 仅本地/Daily 内测，线上直接走邮箱 Keycloak 流。
+    const phoneMockEnabled = false;
+    const MOCK_REGISTERED = "13800000000";
+    const isPhone = (v) => /^1[3-9]\d{9}$/.test(v.replace(/[\s-]/g, ""));
+    const fmtPhone = (v) => v.replace(/\D/g, "").replace(/^(\d{3})(\d{4})(\d{4})$/, "$1 $2 $3");
+
+    const mockHost = document.querySelector(".pf-v5-c-login__main-body");
+    const renderMock = (kind, phone) => {
+      if (!phoneMockEnabled || !mockHost) return;
+      const eyebrow = { code: "SMS", password: "PASSWORD", setpw: "CREATE PASSWORD" }[kind];
+      const title = { code: "输入验证码", password: "欢迎回来", setpw: "设置密码" }[kind];
+      const sub = {
+        code: `验证码已发送至 +86 ${fmtPhone(phone)}。内测模拟：输入任意 6 位数字即可。`,
+        password: "输入密码继续。内测模拟：任意 ≥8 位密码即可通过。",
+        setpw: "设置后即可用密码登录。内测模拟：任意 ≥8 位密码即可。",
+      }[kind];
+      const btn = { code: "验证并继续", password: "登录", setpw: "完成注册" }[kind];
+
+      mockHost.querySelectorAll(".is-mock").forEach((n) => n.remove());
+      const wrap = document.createElement("div");
+      wrap.className = "is-mock";
+      wrap.append(
+        Object.assign(document.createElement("p"), { className: "is-eyebrow", textContent: eyebrow }),
+        Object.assign(document.createElement("h2"), {
+          id: "kc-page-title", className: "innoscale-auth-title", textContent: title,
+        }),
+        Object.assign(document.createElement("p"), { className: "innoscale-auth-subtitle", textContent: sub }),
+      );
+
+      if (kind === "code") {
+        const row = document.createElement("div");
+        row.className = "is-code-row";
+        const boxes = [];
+        for (let i = 0; i < 6; i++) {
+          const box = document.createElement("input");
+          box.type = "text";
+          box.inputMode = "numeric";
+          box.maxLength = 1;
+          box.autocomplete = "one-time-code";
+          box.setAttribute("aria-label", `验证码第 ${i + 1} 位`);
+          box.addEventListener("input", () => {
+            box.value = box.value.replace(/\D/g, "").slice(-1);
+            if (box.value && boxes[i + 1]) boxes[i + 1].focus();
+          });
+          box.addEventListener("keydown", (e) => {
+            if (e.key === "Backspace" && !box.value && boxes[i - 1]) boxes[i - 1].focus();
+            if (e.key === "Enter") verify.click();
+          });
+          boxes.push(box);
+          row.append(box);
+        }
+        const verify = document.createElement("button");
+        verify.type = "button";
+        verify.className = "innoscale-auth-submit pf-v5-c-button pf-v5-c-button--primary";
+        verify.textContent = btn;
+        verify.addEventListener("click", () => {
+          const code = boxes.map((b) => b.value).join("");
+          if (code.length < 6) { paintError("请输入 6 位验证码。", row); return; }
+          renderMock("setpw", phone);
+        });
+        const resend = document.createElement("div");
+        resend.className = "is-resend";
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "is-resend-link";
+        let left = 60;
+        const paint = () => {
+          link.disabled = left > 0;
+          link.textContent = left > 0 ? `${left}s 后可重新发送` : "重新发送验证码";
+        };
+        link.addEventListener("click", () => { left = 60; paint(); });
+        setInterval(() => { if (left > 0) { left -= 1; paint(); } }, 1000);
+        paint();
+        resend.append(link);
+        wrap.append(row, verify, resend);
+      } else {
+        const field = document.createElement("input");
+        field.type = "password";
+        field.className = "is-mock-pw";
+        field.placeholder = "密码";
+        field.autocomplete = kind === "setpw" ? "new-password" : "current-password";
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "innoscale-auth-submit pf-v5-c-button pf-v5-c-button--primary";
+        go.textContent = btn;
+        go.addEventListener("click", () => {
+          if (field.value.length < 8) { paintError("密码至少 8 位。", field); return; }
+          finishMock();
+        });
+        field.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+        wrap.append(field, go);
+      }
+
+      const back = document.createElement("a");
+      back.className = "is-back";
+      back.textContent = "← 修改号码";
+      const loginUrlEl = document.getElementById("is-login-url");
+      back.href = loginUrlEl?.getAttribute("href") || "#";
+      wrap.append(back, Object.assign(document.createElement("p"), {
+        className: "is-terms", textContent: "继续即表示你同意 服务条款 与 隐私政策",
+      }));
+      mockHost.append(wrap);
+      mockHost.classList.add("is-mock-open");
+      ["#kc-form", ".is-divider", ".is-social"].forEach((sel) => {
+        document.querySelectorAll(sel).forEach((n) => { n.style.display = "none"; });
+      });
+      wrap.querySelector("input, button")?.focus();
+    };
+    const finishMock = () => {
+      wrapLoading();
+      setTimeout(() => { (window.top || window).location.href = "/"; }, 900);
+    };
+    const wrapLoading = () => {
+      const m = mockHost.querySelector(".is-mock");
+      if (!m) return;
+      m.querySelectorAll("input, button, a").forEach((n) => { n.disabled = true; n.tabIndex = -1; });
+      const done = Object.assign(document.createElement("p"), {
+        className: "innoscale-auth-subtitle", textContent: "登录成功（内测模拟），正在进入工作区…",
+      });
+      m.querySelector(".is-resend")?.remove();
+      m.append(done);
+    };
+    const paintError = (text, ref) => {
+      document.querySelector(".is-mock-err")?.remove();
+      const err = Object.assign(document.createElement("p"), {
+        className: "is-mock-err", textContent: text,
+      });
+      ref?.after?.(err) || ref?.parentNode?.append?.(err);
+    };
+
+    if (phoneMockEnabled && loginForm && usernameField) {
+      loginForm.addEventListener("submit", (event) => {
+        const value = usernameField.value.trim();
+        if (isPhone(value)) {
+          event.preventDefault();
+          const phone = value.replace(/[\s-]/g, "");
+          renderMock(phone === MOCK_REGISTERED ? "password" : "code", phone);
+        }
+      }, true);
+    }
+
+    // 测试钩子：#mock=code|password|setpw&phone=139xxxxxxxx（仅 phoneMockEnabled）
+    const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+    const mockKind = hash.get("mock");
+    if (phoneMockEnabled && mockKind && ["code", "password", "setpw"].includes(mockKind)) {
+      renderMock(mockKind, hash.get("phone") || MOCK_REGISTERED);
+    }
+
     const alertText = Array.from(document.querySelectorAll(".pf-v5-c-alert, .pf-v5-c-helper-text__item-text, #input-error"))
       .map((node) => node.textContent || "")
       .join(" ");
@@ -209,7 +337,39 @@ document.addEventListener("DOMContentLoaded", () => {
     }, true);
   }
 
-  // Google / 微信本版未上线：不改写、不注入占位；组件样式由 CSS 隐藏。
+  // 父主题的社交按钮文案是英文（Sign in with X）+ 英文分隔线，
+  // 这里统一改写成中文短标签，双列按钮里才放得下。
+  const PROVIDER_LABELS = { google: "Google", wechat: "微信", weixin: "微信", github: "GitHub" };
+  const socialItems = document.querySelectorAll("#kc-social-providers li > a");
+  for (const link of socialItems) {
+    const label = link.querySelector("span");
+    if (!label) continue;
+    const raw = label.textContent.replace(/^\s*sign\s*in\s*with\s*/i, "").replace(/\s*账号\s*$/, "").trim();
+    const key = (link.id || raw).toLowerCase();
+    const text = Object.entries(PROVIDER_LABELS).find(([alias]) => key.includes(alias))?.[1] ?? raw;
+    label.textContent = text;
+    link.setAttribute("aria-label", `使用 ${text} 登录`);
+  }
+
+  // 微信渠道尚未开通：以禁用按钮占位，避免"看不到入口"或"点了报错"两种坏体验。
+  const socialList = document.querySelector("#kc-social-providers ul");
+  if (socialList && !document.getElementById("social-weixin") && !document.getElementById("social-wechat")) {
+    const item = document.createElement("li");
+    item.className = "is-social-disabled";
+    const button = document.createElement("span");
+    button.className = "is-social-btn";
+    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("role", "button");
+    button.innerHTML =
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+      '<path d="M9.2 3C5.2 3 2 5.9 2 9.4c0 2 1.1 3.8 2.8 5l-.7 2.1 2.4-1.2c.8.2 1.7.4 2.7.4.3 0 .5 0 .8-.1-.2-.6-.3-1.2-.3-1.9 0-3.4 3.2-6.1 7.1-6.1.3 0 .5 0 .8.1C16.9 4.8 13.4 3 9.2 3Zm-2.5 3.4a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Zm5 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Z"/>' +
+      '<path d="M22 13.6c0-2.9-2.8-5.2-6.2-5.2s-6.2 2.3-6.2 5.2 2.8 5.2 6.2 5.2c.8 0 1.5-.1 2.2-.3l2 1-.6-1.8c1.6-1 2.6-2.5 2.6-4.1Zm-8.2-1.2a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm4.1 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Z"/>' +
+      '</svg><span>微信</span><span class="is-social-badge">内测</span>';
+    button.title = "微信登录尚未开放，上线后可在这里扫码登录";
+    item.append(button);
+    socialList.append(item);
+    if (socialList.children.length === 1) socialList.classList.add("is-social-solo");
+  }
 
   // 注册页只要一个密码框：隐藏「确认密码」，提交时自动同步，
   // 同时摘掉 required，否则隐藏的必填字段会挡住表单提交。
