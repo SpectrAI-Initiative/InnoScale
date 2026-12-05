@@ -49,8 +49,8 @@ export function createRuntimeBilling(): {
     createReplyMeter(attribution, deferSettlement = false) {
       return createAgentReplyMeter(attribution, deferSettlement) as AgentReplyMeter;
     },
-    settleTurn(userId, attribution, usage, signal) {
-      return settleAgentTurn(userId, attribution, usage, signal);
+    settleTurn(userId, attribution, usage, signal, source) {
+      return settleAgentTurn(userId, attribution, usage, signal, source);
     },
     consumeContinuation: consumeAgentContinuation,
     issueContinuation(

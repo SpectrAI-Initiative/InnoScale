@@ -148,7 +148,7 @@ function Ledger({ data }: { data: UsageView }) {
   return <div className="bl2-detail">
     <table><thead><tr><th>类型与时间</th><th>Credit 变动</th><th>账面余额</th></tr></thead>
       <tbody>{data.ledger.slice(0, expanded ? 50 : 5).map(row => <tr key={row.id}>
-        <td><div className="bl2-detail-req">{kinds[row.kind] ?? row.kind}</div><time>{ledgerTime(row.at)}</time></td>
+        <td><div className="bl2-detail-req">{row.kind === "usage" && row.reason && /^(Agent|Deep Research|文献库) · /.test(row.reason) ? row.reason : kinds[row.kind] ?? row.kind}</div><time>{ledgerTime(row.at)}</time></td>
         <td>{row.deltaCredits > 0 ? "+" : ""}{number.format(row.deltaCredits)}</td>
         <td>{number.format(row.balanceAfter)}</td>
       </tr>)}</tbody>

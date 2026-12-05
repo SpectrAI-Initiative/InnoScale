@@ -1,4 +1,4 @@
-import { billingGate } from "@/lib/runtime/billing-contract/default";
+import { paperBilling, type SettlePaperUsage } from "../paper-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -6,7 +6,7 @@ import { buildPaperSummarizationPrompt } from "@/lib/ai/prompts";
 import { trimArticlesForLLM } from "@/lib/ai/paper-utils";
 import { jsonError } from "@/lib/api-errors";
 
-async function billingPOSTHandler(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest, settle: SettlePaperUsage) {
   try {
     const { articles, llmProvider, llmModel } = await req.json();
 
@@ -34,7 +34,7 @@ async function billingPOSTHandler(req: NextRequest) {
       abortSignal: req.signal,
     });
 
-    return NextResponse.json({ summary: text });
+    return NextResponse.json({ summary: text, credits: await settle() });
   } catch (error) {
     console.error("Paper study summarize error:", error);
     const message =
@@ -43,6 +43,6 @@ async function billingPOSTHandler(req: NextRequest) {
   }
 }
 
-export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
-  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
+export async function POST(request: NextRequest) {
+  return paperBilling(request, "总结", settle => billingPOSTHandler(request, settle));
 }

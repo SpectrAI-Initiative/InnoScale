@@ -76,7 +76,7 @@ export async function usageView(userId: string, range: TrendRange, requestedPeri
       tokens: sql<number>`coalesce(sum(${billingLedger.tokens}), 0)`.mapWith(Number),
     }).from(billingLedger).where(within(Math.min(from, start), Math.max(to, periodEnd))).groupBy(day, billingLedger.kind),
     db.select({
-      id: billingLedger.id, at: billingLedger.createdAt, kind: billingLedger.kind,
+      id: billingLedger.id, at: billingLedger.createdAt, kind: billingLedger.kind, reason: billingLedger.reason,
       tokens: billingLedger.tokens, deltaCredits: billingLedger.deltaCredits, balanceAfter: billingLedger.balanceCredits,
     }).from(billingLedger).where(within(from, to))
       .orderBy(sql`${timestamp} desc`, sql`${billingLedger.id} desc`).limit(51),
