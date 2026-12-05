@@ -4,6 +4,7 @@ import type { AuthContext } from "@/lib/auth/server";
 
 const mocks = vi.hoisted(() => ({
   deleteWhere: vi.fn(),
+  deleteOneIdIdentity: vi.fn(),
   getSingleAdminState: vi.fn(),
   hashPassword: vi.fn(() => "hashed-password"),
   insertValues: vi.fn(),
@@ -38,6 +39,8 @@ vi.mock("@/lib/auth/password", () => ({
   hashPassword: mocks.hashPassword,
 }));
 
+vi.mock("@/lib/auth/oidc/delete-identity", () => ({ deleteOneIdIdentity: mocks.deleteOneIdIdentity }));
+
 vi.mock("@/lib/db", () => ({
   db: {
     select: vi.fn(() => ({
@@ -47,6 +50,17 @@ vi.mock("@/lib/db", () => ({
         }, () => mocks.selectRows)),
       }, () => mocks.selectRows)),
     })),
+    transaction: async (operation: (tx: unknown) => Promise<unknown>) => operation({
+      select: (projection?: unknown) => ({
+        from: () => ({
+          where: () => projection
+            ? { for: async () => [{ id: "user-id" }] }
+            : Promise.resolve([{ subject: "oneid-subject" }]),
+        }),
+      }),
+      update: () => ({ set: mocks.updateSet }),
+      delete: () => ({ where: mocks.deleteWhere }),
+    }),
     insert: vi.fn(() => ({ values: mocks.insertValues })),
     update: vi.fn(() => ({ set: mocks.updateSet })),
     delete: vi.fn(() => ({ where: mocks.deleteWhere })),
@@ -251,6 +265,7 @@ describe("/api/admin/users single-admin policy", () => {
     }));
 
     expect(response.status).toBe(200);
+    expect(mocks.deleteOneIdIdentity).toHaveBeenCalledWith({ subject: "oneid-subject" });
     expect(mocks.updateSet).toHaveBeenCalledWith({ ownerUserId: "admin-id" });
     expect(mocks.deleteWhere).toHaveBeenCalled();
   });

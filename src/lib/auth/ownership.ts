@@ -2,12 +2,11 @@ import { and, eq, isNull, or } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { deepResearchSessions, experimentRuns, hfDatasets, notes, scheduledTasks, skills, workspaces } from "@/lib/db/schema";
-import { forbiddenResponse, requireAuth, type AuthContext } from "./server";
+import { canonicalizePath, isPathWithinRoot } from "@/lib/files/canonical-path";
+import { forbiddenResponse, type AuthContext } from "./server";
+import { withSessionAuth } from "./session-http";
 import { isAuthDisabled } from "./mode";
 import { resolveProvisioningPath } from "./workspace-roots";
-import { checkWorkspacePathsAccess, findOwnedWorkspace, ownedWorkspaceFilter } from "./workspace-access";
-
-export { ownedWorkspaceFilter } from "./workspace-access";
 
 export function getOwnerUserIdForWrite(auth: AuthContext): string | null {
   return isAuthDisabled() ? null : auth.user.id;
@@ -19,6 +18,14 @@ export function canAccessOwner(auth: AuthContext, ownerUserId: string | null): b
   }
 
   return ownerUserId === auth.user.id;
+}
+
+export function ownedWorkspaceFilter(auth: AuthContext, personal = false) {
+  if (isAuthDisabled() || (!personal && auth.user.role === "admin")) {
+    return undefined;
+  }
+
+  return eq(workspaces.ownerUserId, auth.user.id);
 }
 
 export function ownedDatasetFilter(auth: AuthContext) {
@@ -48,109 +55,99 @@ export function ownedSkillFilter(auth: AuthContext) {
 export async function requireWorkspaceAccess(
   request: NextRequest,
   workspaceId: string,
+  options?: { personal?: boolean },
 ): Promise<{ auth: AuthContext; workspace: typeof workspaces.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [workspace] = await db
+      .select()
+      .from(workspaces)
+      .where(and(eq(workspaces.id, workspaceId), ownedWorkspaceFilter(auth, options?.personal)))
+      .limit(1);
 
-  const workspace = await findOwnedWorkspace(auth, workspaceId);
+    if (!workspace) {
+      return forbiddenResponse("Workspace access denied");
+    }
 
-  if (!workspace) {
-    return forbiddenResponse("Workspace access denied");
-  }
-
-  return { auth, workspace };
+    return { auth, workspace };
+  });
 }
 
 export async function requireDatasetAccess(
   request: NextRequest,
   datasetId: string,
 ): Promise<{ auth: AuthContext; dataset: typeof hfDatasets.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [dataset] = await db
+      .select()
+      .from(hfDatasets)
+      .where(and(eq(hfDatasets.id, datasetId), ownedDatasetFilter(auth)))
+      .limit(1);
 
-  const [dataset] = await db
-    .select()
-    .from(hfDatasets)
-    .where(and(eq(hfDatasets.id, datasetId), ownedDatasetFilter(auth)))
-    .limit(1);
+    if (!dataset) {
+      return forbiddenResponse("Dataset access denied");
+    }
 
-  if (!dataset) {
-    return forbiddenResponse("Dataset access denied");
-  }
-
-  return { auth, dataset };
+    return { auth, dataset };
+  });
 }
 
 export async function requireNoteAccess(
   request: NextRequest,
   noteId: string,
 ): Promise<{ auth: AuthContext; note: typeof notes.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [row] = await db
+      .select({ note: notes })
+      .from(notes)
+      .innerJoin(workspaces, eq(notes.workspaceId, workspaces.id))
+      .where(and(eq(notes.id, noteId), ownedWorkspaceFilter(auth)))
+      .limit(1);
 
-  const [row] = await db
-    .select({ note: notes })
-    .from(notes)
-    .innerJoin(workspaces, eq(notes.workspaceId, workspaces.id))
-    .where(and(eq(notes.id, noteId), ownedWorkspaceFilter(auth)))
-    .limit(1);
+    if (!row) {
+      return forbiddenResponse("Note access denied");
+    }
 
-  if (!row) {
-    return forbiddenResponse("Note access denied");
-  }
-
-  return { auth, note: row.note };
+    return { auth, note: row.note };
+  });
 }
 
 export async function requireSkillAccess(
   request: NextRequest,
   skillId: string,
 ): Promise<{ auth: AuthContext; skill: typeof skills.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [skill] = await db
+      .select()
+      .from(skills)
+      .where(and(eq(skills.id, skillId), ownedSkillFilter(auth)))
+      .limit(1);
 
-  const [skill] = await db
-    .select()
-    .from(skills)
-    .where(and(eq(skills.id, skillId), ownedSkillFilter(auth)))
-    .limit(1);
+    if (!skill) {
+      return forbiddenResponse("Skill access denied");
+    }
 
-  if (!skill) {
-    return forbiddenResponse("Skill access denied");
-  }
-
-  return { auth, skill };
+    return { auth, skill };
+  });
 }
 
 export async function requireDeepResearchSessionAccess(
   request: NextRequest,
   sessionId: string,
 ): Promise<{ auth: AuthContext; session: typeof deepResearchSessions.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [session] = await db
+      .select({ session: deepResearchSessions })
+      .from(deepResearchSessions)
+      .innerJoin(workspaces, eq(deepResearchSessions.workspaceId, workspaces.id))
+      .where(and(eq(deepResearchSessions.id, sessionId), ownedWorkspaceFilter(auth)))
+      .limit(1);
 
-  const [session] = await db
-    .select({ session: deepResearchSessions })
-    .from(deepResearchSessions)
-    .innerJoin(workspaces, eq(deepResearchSessions.workspaceId, workspaces.id))
-    .where(and(eq(deepResearchSessions.id, sessionId), ownedWorkspaceFilter(auth)))
-    .limit(1);
+    if (!session) {
+      return forbiddenResponse("Session access denied");
+    }
 
-  if (!session) {
-    return forbiddenResponse("Session access denied");
-  }
-
-  return { auth, session: session.session };
+    return { auth, session: session.session };
+  });
 }
 
 export async function requireExperimentRunAccess(
@@ -160,23 +157,20 @@ export async function requireExperimentRunAccess(
   auth: AuthContext;
   run: typeof experimentRuns.$inferSelect;
 } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [row] = await db
+      .select({ run: experimentRuns })
+      .from(experimentRuns)
+      .innerJoin(workspaces, eq(experimentRuns.workspaceId, workspaces.id))
+      .where(and(eq(experimentRuns.id, runId), ownedWorkspaceFilter(auth)))
+      .limit(1);
 
-  const [row] = await db
-    .select({ run: experimentRuns })
-    .from(experimentRuns)
-    .innerJoin(workspaces, eq(experimentRuns.workspaceId, workspaces.id))
-    .where(and(eq(experimentRuns.id, runId), ownedWorkspaceFilter(auth)))
-    .limit(1);
+    if (!row) {
+      return forbiddenResponse("Experiment run access denied");
+    }
 
-  if (!row) {
-    return forbiddenResponse("Experiment run access denied");
-  }
-
-  return { auth, run: row.run };
+    return { auth, run: row.run };
+  });
 }
 
 export async function requirePathAccess(
@@ -190,59 +184,70 @@ export async function requireScheduledTaskAccess(
   request: NextRequest,
   taskId: string,
 ): Promise<{ auth: AuthContext; task: typeof scheduledTasks.$inferSelect } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    const [task] = await db
+      .select()
+      .from(scheduledTasks)
+      .where(and(eq(scheduledTasks.id, taskId), ownedScheduledTaskFilter(auth)))
+      .limit(1);
 
-  const [task] = await db
-    .select()
-    .from(scheduledTasks)
-    .where(and(eq(scheduledTasks.id, taskId), ownedScheduledTaskFilter(auth)))
-    .limit(1);
+    if (!task) {
+      return NextResponse.json({ error: "Task not found" }, { status: 404 });
+    }
 
-  if (!task) {
-    return NextResponse.json({ error: "Task not found" }, { status: 404 });
-  }
-
-  return { auth, task };
+    return { auth, task };
+  });
 }
 
 export async function requireWorkspacePathsAccess(
   request: NextRequest,
   targetPaths: string[],
 ): Promise<{ auth: AuthContext; canonicalPaths: string[] } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
+  return withSessionAuth(request, async (auth) => {
+    let canonicalPaths: string[];
+    try {
+      canonicalPaths = targetPaths.map(canonicalizePath);
+    } catch {
+      return forbiddenResponse("Path access denied");
+    }
 
-  const check = await checkWorkspacePathsAccess(auth, targetPaths);
+    const rows = await db
+      .select({ folderPath: workspaces.folderPath })
+      .from(workspaces)
+      .where(ownedWorkspaceFilter(auth));
 
-  if (!check.ok) {
-    return forbiddenResponse("Path access denied");
-  }
+    const allowed = canonicalPaths.every((targetPath) =>
+      rows.some((row) => {
+        try {
+          return isPathWithinRoot(targetPath, canonicalizePath(row.folderPath));
+        } catch {
+          return false;
+        }
+      }),
+    );
 
-  return { auth, canonicalPaths: check.canonicalPaths };
+    if (!allowed) {
+      return forbiddenResponse("Path access denied");
+    }
+
+    return { auth, canonicalPaths };
+  });
 }
 
 export async function requireWorkspaceProvisioningPathsAccess(
   request: NextRequest,
   targetPaths: string[],
 ): Promise<{ auth: AuthContext; canonicalPaths: string[] } | NextResponse> {
-  const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) {
-    return auth;
-  }
-
-  try {
-    return {
-      auth,
-      canonicalPaths: targetPaths.map((target) =>
-        resolveProvisioningPath(auth, target),
-      ),
-    };
-  } catch {
-    return forbiddenResponse("Path access denied");
-  }
+  return withSessionAuth(request, async (auth) => {
+    try {
+      return {
+        auth,
+        canonicalPaths: targetPaths.map((target) =>
+          resolveProvisioningPath(auth, target),
+        ),
+      };
+    } catch {
+      return forbiddenResponse("Path access denied");
+    }
+  });
 }

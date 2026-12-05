@@ -1,57 +1,30 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useTranslations } from "next-intl";
-import { toast } from "sonner";
-import { UserRound, SlidersHorizontal, LifeBuoy, ChevronRight, LogOut, RefreshCw, PenLine, CreditCard, BarChart3 } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { AccountSettings } from "./account-settings";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useFontSize } from "@/lib/hooks/use-font-size";
 import { FONT_OPTIONS, useFontFamily } from "@/lib/hooks/use-font-family";
-import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
-import { ConversationStyleSettings, SubscriptionSettings, UsageSettings } from "./settings-extras";
+import { ConversationStyleSettings } from "./settings-extras";
+import { SubscriptionSettings, UsageSettings } from "./billing-settings";
+import { SETTINGS_SECTIONS, SUPPORT_EMAIL, type SettingsSection } from "./settings-nav";
 
-const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "support@innoscale.ai";
+export type { SettingsSection };
 
-/** account rows read a timestamp; a missing one stays a quiet dash */
-function formatTime(iso?: string | null) {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-export function SettingsView({ onBack }: { onBack: () => void }) {
-  const t = useTranslations("shell");
+export function SettingsView({
+  onBack,
+  initialSection = "account",
+}: {
+  onBack: () => void;
+  initialSection?: SettingsSection;
+}) {
   const { user } = useAuthUser();
-  const [section, setSection] = useState<"account" | "general" | "style" | "subscription" | "usage" | "support">("account");  const [pending, setPending] = useState(false);
+  const [section, setSection] = useState<SettingsSection>(initialSection);
 
-  const logout = async () => {
-    setPending(true);
-    try {
-      await logoutThroughIdentityProvider();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("logoutFailed"));
-      setPending(false);
-    }
-  };
-
-  const items: { id: "account" | "general" | "style" | "subscription" | "usage" | "support"; label: string; icon: typeof UserRound }[] = [
-    { id: "account", label: "账号与安全", icon: UserRound },
-    { id: "general", label: "通用", icon: SlidersHorizontal },
-    { id: "style", label: "对话风格", icon: PenLine },
-    { id: "subscription", label: "订阅", icon: CreditCard },
-    { id: "usage", label: "用量", icon: BarChart3 },
-    ...(SUPPORT_EMAIL ? [{ id: "support" as const, label: "联系支持", icon: LifeBuoy }] : []),
-  ];
+  const items = SETTINGS_SECTIONS;
 
   return (
     <div className="st-view">
@@ -73,31 +46,18 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
       </nav>
 
       <div className="st-mainin">
-        <div className="st-sheet">
-          {/* 账号与安全 —— demo 的单张白卡只读行 */}
+        <div className="st-sheet wide">
+          {/* 账号与安全 —— 头像、昵称可编辑，邮箱只读 */}
           {section === "account" && (
-            <section id="st-panel-account" className="st-on">
-              <div className="st-phead">
-                <h1 className="st-ptitle">账号与安全</h1>
-                <p className="st-psub">登录邮箱与账号管理</p>
-              </div>
-              <div className="st-acct-combo">
-                <div className="ac-row"><span className="ac-k">账号</span><span className="ac-v">{user?.email}</span></div>
-                <div className="ac-row"><span className="ac-k">昵称</span><span className="ac-v ac-nick">{user?.name}<ChevronRight /></span></div>
-                <div className="ac-row"><span className="ac-k">用户 ID</span><span className="ac-v ac-mono">{user?.id}</span></div>
-                <div className="ac-row"><span className="ac-k">最近登录</span><span className="ac-v ac-dim">{formatTime(user?.lastLoginAt)}</span></div>
-                <div className="ac-row"><span className="ac-k">注册时间</span><span className="ac-v ac-dim">{formatTime(user?.createdAt)}</span></div>
-                <div className="ac-row ac-action ac-logout" role="button" tabIndex={0} onClick={() => void logout()} aria-disabled={pending}><LogOut />退出登录</div>
-              </div>
-            </section>
+            <AccountSettings />
           )}
 
           {/* 通用 —— demo 的三张卡片，从上到下 */}
           {section === "general" && <GeneralSettings />}
 
           {section === "style" && <ConversationStyleSettings />}
-          {section === "subscription" && <SubscriptionSettings />}
-          {section === "usage" && <UsageSettings />}
+          {section === "subscription" && <SubscriptionSettings userId={user?.id} />}
+          {section === "usage" && <UsageSettings key={user?.id} userId={user?.id} />}
 
           {section === "support" && SUPPORT_EMAIL && (
             <section>
@@ -105,19 +65,6 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
               <a className="st-srclink" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
             </section>
           )}
-
-          {/* footer closes the column so the page never ends in a void */}
-          <div className="st-foot">
-            <span>Innoscale {process.env.NEXT_PUBLIC_APP_VERSION || "内测版"}</span>
-            <span className="dot" />
-            <span>偏好设置会保存在当前浏览器</span>
-            {SUPPORT_EMAIL ? (
-              <>
-                <span className="dot" />
-                <a href={`mailto:${SUPPORT_EMAIL}`}>反馈问题</a>
-              </>
-            ) : null}
-          </div>
         </div>
       </div>
     </div>
@@ -125,14 +72,19 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
 }
 
 function GeneralSettings() {
-  const t = useTranslations("shell");
   const { theme, setTheme } = useTheme();
   const router = useRouter();
   const { fontSize, increase, decrease, reset } = useFontSize();
   const { fontFamily, setFontFamily, reset: resetFont } = useFontFamily();
+  const [locale, setLocaleState] = useState<string>(() => {
+    if (typeof document === "undefined") return "zh";
+    const match = document.cookie.match(/(?:^|;\s*)NEXT_LOCALE=([^;]+)/);
+    return match?.[1] ?? "zh";
+  });
 
-  const setLocale = (locale: string) => {
-    document.cookie = `NEXT_LOCALE=${locale};path=/;max-age=31536000`;
+  const setLocale = (nextLocale: string) => {
+    document.cookie = `NEXT_LOCALE=${nextLocale};path=/;max-age=31536000`;
+    setLocaleState(nextLocale);
     router.refresh();
   };
 
@@ -145,16 +97,36 @@ function GeneralSettings() {
           <p className="st-gen-desc">选择界面的明暗风格</p>
           <div className="st-gen-ctl">
             <span>外观</span>
-            <select className="st-gen-sel" value={theme ?? "system"} onChange={(e) => setTheme(e.target.value)}>
-              <option value="system">跟随系统</option>
-              <option value="light">亮色</option>
-              <option value="dark">暗色</option>
-            </select>
+            <div className="st-theme-seg" role="group" aria-label="主题外观">
+              {(["system", "light", "dark"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`st-theme-seg-btn${(theme ?? "system") === value ? " on" : ""}`}
+                  aria-pressed={(theme ?? "system") === value}
+                  onClick={() => setTheme(value)}
+                >
+                  {value === "system" ? "跟随系统" : value === "light" ? "亮色" : "暗色"}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="st-gen-ctl" style={{ marginTop: 12 }}>
             <span>语言</span>
-            <button className="st-langbtn" type="button" onClick={() => setLocale("zh")}>简体中文</button>
-            <button className="st-langbtn" type="button" onClick={() => setLocale("en")}>English</button>
+            <div className="st-theme-seg" role="group" aria-label="界面语言">
+              <button
+                type="button"
+                className={`st-theme-seg-btn${locale === "zh" ? " on" : ""}`}
+                aria-pressed={locale === "zh"}
+                onClick={() => setLocale("zh")}
+              >简体中文</button>
+              <button
+                type="button"
+                className={`st-theme-seg-btn${locale === "en" ? " on" : ""}`}
+                aria-pressed={locale === "en"}
+                onClick={() => setLocale("en")}
+              >English</button>
+            </div>
           </div>
         </div>
 

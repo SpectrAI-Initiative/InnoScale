@@ -116,5 +116,9 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       );
     },
     runtime: runtimeTargetFromConfig(config),
+    async checkEligibility(input) {
+      const { checkBillingEligibility } = await import("./billing/eligibility");
+      return checkBillingEligibility(input);
+    },
   };
 }

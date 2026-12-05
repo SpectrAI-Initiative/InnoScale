@@ -57,23 +57,35 @@ tcp_ready() {
   (echo >/dev/tcp/"$host"/"$port") >/dev/null 2>&1
 }
 
-assert_database_ready() {
+assert_mysql_url() {
+  local key="$1"
+  local label="$2"
+  local required="${3:-1}"
   local url
-  url="$(read_env_value DATABASE_URL || true)"
+  url="$(read_env_value "$key" || true)"
   if [[ -z "$url" || "$url" == ssm:* ]]; then
-    echo "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first." >&2
-    exit 1
+    if [[ "$required" == "1" ]]; then
+      echo "$key is missing. Materialize config/secrets/docker.local.env from SSM first." >&2
+      exit 1
+    fi
+    echo "[ok] $key unset; $label stays on business DB fallback"
+    return 0
   fi
   if [[ "$url" != mysql://* ]]; then
-    echo "DATABASE_URL must be a mysql://... cloud daily connection string." >&2
+    echo "$key must be a mysql://... cloud daily connection string." >&2
     exit 1
   fi
   if [[ "$url" =~ @(host\.docker\.internal|127\.0\.0\.1|localhost)[:/] ]]; then
-    echo "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance." >&2
+    echo "$key still points at a local MySQL host. Use the cloud daily instance." >&2
     exit 1
   fi
-  echo "==> checking cloud daily MySQL"
+  echo "==> checking cloud daily $label MySQL"
   python3 "$root/scripts/assert-mysql-url.py" "$url"
+}
+
+assert_database_ready() {
+  assert_mysql_url DATABASE_URL business 1
+  assert_mysql_url BILLING_DATABASE_URL billing 1
 }
 
 needs_same_origin_oidc() {
@@ -207,8 +219,13 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+# Prefer SSM materialize for DATABASE_URL / BILLING_DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+BILLING_DATABASE_URL=
+BILLING_ENFORCEMENT_ENABLED=true
+BILLING_FREE_GRANT_ENABLED=true
+BILLING_FREE_GRANT_UNTIL=2027-01-01T23:59:59+08:00
+BILLING_PERIOD_FREE_CREDITS=5000
 COS_BUCKET=
 COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent

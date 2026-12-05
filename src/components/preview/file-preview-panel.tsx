@@ -2,11 +2,15 @@
 
 import { useTranslations } from "next-intl";
 import dynamic from "next/dynamic";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import useSWR from "swr";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Eye, X, FileDown, AlertCircle, Loader2, GraduationCap } from "lucide-react";
 import { PAPER_ELIGIBLE_EXTENSIONS, PLAIN_TEXT_EXTS, CODE_EXTS, MOL_EXTS, CAD_EXTS, IMAGE_EXTS } from "@/lib/constants";
 import { getFileName } from "@/lib/utils";
+import { PptxPreview } from "@/components/files/pptx-preview";
 import { PdfViewer } from "@/components/files/pdf-viewer";
 import { MolViewer } from "@/components/files/mol-viewer";
 import { useFileContent } from "@/lib/hooks/use-file-content";
@@ -45,6 +49,8 @@ interface FilePreviewPanelProps {
   filePath: string | null;
   onClose: () => void;
   onStudyPaper?: (filePath: string) => void;
+  renderDocument?: boolean;
+  hideHeader?: boolean;
 }
 
 function getFileType(filePath: string) {
@@ -52,6 +58,7 @@ function getFileType(filePath: string) {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
   // Special filenames without extensions
   if (filename === "dockerfile" || filename === "makefile") return "code" as const;
+  if (ext === "pptx") return "pptx" as const;
   if (ext === "pdf") return "pdf" as const;
   if (ext === "md" || ext === "markdown") return "text" as const;
   if ((MOL_EXTS as readonly string[]).includes(ext)) return "mol" as const;
@@ -121,6 +128,41 @@ function TextPreview({ filePath }: { filePath: string }) {
   );
 }
 
+function DocumentPreview({ filePath }: { filePath: string }) {
+  const { data, error, isLoading } = useSWR(
+    `/api/files/read?path=${encodeURIComponent(filePath)}`,
+    async (url) => {
+      const response = await fetch(url);
+      if (response.status === 403) throw new Error("没有权限预览此文件。");
+      if (!response.ok) throw new Error("无法读取文件，请确认文件仍在工作空间中。");
+      const data = await response.json() as { content: string };
+      return data.content;
+    },
+    { shouldRetryOnError: false },
+  );
+
+  if (isLoading) return <p role="status" className="p-4 text-sm text-muted-foreground">正在加载预览…</p>;
+  if (error) return <p role="alert" className="p-4 text-sm text-muted-foreground">{error.message}</p>;
+  if (/\.html?$/i.test(filePath)) {
+    const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+    return (
+      <iframe
+        title={getFileName(filePath)}
+        sandbox=""
+        className="block h-full min-h-48 w-full border-0 bg-white"
+        srcDoc={`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${data ?? ""}`}
+      />
+    );
+  }
+  return <MarkdownFilePreview content={data ?? ""} />;
+}
+
+export function MarkdownFilePreview({ content }: { content: string }) {
+  return <div className="chat-prose workspace-markdown-preview h-full overflow-auto break-words px-4 py-3 text-sm">
+    <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+  </div>;
+}
+
 function UnsupportedPreview({ filePath }: { filePath: string }) {
   const t = useTranslations("files");
   const tPreview = useTranslations("preview");
@@ -146,15 +188,14 @@ function isPaperEligible(filePath: string): boolean {
   return (PAPER_ELIGIBLE_EXTENSIONS as readonly string[]).includes(ext);
 }
 
-export function FilePreviewPanel({ filePath, onClose, onStudyPaper }: FilePreviewPanelProps) {
+export function FilePreviewPanel({ filePath, onClose, onStudyPaper, renderDocument, hideHeader }: FilePreviewPanelProps) {
   const t = useTranslations("preview");
   const fileName = filePath ? getFileName(filePath) : "";
   const fileType = filePath ? getFileType(filePath) : null;
 
   return (
     <div className="flex h-full flex-col">
-      {/* Header */}
-      <div className="flex items-center gap-2 border-b px-3 py-2">
+      {!hideHeader && <div className="flex items-center gap-2 border-b px-3 py-2">
         <Eye className="h-4 w-4 text-muted-foreground" />
         <span className="text-sm font-medium">{t("title")}</span>
         {filePath && (
@@ -185,7 +226,7 @@ export function FilePreviewPanel({ filePath, onClose, onStudyPaper }: FilePrevie
             </div>
           </>
         )}
-      </div>
+      </div>}
 
       {/* Content */}
       <div className="flex-1 overflow-hidden">
@@ -193,6 +234,10 @@ export function FilePreviewPanel({ filePath, onClose, onStudyPaper }: FilePrevie
           <div className="flex h-full items-center justify-center">
             <p className="text-sm text-muted-foreground">{t("emptyState")}</p>
           </div>
+        ) : renderDocument && /\.(md|markdown|html?)$/i.test(filePath) ? (
+          <DocumentPreview key={filePath} filePath={filePath} />
+        ) : fileType === "pptx" ? (
+          <PptxPreview key={filePath} filePath={filePath} />
         ) : fileType === "pdf" ? (
           <PdfViewer filePath={filePath} />
         ) : fileType === "mol" ? (

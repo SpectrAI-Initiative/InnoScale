@@ -3,12 +3,14 @@ import { and, count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   hfDatasets,
+  oidcIdentities,
   scheduledTasks,
   skills,
   userSessions,
   users,
   workspaces,
 } from "@/lib/db/schema";
+import { deleteOneIdIdentity } from "@/lib/auth/oidc/delete-identity";
 import { requireAdmin } from "@/lib/auth/server";
 import { getSingleAdminState } from "@/lib/auth/admin-policy";
 import { isAuthDisabled } from "@/lib/auth/mode";
@@ -223,11 +225,21 @@ export async function DELETE(request: NextRequest) {
       ? body.transferToUserId
       : auth.user.id;
 
-  await db.update(workspaces).set({ ownerUserId: transferToUserId }).where(eq(workspaces.ownerUserId, userId));
-  await db.update(hfDatasets).set({ ownerUserId: transferToUserId }).where(eq(hfDatasets.ownerUserId, userId));
-  await db.update(scheduledTasks).set({ ownerUserId: transferToUserId }).where(eq(scheduledTasks.ownerUserId, userId));
-  await db.update(skills).set({ ownerUserId: transferToUserId }).where(eq(skills.ownerUserId, userId));
-  await db.delete(users).where(eq(users.id, userId));
+  try {
+    await db.transaction(async (tx) => {
+      const [target] = await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update");
+      if (!target) return;
+      const identities = await tx.select().from(oidcIdentities).where(eq(oidcIdentities.userId, userId));
+      for (const identity of identities) await deleteOneIdIdentity(identity);
+      await tx.update(workspaces).set({ ownerUserId: transferToUserId }).where(eq(workspaces.ownerUserId, userId));
+      await tx.update(hfDatasets).set({ ownerUserId: transferToUserId }).where(eq(hfDatasets.ownerUserId, userId));
+      await tx.update(scheduledTasks).set({ ownerUserId: transferToUserId }).where(eq(scheduledTasks.ownerUserId, userId));
+      await tx.update(skills).set({ ownerUserId: transferToUserId }).where(eq(skills.ownerUserId, userId));
+      await tx.delete(users).where(eq(users.id, userId));
+    });
+  } catch {
+    return jsonError("无法完成 OneID 和业务用户删除，请核对 OneID 管理配置后重试。", 502);
+  }
 
   return NextResponse.json({ success: true, transferredToUserId: transferToUserId });
 }

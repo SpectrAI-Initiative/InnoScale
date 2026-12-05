@@ -65,21 +65,30 @@ function Test-TcpPort([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1000) {
   }
 }
 
-function Assert-DatabaseReady {
+function Assert-MysqlUrl([string]$Key, [string]$Label, [bool]$Required = $true) {
   $map = Read-EnvMap $EnvFile
-  $url = [string]$map["DATABASE_URL"]
+  $url = [string]$map[$Key]
   if ([string]::IsNullOrWhiteSpace($url) -or $url.StartsWith("ssm:")) {
-    throw "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first."
+    if ($Required) {
+      throw "$Key is missing. Materialize config/secrets/docker.local.env from SSM first."
+    }
+    Write-Host "[ok] $Key unset; $Label stays on business DB fallback"
+    return
   }
   if ($url -notmatch '^mysql://') {
-    throw "DATABASE_URL must be a mysql://... cloud daily connection string."
+    throw "$Key must be a mysql://... cloud daily connection string."
   }
   if ($url -match '@(host\.docker\.internal|127\.0\.0\.1|localhost)[:/]') {
-    throw "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance."
+    throw "$Key still points at a local MySQL host. Use the cloud daily instance."
   }
-  Write-Host "==> checking cloud daily MySQL"
+  Write-Host "==> checking cloud daily $Label MySQL"
   & python (Join-Path $PSScriptRoot "assert-mysql-url.py") $url
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+function Assert-DatabaseReady {
+  Assert-MysqlUrl "DATABASE_URL" "business" $true
+  Assert-MysqlUrl "BILLING_DATABASE_URL" "billing" $true
 }
 
 function Test-NeedsSameOriginOidc([string]$Issuer) {
@@ -211,8 +220,13 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+# Prefer SSM materialize for DATABASE_URL / BILLING_DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+BILLING_DATABASE_URL=
+BILLING_ENFORCEMENT_ENABLED=true
+BILLING_FREE_GRANT_ENABLED=true
+BILLING_FREE_GRANT_UNTIL=2027-01-01T23:59:59+08:00
+BILLING_PERIOD_FREE_CREDITS=5000
 COS_BUCKET=
 COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
