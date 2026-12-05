@@ -3,9 +3,10 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { skills as skillsTable } from "@/lib/db/schema";
 import { eq, and, or, isNull } from "drizzle-orm";
+import { stageWorkspaceSkillAssets } from "@/lib/skills/workspace-skill-assets";
 import { parseSkillRow } from "@/lib/db/skills-utils";
 
-export function createSkillTools(workspaceId?: string | null) {
+export function createSkillTools(workspaceId?: string | null, ownerId?: string, assets?: { cwd: string; workspaceRoot: string }) {
   return {
     getSkillInstructions: tool({
       description:
@@ -20,12 +21,14 @@ export function createSkillTools(workspaceId?: string | null) {
           ),
       }),
       execute: async ({ slug }) => {
+        const normalizedSlug = slug.trim().replace(/^\/+/, "");
         const rows = await db
           .select()
           .from(skillsTable)
           .where(
             and(
-              eq(skillsTable.slug, slug),
+              eq(skillsTable.slug, normalizedSlug),
+              ownerId ? or(eq(skillsTable.ownerUserId, ownerId), isNull(skillsTable.ownerUserId)) : isNull(skillsTable.ownerUserId),
               eq(skillsTable.isEnabled, true),
               workspaceId
                 ? or(
@@ -39,11 +42,14 @@ export function createSkillTools(workspaceId?: string | null) {
 
         if (rows.length === 0) {
           return {
-            error: `Skill '${slug}' not found or disabled. Check the slug and try again.`,
+            error: `Skill '${normalizedSlug}' not found or disabled. Check the slug and try again.`,
           };
         }
 
         const skill = parseSkillRow(rows[0]);
+        if (assets && rows[0].ownerUserId === null && skill.workspaceId === null) {
+          await stageWorkspaceSkillAssets(skill.slug, assets.cwd, assets.workspaceRoot);
+        }
 
         // Replace SCP Hub API key placeholder with a Python environment lookup.
         // Many imported skills still have the placeholder in the DB.

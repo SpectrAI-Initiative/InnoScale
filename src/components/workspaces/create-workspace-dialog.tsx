@@ -17,6 +17,7 @@ import { ChevronRight, Folder } from "lucide-react";
 import { toast } from "sonner";
 import { useControlledOpen } from "@/lib/hooks/use-controlled-open";
 import { useDirectoryBrowser } from "@/lib/hooks/use-directory-browser";
+import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 
 interface CreateWorkspaceDialogProps {
   trigger?: React.ReactNode;
@@ -53,6 +54,7 @@ export function CreateWorkspaceDialog({
   const [workspaceName, setWorkspaceName] = useState("");
   const [creating, setCreating] = useState(false);
   const autoBrowsedRef = useRef(false);
+  const { workspaces } = useWorkspaces();
 
   // 只有一个可用根路径时，打开弹窗直接进入命名步骤，避免卡在「选择位置」
   useEffect(() => {
@@ -70,6 +72,11 @@ export function CreateWorkspaceDialog({
   const handleCreate = async () => {
     if (!currentPath || !workspaceName.trim() || creating) return;
     const name = workspaceName.trim();
+    // 同一模块下不允许重名：已有空间用了相同名字就提示用户换一个。
+    if (workspaces.some((w) => w.name === name)) {
+      toast.error(`空间「${name}」已存在，请换一个名字`);
+      return;
+    }
     const newFolderPath = `${currentPath.replace(/[\\/]$/, "")}/${name}`;
     setCreating(true);
     try {
@@ -111,11 +118,11 @@ export function CreateWorkspaceDialog({
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
-      <DialogContent className="max-w-lg">
+      <DialogContent className="cw-dialog max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("newWorkspace")}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-4">
+        <div className="cw-body space-y-4">
           {/* Step 1: Select parent path via input or root shortcuts */}
           {!currentPath && (
             <>
@@ -156,12 +163,12 @@ export function CreateWorkspaceDialog({
           {/* Step 2: Browse subdirectories, name and create */}
           {currentPath && (
             <>
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <button className="hover:underline" onClick={goBack}>
+              <div className="cw-crumb flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+                <button className="shrink-0 hover:underline" onClick={goBack}>
                   {tFiles("rootPaths")}
                 </button>
-                <ChevronRight className="h-3 w-3" />
-                <span className="truncate">{currentPath}</span>
+                <ChevronRight className="h-3 w-3 shrink-0" />
+                <span className="cw-crumb-path min-w-0 truncate" title={currentPath}>{currentPath}</span>
               </div>
 
               <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2">
@@ -192,7 +199,7 @@ export function CreateWorkspaceDialog({
                   placeholder={t("newWorkspaceName")}
                 />
                 {workspaceName && (
-                  <p className="text-xs text-muted-foreground">{currentPath}/{workspaceName}</p>
+                  <p className="cw-path-preview truncate text-xs text-muted-foreground" title={`${currentPath}/${workspaceName}`}>{currentPath}/{workspaceName}</p>
                 )}
               </div>
 

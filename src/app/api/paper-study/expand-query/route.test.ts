@@ -10,6 +10,11 @@ vi.mock("@/lib/ai/provider", () => ({
   getModelFromOverride: vi.fn(() => ({ model: { modelId: "test" } })),
 }));
 
+vi.mock("@/lib/auth/session-http", () => ({
+  withSessionAuth: (_request: unknown, handler: (auth: { user: { id: string } }) => unknown) =>
+    handler({ user: { id: "paper-test-user" } }),
+}));
+
 import { POST } from "./route";
 
 function request(question: unknown) {

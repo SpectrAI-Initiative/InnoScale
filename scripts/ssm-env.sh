@@ -10,7 +10,7 @@ input_file="${2:-}"
 output_file="${3:-}"
 secret_name="${4:-}"
 region="${SSM_REGION:-ap-shanghai}"
-secret_names=" AUTH_OIDC_CLIENT_SECRET AUTH_SECRET COS_BUCKET COS_SECRET_ID COS_SECRET_KEY DATABASE_URL DEEPSEEK_API_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN OPENCODE_PASSWORD RELAY_KEY SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY "
+secret_names=" AUTH_OIDC_CLIENT_SECRET AUTH_SECRET COS_BUCKET COS_SECRET_ID COS_SECRET_KEY DATABASE_URL BILLING_DATABASE_URL DEEPSEEK_API_KEY TOKENHUB_SECRET_ID TOKENHUB_SECRET_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN OPENCODE_PASSWORD RELAY_KEY SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY "
 
 if [[ "$command_name" != "publish" && "$command_name" != "materialize" ]]; then
   echo "usage: $0 publish|materialize INPUT OUTPUT [SECRET_NAME]" >&2
@@ -73,29 +73,19 @@ ssm_call() {
 }
 
 json_field() {
-  local json="$1"
-  local key="$2"
-  local search="${json#*"\"${key}\":\""}"
-  local char result="" escaped=0 i
-  [[ "$search" != "$json" ]] || return 1
-  for ((i = 0; i < ${#search}; i++)); do
-    char="${search:$i:1}"
-    if [[ $escaped -eq 1 ]]; then
-      result+="$char"
-      escaped=0
-      continue
-    fi
-    if [[ "$char" == '\' ]]; then
-      escaped=1
-      continue
-    fi
-    if [[ "$char" == '"' ]]; then
-      printf '%s' "$result"
-      return 0
-    fi
-    result+="$char"
-  done
-  return 1
+  printf '%s' "$1" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+key = sys.argv[1]
+if key == "SecretString":
+    data = data.get("Response", data)
+value = data.get(key)
+if not isinstance(value, str):
+    sys.exit(1)
+sys.stdout.write(value)
+' "$2"
 }
 
 is_secret_name() { [[ "$secret_names" == *" $1 "* ]]; }

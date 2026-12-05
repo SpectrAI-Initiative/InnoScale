@@ -75,6 +75,10 @@ export type NodeStatus =
   | "awaiting_user_confirmation"
   | "superseded";
 
+/**
+ * 历史上共有 16 个角色键。当前只启用 role-registry.ts 中 ACTIVE_MODEL_ROLES 的 6 个；
+ * 其余保留为兼容键，会在 normalizeActiveRole() 中映射到启用角色。
+ */
 export type ModelRole =
   | "main_brain"
   | "researcher"

@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { appendEvent, updateNode } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell, isInterfaceOnlySession } from "@/lib/deep-research/interface-shell";
@@ -13,7 +14,7 @@ import {
 } from "@/lib/deep-research/api-helpers";
 import { requireDeepResearchSessionAccess } from "@/lib/auth/ownership";
 
-export async function POST(req: NextRequest, { params }: DeepResearchRouteParams) {
+async function billingPostHandler(req: NextRequest, { params }: DeepResearchRouteParams) {
   try {
     const sessionId = await readSessionId(params);
     const access = await requireDeepResearchSessionAccess(req, sessionId);
@@ -75,4 +76,8 @@ export async function POST(req: NextRequest, { params }: DeepResearchRouteParams
   } catch (error) {
     return handleDeepResearchRouteError(error, "Failed to process approval");
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPostHandler(...args));
 }

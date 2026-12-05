@@ -50,7 +50,8 @@ export function resolveModelSelection(
     };
   }
 
-  const normalizedSelection = normalizeModelKey(selection.model);
+  const legacySciReasoner = selection.provider === "scireasoner" && selection.model === "sci-reasoner";
+  const normalizedSelection = normalizeModelKey(legacySciReasoner ? "sci-reasoner-medium" : selection.model);
   const normalizedMatch = providerCatalog?.models.find(
     (model) => normalizeModelKey(model.id) === normalizedSelection,
   ) ?? null;

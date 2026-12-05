@@ -1,3 +1,6 @@
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
+import { NODE_DETAIL_ONLY_DISPLAY } from "./node-transcript";
 import { db } from "@/lib/db";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import {
@@ -9,7 +12,7 @@ import {
   deepResearchRequirements,
   deepResearchExecutionRecords,
 } from "@/lib/db/schema";
-import { eq, and, desc, gt } from "drizzle-orm";
+import { eq, and, asc, desc, gt } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { buildDeepResearchConfigForResolvedModel } from "./model-overrides";
 import {
@@ -242,7 +245,8 @@ export async function listSessions(workspaceId: string): Promise<DeepResearchSes
     .select()
     .from(deepResearchSessions)
     .where(eq(deepResearchSessions.workspaceId, workspaceId))
-    .orderBy(desc(deepResearchSessions.createdAt))
+    // 新任务追加在列表最下方，符合左栏按创建顺序排列的预期。
+    .orderBy(asc(deepResearchSessions.createdAt))
     .limit(50);
   return rows.map(parseSession);
 }
@@ -303,17 +307,22 @@ export async function addMessage(
   const id = nanoid();
   const now = new Date().toISOString();
 
-  await db.insert(deepResearchMessages).values({
+  const write = async (billingUsage?: ReplyUsage) => db.insert(deepResearchMessages).values({
     id,
     sessionId,
     role,
     content,
-    metadataJson: toJson(metadata ?? null),
+    metadataJson: toJson(billingUsage ? { ...metadata, billingUsage } : metadata ?? null),
     relatedNodeId: relatedNodeId ?? null,
     relatedArtifactIdsJson: toJson(relatedArtifactIds ?? []),
     createdAt: now,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any);
+  });
+  if (role === "main_brain" && metadata?.display !== NODE_DETAIL_ONLY_DISPLAY) {
+    await usageMeter.persistResearchUsage(sessionId, write);
+  } else {
+    await write();
+  }
+
 
   const eventType: EventType = role === "user" ? "user_message" : "brain_response";
   await appendEvent(sessionId, eventType, relatedNodeId, role, undefined, undefined, {

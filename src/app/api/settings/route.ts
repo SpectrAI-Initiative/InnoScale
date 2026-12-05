@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { updateEnvLocal } from "@/lib/env-file";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROVIDERS, isSelectableModel, resolveSelectableModel } from "@/lib/ai/models";
 import { getCurrentEnv } from "@/lib/ai/provider-env";
+import { remoteAgentConfigured } from "@/lib/ai/remote-agent-proxy";
 import { getK8sConfig, SETTINGS_TO_ENV, invalidateK8sConfigCache } from "@/lib/cluster/config";
 import { requireAdmin, requireAuth } from "@/lib/auth/server";
 import { ensureEffectiveWorkspaceRoots } from "@/lib/auth/workspace-roots";
@@ -55,7 +56,16 @@ export async function GET(request: NextRequest) {
     const llmModel = selected.modelId;
     const hasHfToken = !!settingsMap["hf_token"] || !!env.HF_TOKEN;
     const { providerKeys, providerBaseUrls } = getProviderEnvInfo();
-    const workspaceRoots = ensureEffectiveWorkspaceRoots(auth);
+    // Workspace provisioning must not take down AI readiness: a mkdir/EACCES
+    // failure used to 500 this route, and the client treated the error JSON as
+    // settings with hasAIKey missing → permanent "AI unavailable".
+    let workspaceRoots: string[] = [];
+    try {
+      workspaceRoots = ensureEffectiveWorkspaceRoots(auth);
+    } catch (error) {
+      console.error("[settings] ensureEffectiveWorkspaceRoots failed", error);
+      workspaceRoots = [];
+    }
     const common = {
       llmProvider,
       llmModel,
@@ -64,6 +74,9 @@ export async function GET(request: NextRequest) {
       workspaceRoots,
       defaultBrowsePath: workspaceRoots[0] || "",
       hasAIKey: Object.values(providerKeys).some(Boolean),
+      // 本地预览通过线上模型代理提供能力时没有本地 API key，必须把代理就绪状态
+      // 透传给前端，否则 aiEnabled = hasAIKey || remoteModelProxy 恒为 false。
+      remoteModelProxy: remoteAgentConfigured(),
       configuredProviders: Object.entries(providerKeys)
         .filter(([, configured]) => configured)
         .map(([id]) => id),

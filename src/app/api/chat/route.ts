@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest } from "next/server";
 import { streamText, convertToModelMessages, UIMessage } from "ai";
 import { getConfiguredModel, isAIAvailable } from "@/lib/ai/provider";
@@ -8,7 +9,7 @@ import { chatMessages } from "@/lib/db/schema";
 import { nanoid } from "nanoid";
 import { requireWorkspaceAccess } from "@/lib/auth/ownership";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { messages: uiMessages, workspaceId } = await req.json();
 
@@ -113,4 +114,8 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

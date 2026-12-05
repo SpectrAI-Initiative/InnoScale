@@ -37,6 +37,76 @@ const ASSESSMENT_BADGE_CLASS: Record<MainBrainAudit["resultAssessment"], string>
   problematic: "border-red-300 text-red-600",
 };
 
+// 界面展示用的中文化映射，不改变后端枚举值本身。
+const UI_LABEL_ZH: Record<string, string> = {
+  // 审核结论
+  good: "良好",
+  acceptable: "可接受",
+  concerning: "令人担忧",
+  problematic: "存在问题",
+  // 产物类型
+  research_brief: "研究简报",
+  evidence_card: "证据卡片",
+  structured_summary: "结构化摘要",
+  literature_round_summary: "文献轮次摘要",
+  reviewer_packet: "审核数据包",
+  review_assessment: "审核评估",
+  main_brain_audit: "研究员审计",
+  provisional_conclusion: "临时结论",
+  validation_plan: "验证计划",
+  execution_manifest: "执行清单",
+  execution_plan: "执行计划",
+  step_result: "步骤结果",
+  memory_profile: "记忆档案",
+  memory_snapshot: "记忆快照",
+  memory_index: "记忆索引",
+  final_report: "最终报告",
+  task_graph: "任务图",
+  checkpoint: "检查点",
+  task_board: "任务看板",
+  collaboration_packet: "协作数据包",
+  role_specification: "角色规格",
+  protocol_graph: "协议图",
+  json: "JSON 数据",
+  // 提示词类型
+  system: "系统提示",
+  task_intake: "任务接收",
+  progress_update: "进度更新",
+  handoff: "交接",
+  escalation: "升级上报",
+  completion: "完成",
+  // 节点类型
+  intake: "需求接收",
+  plan: "规划",
+  evidence_gather: "证据检索",
+  evidence_extract: "证据提取",
+  summarize: "摘要整理",
+  synthesize: "综合归纳",
+  review: "审核",
+  audit: "审计",
+  resource_request: "资源申请",
+  execute: "执行",
+  monitor: "监控",
+  result_collect: "结果收集",
+  result_compare: "结果对比",
+  approve: "批准",
+  // 角色名称
+  Researcher: "研究员",
+  "Main Brain": "研究员",
+  Reviewer: "结果与证据分析师",
+  Synthesizer: "结果与证据分析师",
+  "Literature Intelligence Analyst": "文献情报分析师",
+  "Experiment Architecture Designer": "实验架构设计师",
+  "Research Software Engineer": "研究软件工程师",
+  "Experiment Operations Engineer": "实验运维工程师",
+  "Results and Evidence Analyst": "结果与证据分析师",
+  "Research Asset Reuse Specialist": "研究资产复用专家",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
+}
+
 const ACTION_BUTTONS: Array<{
   outcome: ConfirmationOutcome;
   label: string;
@@ -44,11 +114,11 @@ const ACTION_BUTTONS: Array<{
   variant?: "default" | "outline";
   className?: string;
 }> = [
-  { outcome: "confirmed", label: "Continue", icon: CheckCircle },
-  { outcome: "revision_requested", label: "Revise", icon: RotateCcw, variant: "outline" },
-  { outcome: "branch_requested", label: "Branch", icon: GitBranch, variant: "outline" },
-  { outcome: "rejected", label: "Reject", icon: XCircle, variant: "outline", className: "text-red-600" },
-  { outcome: "stopped", label: "Stop", icon: Square, variant: "outline", className: "text-red-600" },
+  { outcome: "confirmed", label: "继续", icon: CheckCircle },
+  { outcome: "revision_requested", label: "修改", icon: RotateCcw, variant: "outline" },
+  { outcome: "branch_requested", label: "创建分支", icon: GitBranch, variant: "outline" },
+  { outcome: "rejected", label: "拒绝", icon: XCircle, variant: "outline", className: "text-red-600" },
+  { outcome: "stopped", label: "停止", icon: Square, variant: "outline", className: "text-red-600" },
 ];
 
 function CheckpointCallout({
@@ -157,7 +227,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
                 className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <FileText className="h-3 w-3" />
-                Current findings
+                当前发现
                 {showFindings ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
               </button>
               {showFindings && (
@@ -173,7 +243,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
             <div className="space-y-1">
               <div className="flex items-center gap-1 text-xs text-muted-foreground">
                 <HelpCircle className="h-3 w-3" />
-                Open questions
+                待确认问题
               </div>
               <ul className="text-xs space-y-0.5 pl-4 list-disc text-muted-foreground">
                 {checkpoint.openQuestions.map((q, i) => (
@@ -187,23 +257,23 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {checkpoint.mainBrainAudit && (
             <div className="p-2 border rounded space-y-2">
               <div className="flex items-center gap-2 text-xs">
-                <span className="font-semibold">Researcher Assessment:</span>
+                <span className="font-semibold">研究员评估：</span>
                 <Badge
                   variant="outline"
                   className={`text-[10px] ${ASSESSMENT_BADGE_CLASS[checkpoint.mainBrainAudit.resultAssessment]}`}
                 >
-                  {checkpoint.mainBrainAudit.resultAssessment}
+                  {zhLabel(checkpoint.mainBrainAudit.resultAssessment)}
                 </Badge>
                 {checkpoint.mainBrainAudit.canProceed ? (
-                  <Badge variant="outline" className="text-[10px] text-green-600">Can proceed</Badge>
+                  <Badge variant="outline" className="text-[10px] text-green-600">可以推进</Badge>
                 ) : (
-                  <Badge variant="outline" className="text-[10px] text-red-600">Blocked</Badge>
+                  <Badge variant="outline" className="text-[10px] text-red-600">已阻塞</Badge>
                 )}
               </div>
               <div className="text-xs text-muted-foreground">{checkpoint.mainBrainAudit.whatWasCompleted}</div>
               {checkpoint.mainBrainAudit.issuesAndRisks.length > 0 && (
                 <div className="text-xs p-1.5 bg-yellow-50 dark:bg-yellow-950/50 rounded">
-                  <span className="font-medium text-yellow-800 dark:text-yellow-200">Issues: </span>
+                  <span className="font-medium text-yellow-800 dark:text-yellow-200">问题： </span>
                   {checkpoint.mainBrainAudit.issuesAndRisks.join("; ")}
                 </div>
               )}
@@ -214,22 +284,22 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {checkpoint.literatureRoundInfo && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="secondary" className="text-[10px]">
-                Lit. Round {checkpoint.literatureRoundInfo.roundNumber}
+                文献轮次 {checkpoint.literatureRoundInfo.roundNumber}
               </Badge>
               <span>
-                {checkpoint.literatureRoundInfo.papersCollected} papers across {checkpoint.literatureRoundInfo.retrievalTaskCount} retrieval task(s)
+                共 {checkpoint.literatureRoundInfo.papersCollected} 篇文献，来自 {checkpoint.literatureRoundInfo.retrievalTaskCount} 个检索任务
               </span>
               <Badge variant="outline" className="text-[10px] text-green-600 border-green-300">
-                {checkpoint.literatureRoundInfo.successfulTaskCount} with evidence
+                {checkpoint.literatureRoundInfo.successfulTaskCount} 个含证据
               </Badge>
               {checkpoint.literatureRoundInfo.emptyTaskCount > 0 && (
                 <Badge variant="outline" className="text-[10px] text-orange-600 border-orange-300">
-                  {checkpoint.literatureRoundInfo.emptyTaskCount} empty
+                  {checkpoint.literatureRoundInfo.emptyTaskCount} 个为空
                 </Badge>
               )}
               {checkpoint.literatureRoundInfo.failedTaskCount > 0 && (
                 <Badge variant="outline" className="text-[10px] text-red-600 border-red-300">
-                  {checkpoint.literatureRoundInfo.failedTaskCount} failed
+                  {checkpoint.literatureRoundInfo.failedTaskCount} 个失败
                 </Badge>
               )}
             </div>
@@ -238,11 +308,11 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {checkpoint.reviewInfo && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="secondary" className="text-[10px]">
-                Reviewer: {checkpoint.reviewInfo.combinedVerdict}
+                审核结论：{checkpoint.reviewInfo.combinedVerdict}
               </Badge>
-              <span>Confidence: {((checkpoint.reviewInfo.combinedConfidence) * 100).toFixed(0)}%</span>
+              <span>置信度：{((checkpoint.reviewInfo.combinedConfidence) * 100).toFixed(0)}%</span>
               {checkpoint.reviewInfo.needsMoreLiterature && (
-                <Badge variant="outline" className="text-[10px] text-amber-600">Need more lit.</Badge>
+                <Badge variant="outline" className="text-[10px] text-amber-600">需要更多文献</Badge>
               )}
             </div>
           )}
@@ -250,7 +320,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {checkpoint.executionInfo && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="secondary" className="text-[10px]">
-                Execution: {checkpoint.executionInfo.stepsCompleted}/{checkpoint.executionInfo.stepsTotal}
+                执行进度：{checkpoint.executionInfo.stepsCompleted}/{checkpoint.executionInfo.stepsTotal}
               </Badge>
               <span>{checkpoint.executionInfo.currentStatus}</span>
             </div>
@@ -260,7 +330,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {(checkpoint.transitionAction?.description || checkpoint.continueWillDo || checkpoint.mainBrainAudit?.continueWillDo) && (
             <CheckpointCallout
               icon={ArrowRight}
-              label={isAnswerRequired ? "Next step after your reply: " : "Continue will: "}
+              label={isAnswerRequired ? "回复后的下一步： " : "继续后将： "}
               tone="blue"
             >
               {checkpoint.transitionAction?.description || checkpoint.continueWillDo || checkpoint.mainBrainAudit?.continueWillDo}
@@ -268,22 +338,22 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           )}
 
           {/* Recommended action */}
-          <CheckpointCallout icon={ArrowRight} label="Next step: " tone="green">
+          <CheckpointCallout icon={ArrowRight} label="下一步： " tone="green">
             {checkpoint.recommendedNextAction}
           </CheckpointCallout>
 
           {checkpoint.recommendedWorker && (
-            <CheckpointCallout icon={ArrowRight} label="Next task owner: " tone="emerald">
-              {checkpoint.recommendedWorker.roleName} ({checkpoint.recommendedWorker.nodeType}) - {checkpoint.recommendedWorker.label}
+            <CheckpointCallout icon={ArrowRight} label="下一步负责人： " tone="emerald">
+              {zhLabel(checkpoint.recommendedWorker.roleName)} ({zhLabel(checkpoint.recommendedWorker.nodeType)}) - {checkpoint.recommendedWorker.label}
             </CheckpointCallout>
           )}
 
           {checkpoint.promptUsed && (
-            <CheckpointCallout icon={FileText} label="Prompt used: " tone="slate">
+            <CheckpointCallout icon={FileText} label="使用的提示词： " tone="slate">
               <>
                 {checkpoint.promptUsed.title}
                 <div className="mt-1 text-muted-foreground">
-                  {checkpoint.promptUsed.kind} - {checkpoint.promptUsed.objective}
+                  {zhLabel(checkpoint.promptUsed.kind)} - {checkpoint.promptUsed.objective}
                 </div>
               </>
             </CheckpointCallout>
@@ -292,7 +362,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {/* Alternative actions */}
           {checkpoint.alternativeNextActions.length > 0 && (
             <div className="text-xs text-muted-foreground">
-              <span className="font-medium">Alternatives: </span>
+              <span className="font-medium">备选方案： </span>
               {checkpoint.alternativeNextActions.join(" · ")}
             </div>
           )}
@@ -300,7 +370,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {evidenceArtifacts.length > 0 && (
             <div className="space-y-3">
               <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Evidence Cards
+                证据卡片
               </div>
               <div className="space-y-3">
                 {evidenceArtifacts.map((artifact) => (
@@ -319,7 +389,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {taskGraphArtifacts.length > 0 && (
             <div className="space-y-3">
               <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Planned Worker Payload
+                计划的工作节点负载
               </div>
               <div className="space-y-3">
                 {taskGraphArtifacts.map((artifact) => (
@@ -334,7 +404,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
           {finalReportArtifacts.length > 0 && (
             <div className="space-y-3">
               <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Final Report Draft
+                最终报告草稿
               </div>
               <div className="space-y-3">
                 {finalReportArtifacts.map((artifact) => (
@@ -351,7 +421,7 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
             <div className="flex flex-wrap gap-1">
               {otherArtifacts.map((a) => (
                 <Badge key={a.id} variant="secondary" className="text-[10px]">
-                  {a.artifactType}: {a.title}
+                  {zhLabel(a.artifactType)}：{a.title}
                 </Badge>
               ))}
             </div>
@@ -359,14 +429,14 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
 
           {isAnswerRequired ? (
             <div className="rounded border border-amber-300 bg-amber-100/60 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-              This checkpoint is waiting for your reply in chat. Once you answer the clarification questions below, the Researcher will resume automatically.
+              此检查点正在等待你在对话中回复。回答下方的澄清问题后，研究员将自动继续。
             </div>
           ) : (
             <>
               <Textarea
                 value={feedback}
                 onChange={(e) => setFeedback(e.target.value)}
-                placeholder="Optional: Add feedback, instructions, or corrections..."
+                placeholder="可选：填写反馈、指示或修正意见…"
                 className="text-sm min-h-[60px] max-h-[120px] resize-none bg-background"
                 rows={2}
               />

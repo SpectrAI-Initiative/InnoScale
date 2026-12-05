@@ -59,9 +59,13 @@ describe("history helpers", () => {
     expect(historyOwnerId({ ownerUserId: null })).toBe("anonymous");
   });
 
-  it("names empty indexes Agent 1", () => {
-    expect(nextAgentName([])).toBe("Agent 1");
-    expect(nextAgentName([{ id: "s", name: "Agent 2", createdAt: "", updatedAt: "", messageCount: 0 }])).toBe("Agent 3");
+  it("names empty indexes 新对话", () => {
+    expect(nextAgentName([])).toBe("新对话");
+    expect(nextAgentName([{ id: "s", name: "新对话", createdAt: "", updatedAt: "", messageCount: 0 }])).toBe("新对话1");
+    expect(nextAgentName([
+      { id: "s", name: "新对话", createdAt: "", updatedAt: "", messageCount: 0 },
+      { id: "t", name: "新对话1", createdAt: "", updatedAt: "", messageCount: 0 },
+    ])).toBe("新对话2");
   });
 
   it("treats empty indexes as migratable", () => {
@@ -69,12 +73,12 @@ describe("history helpers", () => {
     expect(indexIsMigratable({
       version: 1,
       activeSessionId: "a",
-      sessions: [{ id: "a", name: "Agent 1", createdAt: "", updatedAt: "", messageCount: 0 }],
+      sessions: [{ id: "a", name: "任务1", createdAt: "", updatedAt: "", messageCount: 0 }],
     })).toBe(true);
     expect(indexIsMigratable({
       version: 1,
       activeSessionId: "a",
-      sessions: [{ id: "a", name: "Agent 1", createdAt: "", updatedAt: "", messageCount: 2 }],
+      sessions: [{ id: "a", name: "任务1", createdAt: "", updatedAt: "", messageCount: 2 }],
     })).toBe(false);
   });
 });
@@ -100,7 +104,7 @@ describe("createAgentHistoryStore", () => {
   it("creates a default empty session without leaving the list blank", async () => {
     const listed = await store.listSessions("user-a", "ws-1");
     expect(listed.sessions).toHaveLength(1);
-    expect(listed.sessions[0].name).toBe("Agent 1");
+    expect(listed.sessions[0].name).toBe("新对话");
     expect(listed.migratable).toBe(true);
     const record = await store.getSession("user-a", "ws-1", listed.sessions[0].id);
     expect(record.messages).toEqual([]);

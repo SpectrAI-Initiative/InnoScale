@@ -19,8 +19,6 @@ export async function GET(request: NextRequest) {
       return auth;
     }
 
-    await ensureProjectDefaultSkills();
-
     const { searchParams } = new URL(request.url);
     const workspaceId = searchParams.get("workspaceId");
 
@@ -30,6 +28,8 @@ export async function GET(request: NextRequest) {
         return access;
       }
     }
+
+    await ensureProjectDefaultSkills();
 
     const scope = workspaceId
       ? or(isNull(skills.workspaceId), eq(skills.workspaceId, workspaceId))

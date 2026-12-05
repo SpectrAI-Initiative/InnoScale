@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { streamText, convertToModelMessages, UIMessage } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -8,7 +9,7 @@ import { createPaperChatTools } from "@/lib/ai/tools/paper-chat-tools";
 import { buildPaperChatContextMessage, buildPaperModelContext } from "../paper-model-context";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { messages: uiMessages, article, relatedNotes, llmProvider, llmModel } = await req.json();
 
@@ -109,4 +110,8 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

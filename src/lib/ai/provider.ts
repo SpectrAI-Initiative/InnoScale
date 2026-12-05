@@ -1,5 +1,6 @@
+import { modelVendorKeys, usageMeter } from "@/lib/runtime/billing-contract/default";
 import { createOpenAI } from "@ai-sdk/openai";
-import { shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
+import { remoteAgentConfigured, shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
 import { db } from "@/lib/db";
 import { appSettings } from "@/lib/db/schema";
 import { inArray } from "drizzle-orm";
@@ -10,6 +11,7 @@ import {
   PROVIDERS,
   TOKENHUB_DEFAULT_BASE_URL,
   isSelectableModel,
+  resolveRuntimeModel,
   resolveSelectableModel,
 } from "./models";
 import type { ProviderId } from "./models";
@@ -27,19 +29,46 @@ import {
  */
 export function isAIAvailable(): boolean {
   const env = getCurrentEnv();
-  return Object.values(PROVIDERS).some((p) => !!env[p.envKey]);
+  if (Object.values(PROVIDERS).some((p) => !!env[p.envKey])) return true;
+  // 本地预览没有真实 key，但配好了线上会话时，由本地中继/代理提供模型能力。
+  return remoteAgentConfigured();
 }
 
 const perModelProviderCache = new Map<string, ReturnType<typeof createOpenAI>>();
 
 /**
+ * Prefer the per-user TokenHub sk- when a billing user is in scope; else platform env key.
+ */
+async function resolveOutboundApiKey(platformKey: string): Promise<string> {
+  const userId = modelVendorKeys.activeUserId();
+  if (!userId) return platformKey;
+  try {
+    const userKey = await modelVendorKeys.resolveSecret(userId);
+    if (userKey) return userKey;
+  } catch (error) {
+    console.error("[provider] failed to resolve per-user TokenHub key", error);
+  }
+  return platformKey;
+}
+
+function createBillingAwareFetch(platformKey: string): typeof fetch {
+  return async (input, init) => {
+    const apiKey = await resolveOutboundApiKey(platformKey);
+    const headers = new Headers(init?.headers);
+    if (apiKey) headers.set("Authorization", `Bearer ${apiKey}`);
+    return fetch(input, { ...init, headers });
+  };
+}
+
+/**
  * OpenAI-compatible TokenHub client.
  * Resolution order: per-model base URL, vendor base URL, then the TokenHub default.
+ * Outbound Authorization is swapped to the active user's TokenHub key when present.
  */
 function getPerModelProvider(
   providerId: string,
   modelId: string
-): LanguageModel {
+) {
   const env = getCurrentEnv();
   const providerDef = PROVIDERS[providerId as ProviderId];
   const perModelEnvVar = getPerModelBaseUrlEnvKey(providerId, modelId);
@@ -55,12 +84,14 @@ function getPerModelProvider(
     ? relayBaseUrl
     : env[perModelEnvVar] || env[vendorEnvVar] || TOKENHUB_DEFAULT_BASE_URL;
 
-  const cacheKey = `${providerId}:${modelId}:${baseURL}`;
+  const cacheKey = `${providerId}:${modelId}:${baseURL}:${useRelay ? "relay" : "direct"}`;
   let cached = perModelProviderCache.get(cacheKey);
   if (!cached) {
     cached = createOpenAI({
-      apiKey: useRelay ? "local-relay" : rawKey,
+      // Placeholder; createBillingAwareFetch rewrites Authorization per request.
+      apiKey: useRelay ? "local-relay" : rawKey || "missing-platform-key",
       baseURL,
+      ...(useRelay ? {} : { fetch: createBillingAwareFetch(rawKey) }),
     });
     perModelProviderCache.set(cacheKey, cached);
   }
@@ -84,23 +115,14 @@ function assertActiveModel(provider: string, modelId: string): void {
  * Build a LanguageModel for a catalog provider/model pair.
  * Calls stay on the Vercel AI SDK Chat Completions client.
  */
-/**
- * UI-facing model aliases that are served by a real callable model.
- * SciReasoner is the default shown in the composer; until a dedicated
- * endpoint exists it runs on the strongest configured DeepSeek model.
- */
-const MODEL_ALIASES: Record<string, { providerId: string; modelId: string }> = {
-  "scireasoner/sci-reasoner": { providerId: "deepseek", modelId: "deepseek-v4-pro" },
-};
-
-export function resolveRuntimeModel(provider: string, modelId: string) {
-  return MODEL_ALIASES[`${provider}/${modelId}`] ?? { providerId: provider, modelId };
-}
+export { resolveRuntimeModel } from "./models";
 
 function buildLanguageModel(provider: string, modelId: string): LanguageModel {
   const resolved = resolveRuntimeModel(provider, modelId);
   assertActiveModel(resolved.providerId, resolved.modelId);
-  return getPerModelProvider(resolved.providerId, resolved.modelId);
+  return usageMeter.wrapModel(
+    getPerModelProvider(resolved.providerId, resolved.modelId) as Parameters<typeof usageMeter.wrapModel>[0],
+  ) as LanguageModel;
 }
 
 /**

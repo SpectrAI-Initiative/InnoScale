@@ -21,7 +21,7 @@ export async function POST(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const body = await request.json().catch(() => ({}));
     if (!Array.isArray(body.sessions)) {

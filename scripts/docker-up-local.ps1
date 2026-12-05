@@ -65,21 +65,37 @@ function Test-TcpPort([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1000) {
   }
 }
 
-function Assert-DatabaseReady {
+function Assert-MysqlUrl([string]$Key, [string]$Label, [bool]$Required = $true) {
   $map = Read-EnvMap $EnvFile
-  $url = [string]$map["DATABASE_URL"]
+  $url = [string]$map[$Key]
   if ([string]::IsNullOrWhiteSpace($url) -or $url.StartsWith("ssm:")) {
-    throw "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first."
+    if ($Required) {
+      throw "$Key is missing. Materialize config/secrets/docker.local.env from SSM first."
+    }
+    Write-Host "[ok] $Key unset; $Label stays on business DB fallback"
+    return
   }
   if ($url -notmatch '^mysql://') {
-    throw "DATABASE_URL must be a mysql://... cloud daily connection string."
+    throw "$Key must be a mysql://... cloud daily connection string."
   }
   if ($url -match '@(host\.docker\.internal|127\.0\.0\.1|localhost)[:/]') {
-    throw "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance."
+    throw "$Key still points at a local MySQL host. Use the cloud daily instance."
   }
-  Write-Host "==> checking cloud daily MySQL"
-  & python (Join-Path $PSScriptRoot "assert-mysql-url.py") $url
+  Write-Host "==> checking cloud daily $Label MySQL"
+  # Prefer Node: Windows Store python stubs exit 9009 without a real interpreter.
+  $assertJs = Join-Path $PSScriptRoot "assert-mysql-url.mjs"
+  $assertPy = Join-Path $PSScriptRoot "assert-mysql-url.py"
+  if (Test-Path $assertJs) {
+    & node $assertJs $url
+  } else {
+    & python $assertPy $url
+  }
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+function Assert-DatabaseReady {
+  Assert-MysqlUrl "DATABASE_URL" "business" $true
+  Assert-MysqlUrl "BILLING_DATABASE_URL" "billing" $true
 }
 
 function Test-NeedsSameOriginOidc([string]$Issuer) {
@@ -131,10 +147,10 @@ function Assert-OidcIssuerReady {
       Write-Host "[ok] cloud Keycloak ready: $discovery"
       return
     }
+    Write-Host "[warn] cloud Keycloak HTTP $($resp.StatusCode) at $discovery; continuing app start (login will fail until daily Keycloak recovers)"
   } catch {
-    throw "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak."
+    Write-Host "[warn] cloud Keycloak not reachable at $discovery ($($_.Exception.Message)); continuing app start (login will fail until daily Keycloak recovers)"
   }
-  throw "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak."
 }
 
 function Get-PublishPort {
@@ -168,7 +184,22 @@ if ($env:INNOSCALE_LOCAL_ENV_ONLY -eq "true" -and -not (Test-Path $EnvFile)) {
 }
 
 if ((Test-Path $SealedFile) -and $env:INNOSCALE_LOCAL_ENV_ONLY -ne "true") {
-  & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
+  $CurrentConfig = Read-EnvMap $EnvFile
+  $SealedConfig = Read-EnvMap $SealedFile
+  if ($CurrentConfig["BILLING_DATABASE_URL"] -and -not $SealedConfig["BILLING_DATABASE_URL"]) {
+    Write-Host "[ok] keeping local Daily configuration after billing cutover"
+  } else {
+    try {
+      & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
+      if ($LASTEXITCODE -ne 0) { throw "ssm-env materialize exited $LASTEXITCODE" }
+    } catch {
+      if (Test-Path $EnvFile) {
+        Write-Host "[warn] SSM materialize failed ($($_.Exception.Message)); reusing existing $EnvFile"
+      } else {
+        throw
+      }
+    }
+  }
 }
 
 if (-not (Test-Path $SealedFile) -and -not (Test-Path $EnvFile)) {
@@ -192,6 +223,11 @@ AUTH_MODE=local
 # Keycloak OIDC against the cloud daily IdP. Application client settings only.
 AUTH_OIDC_PROVIDER=keycloak
 AUTH_OIDC_ENABLED=true
+# Billing: free grant on with explicit deadline; enforcement follows sealed env / overrides.
+BILLING_ENFORCEMENT_ENABLED=false
+BILLING_FREE_GRANT_ENABLED=true
+BILLING_FREE_GRANT_UNTIL=2027-01-01T23:59:59+08:00
+BILLING_PERIOD_FREE_CREDITS=5000
 AUTH_OIDC_ISSUER=$DefaultOidcIssuer
 AUTH_OIDC_CLIENT_ID=$DefaultOidcClientId
 AUTH_OIDC_CLIENT_SECRET=
@@ -211,13 +247,17 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+# Prefer SSM materialize for DATABASE_URL / BILLING_DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+BILLING_DATABASE_URL=
 COS_BUCKET=
 COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
+TOKENHUB_SECRET_ID=
+TOKENHUB_SECRET_KEY=
+TOKENHUB_REGION=ap-guangzhou
 # Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
 AGENT_RUNTIME=legacy
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
@@ -243,6 +283,9 @@ if (-not [System.IO.Path]::IsPathRooted($hostPath)) {
   $hostPath = Join-Path $Root $hostPath
 }
 New-Item -ItemType Directory -Force -Path $hostPath | Out-Null
+# Per-user workspace dirs are <HOST_WORKSPACE_PATH>/users/<userId>. Create the
+# shared prefix on the host so the container app user can mkdir without EACCES.
+New-Item -ItemType Directory -Force -Path (Join-Path $hostPath "users") | Out-Null
 
 Write-Host "==> checking dependencies"
 Assert-DatabaseReady
@@ -253,22 +296,51 @@ $PublishPort = Get-PublishPort
 # Prefer not leaving a Compose MySQL running for this project.
 docker compose --env-file $EnvFile -f docker-compose.yml -f docker-compose.local.yml stop mysql 2>$null | Out-Null
 
+# docker-compose.local.yml defaults to linux/arm64 (Apple Silicon). Match the
+# Docker Engine arch so amd64 Windows/Linux hosts do not fail FROM local images.
+if ([string]::IsNullOrWhiteSpace($env:INNOSCALE_PLATFORM)) {
+  $engineArch = (docker version --format "{{.Server.Arch}}" 2>$null)
+  if ($engineArch -eq "arm64") { $env:INNOSCALE_PLATFORM = "linux/arm64" }
+  else { $env:INNOSCALE_PLATFORM = "linux/amd64" }
+  Write-Host "==> INNOSCALE_PLATFORM=$($env:INNOSCALE_PLATFORM) (engine arch=$engineArch)"
+}
+
+# Short names like innoscale-deps resolve to docker.io/library/... and some
+# registry mirrors reject them. Keep the canonical local tag, then also publish
+# a localhost/ alias so BuildKit uses the local image without a registry lookup.
+function Resolve-LocalBuildImage([string]$Canonical) {
+  $alias = if ($Canonical.StartsWith("localhost/")) { $Canonical } else { "localhost/$Canonical" }
+  $exists = docker image inspect $Canonical 2>$null
+  if (-not $exists) {
+    $exists = docker image inspect $alias 2>$null
+    if ($exists) {
+      docker tag $alias $Canonical | Out-Null
+    }
+  }
+  return @{ Canonical = $Canonical; Alias = $alias }
+}
+
 $BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BASE_IMAGE) { $env:INNOSCALE_BASE_IMAGE } else { "innoscale-base:24.04-node24.22.3" }
-$env:BASE_IMAGE = $BaseImage
 $DepsImage = if ($env:DEPS_IMAGE) { $env:DEPS_IMAGE } elseif ($env:INNOSCALE_DEPS_IMAGE) { $env:INNOSCALE_DEPS_IMAGE } else { "innoscale-deps:24.04-node24.22.3" }
-$env:DEPS_IMAGE = $DepsImage
-$baseExists = docker image inspect $BaseImage 2>$null
+$baseRef = Resolve-LocalBuildImage $BaseImage
+$depsRef = Resolve-LocalBuildImage $DepsImage
+$baseExists = docker image inspect $baseRef.Canonical 2>$null
 if (-not $baseExists) {
-  Write-Host "==> base image missing, building $BaseImage"
+  Write-Host "==> base image missing, building $($baseRef.Canonical)"
   & (Join-Path $PSScriptRoot "docker-build-base.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-$depsExists = docker image inspect $DepsImage 2>$null
+$depsExists = docker image inspect $depsRef.Canonical 2>$null
 if (-not $depsExists) {
-  Write-Host "==> deps image missing, building $DepsImage (skips npm ci in app build)"
+  Write-Host "==> deps image missing, building $($depsRef.Canonical) (skips npm ci in app build)"
   & (Join-Path $PSScriptRoot "docker-build-deps.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+docker tag $baseRef.Canonical $baseRef.Alias | Out-Null
+docker tag $depsRef.Canonical $depsRef.Alias | Out-Null
+$env:BASE_IMAGE = $baseRef.Alias
+$env:DEPS_IMAGE = $depsRef.Alias
+Write-Host "==> using local build images BASE_IMAGE=$($env:BASE_IMAGE) DEPS_IMAGE=$($env:DEPS_IMAGE)"
 
 # AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
 $agentRuntime = Read-EnvMap $EnvFile

@@ -159,6 +159,13 @@ describe("ownership helpers", () => {
     expect(canAccessOwner(adminAuth, "another-user-id")).toBe(true);
   });
 
+  it("filters personal workspace access by owner even for administrators", () => {
+    process.env.AUTH_MODE = "local";
+    const query = db.select().from(workspaces).where(ownedWorkspaceFilter(adminAuth, true)).toSQL();
+    expect(query.sql).toContain("owner_user_id");
+    expect(query.params).toContain(adminAuth.user.id);
+  });
+
   it("continues to filter ordinary-user reads by immutable user id", () => {
     process.env.AUTH_MODE = "local";
 

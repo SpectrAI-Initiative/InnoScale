@@ -9,8 +9,14 @@ export async function logoutThroughIdentityProvider(fetchImpl: typeof fetch = fe
     throw new Error(data.error || "Logout failed");
   }
   if (typeof data.logoutUrl === "string" && data.logoutUrl) {
+    const target = new URL(data.logoutUrl, window.location.href);
+    if (target.origin === window.location.origin) {
+      try {
+        window.sessionStorage.setItem("innoscale:oneid-logout", String(Date.now()));
+      } catch { /* OneID still offers its confirmation if storage is unavailable. */ }
+    }
     window.location.assign(data.logoutUrl);
     return;
   }
-  window.location.assign("/login");
+  window.location.assign("/");
 }

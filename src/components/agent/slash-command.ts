@@ -9,7 +9,6 @@ export interface BuiltinCommand {
 
 export const BUILTIN_COMMANDS: BuiltinCommand[] = [
   { slug: "compact", name: "Compact", description: "Compress conversation context" },
-  { slug: "cost", name: "Cost", description: "Toggle session cost display" },
   { slug: "memory", name: "Memory", description: "Open memory panel" },
   { slug: "remember", name: "Remember", description: "Save a note to memory" },
   { slug: "dream", name: "Dream", description: "Consolidate memory logs" },

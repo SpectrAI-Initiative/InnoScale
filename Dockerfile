@@ -73,6 +73,15 @@ COPY --from=deps /app/node_modules/mysql2 ./node_modules/mysql2
 # Copy the full namespace so the platform-specific binary package from the Linux
 # build stage is available in the production runner.
 COPY --from=deps /app/node_modules/@napi-rs ./node_modules/@napi-rs
+# PDF.js resolves its worker dynamically outside Next.js tracing.
+COPY --from=deps /app/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs ./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs
+
+# Scholar PPT runs as a separate Node process, outside Next's file trace.
+RUN --mount=from=deps,source=/app/node_modules,target=/tmp/deps \
+    for package in pptxgenjs image-size queue jszip pako lie immediate setimmediate core-util-is inherits process-nextick-args util-deprecate; do \
+      cp -a "/tmp/deps/$package" ./node_modules/ || exit 1; \
+    done \
+    && node --input-type=module -e 'import PptxGenJS from "pptxgenjs"; const deck = new PptxGenJS(); deck.addSlide(); await deck.write({ outputType: "nodebuffer" });'
 
 # Native research skills. Next file tracing excludes this directory, and
 # ensureProjectDefaultSkills reads it from the process working directory.

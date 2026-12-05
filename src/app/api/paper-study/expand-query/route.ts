@@ -1,9 +1,10 @@
+import { paperBilling, type SettlePaperUsage } from "../paper-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { buildQueryExpansionPrompt, MAX_EXPANDED_KEYWORDS } from "@/lib/ai/prompts";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest, settle: SettlePaperUsage) {
   try {
     const { question, llmProvider, llmModel } = await req.json();
 
@@ -58,11 +59,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({ keywords, query });
+    return NextResponse.json({ keywords, query, credits: await settle() });
   } catch (error) {
     console.error("Query expansion error:", error);
     const message =
       error instanceof Error ? error.message : "Query expansion failed";
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+export async function POST(request: NextRequest) {
+  return paperBilling(request, "搜索", settle => billingPOSTHandler(request, settle));
 }

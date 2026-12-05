@@ -39,8 +39,10 @@ const eslintConfig = defineConfig([
     ".venv-docs/**",
     // Scratch git worktrees (AGENTS.md): each is a whole copy of the repository.
     ".worktrees/**",
-    // Local runtime scratch of the same list (logs, samples, throwaway scripts).
+    // Local probes / scratch (not shipped)
     ".runtime/**",
+    // Bundled skill scripts (not app TypeScript)
+    "skills/**",
   ]),
 ]);
 

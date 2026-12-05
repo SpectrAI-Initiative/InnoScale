@@ -17,7 +17,7 @@ export interface PaperFigure {
 export interface RemotePaperContent {
   fullText: string;
   figures: PaperFigure[];
-  source: "arxiv-html" | "pdf" | "none";
+  source: "arxiv-html" | "pdf" | "pmc-xml" | "none";
 }
 
 // ---------------------------------------------------------------------
@@ -31,6 +31,84 @@ const DEFAULT_MAX_CHARS = 30_000;
 
 const USER_AGENT =
   "innoscale/1.0 (Academic Research Tool; mailto:noreply@example.com)";
+
+// ---------------------------------------------------------------------
+// PubMed / PMC helpers
+// ---------------------------------------------------------------------
+
+/** Extract a PMID from a PubMed URL, a raw id, or an already-PMC id. */
+function extractPmid(articleId: string, articleUrl: string): string | null {
+  const urlMatch = articleUrl.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{6,9})/);
+  if (urlMatch) return urlMatch[1];
+  const idMatch = (articleId || "").match(/^(\d{6,9})$/);
+  return idMatch ? idMatch[1] : null;
+}
+
+/** Extract a PMCID from a pdfUrl like .../articles/PMC1234567/pdf. */
+function extractPmcidFromUrl(url: string): string | null {
+  const match = url.match(/PMC(\d{4,9})/i);
+  return match ? `PMC${match[1]}` : null;
+}
+
+/**
+ * Resolve Europe PMC metadata for a PMID: returns the PMCID when the paper is
+ * open access. One extra lookup lets us support every PubMed paper whose full
+ * text is archived, even when the search result did not include a pdfUrl.
+ */
+async function resolvePmcidByPmid(
+  pmid: string,
+  timeoutMs = HTML_TIMEOUT_MS,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const endpoint = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(`EXT_ID:${pmid} AND SRC:MED`)}&format=json&pageSize=1`;
+    const res = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: { "User-Agent": USER_AGENT },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      resultList?: { result?: Array<{ pmcid?: string }> };
+    };
+    const pmcid = data.resultList?.result?.[0]?.pmcid;
+    return typeof pmcid === "string" && /^PMC\d+$/.test(pmcid) ? pmcid : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Download the JATS fullTextXML from Europe PMC and reduce it to readable
+ * text. Covers PubMed/PMC open-access papers that have no usable PDF link.
+ */
+async function fetchEuropePmcFullText(
+  pmcid: string,
+  timeoutMs = PDF_TIMEOUT_MS,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `https://www.ebi.ac.uk/europepmc/webservices/rest/${pmcid}/fullTextXML`,
+      { signal: controller.signal, headers: { "User-Agent": USER_AGENT } },
+    );
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const $ = cheerio.load(xml, { xmlMode: true });
+    // Drop front/back matter, references and metadata; keep the body narrative.
+    $("ref-list, back, xref, table-wrap, disp-formula, inline-formula").remove();
+    const body = $("body").first();
+    const raw = (body.length ? body.text() : $.text()).replace(/\s+/g, " ").trim();
+    return raw.length > 200 ? raw : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ---------------------------------------------------------------------
 // arXiv helpers
@@ -274,7 +352,32 @@ export async function fetchRemotePaperContent(
     }
   }
 
-  // --- Strategy 2: PDF download ---
+  // --- Strategy 2: PubMed / PMC open-access full text (JATS XML) ---
+  // PMC 的 /pdf 端点常有反爬或重定向导致下载失败，优先走 Europe PMC 的
+  // fullTextXML；只有检索结果没有 pmcid 时才用 PMID 反查一次。
+  const isPubMed =
+    article.source === "pubmed" ||
+    article.source === "pubchem" ||
+    article.url.includes("pubmed.ncbi.nlm.nih.gov") ||
+    article.url.includes("pmc.ncbi.nlm.nih.gov");
+  if (isPubMed) {
+    const pmcid =
+      extractPmcidFromUrl(article.pdfUrl || "") ||
+      extractPmcidFromUrl(article.url) ||
+      (await resolvePmcidByPmid(extractPmid(article.id ?? "", article.url) ?? ""));
+    if (pmcid) {
+      const fullText = await fetchEuropePmcFullText(pmcid);
+      if (fullText) {
+        return {
+          fullText: normalizeText(fullText).slice(0, maxChars),
+          figures: [],
+          source: "pmc-xml",
+        };
+      }
+    }
+  }
+
+  // --- Strategy 3: PDF download ---
   const pdfUrl =
     article.pdfUrl ||
     (arxivId ? `https://arxiv.org/pdf/${arxivId}` : null);

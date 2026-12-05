@@ -57,23 +57,35 @@ tcp_ready() {
   (echo >/dev/tcp/"$host"/"$port") >/dev/null 2>&1
 }
 
-assert_database_ready() {
+assert_mysql_url() {
+  local key="$1"
+  local label="$2"
+  local required="${3:-true}"
   local url
-  url="$(read_env_value DATABASE_URL || true)"
+  url="$(read_env_value "$key" || true)"
   if [[ -z "$url" || "$url" == ssm:* ]]; then
-    echo "DATABASE_URL is missing. Materialize config/secrets/docker.local.env from SSM first." >&2
-    exit 1
+    if [[ "$required" == "true" ]]; then
+      echo "$key is missing. Materialize config/secrets/docker.local.env from SSM first." >&2
+      exit 1
+    fi
+    echo "[ok] $key unset; $label stays on business DB fallback"
+    return 0
   fi
   if [[ "$url" != mysql://* ]]; then
-    echo "DATABASE_URL must be a mysql://... cloud daily connection string." >&2
+    echo "$key must be a mysql://... cloud daily connection string." >&2
     exit 1
   fi
   if [[ "$url" =~ @(host\.docker\.internal|127\.0\.0\.1|localhost)[:/] ]]; then
-    echo "DATABASE_URL still points at a local MySQL host. Use the cloud daily instance." >&2
+    echo "$key still points at a local MySQL host. Use the cloud daily instance." >&2
     exit 1
   fi
-  echo "==> checking cloud daily MySQL"
+  echo "==> checking cloud daily $label MySQL"
   python3 "$root/scripts/assert-mysql-url.py" "$url"
+}
+
+assert_database_ready() {
+  assert_mysql_url DATABASE_URL business true
+  assert_mysql_url BILLING_DATABASE_URL billing true
 }
 
 needs_same_origin_oidc() {
@@ -133,8 +145,7 @@ assert_oidc_issuer_ready() {
     echo "[warn] curl/wget missing; skip Keycloak reachability check ($discovery)"
     return
   fi
-  echo "Cloud Keycloak is not reachable at $discovery. Local startup no longer starts Keycloak." >&2
-  exit 1
+  echo "[warn] cloud Keycloak not reachable at $discovery; continuing app start (login will fail until daily Keycloak recovers)"
 }
 
 assert_http_ready() {
@@ -170,7 +181,17 @@ if [[ "${INNOSCALE_LOCAL_ENV_ONLY:-false}" == "true" && ! -f "$env_file" ]]; the
 fi
 
 if [[ -f "$sealed_file" && "${INNOSCALE_LOCAL_ENV_ONLY:-false}" != "true" ]]; then
-  bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+  if [[ -n "$(read_env_value BILLING_DATABASE_URL)" ]] && ! grep -q '^BILLING_DATABASE_URL=.' "$sealed_file"; then
+    echo "[ok] keeping local Daily configuration after billing cutover"
+  else
+    if ! bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"; then
+      if [[ -f "$env_file" ]]; then
+        echo "[warn] SSM materialize failed; reusing existing $env_file"
+      else
+        exit 1
+      fi
+    fi
+  fi
 fi
 
 if [[ ! -f "$sealed_file" && ! -f "$env_file" ]]; then
@@ -188,6 +209,11 @@ AUTH_MODE=local
 # Keycloak OIDC against the cloud daily IdP. Application client settings only.
 AUTH_OIDC_PROVIDER=keycloak
 AUTH_OIDC_ENABLED=true
+# Billing: free grant on with explicit deadline; enforcement follows sealed env / overrides.
+BILLING_ENFORCEMENT_ENABLED=false
+BILLING_FREE_GRANT_ENABLED=true
+BILLING_FREE_GRANT_UNTIL=2027-01-01T23:59:59+08:00
+BILLING_PERIOD_FREE_CREDITS=5000
 AUTH_OIDC_ISSUER=${default_oidc_issuer}
 AUTH_OIDC_CLIENT_ID=${default_oidc_client_id}
 AUTH_OIDC_CLIENT_SECRET=
@@ -207,13 +233,17 @@ DEEPSEEK_API_KEY=none
 DEEPSEEK_BASE_URL=https://tokenhub.tencentmaas.com/v1
 LLM_PROVIDER=deepseek
 LLM_MODEL=deepseek-v4.1-flash
-# Prefer SSM materialize for DATABASE_URL (cloud daily MySQL).
+# Prefer SSM materialize for DATABASE_URL / BILLING_DATABASE_URL (cloud daily MySQL).
 DATABASE_URL=
+BILLING_DATABASE_URL=
 COS_BUCKET=
 COS_REGION=ap-shanghai
 COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
+TOKENHUB_SECRET_ID=
+TOKENHUB_SECRET_KEY=
+TOKENHUB_REGION=ap-guangzhou
 # Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
 AGENT_RUNTIME=legacy
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
@@ -232,6 +262,9 @@ ensure_cloud_oidc
 host_path="$(read_env_value HOST_WORKSPACE_PATH || true)"
 host_path="${host_path:-./workspace}"
 mkdir -p "$host_path"
+# Per-user dirs are <HOST_WORKSPACE_PATH>/users/<userId>; create the shared
+# prefix so the container app user can mkdir without EACCES on /api/settings.
+mkdir -p "$host_path/users"
 
 echo "==> checking dependencies"
 assert_database_ready
@@ -242,10 +275,25 @@ publish_port="${publish_port:-3000}"
 
 docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.local.yml stop mysql >/dev/null 2>&1 || true
 
+# docker-compose.local.yml defaults to linux/arm64; align with the Docker Engine.
+if [[ -z "${INNOSCALE_PLATFORM:-}" ]]; then
+  engine_arch="$(docker version --format '{{.Server.Arch}}' 2>/dev/null || true)"
+  if [[ "$engine_arch" == "arm64" ]]; then
+    export INNOSCALE_PLATFORM="linux/arm64"
+  else
+    export INNOSCALE_PLATFORM="linux/amd64"
+  fi
+  echo "==> INNOSCALE_PLATFORM=$INNOSCALE_PLATFORM (engine arch=${engine_arch:-unknown})"
+fi
+
+# Short names resolve to docker.io/library/...; some mirrors reject those lookups.
+# Prefer a localhost/ alias so BuildKit uses the local image without registry I/O.
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
-export BASE_IMAGE="$base_image"
 deps_image="${DEPS_IMAGE:-${INNOSCALE_DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}}"
-export DEPS_IMAGE="$deps_image"
+base_alias="${base_image#localhost/}"
+base_alias="localhost/${base_alias}"
+deps_alias="${deps_image#localhost/}"
+deps_alias="localhost/${deps_alias}"
 if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   echo "==> base image missing, building $base_image"
   bash "$root/scripts/docker-build-base.sh"
@@ -254,6 +302,11 @@ if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
   echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
   bash "$root/scripts/docker-build-deps.sh"
 fi
+docker tag "$base_image" "$base_alias" >/dev/null
+docker tag "$deps_image" "$deps_alias" >/dev/null
+export BASE_IMAGE="$base_alias"
+export DEPS_IMAGE="$deps_alias"
+echo "==> using local build images BASE_IMAGE=$BASE_IMAGE DEPS_IMAGE=$DEPS_IMAGE"
 
 # AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
 agent_runtime="$(read_env_value AGENT_RUNTIME || true)"

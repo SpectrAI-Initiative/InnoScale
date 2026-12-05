@@ -82,3 +82,6 @@ SecretKey.csv
 /deploy/keycloak/runtime/
 
 /deploy/keycloak/Dockerfile.local
+
+# 本地验证脚本/临时产物目录（不入库）
+/workspace/

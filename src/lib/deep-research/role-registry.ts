@@ -61,14 +61,23 @@ function artifactSummary(
 
 export const RESEARCHER_ROLE_ID = "researcher" as const;
 
-export const META_WORKER_ROLE_IDS = [
+/**
+ * 当前启用的 6 个角色。执行运维已并入 research_software_engineer，
+ * 其余旧角色/别名会在 normalizeStructuredRoleId 中映射到这 6 个，
+ * 保证历史会话仍能打开。
+ */
+export const ACTIVE_MODEL_ROLES = [
+  "researcher",
   "literature_intelligence_analyst",
   "experiment_architecture_designer",
   "research_software_engineer",
-  "experiment_operations_engineer",
   "results_and_evidence_analyst",
   "research_asset_reuse_specialist",
 ] as const satisfies readonly ModelRole[];
+
+export const META_WORKER_ROLE_IDS = ACTIVE_MODEL_ROLES.filter(
+  (roleId) => roleId !== "researcher",
+) as readonly Exclude<(typeof ACTIVE_MODEL_ROLES)[number], "researcher">[];
 
 export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
   {
@@ -80,7 +89,7 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
     defaultContextTag: "planning",
     summaryArtifactType: "research_brief",
     corePositioning:
-      "GPT-5.4-High-style main-brain for the automated research tool, responsible for context review, rigorous plan design, explicit user confirmation gates, cross-role coordination, and scientific coherence across the full workflow.",
+      "SciReasoner Max–grade main-brain for the automated research tool, responsible for context review, rigorous plan design, explicit user confirmation gates, cross-role coordination, and scientific coherence across the full workflow.",
     coreResponsibilities: [
       "Review all available workstation context before planning, including conversation history, prior decisions, existing nodes, artifacts, requirements, constraints, and role/skill contracts.",
       "Formulate a detailed, milestone-based research plan covering objectives, worker assignments, resource needs, time nodes, verification gates, and risk controls.",
@@ -220,7 +229,7 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
       collaboration("literature_intelligence_analyst", "delegation", "When background evidence is incomplete or outdated.", ["research questions", "inclusion criteria", "comparison scope"], ["literature packet", "baseline shortlist", "evidence gaps"]),
       collaboration("experiment_architecture_designer", "delegation", "When the research question is sufficiently grounded to define an experiment plan.", ["approved hypotheses", "literature packet", "constraints"], ["experiment blueprint", "baseline matrix", "evaluation protocol"]),
       collaboration("research_software_engineer", "delegation", "When an experiment blueprint is approved for implementation.", ["architecture spec", "config requirements", "success checks"], ["implementation package", "test notes", "known limitations"]),
-      collaboration("experiment_operations_engineer", "delegation", "When code and configs are ready for controlled execution.", ["code reference", "run matrix", "resource constraints"], ["run log", "artifact inventory", "failure report"]),
+      collaboration("research_software_engineer", "delegation", "When code and configs are ready for controlled execution.", ["code reference", "run matrix", "resource constraints"], ["run log", "artifact inventory", "failure report"]),
       collaboration("results_and_evidence_analyst", "review", "When run outputs are available for interpretation.", ["metrics", "logs", "hypotheses", "baseline targets"], ["analysis report", "figures", "evidence verdict"]),
       collaboration("research_asset_reuse_specialist", "reuse", "When validated outputs should be packaged for future use.", ["approved findings", "code references", "analysis summary"], ["reusable assets", "documentation set", "reuse guidance"]),
     ],
@@ -368,7 +377,7 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
     collaborations: [
       collaboration("researcher", "feedback", "After the blueprint draft is ready.", ["experiment blueprint", "risk register"], ["approval, scope revision, or additional constraints"]),
       collaboration("research_software_engineer", "handoff", "When implementation should begin.", ["architecture specification", "config schema", "test expectations"], ["implementation plan and feasibility feedback"]),
-      collaboration("experiment_operations_engineer", "review", "Before large-scale execution.", ["run matrix", "resource assumptions"], ["runtime feasibility notes", "scheduling constraints"]),
+      collaboration("researcher", "review", "Before large-scale execution.", ["run matrix", "resource assumptions"], ["runtime feasibility notes", "scheduling constraints"]),
     ],
   },
   {
@@ -440,81 +449,8 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
     ],
     collaborations: [
       collaboration("experiment_architecture_designer", "feedback", "When a design detail is ambiguous or infeasible.", ["implementation blocker", "affected module", "proposed alternatives"], ["clarified spec or approved deviation"]),
-      collaboration("experiment_operations_engineer", "handoff", "When code is execution-ready.", ["entry points", "config templates", "dependency notes"], ["run readiness confirmation or operational blockers"]),
+      collaboration("researcher", "handoff", "When code is execution-ready.", ["entry points", "config templates", "dependency notes"], ["run readiness confirmation or operational blockers"]),
       collaboration("results_and_evidence_analyst", "review", "When result anomalies may come from implementation behavior.", ["suspicious outputs", "relevant code paths", "logging evidence"], ["implementation interpretation notes"]),
-    ],
-  },
-  {
-    roleId: "experiment_operations_engineer",
-    category: "meta_worker",
-    roleName: "Experiment Operations Engineer",
-    workflowSegment: "Experiment execution",
-    defaultNodeType: "monitor",
-    defaultContextTag: "planning",
-    summaryArtifactType: "execution_plan",
-    corePositioning:
-      "Operationalizes code into controlled experiment runs with complete provenance, monitoring, and failure handling.",
-    coreResponsibilities: [
-      "Prepare the runtime environment, launch jobs, monitor progress, and recover from operational failures.",
-      "Capture metrics, logs, checkpoints, artifacts, and environment metadata for every run.",
-      "Validate that each run uses the correct code version, config, seed, and resource profile.",
-      "Produce run inventories and execution summaries for downstream analysis.",
-    ],
-    skillRequirements: [
-      "Linux, shell, scheduler, environment management, logging, and experiment tracking expertise.",
-      "Ability to distinguish infrastructure failures from code defects and scientific failures.",
-      "Strong provenance discipline for configs, code versions, seeds, and run metadata.",
-    ],
-    collaborationRequirements: [
-      "Accept runnable code and configs from the Research Software Engineer.",
-      "Escalate code-level failures back to implementation and report infrastructure constraints to the Researcher.",
-      "Provide complete execution records to the Results and Evidence Analyst.",
-    ],
-    performanceStandards: [
-      "Runs are reproducible, correctly configured, and fully traceable.",
-      "Operational failures are diagnosed accurately and documented with actionable evidence.",
-      "All expected logs, metrics, and artifacts are captured or explicitly marked missing.",
-    ],
-    prompts: [
-      prompt(
-        "system",
-        "Execution Operations System Prompt",
-        "Run approved experiments with full provenance and operational discipline.",
-        ["code reference", "run matrix", "resource envelope"],
-        ["Do not run with ambiguous configs.", "Record every failure mode and retry decision."],
-      ),
-      prompt(
-        "completion",
-        "Execution Summary Prompt",
-        "Summarize execution results for analysis and coordination.",
-        ["successful runs", "failed runs", "artifact inventory", "operational anomalies"],
-        ["Every run must include code/config provenance.", "Missing artifacts must be explicit."],
-      ),
-    ],
-    skills: [
-      skill(
-        "run-orchestration",
-        "experiment_execution",
-        "Run Orchestration",
-        "Schedule and launch the full experiment matrix with clear provenance tracking.",
-        ["entry points", "config matrix", "resource policy"],
-        ["run ledger", "job handles", "execution plan"],
-        ["Each run has a unique identifier.", "Run metadata is complete before launch."],
-      ),
-      skill(
-        "runtime-diagnostics",
-        "experiment_execution",
-        "Runtime Diagnostics",
-        "Detect and classify operational anomalies during execution.",
-        ["job logs", "resource metrics", "exit codes"],
-        ["diagnostic summary", "retry recommendation", "escalation target"],
-        ["Diagnosis distinguishes infra, code, and scientific failure classes."],
-      ),
-    ],
-    collaborations: [
-      collaboration("research_software_engineer", "feedback", "When execution blockers are caused by implementation issues.", ["failing command", "logs", "environment state"], ["code fix or workaround"]),
-      collaboration("researcher", "escalation", "When resource limits or repeated failures threaten the milestone.", ["run status summary", "resource bottlenecks", "retry cost"], ["reprioritized run plan or scope change"]),
-      collaboration("results_and_evidence_analyst", "handoff", "When runs complete or partially complete.", ["metrics", "logs", "artifacts", "provenance"], ["analysis-ready acknowledgment"]),
     ],
   },
   {
@@ -585,7 +521,7 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
       ),
     ],
     collaborations: [
-      collaboration("experiment_operations_engineer", "feedback", "When missing logs or corrupted outputs block analysis.", ["missing artifact list", "affected runs"], ["artifact recovery or rerun recommendation"]),
+      collaboration("research_software_engineer", "feedback", "When missing logs or corrupted outputs block analysis.", ["missing artifact list", "affected runs"], ["artifact recovery or rerun recommendation"]),
       collaboration("research_software_engineer", "review", "When anomalies may come from code-level behavior.", ["anomaly description", "relevant run IDs", "evidence snippet"], ["implementation interpretation or fix path"]),
       collaboration("researcher", "handoff", "When the analysis report is ready.", ["evidence report", "figures", "next-step recommendation"], ["acceptance, redesign, or additional analysis request"]),
     ],
@@ -697,18 +633,18 @@ export const STRUCTURED_COMMUNICATION_PROTOCOLS: StructuredCommunicationProtocol
     escalationPath: "Escalate to the Researcher when the blueprint is not implementable as written.",
   },
   {
-    id: "implementation-to-operations",
+    id: "implementation-to-execution",
     fromRoleId: "research_software_engineer",
-    toRoleId: "experiment_operations_engineer",
-    goal: "Operationalize the code into controlled experiment runs.",
+    toRoleId: "research_software_engineer",
+    goal: "Turn implementation into controlled experiment runs with full provenance.",
     trigger: "Runnable entry points and configs are available.",
     requiredPayload: ["entry points", "config matrix", "environment notes", "expected artifacts"],
     responseContract: ["run ledger", "execution status", "artifact inventory", "failure report"],
     escalationPath: "Return to implementation if execution blockers are caused by code or config defects.",
   },
   {
-    id: "operations-to-analysis",
-    fromRoleId: "experiment_operations_engineer",
+    id: "execution-to-analysis",
+    fromRoleId: "research_software_engineer",
     toRoleId: "results_and_evidence_analyst",
     goal: "Deliver analysis-ready results with provenance.",
     trigger: "Runs complete or enough evidence has accumulated for interpretation.",
@@ -736,8 +672,9 @@ export function listMetaWorkerRoleDefinitions(): StructuredRoleDefinition[] {
   return STRUCTURED_ROLE_DEFINITIONS.filter((role) => role.category === "meta_worker");
 }
 
-function normalizeStructuredRoleId(roleId: ModelRole | string, nodeType?: string): ModelRole {
-  if (STRUCTURED_ROLE_DEFINITIONS.some((role) => role.roleId === roleId)) {
+/** 把任意历史角色/别名归一到当前启用的 6 个角色。 */
+export function normalizeActiveRole(roleId: ModelRole | string, nodeType?: string): ModelRole {
+  if (ACTIVE_MODEL_ROLES.some((role) => role === roleId)) {
     return roleId as ModelRole;
   }
 
@@ -764,7 +701,7 @@ function normalizeStructuredRoleId(roleId: ModelRole | string, nodeType?: string
       case "monitor":
       case "data_download":
       case "preprocess":
-        return "experiment_operations_engineer";
+        return "research_software_engineer";
       case "result_collect":
       case "result_compare":
       case "review":
@@ -776,7 +713,18 @@ function normalizeStructuredRoleId(roleId: ModelRole | string, nodeType?: string
     }
   }
 
-  return roleId as ModelRole;
+  // 辩论人格归到主编；哨兵/修复/硬件探测等内部角色归到软件工程角色。
+  if (roleId === "debate_moderator" || roleId === "debate_skeptic" || roleId === "debate_librarian") {
+    return "researcher";
+  }
+  if (roleId === "sentinel_watchdog" || roleId === "repair_specialist" || roleId === "hardware_profiler") {
+    return "research_software_engineer";
+  }
+  return "researcher";
+}
+
+function normalizeStructuredRoleId(roleId: ModelRole | string, nodeType?: string): ModelRole {
+  return normalizeActiveRole(roleId, nodeType);
 }
 
 export function getStructuredRoleDefinition(roleId: ModelRole, nodeType?: string): StructuredRoleDefinition | null {
@@ -949,6 +897,20 @@ export function buildRuntimeRoleContract(
   return lines.join("\n");
 }
 
+/** 把用户选择的主导角色写进主编提示词，让规划与分工向该角色倾斜。 */
+export function buildLeadRolePromptBlock(roleId?: ModelRole | string | null): string {
+  if (!roleId) return "";
+  const normalized = normalizeActiveRole(roleId as ModelRole);
+  const definition = getStructuredRoleDefinition(normalized);
+  if (!definition) return "";
+  return [
+    "## User-Selected Lead Role",
+    `The user selected ${definition.roleName} as the lead role for this research.`,
+    `Prioritize the ${definition.workflowSegment} perspective when planning, and assign the first concrete work to this role when appropriate.`,
+    definition.corePositioning,
+  ].join("\n");
+}
+
 export function getRoleColorToken(roleId: ModelRole | string, nodeType?: string): string {
   const normalizedRoleId = normalizeStructuredRoleId(roleId, nodeType);
   const colorMap: Record<string, string> = {
@@ -956,7 +918,6 @@ export function getRoleColorToken(roleId: ModelRole | string, nodeType?: string)
     literature_intelligence_analyst: "bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200",
     experiment_architecture_designer: "bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
     research_software_engineer: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200",
-    experiment_operations_engineer: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
     results_and_evidence_analyst: "bg-rose-100 text-rose-800 dark:bg-rose-900 dark:text-rose-200",
     research_asset_reuse_specialist: "bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-200",
   };

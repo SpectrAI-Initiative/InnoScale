@@ -102,7 +102,7 @@ beforeAll(async () => {
         email,
         email_verified: scenario !== "unverified",
       }),
-      name: "Test Researcher",
+      name: scenario === "missing-name" ? undefined : "Test Researcher",
       role: "admin",
       ...(scenario === "azp" ? { azp: "wrong-client" } : {}),
     })
@@ -118,6 +118,7 @@ beforeAll(async () => {
 
   await setUpTestDatabase("oidc");
   vi.stubEnv("AUTH_OIDC_ENABLED", "true");
+  vi.stubEnv("AUTH_OIDC_PROVIDER", "oidc");
   vi.stubEnv("AUTH_OIDC_ALLOW_HTTP", "true");
   vi.stubEnv("AUTH_OIDC_ISSUER", issuer);
   vi.stubEnv("AUTH_OIDC_CLIENT_ID", "test-client");
@@ -141,7 +142,7 @@ afterAll(async () => {
   vi.unstubAllEnvs();
 });
 
-async function begin(scenario = "ok", next = "/") {
+async function begin(scenario = "ok", next = "/", iframe = false) {
   const response = await handlers.startOidc(
     new NextRequest(`http://localhost:3000/api/auth/oidc/start?next=${encodeURIComponent(next)}`),
   );
@@ -154,12 +155,42 @@ async function begin(scenario = "ok", next = "/") {
   codes.set(code, authorization.searchParams);
   const callback = (cookie = binding, suppliedState = state) => handlers.callbackOidc(new NextRequest(
     `http://localhost:3000/api/auth/oidc/callback?code=${code}&state=${suppliedState}`,
-    { headers: { cookie: `${OIDC_COOKIE}=${cookie}` } },
+    { headers: { cookie: `${OIDC_COOKIE}=${cookie}`, ...(iframe && { "sec-fetch-dest": "iframe" }) } },
   ));
   return { callback, state, binding, response };
 }
 
 describe("OIDC local end-to-end flow", () => {
+  it("moves a Keycloak email action out of its iframe and sends a new user to choose a nickname", async () => {
+    process.env.AUTH_OIDC_PROVIDER = "keycloak";
+    try {
+      const response = await (await begin("ok", "/", true)).callback();
+      expect(response.cookies.get(AUTH_SESSION_COOKIE)?.value).toBeTruthy();
+      expect(await response.text()).toContain('window.top.location.replace("/enter?register=complete&next=%2F")');
+    } finally {
+      process.env.AUTH_OIDC_PROVIDER = "oidc";
+    }
+  });
+
+  it("keeps an unset nickname empty so account setup can resume after recovery", async () => {
+    const before = await queryCount("users");
+    const response = await (await begin("missing-name", "/")).callback();
+    expect(response.cookies.get(AUTH_SESSION_COOKIE)?.value).toBeTruthy();
+    expect(await queryCount("users")).toBe(before + 1);
+    expect(await queryOne<{ name: string }>("SELECT name FROM users WHERE email LIKE ?", ["missing-name-%@example.com"]))
+      .toEqual({ name: "" });
+  });
+
+  it("finishes an embedded login directly from the session-setting callback", async () => {
+    const returnTo = "/login?embedded=1&next=%2Fenter";
+    const response = await (await begin("ok", returnTo)).callback();
+    expect(response.status).toBe(200);
+    expect(response.cookies.get(AUTH_SESSION_COOKIE)?.value).toBeTruthy();
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
+    expect(await response.text()).toContain('window.top.location.replace("/enter")');
+  });
+
   it("creates a regular user and a local session, rejecting password login", async () => {
     const flow = await begin();
     const response = await flow.callback();
@@ -253,16 +284,20 @@ describe("OIDC local end-to-end flow", () => {
     expect(await repo.oidcRepository.consume(digest(flow.state), digest(flow.binding))).toBeNull();
   });
 
-  it("defaults off and blocks disabled or single-admin auth", async () => {
-    for (const key of ["AUTH_MODE", "AUTH_SINGLE_ADMIN", "AUTH_OIDC_ENABLED"]) {
+  it.each([["AUTH_MODE", "disabled"], ["AUTH_OIDC_ENABLED", "false"]])(
+    "returns to the account page when %s is %s", async (key, value) => {
       const old = process.env[key];
-      process.env[key] = key === "AUTH_MODE" ? "disabled" : key === "AUTH_SINGLE_ADMIN" ? "true" : "false";
-      const response = await handlers.startOidc(new NextRequest("http://localhost:3000/api/auth/oidc/start"));
-      expect(response.status).toBe(307);
-      expect(response.headers.get("location")).toBe("/login?oidc_unavailable=1");
-      process.env[key] = old;
-    }
-  });
+      try {
+        process.env[key] = value;
+        const response = await handlers.startOidc(new NextRequest("http://localhost:3000/api/auth/oidc/start"));
+        expect(response.status).toBe(307);
+        expect(response.headers.get("location")).toBe("/login?oidc_unavailable=1");
+      } finally {
+        if (old === undefined) delete process.env[key];
+        else process.env[key] = old;
+      }
+    },
+  );
 
   it("requires secure remote endpoints unless AUTH_OIDC_ALLOW_HTTP is on", () => {
     expect(validateEndpoint("http://example.com/token", true).protocol).toBe("http:");
@@ -338,9 +373,26 @@ describe("explicit endpoint mode", () => {
     expect(() => getOidcConfig()).toThrow(/requires authorize, token and jwks/);
     process.env.AUTH_OIDC_JWKS_URL = jwks;
 
-    process.env.AUTH_OIDC_TOKEN_URL = "http://evil.example/token";
-    expect(() => getOidcConfig()).toThrow(/require HTTPS/);
-    process.env.AUTH_OIDC_TOKEN_URL = endpoints.AUTH_OIDC_TOKEN_URL;
+    const httpsConfig = {
+      AUTH_OIDC_ISSUER: "https://identity.example",
+      AUTH_OIDC_REDIRECT_URI: "https://app.example/api/auth/oidc/callback",
+      AUTH_OIDC_AUTHORIZE_URL: "https://identity.example/authorize",
+      AUTH_OIDC_TOKEN_URL: "http://identity.example/token",
+      AUTH_OIDC_ALLOW_HTTP: "false",
+    };
+    const priorConfig = Object.entries(httpsConfig).map(([key, value]) => {
+      const prior = process.env[key];
+      process.env[key] = value;
+      return [key, prior] as const;
+    });
+    try {
+      expect(() => getOidcConfig()).toThrow(/require HTTPS/);
+    } finally {
+      for (const [key, prior] of priorConfig) {
+        if (prior === undefined) delete process.env[key];
+        else process.env[key] = prior;
+      }
+    }
 
     process.env.AUTH_OIDC_SCOPE = "openid profile email";
     expect(getOidcConfig()?.scope).toBe("openid profile email");

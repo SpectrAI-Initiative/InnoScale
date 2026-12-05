@@ -418,10 +418,12 @@ export function PaperDiscussionPanel({ article, workspaceId, llmProvider, llmMod
         </div>
       </ScrollArea>
 
-      {/* Action bar */}
-      {isComplete && (
+      {/* Action bar — 下载按钮始终可见，只要有内容就能导出当前 md */}
+      {turns.length > 0 && (
         <div className="flex items-center gap-2 px-3 py-2 border-t border-border/50 shrink-0">
-          <span className="text-xs text-muted-foreground">{t("completed")}</span>
+          <span className="text-xs text-muted-foreground">
+            {isComplete ? t("completed") : t("running")}
+          </span>
           <div className="ml-auto flex items-center gap-2">
             <Button
               variant="outline"
@@ -432,7 +434,7 @@ export function PaperDiscussionPanel({ article, workspaceId, llmProvider, llmMod
               <Download className="h-3 w-3" />
               {t("exportMarkdown")}
             </Button>
-            {workspaceId && (
+            {isComplete && workspaceId && (
               <Button
                 variant="outline"
                 size="sm"

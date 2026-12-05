@@ -85,12 +85,18 @@ function readMessages(scope: string, workspaceId: string, sessionId: string): UI
 }
 
 function nextName(sessions: AgentSession[]): string {
+  let hasBase = false;
   let max = 0;
   for (const session of sessions) {
-    const match = session.name.match(/^Agent (\d+)$/);
+    if (session.name === "新对话") {
+      hasBase = true;
+      continue;
+    }
+    const match = session.name.match(/^新对话(\d+)$/);
     if (match) max = Math.max(max, parseInt(match[1], 10));
   }
-  return `Agent ${max + 1}`;
+  if (!hasBase) return "新对话";
+  return `新对话${max + 1}`;
 }
 
 function migrateIfNeeded(scope: string, workspaceId: string): AgentSession[] | null {
@@ -131,7 +137,7 @@ function migrateIfNeeded(scope: string, workspaceId: string): AgentSession[] | n
   if (hasLegacy) {
     return [{
       id: "default",
-      name: "Agent 1",
+      name: "新对话",
       createdAt: new Date().toISOString(),
     }];
   }
@@ -176,7 +182,7 @@ export function useAgentSessions(workspaceId: string) {
       if (loaded.length === 0) {
         loaded = [{
           id: nanoid(),
-          name: "Agent 1",
+          name: "新对话",
           createdAt: new Date().toISOString(),
         }];
       }

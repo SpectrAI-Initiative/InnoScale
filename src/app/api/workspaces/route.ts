@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     const allWorkspaces = await db
       .select()
       .from(workspaces)
-      .where(ownedWorkspaceFilter(auth))
+      .where(ownedWorkspaceFilter(auth, true))
       .orderBy(desc(workspaces.lastOpenedAt));
 
     return NextResponse.json(allWorkspaces);

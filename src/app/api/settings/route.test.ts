@@ -124,6 +124,27 @@ describe("GET /api/settings", () => {
     expect(mocks.getK8sConfig).not.toHaveBeenCalled();
   });
 
+  it("still reports AI readiness when workspace root provisioning fails", async () => {
+    const user = authContext("user");
+    mocks.requireAuth.mockResolvedValue(user);
+    mocks.ensureEffectiveWorkspaceRoots.mockImplementation(() => {
+      throw new Error("EACCES: permission denied, mkdir '/research/users/user-a'");
+    });
+
+    const response = await GET(request());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      hasAIKey: true,
+      workspaceRoots: [],
+      defaultBrowsePath: "",
+    });
+    expect(body.configuredProviders).toEqual(
+      expect.arrayContaining(["deepseek"]),
+    );
+  });
+
   it("retains privileged settings for an administrator", async () => {
     const admin = authContext("admin");
     mocks.requireAuth.mockResolvedValue(admin);

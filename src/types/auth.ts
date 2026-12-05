@@ -2,6 +2,7 @@ export interface PublicUser {
   id: string;
   email: string;
   name: string;
+  avatar?: string | null;
   role: "admin" | "user";
   isActive: boolean;
   lastLoginAt: string | null;

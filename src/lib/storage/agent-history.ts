@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 import type { UIMessage } from "ai";
 import { mergeMessageLists, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
+import { MAX_STORED_AGENT_SESSION_NAME } from "@/lib/agent/session-title";
 import { stripFilePartsForStorage } from "@/lib/ai/message-attachments";
 import {
   CosPreconditionError,
@@ -12,7 +13,6 @@ import {
 import { requireCosConfig, type CosConfig } from "./cos-config";
 
 export const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
-const MAX_SESSION_NAME = 80;
 const INDEX_RETRIES = 8;
 const ANONYMOUS_OWNER = "anonymous";
 
@@ -66,12 +66,19 @@ export class AgentHistoryRequestError extends Error {
 }
 
 export function nextAgentName(sessions: AgentSessionMeta[]): string {
+  let hasBase = false;
   let max = 0;
   for (const session of sessions) {
-    const match = session.name.match(/^Agent (\d+)$/);
+    // 新命名从「新对话」开始，兼容历史「任务N」但不再延续其序号。
+    if (session.name === "新对话") {
+      hasBase = true;
+      continue;
+    }
+    const match = session.name.match(/^新对话(\d+)$/);
     if (match) max = Math.max(max, Number.parseInt(match[1], 10));
   }
-  return `Agent ${max + 1}`;
+  if (!hasBase) return "新对话";
+  return `新对话${max + 1}`;
 }
 
 export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
@@ -82,7 +89,7 @@ export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
 function trimName(name: string | undefined, fallback: string): string {
   const trimmed = name?.trim() ?? "";
   if (!trimmed) return fallback;
-  return trimmed.slice(0, MAX_SESSION_NAME);
+  return trimmed.slice(0, MAX_STORED_AGENT_SESSION_NAME);
 }
 
 function nowIso(): string {
@@ -131,7 +138,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
       version: 1,
       session: {
         id: parsed.session.id,
-        name: typeof parsed.session.name === "string" ? parsed.session.name : "Agent 1",
+        name: typeof parsed.session.name === "string" ? parsed.session.name : "新对话",
         createdAt: parsed.session.createdAt || nowIso(),
         updatedAt: parsed.session.updatedAt || parsed.session.createdAt || nowIso(),
         messageCount: Number.isFinite(parsed.session.messageCount)
@@ -206,7 +213,7 @@ export function createAgentHistoryStore(options: {
       const index = loaded ?? emptyIndex();
       const result = await mutate(index);
       if (index.sessions.length === 0) {
-        const created = makeSessionMeta(nanoid(), "Agent 1");
+        const created = makeSessionMeta(nanoid(), "新对话");
         index.sessions = [created];
         index.activeSessionId = created.id;
         await writeSessionRecord(ownerUserId, workspaceId, {
@@ -283,7 +290,7 @@ export function createAgentHistoryStore(options: {
         version: 1,
         session: {
           ...(existing?.session ?? sanitized.session),
-          name: sanitized.session.name || existing?.session.name || "Agent 1",
+          name: sanitized.session.name || existing?.session.name || "新对话",
           messageCount: mergedMessages.length,
           updatedAt: nowIso(),
         },
@@ -477,7 +484,7 @@ export function createAgentHistoryStore(options: {
           const messages = stripFilePartsForStorage(sanitizeStoredMessages(session.messages ?? []));
           const meta = makeSessionMeta(
             session.id,
-            trimName(session.name, "Agent 1"),
+            trimName(session.name, "新对话"),
             createdAt,
           );
           meta.messageCount = messages.length;

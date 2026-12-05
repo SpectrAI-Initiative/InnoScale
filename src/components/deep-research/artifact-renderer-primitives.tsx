@@ -27,7 +27,7 @@ export function ArtifactCard({
   children: React.ReactNode;
   className?: string;
 }) {
-  return <div className={`rounded border p-3 ${className}`.trim()}>{children}</div>;
+  return <div className={`min-w-0 break-words rounded border p-3 ${className}`.trim()}>{children}</div>;
 }
 
 export function ArtifactNotice({

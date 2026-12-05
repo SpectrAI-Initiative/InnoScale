@@ -25,7 +25,7 @@ export function createShellTools(ctx: ToolContext) {
         const timeoutMs = Math.max(1000, Math.min((timeout ?? 30) * 1000, 300_000));
         const startTime = Date.now();
         // Pass SCP_HUB_API_KEY only to agent-executed commands (not the general terminal API)
-        const extraEnv: Record<string, string> = {};
+        const extraEnv: Record<string, string> = { INNOSCALE_APP_ROOT: process.cwd() };
         if (process.env.SCP_HUB_API_KEY) {
           extraEnv.SCP_HUB_API_KEY = process.env.SCP_HUB_API_KEY;
         }
