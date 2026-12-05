@@ -118,6 +118,17 @@ Preferred branch prefixes: `feature/`, `fix/`, `docs/`, `chore/`.
 
 Examples: `feat(agent): add runtime capability probe`, `fix(workspace): guard invalid root path`.
 
+### WorkBuddy Collaboration Markers
+
+A WorkBuddy session may continue work that Codex left uncommitted in the same tree. Keep the two sides separable:
+
+- Start the subject with `[workbuddy]`, e.g. `[workbuddy] fix(research-ideation): retry empty model output`.
+- Add trailers `WorkBuddy-Session: <session id>` and `WorkBuddy-Base: <HEAD sha when the session started>`.
+- Tag every WorkBuddy commit with an annotated tag `workbuddy/YYYYMMDD-HHmm-<slug>`.
+- Never amend, rebase, or force-push Codex commits; append new commits on top.
+- Inspect or restore: `git tag -l 'workbuddy/*'`, `git show <tag>`, `git revert <tag>`.
+- Stage only WorkBuddy files. Leave Codex's uncommitted changes in the working tree unless asked to checkpoint them.
+
 ## Handoff
 
 State what changed and why, which shared contracts are risky, the validation commands and their results, and any follow-up. Use Summary, Contracts, Validation, Follow-ups when that fits.
