@@ -1,0 +1,766 @@
+/* InnoScale · Keycloak 登录主题
+ * ==========================================================================
+ * 版式对齐已评审的设计稿 docs/design/auth-ui.html：
+ *   统一入口（手机号或邮箱 + 继续）→ 密码 / 验证码 / 邮件链接；
+ *   卡片 880×604，左栏 268px 浅色品牌列，右栏表单垂直居中；
+ *   输入框 50px / 圆角 10 / 焦点环 3px；主按钮 50px 渐变；
+ *   分隔线 + 双列 46px 第三方按钮；底部条款。
+ * 只做展示层：校验、CSRF、密码策略、无障碍标记沿用 keycloak.v2 原生实现。
+ * ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --is-ink: #1d2025;
+  --is-ink-2: #3d424b;
+  --is-muted: #6f757e;
+  --is-faint: #9aa0a8;
+  --is-line: #e4e6ea;
+  --is-line-2: #d3d7de;
+  --is-soft: #f5f6f8;
+  --is-paper: #ffffff;
+  --is-canvas: #f2f3f5;
+  --is-accent: #4f57d9;
+  --is-accent-deep: #4147c4;
+  --is-accent-soft: #eef0fe;
+  --is-accent-ring: rgba(79, 87, 217, 0.14);
+  --is-danger: #b4372e;
+  --is-danger-soft: #fdf1ef;
+  --is-r-card: 20px;
+  --is-r-field: 10px;
+  --is-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+/* ------------------------------------------------------------- canvas -- */
+
+html,
+body,
+body#keycloak-bg {
+  min-height: 100%;
+  margin: 0;
+  background-color: var(--is-canvas);
+  background-image:
+    radial-gradient(64% 58% at 6% 0%, rgba(79, 87, 217, 0.09), transparent 62%),
+    radial-gradient(56% 52% at 98% 100%, rgba(122, 99, 232, 0.07), transparent 66%),
+    linear-gradient(160deg, #f7f8f9 0%, #f1f2f6 100%);
+  background-attachment: fixed;
+  color: var(--is-ink);
+  font-family: var(--is-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* -------------------------------------------------------------- shell -- */
+
+body#keycloak-bg .pf-v5-c-login {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  min-height: 100dvh;
+  padding: 32px 20px;
+  background: none;
+}
+
+body#keycloak-bg .pf-v5-c-login__container {
+  box-sizing: border-box;
+  position: relative;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  width: min(880px, 100%);
+  max-width: 880px;
+  min-height: 604px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--is-line);
+  border-radius: var(--is-r-card);
+  background: var(--is-paper);
+  box-shadow: 0 40px 90px -46px rgba(18, 22, 32, 0.4), 0 2px 8px rgba(18, 22, 32, 0.05);
+}
+
+/* --------------------------------------------------------------- left -- */
+
+body#keycloak-bg #kc-header {
+  position: relative;
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: 0;
+  padding: 30px 26px;
+  overflow: hidden;
+  border-right: 1px solid var(--is-line);
+  text-align: left;
+  background:
+    radial-gradient(120% 86% at 92% 2%, rgba(99, 102, 241, 0.13), transparent 58%),
+    radial-gradient(92% 70% at -6% 100%, rgba(124, 92, 230, 0.09), transparent 62%),
+    linear-gradient(158deg, #fdfdff 0%, #f7f8fd 56%, #f2f3fa 100%);
+}
+
+body#keycloak-bg #kc-header::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.55;
+  background-image:
+    linear-gradient(rgba(29, 32, 37, 0.026) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(29, 32, 37, 0.026) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.75), transparent 74%);
+}
+
+body#keycloak-bg #kc-header > * { position: relative; z-index: 1; }
+
+/* 品牌行：原生只有「登录 InnoScale」文字，拆成图标 + 字标 */
+body#keycloak-bg #kc-header-wrapper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  color: var(--is-ink);
+  font-size: 0;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  overflow: visible;
+}
+
+body#keycloak-bg #kc-header-wrapper::before {
+  content: "";
+  display: block;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  background: url("../img/innoscale-logo.png") center / contain no-repeat;
+}
+
+body#keycloak-bg #kc-header-wrapper::after {
+  content: "InnoScale";
+  display: block;
+  color: var(--is-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 25px;
+  letter-spacing: 0.01em;
+}
+
+.innoscale-auth-intro h2 {
+  margin: 46px 0 0;
+  color: var(--is-ink);
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.36;
+  letter-spacing: -0.02em;
+}
+
+.innoscale-auth-intro p {
+  margin: 11px 0 0;
+  color: var(--is-muted);
+  font-size: 12.5px;
+  line-height: 1.78;
+}
+
+.innoscale-auth-intro ul {
+  display: grid;
+  gap: 14px;
+  margin: 32px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.innoscale-auth-intro li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  color: var(--is-ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.innoscale-auth-intro .is-dot {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -1px;
+  border: 1px solid rgba(79, 87, 217, 0.13);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.75);
+  color: #8f96e0;
+}
+
+.innoscale-auth-intro .is-dot svg { display: block; width: 12px; height: 12px; }
+
+/* 页脚走正常流，靠 margin-top:auto 压到底部，避免与要点列表重叠 */
+.innoscale-auth-foot {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 26px;
+  color: var(--is-faint);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+/* 独立页面（非弹窗）时的关闭按钮 */
+body#keycloak-bg a.innoscale-auth-close {
+  position: absolute;
+  z-index: 4;
+  inset: 12px 14px auto auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--is-muted);
+  font-size: 20px;
+  line-height: 1;
+  text-decoration: none;
+}
+body#keycloak-bg a.innoscale-auth-close:hover {
+  background: var(--is-soft);
+  color: var(--is-ink);
+  text-decoration: none;
+}
+
+/* -------------------------------------------------------------- right -- */
+
+body#keycloak-bg .pf-v5-c-login__main {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 0;
+  padding: 40px 40px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+body#keycloak-bg .pf-v5-c-login__main-header { display: block; }
+
+body#keycloak-bg .pf-v5-c-login__main-header,
+body#keycloak-bg .pf-v5-c-login__main-body {
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+/* 语言选择器：本项目只发中文，收起 */
+body#keycloak-bg .pf-v5-c-login__main-header-utilities { display: none !important; }
+
+/* SIGN IN / EMAIL 小标 */
+.is-eyebrow {
+  margin: 0 0 9px;
+  color: var(--is-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+body#keycloak-bg #kc-page-title {
+  margin: 0;
+  color: var(--is-ink);
+  font-size: 23px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+}
+
+.innoscale-auth-subtitle {
+  margin: 7px 0 22px;
+  color: var(--is-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+/* 注册页「必填字段」提示：中文界面里是噪音 */
+body#keycloak-bg .pf-v5-c-login__main-body > .pf-v5-u-mb-md-on-md { display: none; }
+
+/* --------------------------------------------------------------- form -- */
+
+body#keycloak-bg .pf-v5-c-form { display: block; margin: 0; }
+
+body#keycloak-bg .pf-v5-c-form__group { margin-bottom: 13px; }
+
+body#keycloak-bg .pf-v5-c-form__group-label,
+body#keycloak-bg .pf-v5-c-form__group-label.pf-v5-u-pb-xs {
+  padding-bottom: 6px;
+  margin-bottom: 0;
+}
+
+body#keycloak-bg .pf-v5-c-form__label,
+body#keycloak-bg .pf-v5-c-form__label-text {
+  color: var(--is-ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+body#keycloak-bg .pf-v5-c-form__label-required {
+  margin-left: 2px;
+  color: var(--is-danger);
+  font-weight: 600;
+}
+
+body#keycloak-bg .pf-v5-c-form-control {
+  display: flex;
+  align-items: center;
+  height: 50px;
+  min-height: 50px;
+  padding: 0;
+  border: 1px solid var(--is-line);
+  border-radius: var(--is-r-field);
+  background: var(--is-paper);
+  box-shadow: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body#keycloak-bg .pf-v5-c-form-control::before,
+body#keycloak-bg .pf-v5-c-form-control::after { display: none; border: 0; }
+
+body#keycloak-bg .pf-v5-c-form-control:hover { border-color: var(--is-line-2); }
+
+body#keycloak-bg .pf-v5-c-form-control:focus-within {
+  border-color: var(--is-accent);
+  box-shadow: 0 0 0 3px var(--is-accent-ring);
+}
+
+body#keycloak-bg .pf-v5-c-form-control > input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: var(--is-ink);
+  font-family: inherit;
+  font-size: 14.5px;
+  letter-spacing: 0.01em;
+  outline: none;
+}
+
+body#keycloak-bg .pf-v5-c-form-control > input::placeholder { color: #b7bcc4; }
+
+/* 统一入口：输入框内左侧身份图标 */
+body#keycloak-bg .pf-v5-c-form-control.is-with-icon { position: relative; }
+body#keycloak-bg .pf-v5-c-form-control.is-with-icon > input { padding-left: 40px; }
+body#keycloak-bg .pf-v5-c-form-control.is-with-icon::before {
+  content: "";
+  display: block;
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  transform: translateY(-50%);
+  border: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa0a8' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='12' cy='8.2' r='3.6'/%3E%3Cpath d='M4.8 20.2c0-3.7 3.2-6.1 7.2-6.1s7.2 2.4 7.2 6.1'/%3E%3C/svg%3E") center / contain no-repeat;
+  pointer-events: none;
+}
+
+body#keycloak-bg .pf-v5-c-form-control.pf-m-error,
+body#keycloak-bg .pf-v5-c-form-control.pf-m-error:focus-within {
+  border-color: var(--is-danger);
+  box-shadow: 0 0 0 3px rgba(180, 55, 46, 0.1);
+}
+
+/* 密码可见性按钮压在输入框右内侧 */
+body#keycloak-bg .pf-v5-c-input-group { position: relative; display: flex; width: 100%; }
+body#keycloak-bg .pf-v5-c-input-group__item.pf-m-fill { flex: 1 1 auto; min-width: 0; }
+body#keycloak-bg .pf-v5-c-input-group__item:not(.pf-m-fill) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+body#keycloak-bg .pf-v5-c-input-group:has([data-password-toggle]) .pf-v5-c-form-control > input { padding-right: 44px; }
+body#keycloak-bg .pf-v5-c-input-group .pf-v5-c-button.pf-m-control {
+  width: 44px;
+  height: 48px;
+  border: 0 !important;
+  border-radius: 0 var(--is-r-field) var(--is-r-field) 0;
+  background: transparent !important;
+  color: var(--is-faint);
+  box-shadow: none !important;
+}
+body#keycloak-bg .pf-v5-c-input-group .pf-v5-c-button.pf-m-control::after { border: 0 !important; }
+body#keycloak-bg .is-eye { display: grid; place-items: center; }
+body#keycloak-bg .is-eye svg { display: block; width: 18px; height: 18px; }
+body#keycloak-bg .pf-v5-c-input-group .pf-v5-c-button.pf-m-control:hover {
+  color: var(--is-ink-2);
+  background: transparent !important;
+}
+
+/* 帮助文字 / 忘记密码 */
+body#keycloak-bg .pf-v5-c-form__helper-text { margin-top: 7px; font-size: 11.5px; }
+body#keycloak-bg .pf-v5-c-form__helper-text .pf-v5-c-helper-text { justify-content: flex-end !important; }
+body#keycloak-bg .pf-v5-c-helper-text__item { gap: 5px; color: var(--is-muted); }
+body#keycloak-bg .pf-v5-c-form__helper-text .pf-v5-c-helper-text__item-text a {
+  color: var(--is-accent);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+body#keycloak-bg .pf-v5-c-helper-text__item.pf-m-error,
+body#keycloak-bg .pf-v5-c-helper-text__item-text.pf-m-error { color: var(--is-danger); }
+
+/* 字段下方的说明（"手机号将发送验证码…"）——样式保留，本版不展示。 */
+.is-hint {
+  display: none !important;
+  margin: 7px 0 0;
+  color: var(--is-faint);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+/* 已识别身份条（密码步骤显示邮箱 + 修改） */
+.is-who {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  margin: 0 0 15px;
+  border: 1px solid var(--is-line);
+  border-radius: var(--is-r-field);
+  background: var(--is-soft);
+  color: var(--is-ink-2);
+  font-size: 12.5px;
+}
+.is-who[hidden] { display: none; }
+.is-who .is-who-ico {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--is-line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--is-muted);
+}
+.is-who .is-who-ico svg { display: block; width: 11px; height: 11px; }
+.is-who b {
+  flex: 1;
+  overflow: hidden;
+  color: var(--is-ink);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.is-who a {
+  flex: none;
+  color: var(--is-accent);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.is-who a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* ------------------------------------------------------------ buttons -- */
+
+body#keycloak-bg .pf-v5-c-form__group.pf-m-action { margin-top: 8px; margin-bottom: 0; }
+body#keycloak-bg .pf-v5-c-form__actions { padding: 0; margin: 0; }
+
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary {
+  width: 100%;
+  min-height: 50px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--is-r-field);
+  background: linear-gradient(180deg, #5a66e0, #4a53cf);
+  color: #fff;
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 10px 22px -12px rgba(79, 87, 217, 0.75);
+  transition: filter 0.16s ease, transform 0.16s ease;
+}
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary:hover {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+}
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary:active { transform: none; filter: brightness(0.98); }
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary.pf-m-secondary {
+  background: var(--is-paper);
+  border: 1px solid var(--is-line);
+  color: var(--is-ink-2);
+  box-shadow: none;
+}
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary::after { border: 0; }
+body#keycloak-bg :is(button, input).pf-v5-c-button.pf-m-primary:disabled {
+  background: #c4c8ea;
+  box-shadow: none;
+  transform: none;
+}
+
+body#keycloak-bg a,
+body#keycloak-bg .pf-v5-c-button.pf-m-link {
+  color: var(--is-accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+}
+body#keycloak-bg a:hover,
+body#keycloak-bg .pf-v5-c-button.pf-m-link:hover {
+  color: var(--is-accent-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ------------------------------------------------------- third party -- */
+
+.is-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0 15px;
+  color: var(--is-faint);
+  font-size: 11.5px;
+  line-height: 1;
+}
+.is-divider::before,
+.is-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--is-line);
+}
+
+/* Google / 微信 / 条款样式保留；本版未上线，整块不展示。 */
+.is-social,
+.is-divider,
+.is-terms,
+#kc-social-providers {
+  display: none !important;
+}
+
+/* 父主题自带的英文 or 分隔线：已由 .is-divider 取代 */
+.kc-login-divider,
+#login-select-toggle { display: none; }
+
+body#keycloak-bg #kc-social-providers,
+body#keycloak-bg #kc-social-providers ul {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  list-style: none;
+}
+
+body#keycloak-bg #kc-social-providers ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 !important;
+}
+
+body#keycloak-bg #kc-social-providers li { padding: 0 !important; margin: 0; }
+
+body#keycloak-bg #kc-social-providers li > a,
+body#keycloak-bg .is-social-btn {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--is-line);
+  border-radius: var(--is-r-field);
+  background: var(--is-paper);
+  color: var(--is-ink-2);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  text-decoration: none;
+  box-shadow: none;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+body#keycloak-bg #kc-social-providers li > a:hover,
+body#keycloak-bg .is-social-btn:hover {
+  background: #fafbfd;
+  border-color: var(--is-line-2);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -8px rgba(18, 22, 32, 0.3);
+}
+body#keycloak-bg #kc-social-providers li > a::after { border: 0; }
+body#keycloak-bg #kc-social-providers li > a > img { width: 17px; height: 17px; flex: none; }
+body#keycloak-bg #kc-social-providers li > a > span,
+body#keycloak-bg #kc-social-providers li > a > .pf-v5-u-m-auto { margin: 0; white-space: nowrap; }
+
+/* 未开通渠道：虚线、不可点 */
+body#keycloak-bg .is-social-btn[aria-disabled="true"] {
+  color: var(--is-faint);
+  background: #fbfbfd;
+  border-style: dashed;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+body#keycloak-bg .is-social-btn[aria-disabled="true"]:hover {
+  background: #fbfbfd;
+  border-color: var(--is-line);
+  transform: none;
+  box-shadow: none;
+}
+.is-social-badge {
+  padding: 3px 6px;
+  border: 1px solid #f3e3c3;
+  border-radius: 999px;
+  background: #fdf6e8;
+  color: #8a5a12;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.is-terms {
+  margin: 17px 0 0;
+  color: var(--is-faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+.is-terms a { color: var(--is-muted); font-weight: 500; }
+
+/* ------------------------------------------------------------- footer -- */
+
+body#keycloak-bg #kc-info,
+body#keycloak-bg #kc-registration-container,
+body#keycloak-bg #kc-registration,
+body#keycloak-bg .pf-v5-c-login__main-footer-band {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+
+body#keycloak-bg #kc-info { margin: 16px 0 0; }
+body#keycloak-bg #kc-info:empty { display: none; }
+
+body#keycloak-bg #kc-info-wrapper,
+body#keycloak-bg #kc-registration,
+body#keycloak-bg #kc-form-options {
+  color: var(--is-muted);
+  font-size: 12.5px;
+}
+
+body#keycloak-bg #kc-registration a { font-weight: 600; }
+
+body#keycloak-bg .pf-v5-c-login__main-footer:empty { display: none; }
+
+/* 注册页底部「返回登录」 */
+body#keycloak-bg #kc-register-form > .pf-v5-c-login__main-footer-band { margin-top: 18px; }
+
+/* -------------------------------------------------------------- alerts -- */
+
+body#keycloak-bg .pf-v5-c-alert {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid #f0d9d6;
+  border-left: 3px solid var(--is-danger);
+  border-radius: var(--is-r-field);
+  background: var(--is-danger-soft);
+  color: #8c2f27;
+  font-size: 12.5px;
+}
+body#keycloak-bg .pf-v5-c-alert.pf-m-success {
+  border-color: #d8e9df;
+  border-left-color: #1e7a53;
+  background: #f2faf6;
+  color: #166546;
+}
+body#keycloak-bg .pf-v5-c-alert.pf-m-info,
+body#keycloak-bg .pf-v5-c-alert.pf-m-warning {
+  border-color: #e7e4f7;
+  border-left-color: var(--is-accent);
+  background: #f7f6fe;
+  color: #3b3f8f;
+}
+body#keycloak-bg .pf-v5-c-alert__title { font-size: 12.5px; font-weight: 600; }
+body#keycloak-bg .pf-v5-c-alert .pf-v5-c-button.pf-m-link { font-size: 12.5px; }
+
+/* 邮件类说明（验证邮箱、已发送重置邮件） */
+body#keycloak-bg .instruction {
+  margin: 0 0 18px;
+  color: var(--is-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------ embedded -- */
+/* 应用里的弹窗：iframe 自带圆角与投影，这里去掉重复的一层 */
+
+html.innoscale-embedded body#keycloak-bg .pf-v5-c-login { min-height: 0; padding: 0; }
+
+html.innoscale-embedded body#keycloak-bg .pf-v5-c-login__container {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ----------------------------------------------------------- responsive -- */
+
+@media (max-width: 900px) {
+  body#keycloak-bg .pf-v5-c-login__container { grid-template-columns: 236px minmax(0, 1fr); min-height: 560px; }
+  body#keycloak-bg #kc-header { padding: 26px 22px; }
+  .innoscale-auth-intro h2 { margin-top: 36px; font-size: 22px; }
+  .innoscale-auth-intro p { font-size: 11.5px; max-width: 180px; }
+  .innoscale-auth-intro ul { gap: 11px; margin-top: 24px; }
+  .innoscale-auth-intro li { font-size: 11px; }
+  .innoscale-auth-foot { padding-top: 18px; }
+  body#keycloak-bg .pf-v5-c-login__main { padding: 34px 30px; }
+}
+
+@media (max-width: 760px) {
+  body#keycloak-bg .pf-v5-c-login { padding: 0; }
+  body#keycloak-bg .pf-v5-c-login__container {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 460px;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  body#keycloak-bg #kc-header {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 20px 22px 16px;
+    border-right: 0;
+    border-bottom: 1px solid var(--is-line);
+    background: linear-gradient(160deg, #fdfdff, #f5f6fb);
+  }
+  body#keycloak-bg #kc-header::after { display: none; }
+  .innoscale-auth-intro h2 { margin-top: 14px; font-size: 18px; }
+  .innoscale-auth-intro p,
+  .innoscale-auth-intro ul,
+  .innoscale-auth-foot { display: none; }
+  body#keycloak-bg .pf-v5-c-login__main {
+    grid-column: 1;
+    grid-row: 2;
+    justify-content: flex-start;
+    padding: 26px 22px 30px;
+  }
+  html.innoscale-embedded body#keycloak-bg #kc-header { display: none; }
+  html.innoscale-embedded body#keycloak-bg .pf-v5-c-login__main { padding: 32px 24px 30px; }
+}

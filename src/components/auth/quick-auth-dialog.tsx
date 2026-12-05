@@ -4,6 +4,31 @@ import { useEffect, useRef, useState } from "react";
 import { isCompletedEmailAction } from "@/lib/auth/oidc/action-completion";
 import { X } from "lucide-react";
 
+/** Safety net when theme CSS truncates (missing charset + CJK comments) or the
+ *  parent theme leaks English locale / "Sign in with" copy into the iframe. */
+function polishHostedLogin(document: Document | null) {
+  if (!document?.head || document.getElementById("innoscale-dialog-polish")) return;
+
+  const style = document.createElement("style");
+  style.id = "innoscale-dialog-polish";
+  style.textContent = `
+    .kc-login-divider,
+    .pf-v5-c-login__main-header-utilities,
+    .pf-v5-c-form-control:has(#login-select-toggle),
+    #login-select-toggle,
+    .is-social,
+    .is-divider,
+    .is-hint,
+    .is-terms,
+    #kc-social-providers { display: none !important; }
+  `;
+  document.head.appendChild(style);
+
+  for (const label of document.querySelectorAll('label[for="username"] .pf-v5-c-form__label-text, label[for="username"]')) {
+    if (/手机号/.test(label.textContent || "")) label.textContent = "邮箱";
+  }
+}
+
 export function QuickAuthDialog({ href, onClose, resumeEmailAction = false }: { href: string | null; onClose: () => void; resumeEmailAction?: boolean }) {
   const resumed = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -47,6 +72,7 @@ export function QuickAuthDialog({ href, onClose, resumeEmailAction = false }: { 
                 frame.contentWindow?.location.replace(`/api/auth/oidc/start?${next}`);
                 return;
               }
+              polishHostedLogin(document);
               const card = document?.querySelector(".pf-v5-c-login__container");
               if (!card) return;
               const resize = () => setHeight(Math.ceil(card.getBoundingClientRect().height));

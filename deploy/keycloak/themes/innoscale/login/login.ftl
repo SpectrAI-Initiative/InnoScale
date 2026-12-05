@@ -1,7 +1,6 @@
 <#import "template.ftl" as layout>
 <#import "field.ftl" as field>
 <#import "buttons.ftl" as buttons>
-<#import "social-providers.ftl" as identityProviders>
 <#import "passkeys.ftl" as passkeys>
 <#assign resetEmailSent = message?has_content && message.type == "success" && message.summary == msg("emailSentMessage")>
 <#if resetEmailSent>
@@ -52,9 +51,7 @@
         </div>
         <@passkeys.conditionalUIData />
     <#elseif section = "socialProviders" >
-        <#if realm.password && social.providers?? && social.providers?has_content>
-            <@identityProviders.show social=social/>
-        </#if>
+        <#-- Google / WeChat / terms are styled but not shipped this release. -->
     <#elseif section = "info" >
         <#if realm.password && realm.registrationAllowed && !registrationDisabled??>
             <div id="kc-registration-container">
