@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useCallback, useEffect, useRef, type CSSProperties } from "react";
 import { seedDeepResearch } from "@/lib/demo-seed";
+import { nextResearchName } from "@/lib/agent/session-title";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -40,6 +41,12 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const router = useRouter();
   const searchParams = useSearchParams();
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
+  const showingLibrary = surface.view === "library";
+  const [visitedLibraryWorkspace, setVisitedLibraryWorkspace] = useState<string | null>(null);
+  useEffect(() => {
+    if (showingLibrary) setVisitedLibraryWorkspace(workspace.id);
+  }, [showingLibrary, workspace.id]);
+
   // 当前空间名用本地 state 覆盖服务端 prop：重命名成功后即时更新左栏，
   // 不必等 router.refresh() 或手动刷新页面。
   const workspaceContainer = useRef<HTMLDivElement>(null);
@@ -85,7 +92,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     if (isAuthDisabled && scope) void seedDeepResearch(scope, workspace.id);
   }, [isAuthDisabled, scope, workspace.id]);
 
-  // 登录账号首次进入：Deep Research 列表为空时自动建一个默认任务1，
+  // 登录账号首次进入：Deep Research 列表为空时自动建一个默认新研究，
   // 与 Agent 侧「永远有一个任务」的体验保持一致。用本地标记避免重复创建。
   useEffect(() => {
     if (isAuthDisabled || !scope || researchLoading) return;
@@ -100,7 +107,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         const res = await fetch("/api/deep-research/sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ workspaceId: workspace.id, title: "任务1" }),
+          body: JSON.stringify({ workspaceId: workspace.id, title: "新研究" }),
         });
         if (!res.ok) throw new Error("create failed");
         await mutateResearchSessions();
@@ -306,17 +313,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         }}
         onSelectResearch={(sessionId) => go(surfaceFromResearchFocus(surface, { sessionId, intake: false }))}
         onCreateResearch={() => {
-          // 点「+」先在左栏建一个空任务（研究N），右侧表单再补全标题与内容。
+          // 点「+」先在左栏建一个空任务（新研究 / 新研究N），右侧表单再补全标题与内容。
           void (async () => {
-            const title = researchSessions.reduce((max, s) => {
-              const m = s.title?.match(/^研究(\d+)$/);
-              return m ? Math.max(max, parseInt(m[1], 10)) : max;
-            }, 0) + 1;
+            const title = nextResearchName(researchSessions.map((session) => session.title));
             try {
               const res = await fetch("/api/deep-research/sessions", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ workspaceId: workspace.id, title: `研究${title}` }),
+                body: JSON.stringify({ workspaceId: workspace.id, title }),
               });
               if (res.status === 402) {
                 const supportUrl = CREDIT_SUPPORT_URL;
@@ -468,8 +472,12 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             />
           )}
           {surface.view === "skills" && <SkillsView workspaceId={workspace.id} />}
-          {surface.view === "library" && (
-            <LibraryView />
+          {/* 文献库常驻挂载：讨论/研究构思是长任务流，切换视图时若卸载组件会丢失
+              进行中的流与结果。按 workspace 缓存，切走后仅隐藏不卸载。 */}
+          {(showingLibrary || visitedLibraryWorkspace === workspace.id) && (
+            <div key={workspace.id} style={{ display: showingLibrary ? "contents" : "none" }}>
+              <LibraryView />
+            </div>
           )}
           {surface.view === "research" && (
             <DeepResearchPanel

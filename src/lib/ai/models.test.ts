@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatModelRouteName,
+  getPublicModelName,
   isSelectableModel,
   modelSupportsVision,
   providerSupportsTools,
@@ -45,5 +47,20 @@ describe("active model catalog", () => {
     expect(providerSupportsTools("deepseek")).toBe(true);
     expect(providerSupportsTools("openai")).toBe(false);
     expect(modelSupportsVision("unknown-provider", "unknown-model")).toBe(false);
+  });
+
+  it("never exposes internal provider routes in user-facing labels", () => {
+    expect(getPublicModelName("deepseek", "deepseek-v4.1-flash")).toBe("SciReasoner Medium");
+    expect(getPublicModelName("deepseek", "deepseek-v4-pro")).toBe("SciReasoner Max");
+    expect(getPublicModelName("scireasoner", "sci-reasoner-medium")).toBe("SciReasoner Medium");
+    expect(getPublicModelName("scireasoner", "sci-reasoner-max")).toBe("SciReasoner Max");
+    expect(getPublicModelName("scireasoner", null)).toBe("SciReasoner Medium");
+    expect(getPublicModelName("openai", "gpt-4o")).toBeNull();
+
+    expect(formatModelRouteName("deepseek/deepseek-v4-pro")).toBe("SciReasoner Max");
+    expect(formatModelRouteName("deepseek/deepseek-v4.1-flash")).toBe("SciReasoner Medium");
+    expect(formatModelRouteName("scireasoner/sci-reasoner-max")).toBe("SciReasoner Max");
+    expect(formatModelRouteName(null)).toBeNull();
+    expect(formatModelRouteName("archived/legacy-model")).toBe("archived/legacy-model");
   });
 });

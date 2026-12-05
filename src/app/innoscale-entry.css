@@ -1090,6 +1090,9 @@ html.dark .app .railft .racct-mi.racct-out svg { color: #e0837c; }
 /* --------------------------------------------------- dropdowns ----------- */
 /* 三个选择器统一样式与字号，统一向上弹出。 */
 .ib-select-menu {padding: 5px !important; z-index: 120 !important;}
+/* 下拉获得焦点时不显示蓝色 outline */
+.ib-select-menu:focus,
+.ib-select-menu:focus-visible {outline: none !important;}
 .ib-select-menu [role="menuitem"],
 .ib-select-menu [role="menuitemradio"] {
   min-height: 28px !important;
@@ -1133,6 +1136,14 @@ html.dark .app .railft .racct-mi.racct-out svg { color: #e0837c; }
 .ib-select-menu .ib-opt-desc {font-size: 10.5px !important; line-height: 1.35 !important; color: var(--is-faint) !important; white-space: nowrap !important;}
 .ib-select-menu .ib-opt-row.active .ib-opt-name {color: var(--is-ink) !important; font-weight: 700 !important;}
 .ib-select-menu .ib-opt-check {width: 15px !important; height: 15px !important; color: var(--is-accent) !important; stroke-width: 2.5 !important;}
+/* 模型选择弹层单独收紧，避免遮挡输入框。 */
+.ib-select-menu.ib-model-menu {width: 200px !important; max-width: 200px !important;}
+.ib-model-menu .ib-menu-title {font-size: 12px !important; padding: 3px 7px 4px !important;}
+.ib-model-menu [role="menuitemradio"] {min-height: 24px !important; padding: 4px 7px !important; font-size: 11.5px !important;}
+.ib-model-menu .ib-opt-row {gap: 8px !important;}
+.ib-model-menu .ib-opt-name {font-size: 11.5px !important;}
+.ib-model-menu .ib-opt-desc {font-size: 10px !important;}
+.ib-model-menu .ib-opt-check {width: 13px !important; height: 13px !important;}
 
 /* --------------------------------------------------- messages ------------ */
 /* 用户气泡完整展示：复制按钮改为绝对定位，不再挤占气泡宽度、露出白边；
@@ -1148,6 +1159,21 @@ html.dark .app .railft .racct-mi.racct-out svg { color: #e0837c; }
   left: -26px !important;
   top: 50% !important;
   transform: translateY(-50%) !important;
+}
+/* 回答时间：头像上方左对齐，与用户气泡时间对称 */
+.viewbody .ib-answer-time {
+  margin: 0 0 3px 1px !important;
+  text-align: left !important;
+}
+
+/* 用户提问时间：气泡上方右对齐的浅色小字，不挤占正文宽度 */
+.viewbody .ib-msg-time {
+  margin: 0 2px 3px 0 !important;
+  text-align: right !important;
+  font-size: 10.5px !important;
+  line-height: 1.4 !important;
+  color: #9a9aa0 !important;
+  font-variant-numeric: tabular-nums !important;
 }
 .viewbody .ib-user-bubble {
   box-sizing: border-box !important;
@@ -1165,17 +1191,7 @@ html.dark .app .railft .racct-mi.racct-out svg { color: #e0837c; }
   min-height: 28px !important;
   box-shadow: 0 2px 8px rgba(79, 91, 213, 0.14) !important;
 }
-/* 暗色下头像图标被全局浅字规则覆盖成浅米色（rgb(236,238,233)），压在浅紫底上完全看不清。
-   强制恢复深紫图标 + 浅紫底，保证 logo 在深/浅色下都清晰。 */
-html.dark .ib-assistant-avatar,
-html.dark .viewbody .ib-assistant-avatar {
-  color: #4f5bd5 !important;
-  background-image: linear-gradient(135deg, #f2f3ff 0%, #e3e6ff 100%) !important;
-}
-html.dark .ib-assistant-avatar svg,
-html.dark .viewbody .ib-assistant-avatar svg {
-  color: #4f5bd5 !important;
-}
+/* Assistant Logo 已统一为黑底白线条（不再随明暗主题翻转），样式见文件末尾「2026-12-03 用户反馈」段。 */
 
 /* --------------------------------------------------- empty-state rhythm -- */
 /* 标题、副标题、输入框、chips 之间留出稳定呼吸间距，避免副标题贴住输入框。 */
@@ -1617,6 +1633,98 @@ html.dark .viewbody .ib-assistant-avatar svg {
 }
 .dr-running-title {font-size: 12.5px !important; font-weight: 700 !important;}
 .dr-running-sub {margin-top: 4px !important; font-size: 11px !important; line-height: 1.6 !important; color: #8b8f9c !important;}
+
+/* 研究员在正文要求确认，但会话仍 running 时的明确提示 */
+.dr-answer-required {
+  padding: 13px 15px !important;
+  border: 1px solid #f3d9a8 !important;
+  border-radius: 10px !important;
+  background: linear-gradient(100deg,#fffaf0,#fff6e8) !important;
+  color: #8a5a15 !important;
+}
+.dr-answer-required-top {display: flex !important; align-items: center !important; gap: 8px !important;}
+.dr-answer-required-dot {
+  width: 8px !important; height: 8px !important; border-radius: 50% !important;
+  background: #e69223 !important; box-shadow: 0 0 0 3px rgba(230,146,35,.16) !important;
+  animation: dr-pulse 1.6s ease-in-out infinite !important;
+}
+@keyframes dr-pulse {0%,100%{opacity:1}50%{opacity:.4}}
+.dr-answer-required-title {font-size: 12.5px !important; font-weight: 700 !important;}
+.dr-answer-required-desc {
+  margin-top: 6px !important; font-size: 11.5px !important; line-height: 1.7 !important;
+  color: #9a6b28 !important;
+}
+.dr-answer-required-cta {
+  margin-top: 9px !important; padding: 5px 12px !important;
+  border: 1px solid #e8b465 !important; border-radius: 6px !important;
+  background: #fff !important; color: #8a5a15 !important;
+  font-size: 11.5px !important; font-weight: 600 !important; cursor: pointer !important;
+}
+.dr-answer-required-cta:hover {background: #fff3df !important; border-color: #d99a3d !important;}
+
+/* --------------------------------------------------- 对话生成文件卡片 -- */
+.genfiles {width: 100%; max-width: 620px; margin: 10px 0 6px;}
+.genfiles-main {
+  width: 100%; display: flex !important; align-items: center !important; gap: 12px !important;
+  padding: 12px 14px !important; border: 1px solid #e8e8ec !important; border-radius: 13px !important;
+  background: #fafafb !important; text-align: left !important; cursor: pointer !important;
+  transition: background .14s, border-color .14s, transform .14s;
+}
+.genfiles-main:hover {background: #f4f4f7 !important; border-color: #d7d7de !important; transform: translateY(-1px);}
+.genfiles-icon {
+  width: 44px !important; height: 48px !important; flex: 0 0 auto !important;
+  display: grid !important; place-items: center !important;
+  border-radius: 8px !important; background: #d9824f !important; color: #fff !important;
+  box-shadow: 0 2px 6px rgba(180,91,54,.2) !important;
+}
+.genfiles-icon svg {width: 24px !important; height: 24px !important;}
+.genfiles-doc .genfiles-icon {background: #4f7cff !important; box-shadow: 0 2px 6px rgba(79,124,255,.2) !important;}
+.genfiles-sheet .genfiles-icon {background: #23a06b !important; box-shadow: 0 2px 6px rgba(35,160,107,.2) !important;}
+.genfiles-pdf .genfiles-icon {background: #d94a4a !important; box-shadow: 0 2px 6px rgba(217,74,74,.2) !important;}
+.genfiles-html .genfiles-icon {background: #6c63b4 !important; box-shadow: 0 2px 6px rgba(108,99,180,.2) !important;}
+.genfiles-md .genfiles-icon {background: #6b7280 !important; box-shadow: none !important;}
+.genfiles-image .genfiles-icon {background: #0ea5b7 !important; box-shadow: 0 2px 6px rgba(14,165,183,.2) !important;}
+.genfiles-file .genfiles-icon {background: #8a8a90 !important; box-shadow: none !important;}
+.genfiles-meta {min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px;}
+.genfiles-title {
+  font-size: calc(13.5px * var(--ui-font-scale, 1)) !important; font-weight: 700 !important;
+  color: #27272a !important; line-height: 1.4 !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.genfiles-desc {
+  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important; color: #8a8a90 !important;
+  line-height: 1.5 !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.genfiles-open {
+  flex: 0 0 auto !important; padding: 6px 14px !important; border: 1px solid #dedee3 !important;
+  border-radius: 999px !important; background: #fff !important; color: #3f3f46 !important;
+  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important; font-weight: 600 !important;
+}
+.genfiles-main:hover .genfiles-open {border-color: #b45b36 !important; color: #b45b36 !important;}
+.genfiles-related {display: flex; gap: 8px; margin-top: 8px; overflow-x: auto;}
+.genfiles-mini {
+  flex: 1 1 0; min-width: 0; display: flex !important; align-items: center !important; gap: 8px !important;
+  padding: 8px 10px !important; border: 1px solid #eeeef1 !important; border-radius: 10px !important;
+  background: #fff !important; text-align: left !important; cursor: pointer !important;
+  transition: background .14s, border-color .14s;
+}
+.genfiles-mini:hover {background: #f7f7f9 !important; border-color: #dcdce2 !important;}
+.genfiles-mini-icon {
+  width: 26px !important; height: 26px !important; flex: 0 0 auto !important;
+  display: grid !important; place-items: center !important; border-radius: 6px !important;
+  background: #f1f1f4 !important; color: #71717a !important;
+}
+.genfiles-mini-icon svg {width: 14px !important; height: 14px !important;}
+.genfiles-mini-meta {min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px;}
+.genfiles-mini-title {
+  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important; font-weight: 600 !important;
+  color: #3f3f46 !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.genfiles-mini-desc {
+  font-size: calc(10px * var(--ui-font-scale, 1)) !important; color: #a1a1aa !important;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 /* --------------------------------------------------- 未登录双栏 tab ----- */
 .guest-app .rail-mode-tabs {
@@ -2804,13 +2912,14 @@ html.dark .mid .viewbody .ib-msgs {
 html.dark .ib-transcript-scroll,
 html.dark .ib-transcript-scroll [data-slot="scroll-area-viewport"],
 html.dark .ib-transcript-scroll > div {
-  background: transparent !important;
+  background: #141713 !important;
   color: #eceee9 !important;
 }
 /* 覆盖 bg-white / text-[#1e1e1c] 任意值类 */
 html.dark .agent-panel-root,
 html.dark .ib-transcript-scroll,
-html.dark .ib-msgs {
+html.dark .ib-msgs,
+html.dark .ib-msgs * {
   color: #eceee9 !important;
 }
 /* 空态残留文字（今天想研究什么）在暗色下必须可见 */
@@ -2826,7 +2935,7 @@ html.dark .ib-agent-empty-s {
    普通 html.dark .ib-transcript-scroll（0,2,0）盖不过，必须用同等更高特异性。 */
 html.dark .viewbody .relative.z-10.flex-1.ib-transcript-scroll,
 html.dark .mid .viewbody .ib-transcript-scroll {
-  background: transparent !important;
+  background: #141713 !important;
   color: #eceee9 !important;
 }
 
@@ -2878,6 +2987,21 @@ html.dark .tool-call-block .text-agent-muted,
 html.dark .tool-call-block [class*="text-agent-muted"] { color: #a0a69c !important; }
 /* 图标底色块（运行中紫 / 完成灰 / 失败红）保留彩色，仅校正文字 */
 html.dark .tool-call-block button > span:first-of-type { color: inherit !important; }
+
+/* 2) 回答正文里的代码块：demo.css 的 .chat-prose pre{background:#fbfcfa!important} 会让代码块白底 */
+html.dark .viewbody .chat-prose pre,
+html.dark .chat-prose pre {
+  background: #101216 !important;
+  border-color: #2a2d36 !important;
+  color: #eceee9 !important;
+}
+/* 行内 code：design.css:139 硬编码 #f0f2ec 白底，暗色下变成白色小方块 */
+html.dark .viewbody .chat-prose code,
+html.dark .chat-prose code {
+  background: #1f231d !important;
+  border-color: #2e332d !important;
+  color: #d5d9d2 !important;
+}
 
 /* 3) 设置-对话风格：4 个预设按钮 + 清空按钮的硬编码白底（innoscale-refine.css:910/967） */
 html.dark .st-view .cs-preset,
@@ -3129,7 +3253,7 @@ html.dark .msg-actionbar .msg-actionbar-btn:is(:hover, .on) {
 .dr-roles { flex: none; padding: 20px 24px 24px; }
 .dr-roles-head h3 { margin: 0 0 5px !important; font-size: 14px !important; font-weight: 700 !important; color: var(--is-ink, #1c1e1b) !important; }
 .dr-roles-head p { margin: 0 0 18px !important; font-size: 12px !important; line-height: 1.6 !important; color: var(--is-muted, #6b7069) !important; }
-.dr-roles-grid { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px !important; max-width: 760px !important; }
+.dr-roles-grid { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 10px !important; max-width: 1080px !important; }
 .dr-role-card {
   display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 6px !important;
   padding: 13px 15px !important; text-align: left !important; cursor: pointer !important;
@@ -3290,6 +3414,160 @@ html.dark .msg-actionbar .msg-actionbar-btn:is(:hover, .on) {
 html.dark .app .mid .viewbody .sklib-toggle.on { border-color: #35624a; color: #7dd3a3; background: #1b2c22; }
 html.dark .app .mid .viewbody .sklib-pager button.on { color: #111410; }
 
+/* Deep Research 的视图切换：沿用主对话页的中性色与紧凑节奏。 */
+.app .mid .viewbody .dr-tabs {
+  display: flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  padding: 4px 18px; border-bottom: 1px solid var(--is-line-soft, #eef0eb);
+  background: var(--is-canvas, #f6f7f4) !important;
+}
+.app .mid .viewbody .dr-tab {
+  height: 26px; padding: 0 11px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--is-muted, #6b7069);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.app .mid .viewbody .dr-tab:hover { background: var(--is-line-soft, #eef0eb); color: var(--is-ink, #1c1e1b); }
+.app .mid .viewbody .dr-tab.on { background: var(--is-accent-soft, #eef0ff); color: var(--is-accent-ink, #3b46b8); font-weight: 650; }
+
+/* Deep Research 输入框：比主对话更宽、更高，便于补充较长的研究要求。 */
+.app .mid .viewbody .dr-panel .ib-agent-composer {
+  width: min(1120px, calc(100% - 48px)) !important;
+  max-width: 1120px !important;
+  margin: 0 auto 20px !important;
+  padding: 14px 16px 12px !important;
+  min-height: 68px;
+}
+.app .mid .viewbody .dr-panel .ib-agent-composer textarea {
+  font-size: 14px !important;
+  line-height: 1.7 !important;
+}
+.app .mid .viewbody .dr-panel .ib-agent-composer .ib-agent-send {
+  height: 34px !important; width: 34px !important;
+}
+
+/* 右栏预览「页内放大」：在当前页面覆盖放大，不开新窗口、不调用浏览器全屏。 */
+.app .cfp-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 90 !important;
+  background: rgba(18, 20, 26, 0.42) !important;
+  backdrop-filter: blur(2px);
+}
+.app .cfp-panel.cfp-panel--expanded {
+  position: fixed !important;
+  inset: clamp(14px, 3.5vh, 44px) clamp(14px, 5vw, 88px) !important;
+  z-index: 91 !important;
+  width: auto !important;
+  max-width: none !important;
+  max-height: none !important;
+  min-width: 0 !important;
+  border: 1px solid var(--is-line, #e7e7e8) !important;
+  border-radius: 14px !important;
+  background: var(--is-paper, #fbfaf8) !important;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.28) !important;
+  overflow: hidden !important;
+}
+.app .cfp-panel.cfp-panel--expanded .cfp-body {
+  padding: clamp(16px, 2.5vw, 32px) !important;
+}
+/* 放大时右栏脱离网格，让出原本预留的第三列，正文不再被挤窄。 */
+.app:has(.cfp-panel--expanded) {
+  grid-template-columns: var(--ib-railW, 210px) minmax(0, 1fr) !important;
+}
+
+/* ==========================================================================
+   2026-12-03 用户反馈批次修复
+   1) 生成文件卡片：右移与回答正文左端对齐（正文有 32px 头像 + 10px 间距 = 42px），
+      并给暗色模式一套深底浅字，消除白底白字。
+   2) 左栏任务右键菜单 / Deep Research 加号按钮暗色反色。
+   3) Deep Research 未开始阶段（pending）暗色反色。
+   4) 文献库 tab 与 AI 总结正文暗色可读性。
+   ========================================================================== */
+/* 1) 文件卡片整体右移，与上方回答正文左端对齐 */
+.app .ib-msgs > .genfiles { margin-left: 42px !important; width: calc(100% - 42px) !important; }
+/* 文件卡片暗色：深底 + 浅字 + 深描边 */
+html.dark .genfiles-main {
+  background: #1c201b !important;
+  border-color: #2e332d !important;
+}
+html.dark .genfiles-main:hover { background: #23271f !important; border-color: #3a4038 !important; }
+html.dark .genfiles-title,
+html.dark .genfiles-desc,
+html.dark .genfiles-meta,
+html.dark .genfiles-meta * { color: #eceee9 !important; }
+html.dark .genfiles-desc { color: #a0a69c !important; }
+html.dark .genfiles-open {
+  background: #262b24 !important;
+  border-color: #3a4038 !important;
+  color: #eceee9 !important;
+}
+html.dark .genfiles-main:hover .genfiles-open { border-color: #d9824f !important; color: #e8a877 !important; }
+html.dark .genfiles-mini {
+  background: #1c201b !important;
+  border-color: #2e332d !important;
+}
+html.dark .genfiles-mini:hover { background: #23271f !important; border-color: #3a4038 !important; }
+html.dark .genfiles-mini-icon { background: #2a2f28 !important; color: #c9cdc6 !important; }
+html.dark .genfiles-mini-title { color: #eceee9 !important; }
+html.dark .genfiles-mini-desc { color: #a0a69c !important; }
+
+/* 2) 左栏任务右键菜单（demo.css .p21-menu 硬编码 #fff）暗色反色 */
+html.dark .p21-menu {
+  background: #1a1e19 !important;
+  border-color: #2e332d !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,.45) !important;
+}
+html.dark .p21-menu .p21-mi { color: #eceee9 !important; }
+html.dark .p21-menu .p21-mi:hover { background: #262b24 !important; }
+html.dark .p21-menu .p21-mi.danger { color: #e0837c !important; }
+/* 左栏分区加号按钮（Agent / Deep Research 右侧）暗色反色 */
+html.dark .rail-section-add,
+html.dark .rail-section-add:hover {
+  background: #262b24 !important;
+  color: #c9cdc6 !important;
+  border-color: #3a4038 !important;
+}
+html.dark .rail-section-add svg { color: #c9cdc6 !important; }
+
+/* 3) Deep Research 阶段条：未开始/待办阶段在暗色下白底深字 → 深底浅字 */
+html.dark .dr-phase {
+  background: #1c201b !important;
+  border-color: #2e332d !important;
+  color: #a0a69c !important;
+}
+html.dark .dr-phase-num { background: #2a2f28 !important; color: #c9cdc6 !important; }
+html.dark .dr-phase.current {
+  background: var(--is-accent-soft, #232647) !important;
+  border-color: var(--is-accent-line, #363c63) !important;
+  color: #b9c2ff !important;
+}
+
+/* 4) 文献库：tab + AI 总结区暗色可读性 */
+html.dark .ps-app .ps-tabs { background: #1a1e19 !important; }
+html.dark .ps-app .ps-tab { color: #a0a69c !important; }
+html.dark .ps-app .ps-tab.ps-on {
+  background: #262b24 !important;
+  color: #eceee9 !important;
+}
+/* AI 总结正文：旧规则只提到 .ps-gen-text，实际正文在 .ps-summary-text / .ps-summary-line 等，
+   这里统一提亮，并去掉可能存在的半透明 opacity。 */
+html.dark .ps-app .ps-summary-text,
+html.dark .ps-app .ps-summary-line,
+html.dark .ps-app .ps-summary-text *,
+html.dark .ps-app .ps-summary-line *,
+html.dark .ps-app .ps-gen-text,
+html.dark .ps-app .ps-gen-stage,
+html.dark .ps-app .ps-side .ps-summary-text,
+html.dark .ps-app .ps-side .ps-summary-line {
+  color: #d5d9d2 !important;
+  opacity: 1 !important;
+}
+html.dark .ps-app .ps-summary-text strong,
+html.dark .ps-app .ps-summary-line strong { color: #eceee9 !important; }
+/* 总结区「AI 总结」标题占位在暗色下过暗，提亮到可读 */
+html.dark .ps-app .ps-summary-label,
+html.dark .ps-app .ps-summary-ttl,
+html.dark .ps-app .ps-gen-title { color: #c9cdc6 !important; }
+
 /* 研究构思 / 讨论的「下载」按钮：与重新分析同高，浅/深两套。 */
 .ps-app .ps-gen-actions .ps-ag-dl {
   display: inline-flex !important; align-items: center !important; gap: 6px !important;
@@ -3304,6 +3582,19 @@ html.dark .ps-app .ps-gen-actions .ps-ag-dl {
   background: #262b24 !important; border-color: #3a4038 !important; color: #c9cdc6 !important;
 }
 html.dark .ps-app .ps-gen-actions .ps-ag-dl:hover { background: #30362d !important; color: #eceee9 !important; }
+
+/* ============================================================
+   2026-12-03 用户反馈：暗色摘要 / 按钮对齐 / DR 卡片 / Logo
+   ============================================================ */
+
+/* 1) 摘要正文：旧规则只覆盖 .ps-abslabel，正文 .ps-abstext 仍是 #3a3a3a 深灰字，
+      压在深底上几乎不可读。这里统一提亮。 */
+html.dark .ps-app .ps-abstext,
+html.dark .ps-app .ps-side .ps-abstext,
+html.dark .viewbody .ps-abstext {
+  color: #d5d9d2 !important;
+  opacity: 1 !important;
+}
 
 /* 2) 「下载」与「重新分析」同组按钮：统一高度、字号、圆角、内边距与垂直对齐。
       flex 容器加 align-items:center，避免两按钮基线错位。 */
@@ -3335,3 +3626,165 @@ html.dark .ps-app .ps-gen-actions .ps-ag-dl:hover { background: #30362d !importa
   .app .mid .viewbody .sklib-grid { grid-template-columns: minmax(0, 1fr); }
   .app .mid .viewbody .sklib-cardft { flex-wrap: wrap; }
 }
+/* 3) Deep Research 提示卡：浅米/浅蓝底 + 浅字在暗色下不可读，改深底浅字。 */
+html.dark .dr-answer-required {
+  background: linear-gradient(100deg, #262b24, #22271f) !important;
+  border-color: #4b3a20 !important;
+  color: #e8d8b8 !important;
+}
+html.dark .dr-answer-required-title { color: #f3d9a8 !important; }
+html.dark .dr-answer-required-desc { color: #d3cdbf !important; }
+html.dark .dr-answer-required-cta {
+  background: #30362d !important;
+  border-color: #5a4a2c !important;
+  color: #f0dcb4 !important;
+}
+html.dark .dr-answer-required-cta:hover { background: #3a4136 !important; border-color: #7a6030 !important; }
+html.dark .dr-running-hint {
+  background: linear-gradient(100deg, #232736, #202435) !important;
+  border-color: #3b4166 !important;
+  color: #c9cffb !important;
+}
+html.dark .dr-running-title { color: #dfe3ff !important; }
+html.dark .dr-running-sub { color: #adb5d9 !important; }
+
+/* 4) 主对话 / 深度研究的 Assistant Logo：统一黑底白线条，明暗主题均不翻转。 */
+.ib-assistant-avatar,
+.viewbody .ib-assistant-avatar,
+html.dark .ib-assistant-avatar,
+html.dark .viewbody .ib-assistant-avatar {
+  background: #0a0a0a !important;
+  background-image: none !important;
+  color: #fff !important;
+  box-shadow: none !important;
+}
+.ib-assistant-avatar svg,
+.viewbody .ib-assistant-avatar svg,
+html.dark .ib-assistant-avatar svg,
+html.dark .viewbody .ib-assistant-avatar svg {
+  color: #fff !important;
+  stroke: currentColor !important;
+}
+
+/* 5) 空间下拉菜单：demo.css 的 .p21-drop 硬编码 #fff 白底，暗色下成为大白块。 */
+html.dark .p21-drop,
+html.dark .app .p21-drop {
+  background: #1f231d !important;
+  border-color: #353b33 !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45) !important;
+  color: #eceee9 !important;
+}
+html.dark .app .rail .p21-mi-space,
+html.dark .app .rail .p21-mi-space .p21-mi-text {
+  color: #eceee9 !important;
+}
+html.dark .app .rail .p21-mi-space:hover,
+html.dark .app .rail .p21-mi-space.open {
+  background: #2c322a !important;
+}
+html.dark .app .rail .p21-mi-space .p21-mi-ico,
+html.dark .app .rail .p21-mi-space .p21-mi-caret {
+  color: #c9cdc6 !important;
+}
+
+/* DR 等待回答：把长文末尾的澄清问题抽成可点击、可确认的问题卡片。 */
+.dr-question-card {
+  border: 1px solid #d99a3d !important;
+  border-radius: 12px !important;
+  background: linear-gradient(180deg, #fffaf0 0%, #fff5e6 100%) !important;
+  padding: 14px 16px 16px !important;
+  box-shadow: 0 8px 24px rgba(180, 120, 30, .12) !important;
+}
+.dr-question-head { display: flex !important; align-items: center !important; gap: 8px !important; }
+.dr-question-dot {
+  width: 8px !important; height: 8px !important; flex: none !important;
+  border-radius: 999px !important; background: #d98f1f !important;
+  box-shadow: 0 0 0 4px rgba(217, 143, 31, .14) !important;
+}
+.dr-question-title { font-size: 13px !important; font-weight: 700 !important; color: #6d4310 !important; }
+.dr-question-sub { margin: 6px 0 10px !important; font-size: 11.5px !important; line-height: 1.6 !important; color: #8a6433 !important; }
+.dr-question-list { list-style: none !important; margin: 0 0 12px !important; padding: 0 !important; display: grid !important; gap: 6px !important; }
+.dr-question-item {
+  display: flex !important; align-items: flex-start !important; gap: 8px !important;
+  border: 1px solid #f0d9ad !important; border-radius: 8px !important;
+  background: rgba(255, 255, 255, .72) !important; padding: 8px 10px !important;
+}
+.dr-question-index {
+  flex: none !important; width: 18px !important; height: 18px !important;
+  border-radius: 6px !important; background: #e8a94a !important; color: #fff !important;
+  font-size: 10.5px !important; font-weight: 700 !important;
+  display: flex !important; align-items: center !important; justify-content: center !important;
+}
+.dr-question-text {
+  min-width: 0 !important; flex: 1 !important; text-align: left !important;
+  font-size: 12.5px !important; line-height: 1.6 !important; color: #4b3a22 !important;
+  background: transparent !important; border: 0 !important; padding: 0 !important; cursor: pointer !important;
+}
+.dr-question-text:hover { color: #a2600d !important; text-decoration: underline !important; }
+.dr-question-actions { display: flex !important; align-items: flex-end !important; gap: 8px !important; }
+.dr-question-input { flex: 1 !important; min-width: 0 !important; font-size: 12.5px !important; }
+.dr-question-confirm { height: 34px !important; padding: 0 14px !important; font-size: 12.5px !important; flex: none !important; }
+html.dark .dr-question-card {
+  background: linear-gradient(180deg, #2a251c 0%, #242019 100%) !important;
+  border-color: #7a6030 !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35) !important;
+}
+html.dark .dr-question-title { color: #f3d9a8 !important; }
+html.dark .dr-question-sub { color: #b9b0a0 !important; }
+html.dark .dr-question-item { background: #1f231d !important; border-color: #4a412e !important; }
+html.dark .dr-question-index { background: #8a6a2f !important; color: #f6e9cf !important; }
+html.dark .dr-question-text { color: #ded8cc !important; }
+html.dark .dr-question-text:hover { color: #f3d9a8 !important; }
+html.dark .dr-question-input { background: #1f231d !important; border-color: #4a412e !important; color: #e7e9e3 !important; }
+html.dark .dr-question-input::placeholder { color: #8f958b !important; }
+
+/* 对话风格：字数计数与标题同一行，靠右 */
+.cs-labelrow { display: flex !important; align-items: center !important; justify-content: space-between !important; }
+.cs-labelrow h3 { margin: 0 !important; }
+.cs-labelrow .cs-count { flex: none !important; }
+
+/* 暗色下设置导航的悬停/选中态：后加载的 design 规则会把 hover 刷成浅灰，
+   这里用更高优先级把未选中项压回深底亮字，保证可读。 */
+html.dark .app.app-settings .st-navitem { color: #a9aebd !important; }
+html.dark .app.app-settings .st-navitem svg { color: #8f95a5 !important; }
+html.dark .app.app-settings .st-navitem:hover { background: #1b1e25 !important; color: #e6e8ef !important; }
+html.dark .app.app-settings .st-navitem:hover svg { color: #c7ccd8 !important; }
+html.dark .app.app-settings .st-navitem.on { background: var(--is-accent-soft) !important; color: #b9c2ff !important; }
+html.dark .app.app-settings .st-navitem.on svg { color: #b9c2ff !important; }
+
+/* 文献库常驻挂载容器：切到其他视图时仅隐藏，不卸载，保证讨论/研究构思的长任务流不中断。 */
+.app .mid .viewbody .library-keepalive { height: 100%; min-height: 0; }
+.app .mid .viewbody .library-keepalive.is-hidden { display: none !important; }
+
+/* 文献库：部分数据源失败提示，不阻断其余结果展示 */
+.app .mid .viewbody .ps-source-warn {
+  margin: 0 0 10px !important; padding: 8px 12px !important;
+  border: 1px solid #e8d8a8 !important; border-radius: 8px !important;
+  background: #fffaf0 !important; color: #8a6a2f !important;
+  font-size: 11.5px !important; line-height: 1.6 !important;
+}
+html.dark .app .mid .viewbody .ps-source-warn {
+  border-color: #4a412e !important; background: #1f231d !important; color: #d3bd8a !important;
+}
+
+/* Deep Research 主导角色切换面板：只占自身高度，下方详情区才能铺满剩余空间 */
+.dr-roles { height: auto !important; flex: 0 0 auto !important; overflow: visible !important; padding: 20px 24px 12px !important; }
+.dr-roles-head h3 { margin: 0 0 5px !important; font-size: 14px !important; font-weight: 700 !important; color: var(--is-ink, #1c1e1b) !important; }
+.dr-roles-head p { margin: 0 0 18px !important; font-size: 12px !important; line-height: 1.6 !important; color: var(--is-muted, #6b7069) !important; }
+.dr-roles-grid { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 10px !important; max-width: 1080px !important; }
+.dr-role-card {
+  display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 6px !important;
+  padding: 13px 15px !important; text-align: left !important; cursor: pointer !important;
+  border: 1px solid var(--is-line, #e3e5df) !important; border-radius: 10px !important;
+  background: var(--is-paper, #fff) !important; font: inherit !important;
+  transition: border-color .15s, background .15s !important;
+}
+.dr-role-card:hover:not(:disabled) { border-color: var(--is-accent, #6d7cff) !important; }
+.dr-role-card:disabled { opacity: .55 !important; cursor: not-allowed !important; }
+.dr-role-card.on { border-color: var(--is-accent, #6d7cff) !important; background: var(--is-accent-soft, #eef0ff) !important; }
+.dr-role-top { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; }
+.dr-role-name { font-size: 13px !important; font-weight: 650 !important; color: var(--is-ink, #1c1e1b) !important; }
+.dr-role-card.on .dr-role-name { color: var(--is-accent-ink, #3b46b8) !important; }
+.dr-role-top svg { color: var(--is-accent, #6d7cff) !important; flex: none !important; }
+.dr-role-desc { font-size: 11.5px !important; line-height: 1.5 !important; color: var(--is-muted, #6b7069) !important; }
+.dr-roles-note { margin: 16px 0 0 !important; font-size: 11.5px !important; color: var(--is-muted, #6b7069) !important; }

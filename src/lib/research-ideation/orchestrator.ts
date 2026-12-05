@@ -1,4 +1,5 @@
 import { generateText } from "ai";
+import { paperStageFailure } from "@/lib/ai/paper-stage-error";
 import type { LanguageModel } from "ai";
 import type {
   IdeationTurn,
@@ -24,7 +25,8 @@ const STAGE_TOKEN_LIMITS: Record<IdeationStageId, { quick: number; full: number 
 // =============================================================
 // Retry helpers
 // =============================================================
-const MAX_RETRIES = 3;
+const MAX_ATTEMPTS = 2;
+const STAGE_TIMEOUT_MS = 120_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,25 +55,37 @@ export async function runIdeationStage(
 
   const tokenLimit = STAGE_TOKEN_LIMITS[stage.id][state.context.mode];
 
-  const result = await generateText({
+  const request = {
     model,
     system: promptResult.system,
-    messages: [{ role: "user", content: promptResult.userContent }],
-    maxOutputTokens: tokenLimit,
+    messages: [{ role: "user" as const, content: promptResult.userContent }],
+    maxRetries: 0,
     abortSignal,
-  });
-
+  };
+  let outputTokens = tokenLimit;
+  let result = await generateText({ ...request, maxOutputTokens: outputTokens });
   let text = result.text.trim();
 
-  // If the response was truncated due to token limit, attempt one continuation
-  if (result.finishReason === "length" && !abortSignal?.aborted) {
+  // Reasoning can exhaust the output budget before any visible answer starts.
+  // Regenerate from the complete paper context instead of continuing an empty reply.
+  if (text.length < 20 && !abortSignal?.aborted) {
+    outputTokens = 8_192;
+    result = await generateText({
+      ...request,
+      system: `${request.system}\n\nWrite the requested final answer directly and keep it concise.`,
+      maxOutputTokens: outputTokens,
+    });
+    text = result.text.trim();
+  }
+
+  if (text.length >= 20 && result.finishReason === "length" && !abortSignal?.aborted) {
     const continuationPrompt = `Begin your analysis of the paper "${state.context.article.title}".${state.context.userSeed ? ` The user's research seed idea: "${state.context.userSeed}"` : ""}`;
     text = await continueTruncatedResponse({
       model,
       systemPrompt: promptResult.system,
       originalPrompt: continuationPrompt,
       partialResponse: text,
-      continuationTokens: Math.ceil(tokenLimit * 0.4),
+      continuationTokens: Math.ceil(outputTokens * 0.4),
       abortSignal,
     });
   }
@@ -114,16 +128,33 @@ export async function runFullIdeation(
     const stage = IDEATION_STAGES[i];
 
     let turn: IdeationTurn | null = null;
-    let lastError: Error | null = null;
+    let failure = paperStageFailure(undefined);
+    let errorDetails: { errorType?: string; errorCode?: string; frames?: string[] } | undefined;
 
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
-        turn = await runIdeationStage(state, model, abortSignal);
+        const timeout = AbortSignal.timeout(STAGE_TIMEOUT_MS);
+        const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
+        try {
+          turn = await runIdeationStage(state, model, signal);
+        } catch (error) {
+          throw timeout.aborted ? timeout.reason : error;
+        }
         break;
       } catch (err) {
-        lastError = err as Error;
-        if (abortSignal?.aborted) break;
-        if (attempt < MAX_RETRIES - 1) {
+        failure = paperStageFailure(err);
+        if (failure.code === "unknown" && err instanceof Error) {
+          const errorCode = "code" in err && typeof err.code === "string" && /^[A-Z0-9_]{1,40}$/.test(err.code)
+            ? err.code
+            : undefined;
+          errorDetails = {
+            errorType: /^[a-zA-Z0-9_]{1,80}$/.test(err.name) ? err.name : undefined,
+            errorCode,
+            frames: err.stack?.match(/(?:\/app\/|node:)[a-zA-Z0-9_./:-]+:\d+:\d+/g)?.slice(0, 4),
+          };
+        }
+        if (abortSignal?.aborted || !failure.retry) break;
+        if (attempt < MAX_ATTEMPTS - 1) {
           await sleep(1000 * (attempt + 1));
         }
       }
@@ -132,17 +163,18 @@ export async function runFullIdeation(
     if (abortSignal?.aborted) break;
 
     if (!turn) {
+      console.warn("[paper-ideation] stage failed", { stage: stage.id, code: failure.code, ...errorDetails });
       // Emit error turn so frontend knows this stage failed
       const errorTurn: IdeationTurn = {
         stageId: stage.id,
         roleId: stage.roleId,
-        content: `[Error: ${lastError?.message || "Generation failed after retries"}]`,
+        content: failure.message,
         timestamp: new Date().toISOString(),
         error: true,
       };
       state.transcript.push(errorTurn);
       onTurnComplete(errorTurn);
-      continue;
+      break;
     }
 
     state.transcript.push(turn);

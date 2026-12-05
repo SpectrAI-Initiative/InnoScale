@@ -32,7 +32,7 @@ export function withReplyUsage(message: UIMessage, usage?: ReplyUsage): UIMessag
 
 
 export function formatReplyUsage(usage: ReplyUsage | undefined): string | undefined {
-  return usage?.credits === undefined ? undefined : `已扣 ${usage.credits.toLocaleString()} Credit`;
+  return usage?.credits === undefined ? undefined : `已消耗 ${usage.credits.toLocaleString()} 算力`;
 }
 
 /** A new user message starts a turn; internal continuations extend it. */

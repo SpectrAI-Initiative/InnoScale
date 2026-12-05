@@ -24,13 +24,13 @@ export const PROVIDERS = {
     models: [
       {
         id: "sci-reasoner-medium",
-        name: "SciReasoner medium",
+        name: "SciReasoner Medium",
         contextWindow: 1_000_000,
         supportsVision: false,
       },
       {
         id: "sci-reasoner-max",
-        name: "SciReasoner max",
+        name: "SciReasoner Max",
         contextWindow: 1_000_000,
         supportsVision: false,
       },
@@ -240,4 +240,48 @@ const MODEL_ALIASES: Record<string, { providerId: string; modelId: string }> = {
 
 export function resolveRuntimeModel(provider: string, modelId: string) {
   return MODEL_ALIASES[`${provider}/${modelId}`] ?? { providerId: provider, modelId };
+}
+
+/**
+ * Public-facing model names. Internal routes (vendor + model id) must never
+ * surface in the UI: every callable route maps onto one of the two
+ * SciReasoner tiers.
+ */
+const PUBLIC_MODEL_NAMES: Record<string, string> = {
+  "scireasoner/sci-reasoner": "SciReasoner Medium",
+  "scireasoner/sci-reasoner-medium": "SciReasoner Medium",
+  "scireasoner/sci-reasoner-max": "SciReasoner Max",
+  "deepseek/deepseek-v4.1-flash": "SciReasoner Medium",
+  "deepseek/deepseek-v4-pro": "SciReasoner Max",
+};
+
+export function getPublicModelName(
+  provider?: string | null,
+  modelId?: string | null,
+): string | null {
+  const route = provider && modelId ? `${provider}/${modelId}` : provider ?? modelId ?? "";
+  const direct = PUBLIC_MODEL_NAMES[route];
+  if (direct) {
+    return direct;
+  }
+
+  // A partially known route (only provider, or a historical id) still maps to a tier.
+  const haystack = `${provider ?? ""}/${modelId ?? ""}`;
+  if (haystack.includes("scireasoner") || haystack.includes("deepseek")) {
+    return haystack.includes("pro") ? "SciReasoner Max" : "SciReasoner Medium";
+  }
+
+  return null;
+}
+
+/** Render a stored `provider/model` route (e.g. `node.assignedModel`) for the UI. */
+export function formatModelRouteName(route?: string | null): string | null {
+  if (!route) {
+    return null;
+  }
+
+  const slash = route.indexOf("/");
+  const provider = slash > 0 ? route.slice(0, slash) : route;
+  const modelId = slash > 0 ? route.slice(slash + 1) : null;
+  return getPublicModelName(provider, modelId) ?? route;
 }

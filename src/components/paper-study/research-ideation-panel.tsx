@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect } from "react";
+import { useSWRConfig } from "swr";
 import { useTranslations, useLocale } from "next-intl";
 import {
   Lightbulb,
@@ -50,7 +51,9 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
   const t = useTranslations("researchIdeation");
   const tCommon = useTranslations("common");
   const locale = useLocale();
+  const { mutate: mutateBilling } = useSWRConfig();
 
+  const [credits, setCredits] = useState<number>();
   const [turns, setTurns] = useState<IdeationTurn[]>([]);
   const [currentStage, setCurrentStage] = useState<IdeationStageId | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -87,6 +90,7 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
 
   const startIdeation = useCallback(async () => {
     setTurns([]);
+    setCredits(undefined);
     setPaperPages([]);
     setPagesExpanded(false);
     setSelectedPage(null);
@@ -138,6 +142,12 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
             const parsed = JSON.parse(trimmed);
             if (parsed.type === "paper_pages") {
               setPaperPages(parsed.pages);
+            } else if (parsed.type === "billing_usage") {
+              if (typeof parsed.credits === "number") {
+                setCredits(parsed.credits);
+                void mutateBilling((key) => Array.isArray(key) &&
+                  typeof key[0] === "string" && key[0].startsWith("/api/billing/")).catch(() => undefined);
+              }
             } else {
               const turn = parsed as IdeationTurn;
               setTurns((prev) => [...prev, turn]);
@@ -174,7 +184,7 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
       setCurrentStage(null);
       abortRef.current = null;
     }
-  }, [article, mode, locale, userSeed, llmProvider, llmModel]);
+  }, [article, mode, locale, userSeed, llmProvider, llmModel, mutateBilling]);
 
   const stopIdeation = useCallback(() => {
     abortRef.current?.abort();
@@ -402,6 +412,11 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
                 <div className={`prose prose-sm dark:prose-invert max-w-none text-sm ${isError ? "text-destructive" : ""}`}>
                   <ReactMarkdown>{turn.content}</ReactMarkdown>
                 </div>
+                {isReport && !isError && credits !== undefined && (
+                  <p className="mt-2 text-right text-xs text-muted-foreground">
+                    {locale.startsWith("zh") ? `已扣 ${credits} 算力` : `${credits} credits used`}
+                  </p>
+                )}
               </div>
             );
           })}

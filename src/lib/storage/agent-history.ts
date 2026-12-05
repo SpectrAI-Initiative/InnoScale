@@ -66,12 +66,19 @@ export class AgentHistoryRequestError extends Error {
 }
 
 export function nextAgentName(sessions: AgentSessionMeta[]): string {
+  let hasBase = false;
   let max = 0;
   for (const session of sessions) {
-    const match = session.name.match(/^任务(\d+)$/);
+    // 新命名从「新对话」开始，兼容历史「任务N」但不再延续其序号。
+    if (session.name === "新对话") {
+      hasBase = true;
+      continue;
+    }
+    const match = session.name.match(/^新对话(\d+)$/);
     if (match) max = Math.max(max, Number.parseInt(match[1], 10));
   }
-  return `任务${max + 1}`;
+  if (!hasBase) return "新对话";
+  return `新对话${max + 1}`;
 }
 
 export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
@@ -131,7 +138,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
       version: 1,
       session: {
         id: parsed.session.id,
-        name: typeof parsed.session.name === "string" ? parsed.session.name : "任务1",
+        name: typeof parsed.session.name === "string" ? parsed.session.name : "新对话",
         createdAt: parsed.session.createdAt || nowIso(),
         updatedAt: parsed.session.updatedAt || parsed.session.createdAt || nowIso(),
         messageCount: Number.isFinite(parsed.session.messageCount)
@@ -206,7 +213,7 @@ export function createAgentHistoryStore(options: {
       const index = loaded ?? emptyIndex();
       const result = await mutate(index);
       if (index.sessions.length === 0) {
-        const created = makeSessionMeta(nanoid(), "任务1");
+        const created = makeSessionMeta(nanoid(), "新对话");
         index.sessions = [created];
         index.activeSessionId = created.id;
         await writeSessionRecord(ownerUserId, workspaceId, {
@@ -283,7 +290,7 @@ export function createAgentHistoryStore(options: {
         version: 1,
         session: {
           ...(existing?.session ?? sanitized.session),
-          name: sanitized.session.name || existing?.session.name || "任务1",
+          name: sanitized.session.name || existing?.session.name || "新对话",
           messageCount: mergedMessages.length,
           updatedAt: nowIso(),
         },
@@ -467,7 +474,7 @@ export function createAgentHistoryStore(options: {
           const messages = stripFilePartsForStorage(sanitizeStoredMessages(session.messages ?? []));
           const meta = makeSessionMeta(
             session.id,
-            trimName(session.name, "任务1"),
+            trimName(session.name, "新对话"),
             createdAt,
           );
           meta.messageCount = messages.length;

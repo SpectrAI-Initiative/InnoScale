@@ -281,13 +281,14 @@ export function AgentPanel({
     // SciReasoner is the research-facing default in the composer. It is an
     // alias of the configured endpoint, so add it to the visible catalog.
     if (!(ids as string[]).includes("scireasoner")) (ids as string[]).unshift("scireasoner");
-    // 通用模型固定展示在「SciReasoner 科研模型」之后，便于在同一处比较两类模型。
+    // deepseek 不单独出现在选择菜单里，但仍保留在可选集合中：
+    // SciReasoner 的 sci-reasoner-* 在运行时映射到 deepseek 端点，
+    // 已持久化的 deepseek/deepseek-* 选择也需要能正常解析。
     if (!(ids as string[]).includes("deepseek")) (ids as string[]).push("deepseek");
     return ids;
   }, [settings?.configuredProviders]);
 
-  // Default composer model: SciReasoner, with DeepSeek V4.1 available as an
-  // explicit alternative. A persisted user choice still wins in the hook.
+  // 默认模型为 SciReasoner；用户已保存的选择优先。菜单只展示 SciReasoner 系列。
   const settingsFallback = useMemo<ModelSelection | null>(
     () => ({ provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL }),
     [],
@@ -343,11 +344,12 @@ export function AgentPanel({
   useEffect(() => {
     agentBody.workspaceId = workspaceId;
     agentBody.sessionId = sessionId;
+    agentBody.sessionName = sessionName;
     agentBody.cwd = folderPath;
     agentBody.sessionCreatedAt = sessionCreatedAt;
     agentBody.uiLocale = locale;
     agentBody.conversationStyle = conversationStyle.trim();
-  }, [workspaceId, sessionId, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
+  }, [workspaceId, sessionId, sessionName, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
 
   // Stream key for the background stream manager (use refs so the memoized
   // transport always reads the latest values).
@@ -1499,7 +1501,14 @@ export function AgentPanel({
             ) : (
               <div role="alert" className="flex items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                 <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-                <span>本次任务未完成，请重试或换一种描述再试。</span>
+                <span className="min-w-0">
+                  本次任务未完成，请重试或换一种描述再试。
+                  {chatError.message && (
+                    <span className="mt-1 block break-words text-[11px] text-muted-foreground">
+                      {chatError.message.slice(0, 400)}
+                    </span>
+                  )}
+                </span>
               </div>
             )
           )}
@@ -1669,7 +1678,7 @@ export function AgentPanel({
                 </>
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" className="ib-select-menu ib-model-menu w-56">
+            <DropdownMenuContent side="top" align="start" className="ib-select-menu ib-model-menu w-52">
               <DropdownMenuLabel className="ib-menu-title">选择模型</DropdownMenuLabel>
               <DropdownMenuSeparator />
               <DropdownMenuRadioGroup
@@ -1685,22 +1694,6 @@ export function AgentPanel({
                           <span className="ib-opt-name">{model.name}</span>
                           <span className="ib-opt-desc">科研专用</span>
                         </span>
-                        {active ? <Check className="ib-opt-check" /> : null}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  );
-                })}
-              </DropdownMenuRadioGroup>
-              <DropdownMenuRadioGroup
-                value={selectedProvider === "deepseek" ? (selectedModel ?? "") : ""}
-                onValueChange={(modelId) => handleModelChange("deepseek", modelId)}
-              >
-                {PROVIDERS.deepseek.models.map((model) => {
-                  const active = selectedProvider === "deepseek" && selectedModel === model.id;
-                  return (
-                    <DropdownMenuRadioItem key={model.id} value={model.id}>
-                      <span className={`ib-opt-row${active ? " active" : ""}`}>
-                        <span className="ib-opt-name">{model.name}</span>
                         {active ? <Check className="ib-opt-check" /> : null}
                       </span>
                     </DropdownMenuRadioItem>

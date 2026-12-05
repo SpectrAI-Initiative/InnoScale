@@ -4,8 +4,10 @@ import type { DeepResearchConfig } from "./types";
 
 export type ModelRoute = { provider: string; modelId: string };
 
+// 终稿/长文撰写固定走高阶档。这里使用对外别名而不是底层路由，
+// 会话与节点里记录的 assignedModel 才不会是供应商原始模型名。
 const LONG_FORM_FINAL_REPORT_PREFERENCES: ModelRoute[] = [
-  { provider: "deepseek", modelId: "deepseek-v4-pro" },
+  { provider: "scireasoner", modelId: "sci-reasoner-max" },
 ];
 
 function isConfiguredProvider(providerId: string): boolean {

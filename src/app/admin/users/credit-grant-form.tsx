@@ -31,7 +31,7 @@ export function CreditGrantForm({ userId }: { userId: string }) {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "加额失败");
-        setMessage("已入账，本次入账后余额 " + result.balanceCredits + " credit");
+        setMessage("已入账，本次入账后余额 " + result.balanceCredits + " 算力");
         retry.current = { payload: "", key: "" };
         form.reset();
       } catch (error) { setFailed(true); setMessage(error instanceof Error ? error.message : "加额失败"); }
@@ -39,7 +39,7 @@ export function CreditGrantForm({ userId }: { userId: string }) {
     }}>
       <fieldset disabled={pending} className="space-y-3">
         <label className="block space-y-1 text-xs font-medium">
-          <span>增加额度（Credit）</span>
+          <span>增加算力额度</span>
           <Input name="credits" type="number" step="1" min="1" placeholder="例如 10" required />
         </label>
         <label className="block space-y-1 text-xs font-medium">

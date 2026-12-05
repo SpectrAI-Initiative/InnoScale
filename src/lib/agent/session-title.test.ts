@@ -25,17 +25,20 @@ describe("deriveSessionTitle", () => {
   it("长标题截断并只在默认名时允许覆盖", () => {
     expect(deriveSessionTitle("请调研大模型记忆机制在科研自动化的应用与局限")).toContain("…");
     expect(isDefaultSessionName("任务1")).toBe(true);
+    expect(isDefaultSessionName("新对话")).toBe(true);
+    expect(isDefaultSessionName("新对话2")).toBe(true);
     expect(isDefaultSessionName("我的研究")).toBe(false);
   });
 });
 
 describe("research default naming", () => {
-  it("从已有研究名推导下一个研究N", () => {
-    expect(nextResearchName(["研究1", "研究2", "我的课题"])).toBe("研究3");
-    expect(nextResearchName([])).toBe("研究1");
+  it("从已有研究名推导下一个新研究N", () => {
+    expect(nextResearchName(["新研究", "新研究1", "我的课题"])).toBe("新研究2");
+    expect(nextResearchName([])).toBe("新研究");
   });
 
-  it("只有研究N默认名允许被首条输入覆盖", () => {
+  it("只有默认名允许被首条输入覆盖", () => {
+    expect(isDefaultResearchName("新研究")).toBe(true);
     expect(isDefaultResearchName("研究1")).toBe(true);
     expect(isDefaultResearchName("时间序列综述")).toBe(false);
   });

@@ -19,7 +19,7 @@ import { FinalReportView } from "./final-report-view";
 import { WorkflowGraph } from "./workflow-graph";
 import { NodeDetailDrawer } from "./node-detail-drawer";
 import { RoleStudioPanel } from "./role-studio-panel";
-import type { ConfirmationOutcome, DeepResearchSession, SessionStatus } from "@/lib/deep-research/types";
+import type { ConfirmationOutcome, DeepResearchSession, ModelRole, SessionStatus } from "@/lib/deep-research/types";
 import type { ResearchFocus } from "@/lib/shell/surface";
 import { nextResearchName } from "@/lib/agent/session-title";
 import {
@@ -165,6 +165,8 @@ export function DeepResearchPanel({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabView>("chat");
+  // 上方「主导角色」卡片点击后，聚焦下方详情到该角色（只展示它的介绍）。
+  const [focusedRole, setFocusedRole] = useState<ModelRole | null>(null);
 
   const { sessions, mutate: mutateSessions } = useDeepResearchSessions(workspaceId);
   const { session, mutate: mutateSession } = useDeepResearchSession(activeSessionId ?? undefined);
@@ -410,10 +412,6 @@ export function DeepResearchPanel({
     [runSessionRequest, mutateSession],
   );
 
-  const handleRoleNodeSelect = useCallback((nodeId: string) => {
-    setSelectedNodeId(nodeId);
-  }, []);
-
   // 已有任务的数据还在加载时显示占位，不要误落到「新建深度研究」表单闪一下。
   if (focus?.sessionId && !focus.intake && !session) {
     return (
@@ -522,16 +520,19 @@ export function DeepResearchPanel({
                   <WorkflowGraph nodes={nodes} onNodeSelect={handleNodeSelect} />
                 )}
                 {activeTab === "roles" && (
-                  <div className="flex h-full flex-col overflow-y-auto">
-                  <RoleSwitcher currentRole={session.config.leadRole} disabled={isCompleted || isFailed} onSelect={(role) => void handleRoleSelect(role)} />
-                  <div className="min-h-60 flex-1">
+                  <div className="flex h-full min-h-0 flex-col">
+                  <RoleSwitcher currentRole={session.config.leadRole} disabled={isCompleted || isFailed} onSelect={(role) => {
+                    setFocusedRole(role as ModelRole);
+                    void handleRoleSelect(role);
+                  }} />
+                  <div className="min-h-0 flex-1">
                   <RoleStudioPanel
                     nodes={nodes}
                     artifacts={artifacts}
                     selectedNode={selectedNode}
                     resolvedModel={session.config.resolvedModel ?? null}
                     modelOverrides={session.config.modelOverrides ?? null}
-                    onSelectRoleNode={handleRoleNodeSelect}
+                    focusedRoleId={focusedRole}
                     onSendMessage={handleSendMessage}
                   />
                   </div>

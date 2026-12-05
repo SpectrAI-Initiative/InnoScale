@@ -118,24 +118,30 @@ export async function openUsage(userId: string, id: string, attribution?: AgentB
 }
 
 /** Commit one completed Agent turn atomically; failed and abandoned turns never enter the ledger. */
-export async function settleAgentTurn(userId: string, attribution: AgentBillingAttribution, usage: {
+export function settleAgentTurn(userId: string, attribution: AgentBillingAttribution, usage: {
   tokens: number;
   credits: number;
-}, signal: AbortSignal) {
+}, signal: AbortSignal, source?: string) {
+  return settleCompletedUsage(userId, `agent-turn:${attribution.agentRunId}`, usage, signal, source, attribution);
+}
+
+export async function settleCompletedUsage(userId: string, id: string, usage: {
+  tokens: number;
+  credits: number;
+}, signal: AbortSignal, source?: string, attribution?: AgentBillingAttribution) {
   const { tokens, credits } = usage;
   if (!Number.isSafeInteger(tokens) || tokens < 0 || !Number.isSafeInteger(credits) || credits < 0) {
     throw new RangeError("Invalid Agent turnover usage");
   }
   signal.throwIfAborted();
   await ensureBillingSubject(userId);
-  const id = `agent-turn:${attribution.agentRunId}`;
   await db.transaction(async tx => {
     const account = await lockAccount(tx, userId);
     signal.throwIfAborted();
     const [existing] = await tx.select().from(billingReservations).where(eq(billingReservations.id, id));
     if (existing) {
       if (existing.userId !== userId || existing.status !== "committed" || existing.tokens !== tokens
-        || existing.agentWorkspaceId !== attribution.agentWorkspaceId || existing.agentSessionId !== attribution.agentSessionId) {
+        || existing.agentWorkspaceId !== (attribution?.agentWorkspaceId ?? null) || existing.agentSessionId !== (attribution?.agentSessionId ?? null)) {
         throw new Error("Agent settlement conflict");
       }
       return;
@@ -146,7 +152,7 @@ export async function settleAgentTurn(userId: string, attribution: AgentBillingA
     await tx.update(billingAccounts).set({ balanceCredits, updatedAt }).where(eq(billingAccounts.userId, userId));
     await tx.insert(billingReservations).values({ id, userId, credits: 0, status: "committed", tokens, ...attribution });
     await tx.insert(billingLedger).values({
-      id: nanoid(), userId, idempotencyKey: `settle:${id}`, kind: "usage", deltaCredits: -credits, balanceCredits, tokens,
+      id: nanoid(), userId, idempotencyKey: `settle:${id}`, kind: "usage", deltaCredits: -credits, balanceCredits, tokens, reason: source,
     });
     signal.throwIfAborted();
   });
@@ -190,9 +196,9 @@ export async function reserve(userId: string, reservationId: string, credits: nu
   });
 }
 
-export async function commit(userId: string, reservationId: string, tokens: number) {
+export async function commit(userId: string, reservationId: string, tokens: number, source?: string) {
   const credits = tokensToCredits(tokens);
-  return settle(userId, reservationId, credits, tokens, "committed");
+  return settle(userId, reservationId, credits, tokens, "committed", source ? { reason: source } : undefined);
 }
 export async function refund(userId: string, reservationId: string) {
   return settle(userId, reservationId, 0, 0, "refunded");
@@ -214,7 +220,7 @@ export async function releaseUnverifiedReservation(userId: string, reservationId
   });
 }
 
-async function settle(userId: string, reservationId: string, credits: number, tokens: number, status: "committed" | "refunded", audit?: { actorUserId: string; reason: string }) {
+async function settle(userId: string, reservationId: string, credits: number, tokens: number, status: "committed" | "refunded", audit?: { actorUserId?: string; reason: string }) {
   return db.transaction(async (tx) => {
     const account = await lockAccount(tx, userId);
     const [reservation] = await tx.select().from(billingReservations).where(eq(billingReservations.id, reservationId)).for("update");

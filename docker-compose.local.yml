@@ -6,8 +6,9 @@ services:
     platform: ${INNOSCALE_PLATFORM:-linux/arm64}
     env_file:
       - .env.docker.local
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-mysql://innoscale:${LOCAL_MYSQL_PASSWORD:-innoscale-local}@host.docker.internal:3306/innoscale}
+    # DATABASE_URL 由 .env.docker.local 提供（云上业务库）。
+    # 这里不再用 host.docker.internal:3306 兜底：本机没有 3306 时会被它覆盖成不可达地址。
+    # 需要连本机 MySQL 时，在 .env.docker.local 里显式改 DATABASE_URL 即可。
     # Allows DATABASE_URL to reach a MySQL process on the Windows/macOS/Linux host.
     extra_hosts:
       - "host.docker.internal:host-gateway"

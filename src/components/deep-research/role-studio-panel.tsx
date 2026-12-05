@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,11 +11,11 @@ import {
   getRoleColorToken,
   getStructuredRoleDefinition,
   getStructuredRoleDisplayName,
-  listStructuredRoleDefinitions,
   RESEARCHER_ROLE_ID,
 } from "@/lib/deep-research/role-registry";
 import type { DeepResearchArtifact, DeepResearchNode, ModelRole } from "@/lib/deep-research/types";
-import { Brain, Send, Sparkles } from "lucide-react";
+import { formatModelRouteName, getPublicModelName } from "@/lib/ai/models";
+import { Send, Sparkles } from "lucide-react";
 
 interface RoleStudioPanelProps {
   nodes: DeepResearchNode[];
@@ -23,7 +23,8 @@ interface RoleStudioPanelProps {
   selectedNode: DeepResearchNode | null;
   resolvedModel?: { provider: string; modelId: string } | null;
   modelOverrides?: Partial<Record<ModelRole, { provider: string; modelId: string }>> | null;
-  onSelectRoleNode?: (nodeId: string) => void;
+  /** 由上方「主导角色」卡片联动聚焦的角色；设置后详情区只展示该角色。 */
+  focusedRoleId?: ModelRole | null;
   onSendMessage: (
     content: string,
     options?: {
@@ -109,25 +110,19 @@ export function RoleStudioPanel({
   selectedNode,
   resolvedModel,
   modelOverrides,
-  onSelectRoleNode,
+  focusedRoleId,
   onSendMessage,
 }: RoleStudioPanelProps) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  // 角色卡片即使没有关联的工作流节点，也应该能点开查看定义与发送指令。
-  const [manualRoleId, setManualRoleId] = useState<ModelRole | null>(null);
 
   const roleNodes = useMemo(
     () => nodes.filter(isRoleNode),
     [nodes],
   );
 
-  // 从路线图选中节点时，详情切回该节点对应的角色。
-  useEffect(() => {
-    setManualRoleId(null);
-  }, [selectedNode?.id]);
-
-  const activeRoleId = manualRoleId ?? getRoleIdFromNode(selectedNode);
+  // 上方「主导角色」卡片选中后，下方直接铺开该角色详情。
+  const activeRoleId = focusedRoleId ?? getRoleIdFromNode(selectedNode);
   const activeRole = getStructuredRoleDefinition(activeRoleId);
   const activeRoleNode = roleNodes.find((node) => getRoleIdFromNode(node) === activeRoleId) ?? null;
   const activeRoleArtifact = findRoleArtifact(artifacts, activeRoleNode?.id ?? null);
@@ -140,11 +135,12 @@ export function RoleStudioPanel({
     [activeRoleId, nodes],
   );
   const activeRoleOverride = modelOverrides?.[activeRoleId];
+  // 对外只展示产品模型名，内部 provider/model 路由不外露。
   const activeRoleModel = activeRoleOverride
-    ? `${activeRoleOverride.provider}/${activeRoleOverride.modelId}`
+    ? getPublicModelName(activeRoleOverride.provider, activeRoleOverride.modelId)
     : resolvedModel
-      ? `${resolvedModel.provider}/${resolvedModel.modelId}`
-      : latestRoleRuntimeNode?.assignedModel ?? null;
+      ? getPublicModelName(resolvedModel.provider, resolvedModel.modelId)
+      : formatModelRouteName(latestRoleRuntimeNode?.assignedModel);
 
   if (!activeRole) {
     return (
@@ -182,59 +178,8 @@ export function RoleStudioPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className="w-[260px] shrink-0 border-r border-border/50 bg-muted/10">
-        <ScrollArea className="h-full">
-          <div className="p-3 space-y-2">
-            <div className="rounded-lg border border-border/60 bg-background p-3">
-              <div className="flex items-center gap-2">
-                <Brain className="h-4 w-4 text-violet-500" />
-                <div className="text-sm font-semibold">角色配置</div>
-              </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                在自动研究标签页中，可直接向研究员或任意工作角色发送消息。
-              </p>
-            </div>
-
-            {listStructuredRoleDefinitions().map((role) => {
-              const roleNode = roleNodes.find((node) => getRoleIdFromNode(node) === role.roleId) ?? null;
-              const isActive = role.roleId === activeRoleId;
-
-              return (
-                <button
-                  key={role.roleId}
-                  type="button"
-                  onClick={() => {
-                    setManualRoleId(role.roleId as ModelRole);
-                    if (roleNode?.id) {
-                      onSelectRoleNode?.(roleNode.id);
-                    }
-                  }}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                    isActive
-                      ? "border-primary/40 bg-primary/5"
-                      : "border-border/60 bg-background hover:bg-muted/40"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium">{zhLabel(role.roleName)}</div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        {zhLabel(role.workflowSegment)}
-                      </div>
-                    </div>
-                    <Badge variant="secondary" className={`text-[10px] ${getRoleColorToken(role.roleId)}`}>
-                      {role.category === "main_brain" ? "协调角色" : "专业角色"}
-                    </Badge>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </ScrollArea>
-      </div>
-
-      <ScrollArea className="flex-1 min-w-0">
+    <div className="h-full min-h-0">
+      <ScrollArea className="h-full w-full">
         <div className="p-4 space-y-4">
           <div className="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-background p-4">
             <div className="min-w-0">

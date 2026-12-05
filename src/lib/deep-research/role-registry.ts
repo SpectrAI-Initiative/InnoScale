@@ -89,7 +89,7 @@ export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
     defaultContextTag: "planning",
     summaryArtifactType: "research_brief",
     corePositioning:
-      "GPT-5.4-High-style main-brain for the automated research tool, responsible for context review, rigorous plan design, explicit user confirmation gates, cross-role coordination, and scientific coherence across the full workflow.",
+      "SciReasoner Max–grade main-brain for the automated research tool, responsible for context review, rigorous plan design, explicit user confirmation gates, cross-role coordination, and scientific coherence across the full workflow.",
     coreResponsibilities: [
       "Review all available workstation context before planning, including conversation history, prior decisions, existing nodes, artifacts, requirements, constraints, and role/skill contracts.",
       "Formulate a detailed, milestone-based research plan covering objectives, worker assignments, resource needs, time nodes, verification gates, and risk controls.",

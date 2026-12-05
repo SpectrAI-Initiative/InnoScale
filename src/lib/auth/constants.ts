@@ -15,4 +15,7 @@ export const AUTH_PUBLIC_API_PREFIXES = [
   "/api/auth",
   "/api/bot/feishu",
   "/api/bot/wechat",
+  // 本地预览的模型中继由服务端 fetch 调用，不携带浏览器会话；
+  // 路由内部再用 remoteAgentConfigured() 守卫，生产环境不可用。
+  "/api/llm-relay",
 ];

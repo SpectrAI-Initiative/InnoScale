@@ -51,6 +51,9 @@ export function authorizationUrl(config: OidcConfig, metadata: Metadata, state: 
     client_id: config.clientId, redirect_uri: config.redirectUri, response_type: "code",
     scope: config.scope, response_mode: "query", state, nonce: tx.nonce,
     code_challenge: digest(tx.verifier), code_challenge_method: "S256",
+    // Keep the hosted login theme in Chinese; browser Accept-Language alone can
+    // flip Keycloak to English and surface the stock locale dropdown / "or" copy.
+    ui_locales: "zh-CN",
   })) url.searchParams.set(key, value);
   return url.toString();
 }

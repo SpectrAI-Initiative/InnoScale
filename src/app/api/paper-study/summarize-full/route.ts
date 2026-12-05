@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
-import { billingGate } from "@/lib/runtime/billing-contract/default";
+import { paperBilling, type SettlePaperUsage } from "../paper-billing";
 import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
 import { buildPaperQuickSummaryPrompt } from "@/lib/ai/paper-prompts";
 import { jsonError } from "@/lib/api-errors";
@@ -14,7 +14,7 @@ import { extractPaperFullContent } from "../extract-paper-text";
  * 本地预览没有模型密钥时，把全文塞进远端 summarize 接口的 abstract 字段，
  * 这样无需改线上部署也能让远端模型基于全文总结。
  */
-async function summarizeFull(req: NextRequest) {
+async function summarizeFull(req: NextRequest, settle: SettlePaperUsage) {
   try {
     const body = (await req.json()) as {
       article?: Record<string, unknown>;
@@ -78,7 +78,7 @@ async function summarizeFull(req: NextRequest) {
       abortSignal: req.signal,
     });
 
-    return NextResponse.json({ summary: text, basis });
+    return NextResponse.json({ summary: text, basis, credits: await settle() });
   } catch (error) {
     if (error instanceof InsufficientCreditsError) throw error;
     console.error("Paper full summary error:", error);
@@ -88,5 +88,5 @@ async function summarizeFull(req: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  return billingGate.guardRequest(request, () => summarizeFull(request));
+  return paperBilling(request, "总结", settle => summarizeFull(request, settle));
 }
