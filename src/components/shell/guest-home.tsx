@@ -1,8 +1,7 @@
 "use client";
 
-import { BRAND_LOGO } from "@/components/auth/auth-shell";
-import { buildIdentityStartHref } from "@/lib/auth/oidc/start-url";
-import { useCallback, useEffect, type CSSProperties } from "react";
+import { QuickAuthDialog } from "@/components/auth/quick-auth-dialog";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -20,6 +19,9 @@ import {
   Zap,
 } from "lucide-react";
 
+const BRAND_LOGO =
+  "/innoscale-logo.png";
+
 const CHIPS = [
   { icon: FileSearch, label: "读一篇论文" },
   { icon: FlaskConical, label: "分析实验数据" },
@@ -28,19 +30,22 @@ const CHIPS = [
 
 /**
  * Signed-out surface: the same conversation shell a signed-in user sees, with
- * empty data. Authentication leaves the page via full-page OIDC redirect.
+ * empty data. Authentication actions open the branded OneID card.
  */
 /** 新手引导第 1 步「下一步」触发的全局登录事件 */
 export const OPEN_LOGIN_EVENT = "innoscale:open-login";
 
-function beginLogin() {
-  window.location.assign(buildIdentityStartHref("login", new URLSearchParams({ next: "/enter" })));
-}
-
-export function GuestHome() {
+export function GuestHome({ authHref }: { authHref?: string } = {}) {
+  const [href, setHref] = useState<string | null>(authHref ?? null);
   const goLogin = useCallback(() => {
-    beginLogin();
+    const finish = new URLSearchParams({ embedded: "1", next: "/enter" });
+    const start = new URLSearchParams({ next: `/login?${finish}` });
+    setHref(`/api/auth/oidc/start?${start}`);
   }, []);
+  const closeAuth = () => {
+    setHref(null);
+    if (authHref) window.history.replaceState(null, "", "/");
+  };
 
   useEffect(() => {
     window.addEventListener(OPEN_LOGIN_EVENT, goLogin);
@@ -108,28 +113,28 @@ export function GuestHome() {
               <div className="ibe-sub">从第一个问题开始，推进你的科研工作。</div>
             </div>
 
-            <button type="button" className="ib-agent-composer guest-composer" onClick={goLogin}
+            <div className="ib-agent-composer guest-composer" onClick={goLogin} role="button" tabIndex={0}
               style={{ "--ib-input-height": "64px" } as CSSProperties}
-              aria-label="登录后输入问题或任务">
+              onKeyDown={(event) => { if (event.key === "Enter") goLogin(); }}>
               <div className="ib-agent-composer-inner">
                 <div className="guest-composer-row">
                   <span className="guest-ph">输入问题或任务，/ 选择技能</span>
                 </div>
-                <div className="ib-agent-tools guest-tools" aria-hidden="true">
-                  <span className="guest-tool"><Plus /></span>
-                  <span className="guest-tool">
+                <div className="ib-agent-tools guest-tools">
+                  <button type="button" className="guest-tool" data-tip="上传文件"><Plus /></button>
+                  <button type="button" className="guest-tool" data-tip="模型">
                     <SlidersHorizontal /><span>SciReasoner</span><ChevronDown className="guest-tool-chev" />
-                  </span>
-                  <span className="guest-tool">
+                  </button>
+                  <button type="button" className="guest-tool" data-tip="智能体">
                     <span>智能体</span><ChevronDown className="guest-tool-chev" />
-                  </span>
+                  </button>
                   <span className="guest-tool-sep">
-                    <span className="guest-tool"><Mic /></span>
-                    <span className="ib-agent-send guest-send guest-tool-send"><ArrowUp /></span>
+                    <button type="button" className="guest-tool" data-tip="语音"><Mic /></button>
+                    <span className="ib-agent-send guest-send guest-tool-send" aria-hidden="true"><ArrowUp /></span>
                   </span>
                 </div>
               </div>
-            </button>
+            </div>
 
             <div className="ib-empty-chips">
               {CHIPS.map(({ icon: Icon, label }) => (
@@ -142,6 +147,8 @@ export function GuestHome() {
           </div>
         </div>
       </section>
+
+      <QuickAuthDialog href={href} onClose={closeAuth} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
     </main>
   );
 }

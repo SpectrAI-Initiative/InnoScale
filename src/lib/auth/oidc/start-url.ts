@@ -10,7 +10,6 @@ export function accountEntryHref(action: AccountAction, source: URLSearchParams,
   return url.pathname + url.search;
 }
 
-/** Full-page OIDC start URL. Credential UI stays on Keycloak; the app only resumes after callback. */
 export function buildIdentityStartHref(
   action: AccountAction,
   source: URLSearchParams,
@@ -21,7 +20,7 @@ export function buildIdentityStartHref(
   const params = new URLSearchParams({
     next: parseCliHandoffParams(source)
       ? accountEntryHref("login", source)
-      : action === "register" ? `/enter?${onboarding}` : destination,
+      : action === "register" && source.get("embedded") !== "1" ? `/enter?${onboarding}` : destination,
   });
   if (action === "register") params.set("action", "register");
   if (email) params.set("email", email);
