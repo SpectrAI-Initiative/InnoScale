@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
-import { billingRequest } from "@/lib/billing/http";
-import { InsufficientCreditsError } from "@/lib/billing/ledger";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
+import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
 import { buildPaperQuickSummaryPrompt } from "@/lib/ai/paper-prompts";
 import { jsonError } from "@/lib/api-errors";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
@@ -88,5 +88,5 @@ async function summarizeFull(req: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  return billingRequest(request, () => summarizeFull(request));
+  return billingGate.guardRequest(request, () => summarizeFull(request));
 }

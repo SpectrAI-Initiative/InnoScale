@@ -32,6 +32,10 @@ const eslintConfig = defineConfig([
     ".admin-cli/**",
     // Local Sphinx virtual environment
     ".venv-docs/**",
+    // Local probes / scratch (not shipped)
+    ".runtime/**",
+    // Bundled skill scripts (not app TypeScript)
+    "skills/**",
   ]),
 ]);
 

@@ -10,10 +10,8 @@ import type { DeepResearchSession } from "@/lib/deep-research/types";
 import { isCompletedSessionStatus } from "@/lib/deep-research/session-status";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import type { Workspace } from "@/types";
+import { BRAND_LOGO } from "@/components/auth/auth-shell";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
-
-const BRAND_LOGO =
-  "/innoscale-logo.png";
 
 interface WorkspaceRailProps {
   workspaces: Workspace[];

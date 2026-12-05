@@ -1,4 +1,4 @@
-import type { ReplyUsage } from "@/lib/billing/reply-usage-types";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
 import type {
   DeepResearchConfig,
   BudgetUsage,

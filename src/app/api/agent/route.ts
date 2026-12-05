@@ -1,13 +1,14 @@
 import { stageWorkspaceSkillAssets } from "@/lib/skills/workspace-skill-assets";
 import { withWorkspaceAttachmentContext } from "@/lib/agent/workspace-attachments";
 import { randomUUID } from "node:crypto";
-import { createAgentReplyMeter } from "@/lib/billing/agent-reply-usage";
-import { billingRequest } from "@/lib/billing/http";
-import { withBillingUser } from "@/lib/billing/model";
-import { issueContinuation, verifyContinuation, type AgentTurnUsage } from "@/lib/billing/agent-continuation";
-import { isAgentContinuation, type ReplyUsage } from "@/lib/billing/reply-usage-types";
-import { consumeAgentContinuation, InsufficientCreditsError, ensurePeriodFreeGrant, getUsage, settleAgentTurn } from "@/lib/billing/ledger";
-import { billingEnforced } from "@/lib/billing/model";
+import { billingGate, usageMeter } from "@/lib/runtime/billing-contract/default";
+import {
+  InsufficientCreditsError,
+  isAgentContinuation,
+  type AgentContinuationScope,
+  type AgentTurnUsage,
+  type ReplyUsage,
+} from "@/lib/runtime/billing-contract/types";
 import { NextRequest } from "next/server";
 import { streamText, convertToModelMessages, UIMessage, stepCountIs } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -36,20 +37,20 @@ async function billingPostHandler(req: NextRequest) {
     if (workspaceAccess instanceof Response) {
       return workspaceAccess;
     }
-    const enforceCredits = billingEnforced();
+    const enforceCredits = billingGate.isEnforced();
     const billingSessionId = typeof sessionId === "string" && HISTORY_ID_RE.test(sessionId) ? sessionId : null;
-    const billingScope: Parameters<typeof issueContinuation>[0] = [
+    const billingScope: AgentContinuationScope = [
       workspaceAccess.auth.user.id, workspaceAccess.workspace.id, billingSessionId,
     ];
     const last = Array.isArray(uiMessages) ? uiMessages.at(-1) : undefined;
     const previous = Array.isArray(uiMessages) ? uiMessages.at(-2) : undefined;
     const continuation = enforceCredits && last && isAgentContinuation(last) && previous?.role === "assistant"
-      ? verifyContinuation(billingScope, previous.id, previous.metadata?.billingContinuation) : null;
+      ? usageMeter.verifyContinuation(billingScope, previous.id, previous.metadata?.billingContinuation) : null;
     const expires = continuation?.expires ?? Date.now() + 30 * 60 * 1000;
     const remaining = continuation ? continuation.remaining - 1 : mode === "long-agent" ? 100 : 20;
     if (enforceCredits && !continuation) {
-      await ensurePeriodFreeGrant(workspaceAccess.auth.user.id);
-      if ((await getUsage(workspaceAccess.auth.user.id)).balanceCredits <= 0) throw new InsufficientCreditsError();
+      await billingGate.ensurePeriodGrant(workspaceAccess.auth.user.id);
+      await billingGate.assertAdmissible(workspaceAccess.auth.user.id);
     }
     const pathAccess = await requirePathAccess(req, cwd);
     if (pathAccess instanceof Response) {
@@ -257,11 +258,11 @@ async function billingPostHandler(req: NextRequest) {
       typeof uiLocale === "string" ? uiLocale : undefined
     );
 
-    if (continuation && !await consumeAgentContinuation(workspaceAccess.auth.user.id, previous.id)) {
+    if (continuation && !await usageMeter.consumeContinuation(workspaceAccess.auth.user.id, previous.id)) {
       return new Response("Agent continuation already used", { status: 409 });
     }
     const runId = randomUUID();
-    const reply = createAgentReplyMeter({
+    const reply = usageMeter.createReplyMeter({
       agentRunId: runId,
       agentWorkspaceId: workspaceAccess.workspace.id,
       agentSessionId: billingSessionId,
@@ -270,7 +271,7 @@ async function billingPostHandler(req: NextRequest) {
     let hasReplyText = false;
     let settledUsage: ReplyUsage | undefined;
     let nextReceipt: string | undefined;
-    const result = withBillingUser(workspaceAccess.auth.user.id, () => streamText({
+    const result = billingGate.runWithUser(workspaceAccess.auth.user.id, () => streamText({
       model,
       system: systemPrompt,
       messages: modelMessages,
@@ -290,9 +291,9 @@ async function billingPostHandler(req: NextRequest) {
                 credits: current.credits + (previousUsage?.credits ?? 0),
               };
               if (part.finishReason === "tool-calls" && remaining > 0) {
-                nextReceipt = issueContinuation(billingScope, runId, expires, remaining, usage);
+                nextReceipt = usageMeter.issueContinuation(billingScope, runId, expires, remaining, usage);
               } else if (part.finishReason === "stop" && hasReplyText) {
-                await settleAgentTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal);
+                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal);
                 settledUsage = { status: "settled", ...usage };
               }
             }
@@ -341,11 +342,11 @@ async function billingPostHandler(req: NextRequest) {
 
 export async function POST(...args: Parameters<typeof billingPostHandler>) {
   const [request] = args;
-  if (billingEnforced()) {
+  if (billingGate.isEnforced()) {
     const body = await request.clone().json().catch(() => null);
     const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined;
     // The handler verifies the prior server receipt before bypassing the balance check.
     if (last && isAgentContinuation(last)) return billingPostHandler(request);
   }
-  return billingRequest(request, () => billingPostHandler(request));
+  return billingGate.guardRequest(request, () => billingPostHandler(request));
 }

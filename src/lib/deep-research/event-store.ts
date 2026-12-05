@@ -1,5 +1,5 @@
-import { persistResearchUsage } from "@/lib/billing/research-reply-usage";
-import type { ReplyUsage } from "@/lib/billing/reply-usage-types";
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
 import { NODE_DETAIL_ONLY_DISPLAY } from "./node-transcript";
 import { db } from "@/lib/db";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
@@ -317,7 +317,7 @@ export async function addMessage(
     createdAt: now,
   });
   if (role === "main_brain" && metadata?.display !== NODE_DETAIL_ONLY_DISPLAY) {
-    await persistResearchUsage(sessionId, write);
+    await usageMeter.persistResearchUsage(sessionId, write);
   } else {
     await write();
   }

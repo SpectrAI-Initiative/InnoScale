@@ -20,9 +20,9 @@ App env uses `AUTH_OIDC_*` only. Do not put `KC_DB_*` into
 
 ## Email-first signup and the handoff theme
 
-Deploy the application and the `innoscale/login` theme as a pair. The guest
-dialog embeds the real same-origin OneID form. The full-page entry opens it
-directly. Keep cross-origin framing blocked and leave Direct Access Grants off.
+Deploy the application and the `innoscale/login` theme as a pair. The app
+uses full-page OIDC redirects into the same-origin `/auth` Keycloak UI (no
+iframe). Keep cross-origin framing blocked and leave Direct Access Grants off.
 
 1. In Daily, export the realm User Profile configuration from
    `GET /admin/realms/innoscale/users/profile` and keep the original for rollback.
@@ -35,9 +35,9 @@ directly. Keep cross-origin framing blocked and leave Direct Access Grants off.
    its normal deployment path. The password page shows one input in a browser
    with scripts enabled. Keycloak continues to validate its native form and
    password policy.
-4. Use a fresh Daily test email. Open the app registration entry, submit the
-   email, follow the Mailpit link, set a password, then set a display nickname
-   in the application. Test login from the guest dialog and from the full page.
+4. Use a fresh Daily test email. Open `/register` or the homepage login
+   control, submit the email on the Keycloak page, follow the verification
+   link, set a password, then set a display nickname in the application.
    Nicknames are not part of OneID credentials and may repeat.
 
 To roll back, restore the previous theme and the saved User Profile document.

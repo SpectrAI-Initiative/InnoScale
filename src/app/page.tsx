@@ -9,12 +9,14 @@ export default async function HomePage({
   searchParams,
 }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
+  // Daily gateway may rewrite email action links to /?oneid=continue&key=...
+  // Finish those flows as a top-level IdP page, not an app dialog iframe.
   if (params.oneid === "continue" && typeof params.key === "string") {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (key !== "oneid" && typeof value === "string") query.set(key, value);
     }
-    return <GuestHome authHref={`/auth/realms/innoscale/login-actions/action-token?${query}`} />;
+    redirect(`/auth/realms/innoscale/login-actions/action-token?${query}`);
   }
   const auth = await getAuthContext();
   if (auth) {
@@ -27,9 +29,9 @@ export default async function HomePage({
   const action = params.account;
   if (action === "register" || action === "login") {
     const next = resolveSafeRedirectPath(typeof params.next === "string" ? params.next : null, "/enter");
-    const finish = new URLSearchParams({ embedded: "1", next });
-    const source = new URLSearchParams({ embedded: "1", next: `/login?${finish}` });
-    return <GuestHome authHref={buildIdentityStartHref(action, source, typeof params.email === "string" ? params.email : undefined)} />;
+    const source = new URLSearchParams({ next });
+    if (typeof params.email === "string") source.set("email", params.email);
+    redirect(buildIdentityStartHref(action, source, typeof params.email === "string" ? params.email : undefined));
   }
   return <GuestHome />;
 }

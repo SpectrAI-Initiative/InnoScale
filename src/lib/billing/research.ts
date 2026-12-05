@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { deepResearchSessions, workspaces } from "@/lib/db/schema";
 import { withResearchUsage } from "./research-reply-usage";
 import { billingEnforced, withBillingUser } from "./model";
-import { ensurePeriodFreeGrant, getUsage, InsufficientCreditsError } from "./ledger";
+import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
+import { ensurePeriodFreeGrant, getUsage } from "./ledger";
 async function researchOwner(sessionId: string) {
   const [row] = await db.select({ userId: workspaces.ownerUserId }).from(deepResearchSessions)
     .innerJoin(workspaces, eq(deepResearchSessions.workspaceId, workspaces.id))

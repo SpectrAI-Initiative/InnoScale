@@ -3,13 +3,16 @@ import { randomUUID } from "node:crypto";
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelV3, LanguageModelV3Usage } from "@ai-sdk/provider";
 import { commit, openUsage, releaseUnverifiedReservation } from "./ledger";
-import type { AgentReplyMeter } from "./agent-reply-usage";
+import type { AgentReplyMeter } from "@/lib/runtime/billing-contract/types";
 import { recordResearchSettlement } from "./research-reply-usage";
 import { tokensToCredits } from "./credits";
 
 const owners = new AsyncLocalStorage<{ userId: string; reply?: AgentReplyMeter }>();
 export function withBillingUser<T>(userId: string, work: () => T, reply?: AgentReplyMeter): T {
   return owners.run({ userId, reply }, work);
+}
+export function activeBillingUserId(): string | undefined {
+  return owners.getStore()?.userId;
 }
 export function billingEnforced() {
   const value = process.env.BILLING_ENFORCEMENT_ENABLED ?? "false";

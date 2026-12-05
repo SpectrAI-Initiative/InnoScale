@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CalendarDays, Check, Copy, TrendingUp, Zap } from "lucide-react";
+import { CalendarDays, Check, TrendingUp, Zap } from "lucide-react";
 import { toast } from "sonner";
 import useSWR from "swr";
 import type { SubscriptionView, TrendRange, UsageView } from "@/lib/billing/presentation";
@@ -95,18 +95,6 @@ export function SubscriptionSettings({ userId }: { userId?: string }) {
         <div className="bl2-mini"><span>自然月 · 上海时间</span><b>{data.period}</b>
           {plan.nextGrantAt && <i>下次发放 {date.format(new Date(plan.nextGrantAt))}</i>}
         </div>
-      </div>
-      <div className="bl2-keycard">
-        <div>
-          <h3>API AccessKey</h3>
-          <p>{data.accessKey.masked ? "系统自动分配。当前版本暂不开放自助创建或轮换。" : "领取额度或人工加额后，系统自动分配。"}</p>
-        </div>
-        {data.accessKey.masked && <div className="bl2-keyval">
-          <code>{data.accessKey.masked}</code>
-          <button type="button" aria-label="复制脱敏 AccessKey" title="复制脱敏 AccessKey" onClick={() => {
-            if (data.accessKey.masked) void copyValue(data.accessKey.masked, "脱敏 AccessKey");
-          }}><Copy size={14} /></button>
-        </div>}
       </div>
       <ContactCard contact={data.contact} />
       <p className="bl2-footnote">

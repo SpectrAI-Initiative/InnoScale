@@ -1,4 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import crypto from "crypto";
@@ -129,5 +129,5 @@ IMPORTANT: The "abstract" field must contain the actual research summary, NOT au
 }
 
 export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
-  return billingRequest(args[0], () => billingPOSTHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

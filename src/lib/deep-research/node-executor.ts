@@ -1,7 +1,7 @@
 import { relayErrorFromText } from "@/lib/ai/remote-agent-proxy";
 import { buildLeadRolePromptBlock } from "./role-registry";
-import { persistResearchUsage } from "@/lib/billing/research-reply-usage";
-import type { ReplyUsage } from "@/lib/billing/reply-usage-types";
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
 import { generateText, stepCountIs } from "ai";
 import type { LanguageModel } from "ai";
 import { getModelForRole, getModelChainForRole, checkBudget, trackUsage } from "./model-router";
@@ -138,7 +138,7 @@ export async function executeNode(
           billingUsage && art.provenance ? { ...art.provenance, billingUsage } : art.provenance ?? undefined,
         );
         const created = art.artifactType === "final_report" && art.provenance
-          ? await persistResearchUsage(ctx.session.id, write)
+          ? await usageMeter.persistResearchUsage(ctx.session.id, write)
           : await write();
         createdArtifacts.push(created);
       }

@@ -18,6 +18,14 @@ else
     root=$(echo "$root" | xargs)  # trim whitespace
     if [ -d "$root" ]; then
       echo "  [ok] workspace root exists: $root"
+      # Per-user dirs live under <root>/users/<userId>. Ensure the shared
+      # users/ prefix is creatable by the app user so /api/settings does not
+      # 500 on EACCES and the UI does not treat that as "AI unavailable".
+      if mkdir -p "$root/users" 2>/dev/null; then
+        echo "  [ok] workspace users prefix writable: $root/users"
+      else
+        echo "  [warn] cannot create $root/users — fix host mount ownership (app uid must write here)"
+      fi
     else
       echo "  [warn] workspace root missing: $root - mount it as a volume"
     fi
@@ -47,6 +55,11 @@ case "$DATABASE_URL" in
   mysql://*) echo "  [ok] DATABASE_URL points to MySQL" ;;
   "") echo "ERROR: DATABASE_URL is not set. Set it to mysql://user:password@host:3306/database"; exit 1 ;;
   *) echo "ERROR: DATABASE_URL must start with mysql:// (SQLite is no longer supported)"; exit 1 ;;
+esac
+case "${BILLING_DATABASE_URL:-}" in
+  "") echo "  [warn] BILLING_DATABASE_URL unset; billing falls back to business DATABASE_URL" ;;
+  mysql://*) echo "  [ok] BILLING_DATABASE_URL points to MySQL" ;;
+  *) echo "ERROR: BILLING_DATABASE_URL must start with mysql:// when set"; exit 1 ;;
 esac
 echo "==> Database migrations will run during app startup"
 

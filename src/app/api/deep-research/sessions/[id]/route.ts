@@ -1,4 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import { deleteSession, updateSession } from "@/lib/deep-research/event-store";
@@ -170,5 +170,5 @@ function parseModelOverridesRecord(
 }
 
 export async function PATCH(...args: Parameters<typeof billingPATCHHandler>) {
-  return billingRequest(args[0], () => billingPATCHHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPATCHHandler(...args));
 }

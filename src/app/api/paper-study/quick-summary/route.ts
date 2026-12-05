@@ -1,4 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { streamText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -127,5 +127,5 @@ async function billingPOSTHandler(req: NextRequest) {
 }
 
 export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
-  return billingRequest(args[0], () => billingPOSTHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

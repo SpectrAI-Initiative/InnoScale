@@ -1,5 +1,5 @@
 import { updateSession } from "./event-store";
-import { withResearchBilling } from "@/lib/billing/research";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { runDeepResearch, resumeAfterConfirmation } from "./orchestrator";
 import type { ConfirmationOutcome } from "./types";
 
@@ -19,7 +19,7 @@ class DeepResearchRunManager {
     }
 
     const abort = new AbortController();
-    const promise = withResearchBilling(sessionId, () => runDeepResearch(sessionId, abort.signal)).catch(async (error: unknown) => {
+    const promise = billingGate.withResearchBilling(sessionId, () => runDeepResearch(sessionId, abort.signal)).catch(async (error: unknown) => {
       console.error("Deep Research billing/run failure", error);
       try { await updateSession(sessionId, { status: "failed", error: error instanceof Error ? error.message : "Research run failed" }); }
       catch (persistError) { console.error("Could not persist research failure", persistError); }
@@ -47,7 +47,7 @@ class DeepResearchRunManager {
     }
 
     const abort = new AbortController();
-    const promise = withResearchBilling(sessionId, () => resumeAfterConfirmation(
+    const promise = billingGate.withResearchBilling(sessionId, () => resumeAfterConfirmation(
       sessionId,
       nodeId,
       outcome,

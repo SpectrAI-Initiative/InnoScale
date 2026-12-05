@@ -704,3 +704,21 @@ export const userAccessKeys = mysqlTable("user_access_keys", {
   revokedAt: ts("revoked_at"),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
 }, (table) => [uniqueIndex("user_access_keys_hash_idx").on(table.tokenHash)]);
+
+/**
+ * Per-user TokenHub maas model key (sk-…). Separate from InnoScale isk_ access keys.
+ * `encryptedSecret` is AES-GCM via billing secret-crypto (purpose model-api-key).
+ * Never expose plaintext/ciphertext through user-facing billing APIs or UI.
+ */
+export const userModelApiKeys = mysqlTable("user_model_api_keys", {
+  userId: id("user_id").primaryKey().references(() => users.id),
+  provider: varchar("provider", { length: 40 }).notNull().default("tokenhub"),
+  apiKeyId: varchar("api_key_id", { length: 128 }).notNull(),
+  encryptedSecret: longtext("encrypted_secret").notNull(),
+  /** Ops-only mask; not returned by subscription/usage presentation. */
+  prefix: varchar("prefix", { length: 24 }).notNull(),
+  region: varchar("region", { length: 32 }).notNull(),
+  status: varchar("status", { length: 24 }).notNull().default("enable"),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+}, (table) => [uniqueIndex("user_model_api_keys_api_key_id_idx").on(table.apiKeyId)]);

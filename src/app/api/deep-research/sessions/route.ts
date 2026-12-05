@@ -1,4 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { listSessions, createSession, addMessage, getSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell } from "@/lib/deep-research/interface-shell";
@@ -76,5 +76,5 @@ async function billingPostHandler(req: NextRequest) {
 }
 
 export async function POST(...args: Parameters<typeof billingPostHandler>) {
-  return billingRequest(args[0], () => billingPostHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPostHandler(...args));
 }

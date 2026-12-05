@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { UIMessage } from "ai";
 import { billingDb as db } from "./database";
 import { billingLedger, billingReservations } from "@/lib/db/schema";
-import type { AgentBillingAttribution } from "./ledger";
+import type { AgentBillingAttribution } from "@/lib/runtime/billing-contract/types";
 import { withReplyUsage, type ReplyUsage } from "./reply-usage-types";
 
 type Settlement = { tokens: number; credits: number } | null;

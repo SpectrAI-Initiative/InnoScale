@@ -1,4 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride } from "@/lib/ai/provider";
@@ -102,5 +102,5 @@ React with a single short witty comment (under 60 chars). Stay in character. No 
 }
 
 export async function POST(...args: Parameters<typeof billingPostHandler>) {
-  return billingRequest(args[0], () => billingPostHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPostHandler(...args));
 }

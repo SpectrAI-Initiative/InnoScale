@@ -1,6 +1,4 @@
-import { billingRequest } from "@/lib/billing/http";
-import { requireResearchCredits } from "@/lib/billing/research";
-import { billingEnforced } from "@/lib/billing/model";
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { updateSession } from "@/lib/deep-research/event-store";
 import { ensureInterfaceShell, isInterfaceOnlySession } from "@/lib/deep-research/interface-shell";
@@ -22,7 +20,7 @@ async function billingPostHandler(req: NextRequest, { params }: DeepResearchRout
     if (access instanceof NextResponse) {
       return access;
     }
-    if (billingEnforced()) await requireResearchCredits(sessionId);
+    if (billingGate.isEnforced()) await billingGate.requireResearchCredits(sessionId);
     const session = await requireSession(sessionId);
     if (isInterfaceOnlySession(session)) {
       await ensureInterfaceShell(session);
@@ -81,5 +79,5 @@ async function billingPostHandler(req: NextRequest, { params }: DeepResearchRout
 }
 
 export async function POST(...args: Parameters<typeof billingPostHandler>) {
-  return billingRequest(args[0], () => billingPostHandler(...args));
+  return billingGate.guardRequest(args[0], () => billingPostHandler(...args));
 }

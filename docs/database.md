@@ -10,12 +10,13 @@
 
 | 变量 | 说明 |
 |------|------|
-| `DATABASE_URL` | 必填。`mysql://用户:密码@主机:端口/库名`。密码里有 `@`、`:`、`/`、`^`、`%` 等字符时要做 URL 编码 |
+| `DATABASE_URL` | 必填。业务库 `mysql://用户:密码@主机:端口/库名`。密码里有 `@`、`:`、`/`、`^`、`%` 等字符时要做 URL 编码 |
+| `BILLING_DATABASE_URL` | 必填（独立计费库）。账本 / 赠送 / 预占 / AccessKey。未设时应用回退业务库（仅兼容旧部署） |
 | `DATABASE_POOL_SIZE` | 可选，连接池大小，默认 `10` |
 
-`DATABASE_URL` 不是 `mysql://` 开头时，应用和容器入口脚本都会直接报错退出。
+`DATABASE_URL` / `BILLING_DATABASE_URL` 不是 `mysql://` 开头时，启动脚本或入口会直接报错退出。
 
-要求 MySQL 8.0.13 及以上。首个迁移会把库的默认排序规则改成 `utf8mb4_bin`，账号需要对库有 `ALTER` 权限。
+要求 MySQL 8.0.13 及以上。业务库首个迁移会把库的默认排序规则改成 `utf8mb4_bin`；计费库 schema 由 `drizzle-billing/0000_init.sql` / `scripts/migrate-billing-instance.mjs --init` / `scripts/provision-billing-cdb.py` 建好。
 
 ## 两套业务库
 
@@ -26,9 +27,22 @@
 | 访问 | 公网 + 本机 IP 白名单（加白步骤见 [开发说明](./开发说明.md) §3.1） | 仅应用 CVM 内网 IP |
 | 应用 env | `DATABASE_URL=ssm:DATABASE_URL`（local SSM） | 切换前以虚拟机运行态为准；切换后 publish 到 online SSM |
 
-身份库（Keycloak 专用）与业务库隔离，详见 [keycloak-local.md](keycloak-local.md)。
+## 两套计费库
 
-启动脚本会在拉起应用前调用 `scripts/assert-mysql-url.py` 做账号级连通性校验。
+| | daily | prod |
+|------|-------|------|
+| 实例 | `innoscale-billing-daily`（`cdb-67dh49jg`） | `innoscale-billing-prod`（`cdb-7f36my6m`） |
+| 规格 | 1C / 2Gi / 50Gi | **2C / 4Gi / 100Gi** |
+| 库名 | `innoscale_billing` | `innoscale_billing` |
+| 访问 | 公网白名单（本机联调） | **仅内网**（应用 CVM） |
+| 应用 env | `BILLING_DATABASE_URL=ssm:BILLING_DATABASE_URL`（local SSM） | 同上（online SSM） |
+| Schema | `billing_subjects` / `billing_accounts` / `billing_ledger` / `billing_period_grants` / `billing_reservations` / `user_access_keys` | 同左（已预建） |
+
+新建或补 schema：`python scripts/provision-billing-cdb.py --env daily|prod`。从业务库迁账本见 `scripts/migrate-billing-instance.mjs`。
+
+身份库（Keycloak 专用）与业务库 / 计费库隔离，详见 [keycloak-local.md](keycloak-local.md)。
+
+启动脚本会在拉起应用前调用 `scripts/assert-mysql-url.py` 校验 `DATABASE_URL` 与 `BILLING_DATABASE_URL`。
 
 ## 线上：腾讯云 MySQL
 

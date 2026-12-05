@@ -142,7 +142,7 @@ afterAll(async () => {
   vi.unstubAllEnvs();
 });
 
-async function begin(scenario = "ok", next = "/", iframe = false) {
+async function begin(scenario = "ok", next = "/") {
   const response = await handlers.startOidc(
     new NextRequest(`http://localhost:3000/api/auth/oidc/start?next=${encodeURIComponent(next)}`),
   );
@@ -155,18 +155,19 @@ async function begin(scenario = "ok", next = "/", iframe = false) {
   codes.set(code, authorization.searchParams);
   const callback = (cookie = binding, suppliedState = state) => handlers.callbackOidc(new NextRequest(
     `http://localhost:3000/api/auth/oidc/callback?code=${code}&state=${suppliedState}`,
-    { headers: { cookie: `${OIDC_COOKIE}=${cookie}`, ...(iframe && { "sec-fetch-dest": "iframe" }) } },
+    { headers: { cookie: `${OIDC_COOKIE}=${cookie}` } },
   ));
   return { callback, state, binding, response };
 }
 
 describe("OIDC local end-to-end flow", () => {
-  it("moves a Keycloak email action out of its iframe and sends a new user to choose a nickname", async () => {
+  it("sends a new Keycloak user to choose a nickname after full-page callback", async () => {
     process.env.AUTH_OIDC_PROVIDER = "keycloak";
     try {
-      const response = await (await begin("ok", "/", true)).callback();
+      const response = await (await begin("ok", "/")).callback();
       expect(response.cookies.get(AUTH_SESSION_COOKIE)?.value).toBeTruthy();
-      expect(await response.text()).toContain('window.top.location.replace("/enter?register=complete&next=%2F")');
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe("http://localhost:3000/enter?register=complete&next=%2F");
     } finally {
       process.env.AUTH_OIDC_PROVIDER = "oidc";
     }
@@ -181,14 +182,12 @@ describe("OIDC local end-to-end flow", () => {
       .toEqual({ name: "" });
   });
 
-  it("finishes an embedded login directly from the session-setting callback", async () => {
+  it("unwraps a legacy embedded returnTo into a top-level redirect", async () => {
     const returnTo = "/login?embedded=1&next=%2Fenter";
     const response = await (await begin("ok", returnTo)).callback();
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(307);
     expect(response.cookies.get(AUTH_SESSION_COOKIE)?.value).toBeTruthy();
-    expect(response.headers.get("location")).toBeNull();
-    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
-    expect(await response.text()).toContain('window.top.location.replace("/enter")');
+    expect(response.headers.get("location")).toBe("http://localhost:3000/enter");
   });
 
   it("creates a regular user and a local session, rejecting password login", async () => {

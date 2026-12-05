@@ -1,4 +1,4 @@
-import { meteredModel } from "@/lib/billing/model";
+import { modelVendorKeys, usageMeter } from "@/lib/runtime/billing-contract/default";
 import { createOpenAI } from "@ai-sdk/openai";
 import { shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
 import { db } from "@/lib/db";
@@ -35,8 +35,33 @@ export function isAIAvailable(): boolean {
 const perModelProviderCache = new Map<string, ReturnType<typeof createOpenAI>>();
 
 /**
+ * Prefer the per-user TokenHub sk- when a billing user is in scope; else platform env key.
+ */
+async function resolveOutboundApiKey(platformKey: string): Promise<string> {
+  const userId = modelVendorKeys.activeUserId();
+  if (!userId) return platformKey;
+  try {
+    const userKey = await modelVendorKeys.resolveSecret(userId);
+    if (userKey) return userKey;
+  } catch (error) {
+    console.error("[provider] failed to resolve per-user TokenHub key", error);
+  }
+  return platformKey;
+}
+
+function createBillingAwareFetch(platformKey: string): typeof fetch {
+  return async (input, init) => {
+    const apiKey = await resolveOutboundApiKey(platformKey);
+    const headers = new Headers(init?.headers);
+    if (apiKey) headers.set("Authorization", `Bearer ${apiKey}`);
+    return fetch(input, { ...init, headers });
+  };
+}
+
+/**
  * OpenAI-compatible TokenHub client.
  * Resolution order: per-model base URL, vendor base URL, then the TokenHub default.
+ * Outbound Authorization is swapped to the active user's TokenHub key when present.
  */
 function getPerModelProvider(
   providerId: string,
@@ -57,12 +82,14 @@ function getPerModelProvider(
     ? relayBaseUrl
     : env[perModelEnvVar] || env[vendorEnvVar] || TOKENHUB_DEFAULT_BASE_URL;
 
-  const cacheKey = `${providerId}:${modelId}:${baseURL}`;
+  const cacheKey = `${providerId}:${modelId}:${baseURL}:${useRelay ? "relay" : "direct"}`;
   let cached = perModelProviderCache.get(cacheKey);
   if (!cached) {
     cached = createOpenAI({
-      apiKey: useRelay ? "local-relay" : rawKey,
+      // Placeholder; createBillingAwareFetch rewrites Authorization per request.
+      apiKey: useRelay ? "local-relay" : rawKey || "missing-platform-key",
       baseURL,
+      ...(useRelay ? {} : { fetch: createBillingAwareFetch(rawKey) }),
     });
     perModelProviderCache.set(cacheKey, cached);
   }
@@ -91,7 +118,9 @@ export { resolveRuntimeModel } from "./models";
 function buildLanguageModel(provider: string, modelId: string): LanguageModel {
   const resolved = resolveRuntimeModel(provider, modelId);
   assertActiveModel(resolved.providerId, resolved.modelId);
-  return meteredModel(getPerModelProvider(resolved.providerId, resolved.modelId));
+  return usageMeter.wrapModel(
+    getPerModelProvider(resolved.providerId, resolved.modelId) as Parameters<typeof usageMeter.wrapModel>[0],
+  ) as LanguageModel;
 }
 
 /**

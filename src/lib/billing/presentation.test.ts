@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { usageView } from "./presentation";
+import { subscriptionView, usageView } from "./presentation";
 
 vi.mock("./database", () => ({
   billingDb: {
@@ -28,5 +28,15 @@ describe("usage period and next grant", () => {
 
     expect(usage.period).toBe("2026-12");
     expect(usage.nextGrantAt).toBe(nextGrantAt);
+  });
+});
+
+describe("subscription presentation", () => {
+  it("does not expose platform AccessKeys or TokenHub model secrets", async () => {
+    const subscription = await subscriptionView("test-user", new Date("2026-12-04T12:00:00+08:00"));
+    expect(subscription).not.toHaveProperty("accessKey");
+    expect(subscription).not.toHaveProperty("modelApiKey");
+    expect(subscription).not.toHaveProperty("tokenHubKey");
+    expect(JSON.stringify(subscription)).not.toMatch(/isk_|sk-|encrypted_secret|apiKeyId/i);
   });
 });

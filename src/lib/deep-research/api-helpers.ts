@@ -1,4 +1,4 @@
-import { InsufficientCreditsError } from "@/lib/billing/ledger";
+import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
 import { NextResponse, type NextRequest } from "next/server";
 import { getConfiguredModelSelection } from "@/lib/ai/provider";
 import { requireDeepResearchSessionAccess } from "@/lib/auth/ownership";

@@ -149,7 +149,7 @@ export function ConversationStyleSettings() {
 
 /* ── 计费：订阅与用量 ──────────────────────────────────────────────
  * 数据模型与接口文档保持一致：
- *   /api/billing/subscription  → 套餐、额度规则、AccessKey
+ *   /api/billing/subscription  → 套餐、额度规则
  *   /api/billing/usage         → 余额、构成、趋势、流水
  * 后端未接入前使用同结构示例数据，字段语义已按真实账本设计。
  */

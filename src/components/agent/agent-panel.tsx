@@ -48,6 +48,7 @@ import { SkillParameterDialog } from "@/components/skills/skill-parameter-dialog
 import { ParticleEffect, FloatingOrbs } from "@/components/ui/particle-effect";
 import type { Skill } from "@/types";
 import { swrFetcher as fetcher } from "@/lib/fetcher";
+import type { ClientAppSettings } from "@/lib/settings-client";
 import { useModelSelection } from "@/lib/hooks/use-model-selection";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import {
@@ -264,16 +265,16 @@ export function AgentPanel({
     open: showMessageSelect || showMemoryPreview,
   });
 
-  const { data: settings } = useSWR("/api/settings", fetcher);
+  const { data: settings } = useSWR<ClientAppSettings>("/api/settings", fetcher);
   // 本地通过 /api/agent 远程代理调用线上模型时，本机无需配置 API Key。
   // 代理已就绪即视为 AI 可用；settings 尚未返回时乐观启用，避免闪出「AI 不可用」误导文案。
   // 只有服务端明确返回「无本地 key 且未配置代理」才判定不可用。
   const aiEnabled = !settings
     ? true
-    : Boolean(settings.hasAIKey || (settings as { remoteModelProxy?: boolean }).remoteModelProxy);
+    : Boolean(settings.hasAIKey || settings.remoteModelProxy);
 
   const configuredProviderIds = useMemo(() => {
-    const configured = settings?.configuredProviders as string[] | undefined;
+    const configured = settings?.configuredProviders;
     const ids = (configured ?? []).filter(
       (id): id is ProviderId => Boolean(PROVIDERS[id as ProviderId]),
     );
@@ -1675,15 +1676,20 @@ export function AgentPanel({
                 value={selectedProvider === "scireasoner" ? (selectedModel ?? "") : ""}
                 onValueChange={(modelId) => handleModelChange("scireasoner", modelId)}
               >
-                <DropdownMenuRadioItem value={PROVIDERS.scireasoner.models[0].id}>
-                  <span className={`ib-opt-row${selectedProvider === "scireasoner" ? " active" : ""}`}>
-                    <span className="ib-opt-main">
-                      <span className="ib-opt-name">{PROVIDERS.scireasoner.models[0].name}</span>
-                      <span className="ib-opt-desc">科研专用</span>
-                    </span>
-                    {selectedProvider === "scireasoner" ? <Check className="ib-opt-check" /> : null}
-                  </span>
-                </DropdownMenuRadioItem>
+                {PROVIDERS.scireasoner.models.map((model) => {
+                  const active = selectedProvider === "scireasoner" && selectedModel === model.id;
+                  return (
+                    <DropdownMenuRadioItem key={model.id} value={model.id}>
+                      <span className={`ib-opt-row${active ? " active" : ""}`}>
+                        <span className="ib-opt-main">
+                          <span className="ib-opt-name">{model.name}</span>
+                          <span className="ib-opt-desc">科研专用</span>
+                        </span>
+                        {active ? <Check className="ib-opt-check" /> : null}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  );
+                })}
               </DropdownMenuRadioGroup>
               <DropdownMenuRadioGroup
                 value={selectedProvider === "deepseek" ? (selectedModel ?? "") : ""}

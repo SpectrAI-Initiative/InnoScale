@@ -1,6 +1,6 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { billingDb as db } from "./database";
-import { billingAccounts, billingLedger, userAccessKeys } from "@/lib/db/schema";
+import { billingAccounts, billingLedger } from "@/lib/db/schema";
 import { billingPeriodId, PERIOD_TIME_ZONE, TOKENS_PER_CREDIT } from "./credits";
 import { freeGrantPolicy } from "./config";
 
@@ -38,11 +38,8 @@ function contact() {
 }
 
 export async function subscriptionView(userId: string, now = new Date()) {
+  void userId;
   const policy = billingPolicy(now);
-  const [key] = await db.select({
-    prefix: userAccessKeys.prefix, createdAt: userAccessKeys.createdAt, revokedAt: userAccessKeys.revokedAt,
-  }).from(userAccessKeys).where(eq(userAccessKeys.userId, userId));
-  const assigned = Boolean(key && !key.revokedAt);
   return {
     period: policy.period, timezone: policy.timezone,
     plan: {
@@ -50,12 +47,6 @@ export async function subscriptionView(userId: string, now = new Date()) {
       periodType: "monthly", periodCredits: policy.periodCredits, freeWindowUntil: policy.freeWindowUntil,
       tokensPerCredit: policy.tokensPerCredit, tokenEquivalent: policy.periodCredits * policy.tokensPerCredit,
       nextGrantAt: policy.nextGrantAt, carryOverUnused: policy.carryOverUnused,
-    },
-    accessKey: {
-      status: assigned ? "assigned" : "unassigned",
-      masked: assigned ? key.prefix + "…" : null,
-      createdAt: assigned ? key.createdAt : null,
-      selfService: false,
     },
     contact: contact(), dataSource: "live" as const, updatedAt: now.toISOString(),
   };

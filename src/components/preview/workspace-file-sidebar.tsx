@@ -18,11 +18,11 @@ export function WorkspaceFileSidebar({ activePath, onSelect, workspaceHref }: {
   const [edits, setEdits] = useState<Record<string, boolean>>({});
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
 
-  useEffect(() => {
-    if (activePath) setPaths(existing => existing.includes(activePath) ? existing : [...existing, activePath]);
-  }, [activePath]);
-
-  const tabs = activePath && !paths.includes(activePath) ? [...paths, activePath] : paths;
+  // Remember opened files when the active path changes (adjust state during render — React-approved).
+  if (activePath && !paths.includes(activePath)) {
+    setPaths([...paths, activePath]);
+  }
+  const tabs = paths;
 
   function close(path: string) {
     if (dirty[path] && !window.confirm("这个文件有未保存的更改。关闭并放弃更改？")) return;

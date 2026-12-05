@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { UIMessage } from "ai";
-import { loadAgentReplyUsage } from "@/lib/billing/agent-reply-usage";
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
 import { withReplyUsage } from "@/lib/billing/reply-usage-types";
 import { jsonError } from "@/lib/api-errors";
 import { requireWorkspaceAccess } from "@/lib/auth/ownership";
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     if (access instanceof NextResponse) return access;
     const ownerUserId = historyOwnerId(access.workspace);
     const record = await getAgentHistoryStore().getSession(ownerUserId, workspaceId, sessionId);
-    const messages = await loadAgentReplyUsage(access.auth.user.id, workspaceId, sessionId, record.messages);
+    const messages = await usageMeter.loadAgentReplyUsage(access.auth.user.id, workspaceId, sessionId, record.messages);
     return NextResponse.json({ ...record, messages });
   } catch (error) {
     return agentHistoryError(error, "Failed to load agent session");

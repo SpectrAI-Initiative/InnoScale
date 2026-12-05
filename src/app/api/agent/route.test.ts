@@ -11,8 +11,10 @@ const mocks = vi.hoisted(() => ({
   requireSkillAccess: vi.fn(),
   requireWorkspaceAccess: vi.fn(),
   skillRows: [] as unknown[],
-  settleAgentTurn: vi.fn(),
-  consumeAgentContinuation: vi.fn(),
+  settleTurn: vi.fn(),
+  consumeContinuation: vi.fn(),
+  issueContinuation: vi.fn(),
+  verifyContinuation: vi.fn(),
 }));
 
 vi.mock("ai", () => ({
@@ -22,22 +24,43 @@ vi.mock("ai", () => ({
     toUIMessageStreamResponse: () => new Response("ok"),
   })),
 }));
-vi.mock("@/lib/billing/http", () => ({
-  billingRequest: (_req: unknown, handler: () => Promise<Response>) => handler(),
-}));
-vi.mock("@/lib/billing/ledger", () => ({
-  settleAgentTurn: mocks.settleAgentTurn,
-  consumeAgentContinuation: mocks.consumeAgentContinuation,
-  ensurePeriodFreeGrant: vi.fn(),
-  getUsage: vi.fn(async () => ({ balanceCredits: 10 })),
-  InsufficientCreditsError: class extends Error {},
-}));
-vi.mock("@/lib/billing/agent-reply-usage", () => ({
-  createAgentReplyMeter: (attribution: unknown) => ({
-    attribution,
-    usage: () => ({ status: "settled", tokens: 20001, credits: 2 }),
-  }),
-}));
+vi.mock("@/lib/runtime/billing-contract/default", async () => {
+  const continuation = await import("@/lib/runtime/billing-contract/continuation");
+  return {
+    billingGate: {
+      isEnforced: () => process.env.BILLING_ENFORCEMENT_ENABLED === "true",
+      ensurePeriodGrant: vi.fn(),
+      assertAdmissible: vi.fn(),
+      assertAvailable: vi.fn(),
+      runWithUser: (_userId: string, work: () => unknown, _reply?: unknown) => work(),
+      guardRequest: (_req: unknown, handler: () => Promise<Response>) => handler(),
+      requireResearchCredits: vi.fn(),
+      withResearchBilling: (_id: string, work: () => Promise<unknown>) => work(),
+    },
+    usageMeter: {
+      wrapModel: (model: unknown) => model,
+      createReplyMeter: (attribution: unknown) => ({
+        attribution,
+        deferSettlement: true,
+        started: vi.fn(),
+        settled: vi.fn(),
+        usage: () => ({ status: "settled", tokens: 20001, credits: 2 }),
+      }),
+      settleTurn: mocks.settleTurn,
+      consumeContinuation: mocks.consumeContinuation,
+      issueContinuation: (...args: Parameters<typeof continuation.issueContinuation>) => {
+        mocks.issueContinuation(...args);
+        return continuation.issueContinuation(...args);
+      },
+      verifyContinuation: (...args: Parameters<typeof continuation.verifyContinuation>) => {
+        mocks.verifyContinuation(...args);
+        return continuation.verifyContinuation(...args);
+      },
+      loadAgentReplyUsage: vi.fn(async (_u: string, _w: string, _s: string, messages: unknown) => messages),
+      persistResearchUsage: vi.fn(async (_id: string, write: (usage: undefined) => unknown) => write(undefined)),
+    },
+  };
+});
 vi.mock("@/lib/ai/provider", () => ({
   isAIAvailable: () => true,
   getConfiguredModelWithProvider: vi.fn(async () => ({
@@ -94,7 +117,7 @@ vi.mock("@/lib/auth/privileges", () => ({
 
 import { streamText } from "ai";
 import { POST } from "./route";
-import { issueContinuation, verifyContinuation } from "@/lib/billing/agent-continuation";
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
 
 function userAuth(): AuthContext {
   return {
@@ -236,13 +259,13 @@ describe("Agent turn settlement", () => {
   beforeEach(() => {
     vi.stubEnv("BILLING_ENFORCEMENT_ENABLED", "true");
     vi.stubEnv("AUTH_SECRET", "test-secret-that-is-long-enough-for-continuation");
-    mocks.consumeAgentContinuation.mockResolvedValue(true);
+    mocks.consumeContinuation.mockResolvedValue(true);
   });
 
   it.each(["error", "abort"])("does not charge streamed text on %s", async type => {
     await POST(request({}));
     await runStream([{ type: "text-delta", text: "partial" }, { type }, { type: "finish", finishReason: "stop" }]);
-    expect(mocks.settleAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.settleTurn).not.toHaveBeenCalled();
   });
 
   it("does not charge a truncated reply or a tool-only batch", async () => {
@@ -250,14 +273,14 @@ describe("Agent turn settlement", () => {
       await POST(request({}));
       await runStream([{ type: "text-delta", text: "partial" }, { type: "finish", finishReason: reason }]);
     }
-    expect(mocks.settleAgentTurn).not.toHaveBeenCalled();
+    expect(mocks.settleTurn).not.toHaveBeenCalled();
   });
 
   it("charges signed prior usage once on successful continuation", async () => {
     const scope = ["user-a", "workspace-a", "session-a"] as const;
     const priorId = "11111111-1111-4111-8111-111111111111";
-    const receipt = issueContinuation([...scope], priorId, Date.now() + 60_000, 2, { tokens: 10000, credits: 1 });
-    expect(verifyContinuation([...scope], priorId, receipt.replace(".10000.", ".1."))).toBeNull();
+    const receipt = usageMeter.issueContinuation([...scope], priorId, Date.now() + 60_000, 2, { tokens: 10000, credits: 1 });
+    expect(usageMeter.verifyContinuation([...scope], priorId, receipt.replace(".10000.", ".1."))).toBeNull();
 
     const response = await POST(request({
       sessionId: "session-a",
@@ -268,7 +291,7 @@ describe("Agent turn settlement", () => {
     }));
     expect(response.status).toBe(200);
     await runStream([{ type: "text-delta", text: "complete" }, { type: "finish", finishReason: "stop" }]);
-    expect(mocks.settleAgentTurn).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.settleTurn).toHaveBeenCalledExactlyOnceWith(
       "user-a", expect.objectContaining({ agentWorkspaceId: "workspace-a" }),
       { tokens: 30001, credits: 3 }, expect.any(AbortSignal),
     );

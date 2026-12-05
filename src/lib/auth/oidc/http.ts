@@ -53,28 +53,17 @@ export async function startOidc(request: NextRequest) {
   }
 }
 
-function completeBrowserLogin(returnTo: string, role: "admin" | "user", origin: string, iframe: boolean, needsNickname: boolean) {
+function completeBrowserLogin(returnTo: string, role: "admin" | "user", origin: string, needsNickname: boolean) {
   const destination = new URL(resolveRoleAwareRedirectPath(returnTo, role, "/"), origin);
-  const embedded = destination.pathname === "/login" && destination.searchParams.get("embedded") === "1";
-  let next = embedded
+  // Unwrap legacy embedded returnTo from older clients; login is full-page now.
+  let next = destination.pathname === "/login" && destination.searchParams.get("embedded") === "1"
     ? resolveRoleAwareRedirectPath(destination.searchParams.get("next"), role, "/enter")
     : destination.pathname + destination.search + destination.hash;
   if (needsNickname && !parseCliHandoffParams(destination.searchParams)) {
     const params = new URLSearchParams({ register: "complete", next });
     next = `/enter?${params}`;
   }
-  if (!embedded && !iframe) return NextResponse.redirect(new URL(next, origin));
-
-  // Email action links also run inside the homepage's dialog. Finish in
-  // the top-level page even if the original auth request was not embedded.
-  const nonce = randomValue();
-  const target = JSON.stringify(next).replace(/</g, "\\u003c");
-  return new NextResponse(`<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace(${target}); } catch { location.replace(${target}); }</script>`, {
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
-    },
-  });
+  return NextResponse.redirect(new URL(next, origin));
 }
 
 export async function callbackOidc(request: NextRequest) {
@@ -96,7 +85,7 @@ export async function callbackOidc(request: NextRequest) {
     const user = await oidcRepository.resolve(keycloak ? { ...identity, name: "" } : identity);
     const session = await createAuthSession(user.id);
     response = attachAuthCookies(completeBrowserLogin(tx.returnTo, user.role, new URL(config.redirectUri).origin,
-      request.headers.get("sec-fetch-dest") === "iframe", keycloak && user.needsNickname), session);
+      keycloak && user.needsNickname), session);
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
     response = redirectTo("/login?oidc_error=1");

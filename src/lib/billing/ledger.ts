@@ -1,4 +1,4 @@
-import { ensureAccessKeyForUser, type BillingTx } from "./access-keys";
+import type { BillingTx } from "./access-keys";
 import { freeGrantPolicy } from "./config";
 import { billingPeriodId, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -6,15 +6,13 @@ import { nanoid } from "nanoid";
 import { db as businessDb } from "@/lib/db";
 import { billingDb as db, ensureBillingSubject } from "./database";
 import { billingAccounts, billingLedger, billingPeriodGrants, billingReservations, users } from "@/lib/db/schema";
+import {
+  InsufficientCreditsError,
+  type AgentBillingAttribution,
+} from "@/lib/runtime/billing-contract/types";
+import { ensureModelApiKeyForUser } from "./model-api-keys";
 
-export class InsufficientCreditsError extends Error {
-  readonly status = 402;
-  constructor(available?: number, required?: number) {
-    super(available !== undefined && required !== undefined
-      ? `Insufficient credits (available=${available}, required=${required})`
-      : "Insufficient credits");
-  }
-}
+export { InsufficientCreditsError, type AgentBillingAttribution };
 
 /** Serialize all wallet mutations on the account row, including duplicate requests. */
 export async function grantCredits(
@@ -54,7 +52,11 @@ export async function grantCredits(
     await tx.update(billingAccounts).set({ balanceCredits, updatedAt: new Date().toISOString() })
       .where(eq(billingAccounts.userId, userId));
     await tx.insert(billingLedger).values(entry);
-    await ensureAccessKeyForUser(tx, userId);
+    return entry;
+  }).then(async (entry) => {
+    await ensureModelApiKeyForUser(userId).catch((error) => {
+      console.error("[billing] TokenHub model key ensure failed after grant", error);
+    });
     return entry;
   });
 }
@@ -73,24 +75,34 @@ export async function getUsage(userId: string) {
 
 export async function ensurePeriodFreeGrant(userId: string, now = new Date()) {
   const policy = freeGrantPolicy(now);
-  if (!policy.active) return { granted: false, accessKey: null };
+  if (!policy.active) {
+    await ensureModelApiKeyForUser(userId).catch((error) => {
+      console.error("[billing] TokenHub model key ensure failed", error);
+    });
+    return { granted: false };
+  }
   await ensureBillingSubject(userId);
   const periodId = billingPeriodId(now);
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await lockAccount(tx, userId);
     const [existing] = await tx.select().from(billingPeriodGrants).where(and(
       eq(billingPeriodGrants.userId, userId), eq(billingPeriodGrants.periodId, periodId),
       eq(billingPeriodGrants.grantType, "period_free"),
     ));
-    if (existing) return { granted: false, accessKey: await ensureAccessKeyForUser(tx, userId) };
+    if (existing) return { granted: false };
     const [account] = await tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId));
     const balanceCredits = account.balanceCredits + policy.credits;
     if (!Number.isSafeInteger(balanceCredits)) throw new RangeError("Credit balance overflow");
     await tx.update(billingAccounts).set({ balanceCredits, updatedAt: now.toISOString() }).where(eq(billingAccounts.userId, userId));
     await tx.insert(billingPeriodGrants).values({ id: nanoid(), userId, periodId, grantType: "period_free", credits: policy.credits });
     await tx.insert(billingLedger).values({ id: nanoid(), userId, idempotencyKey: `period_free:${periodId}`, kind: "period_free_grant", deltaCredits: policy.credits, balanceCredits });
-    return { granted: true, accessKey: await ensureAccessKeyForUser(tx, userId) };
+    return { granted: true };
   });
+  // TokenHub CreateApiKey is outside the ledger lock; quota is 200/主账号/地域 by default.
+  await ensureModelApiKeyForUser(userId).catch((error) => {
+    console.error("[billing] TokenHub model key ensure failed after period grant", error);
+  });
+  return result;
 }
 
 async function lockAccount(tx: BillingTx, userId: string) {
@@ -98,12 +110,6 @@ async function lockAccount(tx: BillingTx, userId: string) {
   const [account] = await tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)).for("update");
   return account;
 }
-
-export type AgentBillingAttribution = {
-  agentRunId: string;
-  agentWorkspaceId: string;
-  agentSessionId: string | null;
-};
 
 /** A durable settlement record with no credit hold. Request handlers enforce admission. */
 export async function openUsage(userId: string, id: string, attribution?: AgentBillingAttribution) {

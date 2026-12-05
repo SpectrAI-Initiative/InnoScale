@@ -32,6 +32,7 @@ const tables = [
   ["billing_period_grants", "id"],
   ["billing_reservations", "id"],
   ["user_access_keys", "user_id"],
+  ["user_model_api_keys", "user_id"],
 ];
 const batchSize = 500;
 const target = await mysql.createConnection(to.options);
@@ -44,11 +45,16 @@ try {
     assert(sourceServer.id && sourceServer.id !== targetServer.id, "Endpoints share the same MySQL instance");
 
     if (init) {
-      const ddl = await readFile(new URL("../drizzle-billing/0000_init.sql", import.meta.url), "utf8");
-      for (const statement of ddl.split(";\n").map(text => text.trim()).filter(Boolean)) {
-        await target.query(statement);
+      const { readdir } = await import("node:fs/promises");
+      const dir = new URL("../drizzle-billing/", import.meta.url);
+      const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
+      for (const name of files) {
+        const ddl = await readFile(new URL(name, dir), "utf8");
+        for (const statement of ddl.split(";\n").map(text => text.trim()).filter(Boolean)) {
+          await target.query(statement);
+        }
       }
-      console.log("Dedicated billing schema initialized");
+      console.log(`Dedicated billing schema initialized (${files.join(", ")})`);
     } else {
       await source.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       await source.query("START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT");

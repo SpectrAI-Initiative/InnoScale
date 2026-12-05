@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ReplyUsage } from "./reply-usage-types";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
 
 type Totals = { tokens: number; credits: number };
 type Meter = { sessionId: string; userId: string; unassigned: Totals | undefined };

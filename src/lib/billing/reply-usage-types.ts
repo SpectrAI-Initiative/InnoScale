@@ -1,9 +1,12 @@
 import type { UIMessage } from "ai";
 import { isEmptyAssistantMessage } from "@/lib/agent/sanitize-agent-messages";
+import {
+  isAgentContinuation,
+  type ReplyUsage,
+} from "@/lib/runtime/billing-contract/types";
 
-export type ReplyUsage =
-  | { status: "settled"; tokens: number; credits: number }
-  | { status: "pending"; tokens?: number; credits?: number };
+export type { ReplyUsage };
+export { isAgentContinuation };
 
 export function readReplyUsage(metadata: unknown): ReplyUsage | undefined {
   if (!metadata || typeof metadata !== "object" || !("billingUsage" in metadata)) return;
@@ -30,12 +33,6 @@ export function withReplyUsage(message: UIMessage, usage?: ReplyUsage): UIMessag
 
 export function formatReplyUsage(usage: ReplyUsage | undefined): string | undefined {
   return usage?.credits === undefined ? undefined : `已扣 ${usage.credits.toLocaleString()} Credit`;
-}
-
-export function isAgentContinuation(message: UIMessage): boolean {
-  return message.role === "user" && message.metadata !== null
-    && typeof message.metadata === "object" && "autoContinuation" in message.metadata
-    && message.metadata.autoContinuation === true;
 }
 
 /** A new user message starts a turn; internal continuations extend it. */
