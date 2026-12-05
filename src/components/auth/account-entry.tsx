@@ -21,6 +21,7 @@ export function AccountEntry({ action }: { action: "login" | "register" }) {
   const oidcError = params.has("oidc_error");
 
   const signedOut = action === "login" && params.get("state") === "innoscale-signed-out";
+  const embedded = params.get("embedded") === "1";
   const start = buildIdentityStartHref(action, params, params.get("email") ?? undefined);
 
   useEffect(() => {
@@ -32,13 +33,20 @@ export function AccountEntry({ action }: { action: "login" | "register" }) {
     if (isAuthDisabled) {
       window.location.replace("/");
     } else if (user && !cliHandoff) {
-      window.location.replace(resolveRoleAwareRedirectPath(next, user.role, "/enter"));
-    } else if (!user && !oidcUnavailable && !oidcError) {
-      window.location.replace(start);
+      const destination = resolveRoleAwareRedirectPath(next, user.role, "/enter");
+      if (embedded && window.top && window.top !== window) window.top.location.replace(destination);
+      else window.location.replace(destination);
+    } else if (!user && !oidcUnavailable && !oidcError && !embedded) {
+      const modal = new URLSearchParams({ account: action });
+      if (next) modal.set("next", next);
+      const email = params.get("email");
+      if (email) modal.set("email", email);
+      window.location.replace(cliHandoff ? start : `/?${modal}`);
     }
-  }, [action, params, cliHandoff, isAuthDisabled, isLoading, next, oidcError, oidcUnavailable, start, user, signedOut]);
+  }, [action, params, cliHandoff, embedded, isAuthDisabled, isLoading, next, oidcError, oidcUnavailable, start, user, signedOut]);
 
-  if (signedOut || isLoading || isAuthDisabled || (user && !cliHandoff) || (!user && !oidcUnavailable && !oidcError)) {
+  if (signedOut || isLoading || isAuthDisabled || (user && !cliHandoff)) {
+    if (embedded) return null;
     return <AuthShell><p role="status" className="lgs-redirect">正在准备账号服务…</p></AuthShell>;
   }
 
@@ -71,10 +79,12 @@ export function AccountEntry({ action }: { action: "login" | "register" }) {
   return (
     <AuthShell>
       <h1 className="lgs-title">{register ? "创建 InnoScale 账号" : "登录 InnoScale"}</h1>
-      <p className="lgs-err" role="alert">
-        {oidcUnavailable ? "身份服务暂时不可用。请稍后重试或联系管理员。" : "身份验证未完成，请重试。"}
-      </p>
-      <a className="lgs-btn" href={start}>重试</a>
+      {(oidcError || oidcUnavailable) ? (
+        <p className="lgs-err" role="alert">
+          {oidcUnavailable ? "身份服务暂时不可用。请稍后重试或联系管理员。" : "身份验证未完成，请重试。"}
+        </p>
+      ) : <p className="lgs-sub" role="status">正在打开{register ? "注册" : "登录"}表单…</p>}
+      <a className="lgs-btn" href={start}>{oidcError || oidcUnavailable ? "重试" : "打开表单"}</a>
       <p className="lgs-alt">
         {register ? "已有账号？" : "还没有账号？"}
         <Link href={accountEntryHref(register ? "login" : "register", params, params.get("email") ?? undefined)}>
