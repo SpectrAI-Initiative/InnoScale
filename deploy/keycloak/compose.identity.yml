@@ -1,0 +1,31 @@
+# Identity stack for the main InnoScale app on :3000.
+# Keycloak stores identities in an external MySQL database (KC_DB_*).
+# This file does not start a database.
+# Usage (from repo root, after scripts/keycloak-local.sh or keycloak-local.ps1):
+#   docker compose -f deploy/keycloak/compose.identity.yml --env-file .env.docker.local --env-file deploy/keycloak/runtime/local.env up -d
+name: innoscale-keycloak-identity
+services:
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports: ["127.0.0.1:8025:8025"]
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: [start-dev, --import-realm, --http-port=8280]
+    ports: ["127.0.0.1:8280:8280"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - "./runtime/realm.json:/opt/keycloak/data/import/realm.json:ro"
+      - "./themes/innoscale:/opt/keycloak/themes/innoscale:ro"
+    environment:
+      KC_DB: ${KC_DB:-mysql}
+      KC_DB_URL: ${KC_DB_URL:?Set KC_DB_URL to an external MySQL database, not a Compose service}
+      KC_DB_USERNAME: ${KC_DB_USERNAME:?Set KC_DB_USERNAME}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?Set KC_DB_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?Run scripts/keycloak-local.sh / init.py first}
+      # Browser-facing URL when app gateway proxies /auth → Keycloak root.
+      KC_HOSTNAME: http://127.0.0.1:3000/auth
+      KC_PROXY_HEADERS: xforwarded
+    depends_on:
+      mailpit: { condition: service_started }

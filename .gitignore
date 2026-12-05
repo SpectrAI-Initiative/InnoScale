@@ -1,0 +1,84 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/.admin-cli/
+/out/
+
+# production
+/build
+
+# control plane (apps/*) build output and local installs
+/apps/*/node_modules/
+/apps/*/dist/
+# the smoke run's bundle of apps/api/src/smoke (scripts/opencode-smoke.sh)
+/apps/*/dist-smoke/
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+.dev.pid
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files
+.env*
+
+# vercel
+.vercel
+
+# Claude Code local config
+.claude/
+
+# research history
+history/
+
+# runtime state
+/.runtime/
+/data/
+/backups/
+/logs/
+/outputs/
+/workspaces/
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# cluster config
+config/*
+!config/secrets/
+!config/secrets/**
+config/k8s-job-profiles.local.json
+
+# local docs virtualenv leftover
+.venv-docs/
+reference/
+batch-test-logs/
+.worktrees/
+
+# TLS private material and local cloud credentials
+/deploy/tls/
+/deploy/tls-local/
+SecretKey.csv
+
+/deploy/keycloak/runtime/
+
+/deploy/keycloak/Dockerfile.local

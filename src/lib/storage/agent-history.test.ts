@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { UIMessage } from "ai";
+import { CosPreconditionError } from "./cos-client";
+import {
+  createAgentHistoryStore,
+  historyOwnerId,
+  indexIsMigratable,
+  nextAgentName,
+  type CosOps,
+} from "./agent-history";
+import type { CosConfig } from "./cos-config";
+
+const config: CosConfig = {
+  secretId: "AKIDtest",
+  secretKey: "secret",
+  bucket: "innoscale-agent-history-daily-1301089369",
+  region: "ap-shanghai",
+  keyPrefix: "agent",
+};
+
+function textMessage(id: string, text: string): UIMessage {
+  return { id, role: "user", parts: [{ type: "text", text }] };
+}
+
+function memoryCos(options?: { failPuts?: number }): CosOps & { objects: Map<string, { body: string; etag: string }> } {
+  const objects = new Map<string, { body: string; etag: string }>();
+  let n = 0;
+  let remainingFails = options?.failPuts ?? 0;
+  return {
+    objects,
+    async getObject(_config, key) {
+      const object = objects.get(key);
+      return object ? { body: object.body, etag: object.etag } : null;
+    },
+    async putObject(_config, key, body, putOptions) {
+      if (remainingFails > 0) {
+        remainingFails -= 1;
+        throw new CosPreconditionError();
+      }
+      const existing = objects.get(key);
+      if (putOptions?.ifNoneMatch === "*" && existing) throw new CosPreconditionError();
+      if (putOptions?.ifMatch && (!existing || existing.etag !== putOptions.ifMatch)) {
+        throw new CosPreconditionError();
+      }
+      n += 1;
+      const etag = `"etag-${n}"`;
+      objects.set(key, { body, etag });
+      return etag;
+    },
+    async deleteObject(_config, key) {
+      objects.delete(key);
+    },
+  };
+}
+
+describe("history helpers", () => {
+  it("namespaces by workspace owner, not the caller", () => {
+    expect(historyOwnerId({ ownerUserId: "u6U0lSh6ov7WOmRKpoVuH" })).toBe("u6U0lSh6ov7WOmRKpoVuH");
+    expect(historyOwnerId({ ownerUserId: null })).toBe("anonymous");
+  });
+
+  it("names empty indexes Agent 1", () => {
+    expect(nextAgentName([])).toBe("Agent 1");
+    expect(nextAgentName([{ id: "s", name: "Agent 2", createdAt: "", updatedAt: "", messageCount: 0 }])).toBe("Agent 3");
+  });
+
+  it("treats empty indexes as migratable", () => {
+    expect(indexIsMigratable(null)).toBe(true);
+    expect(indexIsMigratable({
+      version: 1,
+      activeSessionId: "a",
+      sessions: [{ id: "a", name: "Agent 1", createdAt: "", updatedAt: "", messageCount: 0 }],
+    })).toBe(true);
+    expect(indexIsMigratable({
+      version: 1,
+      activeSessionId: "a",
+      sessions: [{ id: "a", name: "Agent 1", createdAt: "", updatedAt: "", messageCount: 2 }],
+    })).toBe(false);
+  });
+});
+
+describe("createAgentHistoryStore", () => {
+  let cos: ReturnType<typeof memoryCos>;
+  let store: ReturnType<typeof createAgentHistoryStore>;
+
+  beforeEach(() => {
+    cos = memoryCos();
+    store = createAgentHistoryStore({ config, cos });
+  });
+
+  it("isolates two users under different object prefixes", async () => {
+    await store.listSessions("user-a", "ws-1");
+    await store.listSessions("user-b", "ws-1");
+    const keys = [...cos.objects.keys()].sort();
+    expect(keys.some((key) => key.startsWith("agent/user-a/ws-1/"))).toBe(true);
+    expect(keys.some((key) => key.startsWith("agent/user-b/ws-1/"))).toBe(true);
+    expect(keys).toEqual([...keys].sort());
+  });
+
+  it("creates a default empty session without leaving the list blank", async () => {
+    const listed = await store.listSessions("user-a", "ws-1");
+    expect(listed.sessions).toHaveLength(1);
+    expect(listed.sessions[0].name).toBe("Agent 1");
+    expect(listed.migratable).toBe(true);
+    const record = await store.getSession("user-a", "ws-1", listed.sessions[0].id);
+    expect(record.messages).toEqual([]);
+  });
+
+  it("checks that a session exists without creating or rewriting anything", async () => {
+    expect(await store.sessionExists("user-a", "ws-1", "missing")).toBe(false);
+    expect(cos.objects.size).toBe(0);
+
+    const created = await store.createSession("user-a", "ws-1", "Lab notes");
+    const before = [...cos.objects];
+    expect(await store.sessionExists("user-a", "ws-1", created.session.id)).toBe(true);
+    expect(await store.sessionExists("user-b", "ws-1", created.session.id)).toBe(false);
+    expect(await store.sessionExists("user-a", "ws-1", "../escape")).toBe(false);
+    expect([...cos.objects]).toEqual(before);
+  });
+
+  it("retries index writes after a lost race", async () => {
+    const racing = memoryCos({ failPuts: 1 });
+    const racingStore = createAgentHistoryStore({ config, cos: racing });
+    const created = await racingStore.createSession("user-a", "ws-1", "Lab notes");
+    expect(created.session.name).toBe("Lab notes");
+    expect(created.sessions.some((session) => session.name === "Lab notes")).toBe(true);
+  });
+
+  it("migrates local sessions only while the server copy is empty", async () => {
+    const first = await store.migrateIfEmpty("user-a", "ws-1", {
+      sessions: [{
+        id: "local-1",
+        name: "Cursor chat",
+        messages: [textMessage("m1", "hello from cursor")],
+      }],
+      activeSessionId: "local-1",
+    });
+    expect(first.migrated).toBe(true);
+    expect(first.sessions[0].id).toBe("local-1");
+
+    const skipped = await store.migrateIfEmpty("user-a", "ws-1", {
+      sessions: [{
+        id: "chrome-1",
+        name: "Chrome empty",
+        messages: [textMessage("m2", "should not overwrite")],
+      }],
+    });
+    expect(skipped.migrated).toBe(false);
+    const record = await store.getSession("user-a", "ws-1", "local-1");
+    expect(record.messages).toEqual([textMessage("m1", "hello from cursor")]);
+  });
+
+  it("refuses to delete the last session and merges message puts by id", async () => {
+    const listed = await store.listSessions("user-a", "ws-1");
+    await expect(store.deleteSession("user-a", "ws-1", listed.sessions[0].id)).rejects.toThrow(
+      /Keep at least one session/,
+    );
+
+    const sessionId = listed.sessions[0].id;
+    await store.putSessionMessages("user-a", "ws-1", sessionId, [textMessage("m1", "one")]);
+    const saved = await store.putSessionMessages(
+      "user-a",
+      "ws-1",
+      sessionId,
+      [textMessage("m1", "one plus more text"), textMessage("m2", "two")],
+      { etag: `"stale"` },
+    );
+    expect(saved.messages.map((message) => message.id)).toEqual(["m1", "m2"]);
+    expect((saved.messages[0].parts[0] as { text: string }).text).toBe("one plus more text");
+  });
+
+  it("rejects ids that would escape the owner prefix", async () => {
+    await expect(store.listSessions("../other", "ws-1")).rejects.toThrow(/Invalid owner/);
+    await expect(store.getSession("user-a", "ws-1", "sess/../x")).rejects.toThrow(/Invalid session/);
+  });
+});

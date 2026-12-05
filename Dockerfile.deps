@@ -1,0 +1,39 @@
+# Shared deps image: innoscale-base + node_modules.
+# Used by: app Dockerfile (DEPS_IMAGE, skips npm ci) and docker-check (tsc/lint/test).
+# Rebuild when package-lock.json changes. Do NOT export node_modules to the host.
+#   .\scripts\docker-build-deps.ps1
+#   .\scripts\docker-check.ps1
+ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG CANVAS_BINARY_HOST=https://registry.npmmirror.com/-/binary/canvas
+
+FROM ${BASE_IMAGE}
+
+ARG NPM_REGISTRY
+ARG CANVAS_BINARY_HOST
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm config set registry "${NPM_REGISTRY}" \
+  && npm_config_nodedir=/usr/local \
+     npm_config_canvas_binary_host="${CANVAS_BINARY_HOST}" \
+     npm ci \
+  && test -f node_modules/canvas/build/Release/canvas.node \
+  && npm install --no-save drizzle-kit \
+  && npm cache clean --force
+
+# Config + source baked for cache; docker-check remounts live src over these paths.
+COPY tsconfig.json tsconfig.admin-cli.json next.config.ts eslint.config.mjs vitest.config.ts components.json drizzle.config.ts postcss.config.mjs ./
+COPY src ./src
+COPY scripts ./scripts
+COPY drizzle ./drizzle
+COPY config ./config
+COPY public ./public
+COPY plugins ./plugins
+
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY scripts/docker-check-entry.sh /usr/local/bin/docker-check-entry.sh
+RUN chmod +x /usr/local/bin/docker-check-entry.sh
+ENTRYPOINT ["/usr/local/bin/docker-check-entry.sh"]
+CMD ["npx tsc --noEmit && npm run lint && npm test"]

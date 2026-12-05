@@ -1,0 +1,12 @@
+Real COS checkpoint on AGS, real OpenCode v2.4.3 image, 2026-12-04
+tool: innoscale-opencode-v243-smoke (sdt-5qmu5jya)
+COS bucket: innoscale-agent-history-daily-1301089369 (ap-shanghai), key prefix sandbox-coldstart
+instance: az4ncrczock7ovbr2yeiicym2abq6ubztoe6264s
+
+checkpoint cp_20261204145522_d9254443
+loaded stateBytes 430080
+providerState {"kind":"ags-snapshot","snapshotId":"snapshot-01a2418d-834a-8004-b369-aa1020b7672b"}
+
+Conclusion: RuntimeCheckpoints wrote manifest.json + state.tar.gz + latest.json to the real daily COS
+bucket, read them back, and kept the AGS snapshot id. The test objects live under
+sandbox-coldstart/u1/w1/... (not the agent history prefix).

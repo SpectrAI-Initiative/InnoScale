@@ -1,0 +1,68 @@
+services:
+  innoscale:
+    build:
+      context: .
+      args:
+        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if missing)
+        DEPS_IMAGE: ${DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}
+        BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
+        # One uid/gid for the app, the control plane and the OpenCode sidecar,
+        # so files written under the shared /research mount stay accessible.
+        APP_UID: ${APP_UID:-999}
+        APP_GID: ${APP_GID:-999}
+    # Ports and env_file live in the profile override:
+    #   docker-compose.local.yml  -> .env.docker.local
+    #   docker-compose.online.yml -> .env.docker.online
+    volumes:
+      # Persistent local files: HF datasets and other runtime data.
+      # Relational data lives in MySQL (DATABASE_URL in the active env file).
+      - innoscale-data:/app/data
+      # Mount your research directories here.
+      # Must match the paths listed in WORKSPACE_ROOTS.
+      # Example: expose ~/research as /research inside the container,
+      #          then set WORKSPACE_ROOTS=/research in the active env file.
+      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+    restart: unless-stopped
+
+  # Control plane (apps/api): model relay and session binding for the OpenCode runtime.
+  # Opt-in with the "opencode" profile together with AGENT_RUNTIME=opencode.
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
+        APP_UID: ${APP_UID:-999}
+        APP_GID: ${APP_GID:-999}
+    volumes:
+      # Same workspace mount as the app so path checks resolve identically.
+      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+    profiles: ["opencode"]
+    restart: unless-stopped
+
+  # OpenCode runtime sidecar. Pinned upstream version, never published to the
+  # host. Shares the workspace mount and keeps its SQLite on a named volume.
+  opencode:
+    build:
+      context: .
+      dockerfile: deploy/opencode/Dockerfile
+      args:
+        OPENCODE_IMAGE: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}
+        APP_UID: ${APP_UID:-999}
+        APP_GID: ${APP_GID:-999}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}
+      INNOSCALE_RELAY_KEY: ${RELAY_KEY:-}
+      INNOSCALE_RELAY_BASE_URL: http://api:8787/relay/v1
+      OPENCODE_CONFIG: /etc/opencode/opencode.json
+    volumes:
+      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+      - innoscale-opencode-data:/var/lib/opencode
+      - ./deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
+    profiles: ["opencode"]
+    restart: unless-stopped
+
+volumes:
+  innoscale-data:
+  innoscale-opencode-data:

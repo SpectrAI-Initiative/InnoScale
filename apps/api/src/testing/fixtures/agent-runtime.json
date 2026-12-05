@@ -1,0 +1,82 @@
+{
+  "gateway": {
+    "sessionHeader": "x-innoscale-session"
+  },
+  "config": {
+    "agentRuntime": "opencode",
+    "opencodeGatewayBaseUrl": "/api/opencode",
+    "opencodeAppBaseUrl": "/opencode-app",
+    "activePin": "2.1.4"
+  },
+  "cold": {
+    "productSessionId": "ses_example",
+    "opencodeSessionId": null,
+    "runtimePin": "2.1.4",
+    "gatewayBaseUrl": "/api/opencode",
+    "state": "cold",
+    "progress": null,
+    "error": null,
+    "billing": null
+  },
+  "ready": {
+    "productSessionId": "ses_example",
+    "opencodeSessionId": "ses_runtime_example",
+    "runtimePin": "2.1.4",
+    "gatewayBaseUrl": "/api/opencode",
+    "state": "ready",
+    "progress": null,
+    "error": null,
+    "billing": null
+  },
+  "refusals": {
+    "unauthorized": {
+      "status": 401,
+      "body": { "error": "Unauthorized" }
+    },
+    "forbidden": {
+      "status": 403,
+      "body": {
+        "error": "Session or workspace is not available to this account",
+        "code": "forbidden"
+      }
+    },
+    "historyUnavailable": {
+      "status": 503,
+      "body": { "error": "Agent history is unavailable", "code": "failed" }
+    },
+    "runtimeUnavailable": {
+      "status": 503,
+      "body": { "error": "Agent runtime is unavailable", "code": "failed" }
+    },
+    "billing": {
+      "status": 402,
+      "body": {
+        "error": "Billing refused to start a runtime",
+        "code": "billing_rejected",
+        "billing": {
+          "status": "suspended",
+          "reason": "overdue",
+          "balance": "-12.40",
+          "currency": "CNY",
+          "since": "2026-12-01T07:40:00.000Z",
+          "retainedUntil": "2026-12-29T14:40:00.000Z",
+          "rechargeUrl": "/workspace/ws_example?view=settings"
+        }
+      }
+    },
+    "quota": {
+      "status": 429,
+      "body": {
+        "error": "Concurrent sandbox limit reached",
+        "code": "quota_exceeded",
+        "quota": {
+          "limit": 2,
+          "active": [
+            { "productSessionId": "ses_running_1", "name": "Agent 1" },
+            { "productSessionId": "ses_running_2", "name": "Agent 2" }
+          ]
+        }
+      }
+    }
+  }
+}

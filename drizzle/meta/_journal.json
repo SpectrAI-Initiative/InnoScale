@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1795537125781,
+      "tag": "0000_init_mysql",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1795651200000,
+      "tag": "0018_oidc_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796055798118,
+      "tag": "0002_sandbox_broker",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1796410648279,
+      "tag": "0003_agent_runtime_sessions",
+      "breakpoints": true
+    }
+  ]
+}

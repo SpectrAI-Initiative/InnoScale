@@ -1,0 +1,56 @@
+# Dependencies
+node_modules
+apps/web/node_modules
+apps/web/dist
+
+# Build output
+.next
+apps/*/dist
+apps/*/dist-smoke
+
+# Runtime state and deployment backups
+backups/
+logs/
+outputs/
+workspaces/
+
+# Repository-local scratch and generated artifacts
+.worktrees/
+.superpowers/
+.venv-docs/
+reference/
+batch-test-logs/
+test-results/
+tmp-playwright-review/
+
+# Data (mounted as volumes at runtime)
+data/
+
+.env*
+
+# Version control
+.git
+.gitignore
+
+# IDE / editor
+.idea
+.vscode
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docs not needed in image
+.claude
+CLAUDE.md
+
+# TLS private material and local cloud credentials
+/deploy/tls/
+/deploy/tls-local/
+SecretKey.csv
+
+/deploy/keycloak/runtime/
+
+/deploy/keycloak/Dockerfile.local

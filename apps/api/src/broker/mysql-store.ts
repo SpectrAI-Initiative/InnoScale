@@ -1,0 +1,199 @@
+import crypto from "crypto";
+import { and, asc, desc, eq, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
+import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
+import type { Pool, RowDataPacket } from "mysql2/promise";
+import { sandboxEvents, sandboxInstances } from "../../../../src/lib/db/schema";
+import { ACTIVE_STATUSES, LIVE_STATUSES } from "./types";
+import type {
+  ProviderName,
+  ReleaseReason,
+  SandboxEvent,
+  SandboxEventType,
+  SandboxRecord,
+  SandboxStatus,
+  SandboxTierId,
+} from "./types";
+import type { SandboxPatch, SandboxStore } from "./store";
+
+const schema = { sandboxInstances, sandboxEvents };
+type Row = typeof sandboxInstances.$inferSelect;
+
+/** Seconds a quota decision may wait for another instance holding the user's lock. */
+const USER_LOCK_TIMEOUT_SECONDS = 15;
+
+/** MySQL lock names are limited to 64 characters; user ids are up to 191. */
+export function userLockName(userId: string): string {
+  return `innoscale_sbx_${crypto.createHash("sha1").update(userId).digest("hex")}`;
+}
+
+function toRecord(row: Row): SandboxRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    workspaceId: row.workspaceId,
+    sessionId: row.sessionId,
+    provider: row.provider as ProviderName,
+    providerRef: row.providerRef,
+    tier: row.tier as SandboxTierId,
+    cpu: row.cpu,
+    memoryMiB: row.memoryMib,
+    diskGiB: row.diskGib,
+    runtimePin: row.runtimePin,
+    endpoint: row.endpoint,
+    status: row.status as SandboxStatus,
+    statusDetail: row.statusDetail,
+    lastCheckpointId: row.lastCheckpointId,
+    lastCheckpointAt: row.lastCheckpointAt,
+    lastActiveAt: row.lastActiveAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    readyAt: row.readyAt,
+    releasedAt: row.releasedAt,
+    releaseReason: row.releaseReason as ReleaseReason | null,
+  };
+}
+
+function toRowPatch(patch: SandboxPatch): Partial<Row> {
+  const out: Partial<Row> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (key === "memoryMiB") out.memoryMib = value as number;
+    else if (key === "diskGiB") out.diskGib = value as number;
+    else (out as Record<string, unknown>)[key] = value;
+  }
+  return out;
+}
+
+/** Authoritative store: MySQL tables sandbox_instances / sandbox_events. */
+export class MysqlSandboxStore implements SandboxStore {
+  private readonly db: MySql2Database<typeof schema>;
+
+  constructor(private readonly pool: Pool) {
+    this.db = drizzle(pool, { schema, mode: "default" });
+  }
+
+  async withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+    const name = userLockName(userId);
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, ?) AS acquired", [
+        name,
+        USER_LOCK_TIMEOUT_SECONDS,
+      ]);
+      if (rows[0]?.acquired !== 1) {
+        throw new Error("Timed out waiting for another sandbox request of this user");
+      }
+      try {
+        return await fn();
+      } finally {
+        await connection.query("SELECT RELEASE_LOCK(?)", [name]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
+  async tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+    const lockName = `innoscale_sbx_${name}`.slice(0, 64);
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, 0) AS acquired", [lockName]);
+      if (rows[0]?.acquired !== 1) return { ran: false };
+      try {
+        return { ran: true, value: await fn() };
+      } finally {
+        await connection.query("SELECT RELEASE_LOCK(?)", [lockName]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
+  async insert(record: SandboxRecord): Promise<void> {
+    await this.db.insert(sandboxInstances).values({
+      ...record,
+      memoryMib: record.memoryMiB,
+      diskGib: record.diskGiB,
+    });
+  }
+
+  async update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null> {
+    const values = toRowPatch(patch);
+    if (Object.keys(values).length > 0) {
+      await this.db.update(sandboxInstances).set(values).where(eq(sandboxInstances.id, id));
+    }
+    return this.get(id);
+  }
+
+  async get(id: string): Promise<SandboxRecord | null> {
+    const rows = await this.db.select().from(sandboxInstances).where(eq(sandboxInstances.id, id)).limit(1);
+    return rows[0] ? toRecord(rows[0]) : null;
+  }
+
+  async findLiveBySession(sessionId: string): Promise<SandboxRecord | null> {
+    const rows = await this.db
+      .select()
+      .from(sandboxInstances)
+      .where(and(eq(sandboxInstances.sessionId, sessionId), inArray(sandboxInstances.status, [...LIVE_STATUSES])))
+      .orderBy(desc(sandboxInstances.createdAt))
+      .limit(1);
+    return rows[0] ? toRecord(rows[0]) : null;
+  }
+
+  async listByUser(userId: string, statuses: readonly SandboxStatus[] = ACTIVE_STATUSES) {
+    const rows = await this.db
+      .select()
+      .from(sandboxInstances)
+      .where(and(eq(sandboxInstances.userId, userId), inArray(sandboxInstances.status, [...statuses])))
+      .orderBy(asc(sandboxInstances.createdAt));
+    return rows.map(toRecord);
+  }
+
+  async list(statuses: readonly SandboxStatus[] = LIVE_STATUSES) {
+    const rows = await this.db
+      .select()
+      .from(sandboxInstances)
+      .where(inArray(sandboxInstances.status, [...statuses]))
+      .orderBy(asc(sandboxInstances.createdAt));
+    return rows.map(toRecord);
+  }
+
+  async countByStatus(statuses: readonly SandboxStatus[], userId?: string): Promise<number> {
+    const conditions: SQL[] = [inArray(sandboxInstances.status, [...statuses])];
+    if (userId !== undefined) conditions.push(eq(sandboxInstances.userId, userId));
+    const rows = await this.db
+      .select({ n: sql<number>`count(*)` })
+      .from(sandboxInstances)
+      .where(and(...conditions));
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  async appendEvent(event: SandboxEvent): Promise<void> {
+    await this.db.insert(sandboxEvents).values({
+      ...event,
+      detail: event.detail ? JSON.stringify(event.detail) : null,
+    });
+  }
+
+  async listEvents(filter: { userId?: string; since?: string; until?: string }): Promise<SandboxEvent[]> {
+    const conditions: SQL[] = [];
+    if (filter.userId !== undefined) conditions.push(eq(sandboxEvents.userId, filter.userId));
+    if (filter.since !== undefined) conditions.push(gte(sandboxEvents.createdAt, filter.since));
+    if (filter.until !== undefined) conditions.push(lt(sandboxEvents.createdAt, filter.until));
+    const rows = await this.db
+      .select()
+      .from(sandboxEvents)
+      .where(conditions.length ? and(...conditions) : undefined)
+      .orderBy(asc(sandboxEvents.createdAt));
+    return rows.map((row) => ({
+      id: row.id,
+      instanceId: row.instanceId,
+      userId: row.userId,
+      sessionId: row.sessionId,
+      type: row.type as SandboxEventType,
+      coreSeconds: row.coreSeconds,
+      detail: row.detail ? (JSON.parse(row.detail) as Record<string, unknown>) : null,
+      createdAt: row.createdAt,
+    }));
+  }
+}

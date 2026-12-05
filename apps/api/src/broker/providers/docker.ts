@@ -1,0 +1,301 @@
+import { execFile, spawn } from "child_process";
+import path from "path";
+import type { DockerProviderConfig } from "../config";
+import { SandboxConfigError, SandboxProviderError } from "../errors";
+import type {
+  LiveProviderInstance,
+  ProviderCreateInput,
+  ProviderInstance,
+  RuntimeImage,
+  SandboxProvider,
+} from "../types";
+
+/** Runs `docker <args>` and returns stdout. Injected so tests need no Docker. */
+export type DockerRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
+
+export const defaultDockerRunner: DockerRunner = (args, signal) =>
+  new Promise((resolve, reject) => {
+    execFile("docker", args, { signal, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) {
+        const detail = (stderr || error.message).trim().split("\n").slice(-3).join(" ");
+        reject(new Error(`docker ${args[0]} failed: ${detail}`));
+      } else {
+        resolve(stdout);
+      }
+    });
+  });
+
+/** Binary-safe docker call with optional stdin (docker cp -, docker exec -i). */
+export type DockerBinaryRunner = (
+  args: string[],
+  options?: { input?: Buffer; signal?: AbortSignal; timeoutMs?: number },
+) => Promise<{ stdout: Buffer; stderr: string; exitCode: number }>;
+
+export const defaultDockerBinaryRunner: DockerBinaryRunner = (args, options = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("docker", args, { signal: options.signal, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    let err = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (options.timeoutMs) {
+      timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
+    }
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (err.length < 8192) err += chunk.toString();
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ stdout: Buffer.concat(out), stderr: err, exitCode: code ?? -1 });
+    });
+    child.stdin.on("error", () => undefined); // process may exit before reading stdin
+    child.stdin.end(options.input ?? undefined);
+  });
+
+export type HealthProbe = (url: string, signal?: AbortSignal) => Promise<boolean>;
+
+/** Any HTTP answer below 500 means the runtime is listening. */
+export const defaultHealthProbe: HealthProbe = async (url, signal) => {
+  try {
+    const response = await fetch(url, { signal, redirect: "manual" });
+    await response.body?.cancel();
+    return response.status < 500;
+  } catch {
+    return false;
+  }
+};
+
+const LABEL = "innoscale.sandbox";
+const CONTAINER_WORKDIR = "/workspace";
+
+export interface DockerProviderOptions {
+  config: DockerProviderConfig;
+  run?: DockerRunner;
+  runBinary?: DockerBinaryRunner;
+  probe?: HealthProbe;
+  healthIntervalMs?: number;
+}
+
+/**
+ * Local provider: one container per sandbox on the app host. For local and
+ * daily-dev work only — config refuses it unless SANDBOX_DOCKER_ALLOWED=true.
+ */
+export class DockerSandboxProvider implements SandboxProvider {
+  readonly name = "docker" as const;
+  private readonly config: DockerProviderConfig;
+  private readonly run: DockerRunner;
+  private readonly runBinary: DockerBinaryRunner;
+  private readonly probe: HealthProbe;
+  private readonly healthIntervalMs: number;
+  private networkReady = false;
+
+  constructor(options: DockerProviderOptions) {
+    this.config = options.config;
+    this.run = options.run ?? defaultDockerRunner;
+    this.runBinary = options.runBinary ?? defaultDockerBinaryRunner;
+    this.probe = options.probe ?? defaultHealthProbe;
+    this.healthIntervalMs = options.healthIntervalMs ?? 500;
+  }
+
+  /** Map the stored workspace path to the host directory to bind-mount (L0). */
+  hostPathFor(workspacePath: string): string {
+    const normalized = path.posix.normalize(workspacePath);
+    if (!normalized.startsWith("/") || normalized.split("/").includes("..")) {
+      throw new SandboxConfigError(`Workspace path "${workspacePath}" must be absolute`);
+    }
+    if (this.config.pathMap.length === 0) return normalized;
+    for (const { from, to } of this.config.pathMap) {
+      if (normalized === from || normalized.startsWith(`${from}/`)) {
+        return to + normalized.slice(from.length);
+      }
+    }
+    throw new SandboxConfigError(
+      `Workspace path "${workspacePath}" is outside SANDBOX_DOCKER_PATH_MAP; refusing to mount it`,
+    );
+  }
+
+  containerName(sandboxId: string): string {
+    return `innoscale-${sandboxId.replace(/[^a-zA-Z0-9_.-]/g, "-")}`;
+  }
+
+  async create(input: ProviderCreateInput, signal?: AbortSignal): Promise<ProviderInstance> {
+    if (!input.runtime.image) throw new SandboxConfigError("SANDBOX_RUNTIME_IMAGE is not set");
+    const hostPath = this.hostPathFor(input.workspacePath);
+    await this.ensureNetwork(signal);
+
+    const name = this.containerName(input.sandboxId);
+    const args = [
+      "create",
+      "--name", name,
+      "--label", `${LABEL}=1`,
+      "--label", `${LABEL}.id=${input.sandboxId}`,
+      "--label", `${LABEL}.user=${input.userId}`,
+      "--label", `${LABEL}.session=${input.sessionId}`,
+      "--label", `${LABEL}.pin=${input.runtime.pinId ?? "unknown"}`,
+      // PID 1 forwards stop signals and reaps zombies left by agent shell commands.
+      "--init",
+      "--network", this.config.network,
+      "--cpus", String(input.tier.cpu),
+      "--memory", `${input.tier.memoryMiB}m`,
+      "--memory-swap", `${input.tier.memoryMiB}m`,
+      "--pids-limit", "4096",
+      "--security-opt", "no-new-privileges",
+      "--cap-drop", "ALL",
+      "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
+      "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
+      "--mount", `type=bind,source=${hostPath},target=${CONTAINER_WORKDIR}`,
+      "--workdir", CONTAINER_WORKDIR,
+      "--env", `INNOSCALE_SANDBOX_ID=${input.sandboxId}`,
+      "--env", `INNOSCALE_WORKSPACE_DIR=${CONTAINER_WORKDIR}`,
+    ];
+    if (this.config.enforceDiskQuota) args.push("--storage-opt", `size=${input.tier.diskGiB}G`);
+    if (this.config.endpointMode === "published") {
+      args.push("--publish", `127.0.0.1::${input.runtime.port}`);
+    }
+    for (const [key, value] of Object.entries(input.env)) args.push("--env", `${key}=${value}`);
+    args.push(input.runtime.image, ...(input.runtime.command ?? []));
+
+    try {
+      await this.run(args, signal);
+      if (input.initialState) {
+        // Restore runtime state (L2) before the runtime starts, so it never
+        // opens a database that is being replaced underneath it.
+        const copied = await this.runBinary(["cp", "-", `${name}:/`], { input: input.initialState, signal });
+        if (copied.exitCode !== 0) throw new Error(`docker cp of runtime state failed: ${copied.stderr.trim()}`);
+      }
+      await this.run(["start", name], signal);
+      const endpoint = await this.endpointFor(name, input.runtime.port, signal);
+      await this.waitHealthy(`${endpoint}${input.runtime.healthPath}`, signal);
+      return { providerRef: name, endpoint };
+    } catch (error) {
+      await this.destroy(name).catch(() => undefined);
+      if (error instanceof SandboxConfigError) throw error;
+      throw new SandboxProviderError(error instanceof Error ? error.message : String(error), error);
+    }
+  }
+
+  async destroy(providerRef: string): Promise<void> {
+    try {
+      await this.run(["rm", "--force", "--volumes", providerRef]);
+    } catch (error) {
+      if (/No such container/i.test(String(error))) return;
+      throw error;
+    }
+  }
+
+  async list(): Promise<LiveProviderInstance[]> {
+    const out = await this.run([
+      "ps", "--all",
+      "--filter", `label=${LABEL}=1`,
+      "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}`,
+    ]);
+    return out
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [providerRef, state, sandboxId] = line.split("\t");
+        return { providerRef, running: state === "running", sandboxId: sandboxId || null };
+      });
+  }
+
+  async isAlive(providerRef: string, endpoint: string | null): Promise<boolean> {
+    try {
+      const state = (await this.run(["inspect", "--format", "{{.State.Running}}", providerRef])).trim();
+      if (state !== "true") return false;
+    } catch {
+      return false;
+    }
+    return endpoint ? this.probe(endpoint) : true;
+  }
+
+  async exec(
+    providerRef: string,
+    command: string[],
+    options: { input?: Buffer; timeoutMs?: number } = {},
+  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+    const args = ["exec", ...(options.input ? ["--interactive"] : []), providerRef, ...command];
+    return this.runBinary(args, { input: options.input, timeoutMs: options.timeoutMs ?? 120_000 });
+  }
+
+  async pause(providerRef: string): Promise<void> {
+    // stop frees CPU and memory but keeps the container filesystem.
+    await this.run(["stop", "--time", "10", providerRef]);
+  }
+
+  async resume(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance> {
+    await this.run(["start", providerRef]);
+    const endpoint = await this.endpointFor(providerRef, runtime.port);
+    await this.waitHealthy(`${endpoint}${runtime.healthPath}`);
+    return { providerRef, endpoint };
+  }
+
+  private async ensureNetwork(signal?: AbortSignal): Promise<void> {
+    if (this.networkReady) return;
+    let options: { icc?: string; isolated?: string } | null = null;
+    try {
+      const raw = await this.run(
+        [
+          "network", "inspect", "--format",
+          '{"icc":"{{index .Options "com.docker.network.bridge.enable_icc"}}","isolated":"{{index .Labels "innoscale.sandbox.isolated"}}"}',
+          this.config.network,
+        ],
+        signal,
+      );
+      options = JSON.parse(raw.trim());
+    } catch {
+      options = null;
+    }
+
+    if (this.config.isolation === "required") {
+      if (!options || options.icc !== "false" || options.isolated !== "1") {
+        throw new SandboxConfigError(
+          `Docker network "${this.config.network}" is not an isolated sandbox network. ` +
+            "Run apps/api/src/broker/host/sandbox-network.sh as root on the Docker host " +
+            "(or set SANDBOX_DOCKER_ISOLATION=off for local tests only).",
+        );
+      }
+    } else if (!options) {
+      // Tests / laptops without root: still keep sandboxes from talking to each other.
+      await this.run(
+        [
+          "network", "create",
+          "--opt", "com.docker.network.bridge.enable_icc=false",
+          "--label", `${LABEL}=1`,
+          this.config.network,
+        ],
+        signal,
+      );
+    }
+    this.networkReady = true;
+  }
+
+  private async endpointFor(name: string, port: number, signal?: AbortSignal): Promise<string> {
+    if (this.config.endpointMode === "published") {
+      const out = (await this.run(["port", name, `${port}/tcp`], signal)).trim().split("\n")[0];
+      const match = /:(\d+)$/.exec(out);
+      if (!match) throw new Error(`could not read published port for ${name}: "${out}"`);
+      return `http://127.0.0.1:${match[1]}`;
+    }
+    const ip = (
+      await this.run(
+        ["inspect", "--format", `{{(index .NetworkSettings.Networks "${this.config.network}").IPAddress}}`, name],
+        signal,
+      )
+    ).trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error(`container ${name} has no IP on ${this.config.network}`);
+    return `http://${ip}:${port}`;
+  }
+
+  private async waitHealthy(url: string, signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      if (signal?.aborted) throw new Error("aborted while waiting for the runtime health check");
+      if (await this.probe(url, signal)) return;
+      await new Promise((r) => setTimeout(r, this.healthIntervalMs));
+    }
+  }
+}

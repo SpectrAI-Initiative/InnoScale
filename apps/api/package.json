@@ -1,0 +1,32 @@
+{
+  "name": "@innoscale/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "InnoScale control plane: model relay, session binding and the Gateway to the OpenCode runtime. Runs without Next.js.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup",
+    "build:smoke": "tsup --config tsup.smoke.config.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.2",
+    "fastify": "^5.0.0",
+    "mysql2": "^3.24.6",
+    "nanoid": "^5.1.11",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^25",
+    "tsup": "^8",
+    "tsx": "^4",
+    "typescript": "6.0.2",
+    "vitest": "^4.1.5"
+  }
+}

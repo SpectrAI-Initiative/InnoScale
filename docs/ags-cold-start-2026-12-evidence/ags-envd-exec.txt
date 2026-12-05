@@ -1,0 +1,20 @@
+AGS envd exec smoke, real OpenCode v2.4.3 image, 2026-12-04
+tool: innoscale-opencode-v243-smoke (sdt-5qmu5jya)
+instance: irwixiuywt7aqbxkkp4ygfojwlkdpbty5z2rdcjl
+
+$ id; pwd; ls -la /data/opencode; echo OK
+uid=0(root) gid=0(root) groups=0(root)
+/workspace
+total 28
+drwxr-xr-x 1 opencode opencode 4096 Dec  4 14:39 .
+drwxr-xr-x 1 root     root     4096 Dec  3 21:22 ..
+drwxr-xr-x 3 opencode opencode 4096 Dec  4 14:39 cache
+drwxr-xr-x 3 opencode opencode 4096 Dec  4 14:39 config
+drwxr-xr-x 3 opencode opencode 4096 Dec  4 14:39 data
+drwxr-xr-x 3 opencode opencode 4096 Dec  4 14:39 state
+OK
+
+$ test -f /data/opencode/data/opencode/opencode.db && echo db-present || echo db-missing
+db-present
+
+Note: this run still sent Basic root; the next run (checkpoint) omitted it and got uid=1000(opencode), /workspace.

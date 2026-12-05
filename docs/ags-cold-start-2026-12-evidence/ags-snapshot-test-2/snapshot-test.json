@@ -1,0 +1,13 @@
+{
+  "runId": "snapshot-20261203-093902-09b67b",
+  "startedAt": "2026-12-03T09:39:02.092Z",
+  "snapshotId": "snapshot-01a23b45-ae65-8004-a9eb-c1e43465e9c6",
+  "snapshotMs": 159,
+  "instanceId": "ttqvnt76r5xark3hxm2icxpot777xky6io6m37si",
+  "startMs": 2532,
+  "runningMs": 2646,
+  "tokenMs": 2763,
+  "healthyMs": 2995,
+  "totalMs": 2995,
+  "status": "ok"
+}

@@ -1,0 +1,176 @@
+import { and, eq } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import { db } from "@/lib/db";
+import { agentRuntimeSessions } from "@/lib/db/schema";
+
+/** `pending` until the first runtime session exists, `ready` after that. */
+export type RuntimeState = "pending" | "ready";
+
+/** One product session bound to the runtime sessions created under it. */
+export interface RuntimeSession {
+  id: string;
+  productSessionId: string;
+  workspaceId: string;
+  /** Owner of the product session's history (the workspace owner), not the caller. */
+  ownerUserId: string;
+  runtime: string;
+  directory: string;
+  sandboxId: string;
+  /** Every OpenCode session created under the product session. */
+  opencodeSessionIds: string[];
+  runtimePin: string;
+  l2CheckpointKey: string | null;
+  state: RuntimeState;
+}
+
+/** What a caller provides for a new binding; the store fills in the rest. */
+export type RuntimeSessionValues = Omit<
+  RuntimeSession,
+  "id" | "opencodeSessionIds" | "l2CheckpointKey" | "state"
+>;
+
+/**
+ * Read/write access to the mapping table. The Gateway consults it on every
+ * request, so lookups go through the unique index on the product session.
+ */
+export interface RuntimeSessionStore {
+  findByProductSessionId(productSessionId: string): Promise<RuntimeSession | null>;
+  /**
+   * Creates the binding, or refreshes the fields derived from the workspace and
+   * the configuration on an existing one (owner, directory, sandbox, pin), so
+   * a folder that moved or a workspace that changed hands takes effect at the
+   * next bind. Two requests racing for one product session produce one row.
+   */
+  bind(values: RuntimeSessionValues): Promise<RuntimeSession>;
+  /**
+   * Applies `mutate` to the session id list. Requests can change the same
+   * binding at once, so a lost race is retried on the fresh list; `mutate`
+   * should therefore be a set-like add or remove.
+   */
+  updateSessionIds(
+    id: string,
+    mutate: (ids: string[]) => string[],
+  ): Promise<RuntimeSession>;
+}
+
+type Row = typeof agentRuntimeSessions.$inferSelect;
+
+// Every lost race costs one attempt, so this bounds the concurrent writers one call can outrun.
+const ID_UPDATE_ATTEMPTS = 8;
+
+function parseSessionIds(text: string): string[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string");
+}
+
+function toRuntimeSession(row: Row): RuntimeSession {
+  return {
+    id: row.id,
+    productSessionId: row.productSessionId,
+    workspaceId: row.workspaceId,
+    ownerUserId: row.ownerUserId,
+    runtime: row.runtime,
+    directory: row.directory,
+    sandboxId: row.sandboxId,
+    opencodeSessionIds: parseSessionIds(row.opencodeSessionIds),
+    runtimePin: row.runtimePin,
+    l2CheckpointKey: row.l2CheckpointKey,
+    state: row.state === "ready" ? "ready" : "pending",
+  };
+}
+
+/** The columns that follow from a session id list; the first id is kept as a plain column. */
+function sessionIdsColumns(ids: string[]) {
+  return {
+    opencodeSessionIds: JSON.stringify(ids),
+    opencodeSessionId: ids[0] ?? null,
+    state: ids.length > 0 ? "ready" : "pending",
+  };
+}
+
+async function selectById(id: string): Promise<Row | undefined> {
+  const [row] = await db
+    .select()
+    .from(agentRuntimeSessions)
+    .where(eq(agentRuntimeSessions.id, id))
+    .limit(1);
+  return row;
+}
+
+async function findRuntimeSession(productSessionId: string): Promise<RuntimeSession | null> {
+  const [row] = await db
+    .select()
+    .from(agentRuntimeSessions)
+    .where(eq(agentRuntimeSessions.productSessionId, productSessionId))
+    .limit(1);
+  return row ? toRuntimeSession(row) : null;
+}
+
+async function bindRuntimeSession(values: RuntimeSessionValues): Promise<RuntimeSession> {
+  const now = new Date().toISOString();
+  await db
+    .insert(agentRuntimeSessions)
+    .values({
+      ...values,
+      id: nanoid(),
+      opencodeSessionIds: "[]",
+      state: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onDuplicateKeyUpdate({
+      set: {
+        ownerUserId: values.ownerUserId,
+        directory: values.directory,
+        sandboxId: values.sandboxId,
+        runtimePin: values.runtimePin,
+        updatedAt: now,
+      },
+    });
+  const stored = await findRuntimeSession(values.productSessionId);
+  if (!stored) throw new Error("Runtime session binding was not persisted");
+  return stored;
+}
+
+async function updateRuntimeSessionIds(
+  id: string,
+  mutate: (ids: string[]) => string[],
+): Promise<RuntimeSession> {
+  for (let attempt = 0; attempt < ID_UPDATE_ATTEMPTS; attempt += 1) {
+    const current = await selectById(id);
+    if (!current) throw new Error(`Runtime session binding ${id} does not exist`);
+    const columns = sessionIdsColumns(mutate(parseSessionIds(current.opencodeSessionIds)));
+    if (columns.opencodeSessionIds === current.opencodeSessionIds) {
+      return toRuntimeSession(current);
+    }
+    // Compare-and-swap: the WHERE clause still names the list read above, so
+    // one matched row means this write landed; zero means another request got
+    // there first. Reading the row back instead would mistake a later write
+    // for a lost one and run `mutate` twice.
+    const [result] = await db
+      .update(agentRuntimeSessions)
+      .set({ ...columns, updatedAt: new Date().toISOString() })
+      .where(
+        and(
+          eq(agentRuntimeSessions.id, id),
+          eq(agentRuntimeSessions.opencodeSessionIds, current.opencodeSessionIds),
+        ),
+      );
+    if (result.affectedRows === 1) {
+      return toRuntimeSession({ ...current, ...columns });
+    }
+  }
+  throw new Error(`Runtime session ids of binding ${id} kept changing`);
+}
+
+export const mysqlRuntimeSessions: RuntimeSessionStore = {
+  findByProductSessionId: findRuntimeSession,
+  bind: bindRuntimeSession,
+  updateSessionIds: updateRuntimeSessionIds,
+};
