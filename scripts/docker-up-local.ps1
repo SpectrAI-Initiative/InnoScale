@@ -82,7 +82,14 @@ function Assert-MysqlUrl([string]$Key, [string]$Label, [bool]$Required = $true) 
     throw "$Key still points at a local MySQL host. Use the cloud daily instance."
   }
   Write-Host "==> checking cloud daily $Label MySQL"
-  & python (Join-Path $PSScriptRoot "assert-mysql-url.py") $url
+  # Prefer Node: Windows Store python stubs exit 9009 without a real interpreter.
+  $assertJs = Join-Path $PSScriptRoot "assert-mysql-url.mjs"
+  $assertPy = Join-Path $PSScriptRoot "assert-mysql-url.py"
+  if (Test-Path $assertJs) {
+    & node $assertJs $url
+  } else {
+    & python $assertPy $url
+  }
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

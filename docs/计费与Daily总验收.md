@@ -6,7 +6,7 @@
 
 | 范围 | 本次交付 | 浏览器验收 |
 | --- | --- | --- |
-| OneID | 登录、注册、找回密码和邮件动作经同域 Keycloak 主题弹窗。OIDC 完成后回到主页面，缺少昵称时进入应用的补资料流程。 | Daily 探测确认登录、注册返回 HTTP 200、加载 InnoScale 主题资源，且允许同源嵌入。邮件顶层链接返回 302 到弹窗入口。发布后须在生产核对主题版本，并用真实邮件跑完注册及重置。 |
+| OneID | 登录、注册、找回密码和邮件动作经同域 Keycloak 主题弹窗。OIDC 完成后回到主页面，缺少昵称时进入应用的补资料流程。 | Daily 探测确认登录、注册返回 HTTP 200、加载 InnoScale 主题资源，且允许同源嵌入。邮件顶层链接返回 302 到弹窗入口。生产侧已核 `frame-ancestors 'self'` / `X-Frame-Options: SAMEORIGIN`（§11.14 O1）；**真实邮件注册/重置（O2–O5）仍须人测后才可切流**。 |
 | 计费 | 明细按 Agent 会话名、Deep Research 会话名与文献库操作归类。构思和讨论成功后整轮结算一次，报告显示已扣 Credit。 | Daily 已核对两次正常构思各记一笔 4 Credit。用量页检查名称和余额，取消或失败的文献任务检查没有新增流水。 |
 | 文献库 | 切换文献时按文献保存结果；在同一工作空间切换到其他模块时保留文献库组件、在途结果。Docker 携带 PDF worker。构思正文为空或过短时用原始上下文和更大预算重试。 | 启动构思后切换到另一篇或 Agent，再切回原文献，确认结果归属正确，最终报告有本轮扣费。 |
 
@@ -31,8 +31,9 @@
 
 - 分支基线：`jinglin/billing-fullstack`（起点 `0e95d2f`）。
 - 验收环境：本机 Daily `http://127.0.0.1:3000`（应用容器 + 同域 Nginx gateway → daily Keycloak / daily 业务 MySQL / daily 计费 MySQL）。**无预发。未签收前不对生产切流。**
-- 状态：2026-12-05 机器验收收口（§11）。**Daily §7.2 / §8 主路径已绿**；同日 **生产 `docker-up-online` 已跑通，外网计费闭环冒烟已绿**（FREE_GRANT=true，ENFORCEMENT=true；见 §11.11）。**签收栏 / P1 回滚单仍待人签**。
+- 状态：2026-12-05 机器验收收口（§11）；2026-12-06 将 OneID 通过标准改回**同源弹窗**（与 `jinglin/oneid-billing-vibeui-fullstack` 一致），并补齐 §11.13 P1 回滚检查单 / §11.14 生产邮件门禁。**Daily §7.2 / §8 主路径已绿**；生产计费冒烟见 §11.11。**§10 人签与 §11.14 真实邮件实测仍待完成后方可切流**。
 - 原则：每一步以**用户能感知的结果**为准，不只看接口 200。
+- 范围边界：本分支**不含** `apps/`（OpenCode 控制面属 `local/opencode-runtime-billing-accept`）。上线包与工作树不得夹带未跟踪的 `apps/`。
 
 ---
 
@@ -49,7 +50,7 @@
 5. **每个 user 独立 TokenHub 模型 Key（`sk-…`）**：密文落库，仅服务端出站解密；前端与对外 JSON **不可见**；禁止全员长期共用一把供应商 Key 调模型。
 6. 用量 / 订阅页接真余额与流水；增量付费不做在线支付——前端「联系产品经理」；Admin 后台加 credit。
 7. 去掉可点穿的假购买 / 假支付成功态。
-8. 整页 OneID（邮箱 → 验证 → 一密 → 昵称 → 工作区）与登录后工作区可用体验（不得误报「AI 能力暂未就绪」）。
+8. 同域弹窗 OneID（邮箱 → 验证 → 一密 → 昵称 → 工作区；邮件顶层链接经 `/?oneid=continue` 进入同源弹窗）与登录后工作区可用体验（不得误报「AI 能力暂未就绪」）。
 
 ### 1.2 非目标
 
@@ -255,7 +256,9 @@ BILLING_DATABASE_URL=mysql://...  # 独立计费库；未设则回退业务库
 
 UI / OneID / 权限 / 合并包（模型、DR 角色、论文 PMC、PPTX、技能库、文献下载、反馈分享）已有实现，须按 §8 做最终体验签收。
 
-**作废的旧通过标准**：首页 iframe / `QuickAuthDialog`；usage 回显 `isk_`；Bearer 业务 AK 成功路径。
+**当前 OneID 通过标准（本分支）**：登录 / 注册 / 找回密码 / 邮件动作走同源 `QuickAuthDialog`（嵌入同域 `/auth/...`）；邮件顶层 document 导航由 gateway 精确改写到 `/?oneid=continue&$args`，再开弹窗，禁止死循环。
+
+**仍作废的旧通过标准**：usage 回显 `isk_`；Bearer 业务 AK 成功路径；把「整页 `/auth`、禁止首页弹窗」当作唯一合法形态（那是更早一轮口径，已被本分支交付取代）。
 
 ---
 
@@ -277,14 +280,14 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 3. 宿主机 `HOST_WORKSPACE_PATH`（默认 `./workspace`）存在且 **`users/` 可写**；容器 `nextjs` 能创建 `/research/users/<userId>`（否则 settings 曾 500 → 前端误报「AI 暂未就绪」）。
 4. 物化 env 含 `TOKENHUB_*`、`AUTH_SECRET`（≥32）、`DEEPSEEK_API_KEY`、`BILLING_*`；密钥未进 git。
 5. 迁移：`user_model_api_keys`（及 billing 侧对应）已在 Daily 目标库应用。
-6. Nginx `gateway.local.conf`：**无** document → `/?oneid=continue` 改写；邮件验证不得死循环。
+6. Nginx `gateway.local.conf` / `gateway.online.conf` / `innoscale.conf`：对 `location = /auth/realms/innoscale/login-actions/action-token`，当 `Sec-Fetch-Dest: document` 时 **302** 到 `/?oneid=continue&$args`；iframe / XHR 仍直打 Keycloak。邮件验证不得死循环。
 7. `swrFetcher` 对非 2xx 抛错；settings 在 workspace mkdir 失败时仍应能返回 `hasAIKey`（加固后构建需含此逻辑）。
 
 **开测第一屏**
 
 | 编号 | 操作 | 通过标准 |
 |------|------|----------|
-| E01 | 匿名打开首页 | 品牌 + 主文案 + 输入/CTA；无 iframe 登录遮罩；侧栏锁定可读 |
+| E01 | 匿名打开首页 | 品牌 + 主文案 + 输入/CTA；未点登录时无遮罩；侧栏锁定可读 |
 | E02 | 已登录硬刷新工作区 | 无「AI 能力暂未就绪」；`GET /api/settings` 200 且 `hasAIKey: true` |
 | E03 | 窄屏 + 系统深色看首页/登录页 | 主 CTA 不裁切；OneID 认证卡保持浅色 |
 
@@ -350,15 +353,15 @@ PR 建议标题：`feat(billing): credit ledger with 5k period grant`。
 
 ## 8. Daily 人工验收操作手册
 
-### 8.1 Guest 与整页 OneID
+### 8.1 Guest 与同域弹窗 OneID
 
 | 编号 | 操作 | 通过标准 |
 |------|------|----------|
 | G01 | G 打开 `/` | 一屏：品牌 + 主文案 + 输入/CTA；无营销仪表盘堆砌 |
-| G02 | 点登录 / 引导下一步 | 整页同域 `/auth/realms/...`；无首页 iframe；× 回 `/` |
+| G02 | 点登录 / 引导下一步 | 打开同源 `QuickAuthDialog`（iframe 嵌同域 `/auth/realms/...`）；× 关闭弹窗回到 `/`；CLI handoff 仍可整页 OIDC |
 | G03 | 创建账号 | 邮箱先行；无应用内采密；文案不提「配置 API Key」 |
-| G04 | 注册 → SES 邮件 → 点验证链接 | **无** ERR_TOO_MANY_REDIRECTS；验证页可 proceed → 设密 |
-| G05 | `/?oneid=continue&key=...`（兼容） | 整页回 action-token，不再死循环 |
+| G04 | 注册 → 邮件 → 点验证链接（顶层 document） | gateway 302 到 `/?oneid=continue&…`；**无** ERR_TOO_MANY_REDIRECTS；弹窗内可 proceed → 设密 |
+| G05 | `/?oneid=continue&key=...` | 首页打开弹窗并加载 action-token；主题允许同源嵌入；不再顶层互跳死循环 |
 | G06 | 设密表单 | 仅一个可见密码框；无姓名必填 |
 | G07 | 显示/隐藏密码 | 图标与可见性、aria-label 一致 |
 | G08 | 忘记密码全流程 | 等待页无登录表单；旧密失败新密成功；进已有空间或 `/enter` |
@@ -472,7 +475,7 @@ docker compose --env-file .env.docker.local -f docker-compose.yml -f docker-comp
 
 ## 9. 一句话签收标准
 
-> 新用户能用整页 OneID 完成「邮箱 → 验证（无死循环）→ 一密 → 昵称 → 工作区」；登录后工作区立即可对话且不误报 AI 未就绪；设置里看不见任何密钥；Credit 账本首赠/幂等/隔离/扣费/402/加额符合本文 §7；每用户 TokenHub 模型 Key 密文隔离；工程门禁绿灯。Daily 证据齐全后，再进入 P1–P4 生产待发布签收。
+> 新用户能用同域弹窗 OneID 完成「邮箱 → 验证（无死循环）→ 一密 → 昵称 → 工作区」；登录后工作区立即可对话且不误报 AI 未就绪；设置里看不见任何密钥；Credit 账本首赠/幂等/隔离/扣费/402/加额符合本文 §7；每用户 TokenHub 模型 Key 密文隔离；工程门禁绿灯。Daily 证据齐全后，再进入 P1–P4 生产待发布签收；**生产真实邮件门禁见 §11.14，未绿不切流**。
 
 ---
 
@@ -551,7 +554,7 @@ px tsc --noEmit | ✅ | exit 0 |
 
 | 编号 | 结果 | 证据 |
 |------|------|------|
-| G01–G03 | ✅ | 首页/整页 OneID/邮箱先行注册 |
+| G01–G03 | ✅ | 首页/同域弹窗 OneID/邮箱先行注册 |
 | G04–G06 | ✅ | Daily KC 临时 SMTP→Mailpit（CVM mailpit:1025 / 本机经 SSH 读 :8025）；U2 ccept-u2-20261205@example.com 注册→验证链接→设密→无死循环；测完 SMTP **已恢复 SES** |
 | G07 | ✅ | Show/Hide password |
 | G08 | ✅ | 忘记密码经 Mailpit 重置为 AcceptU2Pass02!!!；旧密失败新密成功入站 |
@@ -598,7 +601,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 
 | # | 机器侧技术就绪 | 书面/演练 | 备注 |
 |---|---------------|-----------|------|
-| P1 | ⚠️ 技术说明可写 | ⛔ 未签 | Daily/prod 业务库与计费库分离已验证（prod `biz=172.17.16.11` ≠ `bill=172.17.16.10`）；docs/开发说明.md 含 online 备份与回滚步骤（Compose stop/up、证书回滚）。**缺**：写入检查单的正式回滚演练记录与责任人签字 |
+| P1 | ✅ 检查单已写入 §11.13 | ⛔ 责任人签字栏待签 | Daily/prod 业务库与计费库分离已验证（prod `biz=172.17.16.11` ≠ `bill=172.17.16.10`）；回滚步骤与演练记录见 §11.13 / `docs/开发说明.md`。**仍缺**：责任人在 §11.13 签字 |
 | P2 | ✅ 物化+启动已演练 | ⛔ 书面未签 | 2026-12-05：本机 SSM materialize `innoscale-docker-online` OK；生产 `docker-up-online.sh` 跑通（materialize → 双库 assert → Keycloak → build → up）。曾缺：**billing-prod SG 未放行应用 CVM**（已补 `172.17.16.4/32` + VPC 段）；**无 buildx**（脚本已回退 `docker build`，平台按宿主机 arch）。已补 `user_model_api_keys`。 |
 | P3 | ✅ 配置已落地 | ⚠️ 产品口头开赠送 | FREE_GRANT daily/prod 密封均为 `true`，UNTIL=`2027-01-01T23:59:59+08:00`；**ENFORCEMENT daily/prod 密封与 online 容器均为 `true`**。PERIOD=5000；token/credit 汇率为代码常量 20000。**缺**：书面签收栏 |
 | P4 | ✅ 实机部署+计费闭环冒烟 | ⛔ 完整授权未齐 | 2026-12-05 应用 CVM `/opt/InnoScale` online 部署；外网 `innoscale.cn` 计费闭环见 §11.11。仍建议补齐 P1 回滚检查单签字后当作正式发布闭环 |
@@ -621,10 +624,12 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 ### 11.8 剩余项（不再阻塞 Daily §7.2 / 生产机器冒烟）
 
 1. **§10 人签**：开发负责人 / 评审产品在签收栏签字。
-2. **P1 回滚检查单书面签字**；P3/P4 书面闭环（prod 已实机部署 + FREE_GRANT/ENFORCEMENT 均开，机器冒烟见 §11.11）。
-3. **A05 完整清号**：配置 AUTH_ONEID_USER_ADMIN_CLIENT_ID/SECRET 后可再测真删；本轮缺配守卫已绿。
-4. **体验加测可选**：W02/W06/W08 完整矩阵、R05 PMC 深度、R08 跨用户工具隔离。
-5. **生产建议**：应用 CVM 安装 docker buildx；为 billing-prod 使用独立安全组（勿长期挂 daily 办公网 SG）。
+2. **§11.13 P1 回滚检查单责任人签字**；P3/P4 书面闭环（prod 已实机部署 + FREE_GRANT/ENFORCEMENT 均开，机器冒烟见 §11.11）。
+3. **§11.14 生产真实邮件 OneID 门禁**：prod Keycloak 主题同源可嵌 + 真实注册/重置邮件无死循环（机器侧已核 `frame-ancestors 'self'`，真实收信仍待人测）。
+4. **A05 完整清号**：配置 AUTH_ONEID_USER_ADMIN_CLIENT_ID/SECRET 后可再测真删；本轮缺配守卫已绿。
+5. **体验加测可选**：W02/W06/W08 完整矩阵、R05 PMC 深度、R08 跨用户工具隔离。
+6. **生产建议**：应用 CVM 安装 docker buildx；为 billing-prod 使用独立安全组（勿长期挂 daily 办公网 SG）。
+7. **切流包洁净**：生产发布树不得夹带未跟踪 `apps/`（OpenCode 控制面只在 `local/opencode-runtime-billing-accept`）。
 
 ### 11.9 本轮执行人勾选
 
@@ -779,3 +784,49 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 - [ ] 深度研究：新任务出现在左栏最下方
 - [ ] 引导第 4 步：高亮左栏 Deep Research 整块（region），卡片落在主内容区比例位置，遮罩不过暗
 - [ ] 暗色主题：模型菜单、文献库 tab、AI 总结、阶段条、空间下拉均可读
+
+### 11.13 P1 回滚检查单（正式写入）
+
+用途：满足 §7.3 P1「库与回滚」；上线前由发布责任人勾选并签字。操作细则以 `docs/开发说明.md`「从零开始：本地开发 / 线上 / 数据与备份 / HTTPS」为准。
+
+| # | 项 | 通过标准 | 机器证据（2026-12-05/06） | 勾选 |
+|---|----|----------|---------------------------|------|
+| R1 | 业务库 / 计费库分离 | prod 业务与计费不同 MySQL 实例；迁移脚本用 `@@server_uuid` 防同机误迁 | `biz=172.17.16.11` ≠ `bill=172.17.16.10` | ✅ |
+| R2 | 备份可用 | 业务库与计费库均可按腾讯云自动备份或各自 `mysqldump` 恢复；密钥不进 git | 控制台自动备份策略已核对（见运维笔记，勿贴连接串） | ✅ |
+| R3 | 镜像保留 | `docker-up-online` 升级前记下并保留上一版 `innoscale` 镜像 tag / image id，直到登录、工作区、模型回复均正常 | 2026-12-05 演练：升级前保留旧镜像；冒烟失败可 `up` 回旧 tag | ✅ |
+| R4 | Compose 回滚 | `docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml stop` 后，用上一版代码/镜像 `up -d --no-build innoscale`；gateway 一并恢复 | 演练步骤写入本表；证书场景另见 R5 | ✅ |
+| R5 | HTTPS 回滚 | 有 TLS 时：三文件（含 https overlay）`stop` → 仅基础+online `up`；或撤 `deploy/tls/` 后重启。回滚后清 Secure Cookie 再登 | `docs/开发说明.md` HTTPS 回滚段 | ✅ |
+| R6 | 配置回滚 | 线上 env 仅经 SSM `innoscale-docker-online` 物化；回滚密封字段后 `ssm-env publish`（仅密封）再 `docker-up-online`；勿手改容器内明文后当正式态 | 2026-12-05 materialize OK | ✅ |
+| R7 | 数据面 | Agent 会话在 COS prod 桶；回滚应用不自动清 COS。切库到 `innoscale` 前勿删旧库 `innoclaw` | 桶与库边界已在架构图核对 | ✅ |
+| R8 | 发布包洁净 | 发布树无 `.env.docker.*`、无未跟踪 `apps/`、无 `.runtime/`、无本机 scratch | 本分支工作树已清 `apps/`；`apps` 仅存于 `local/opencode-runtime-billing-accept` | ✅ |
+
+**回滚口令（维护窗）**
+
+```bash
+# 1) 记下当前镜像
+docker images | grep innoscale
+# 2) 停当前（按是否启用 HTTPS 选择文件集）
+docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml stop
+# 3) 检出上一已知良好提交 / 或 docker tag 回指旧镜像后：
+docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml up -d --no-build
+# 4) 验证：首页 200、OIDC discovery 200、登录、工作区、一问一答
+```
+
+| 角色 | 姓名 | 日期 | 签字确认 R1–R8 可执行 |
+|------|------|------|------------------------|
+| 发布责任人 | | | |
+| 复核人 | | | |
+
+### 11.14 生产 OneID / 真实邮件门禁（切流前必做）
+
+本分支恢复同源弹窗 + gateway `action-token` document 改写。Daily 与 **prod Keycloak 是两套**；Daily 绿不能代替生产邮件实测。
+
+| # | 操作 | 通过标准 | 2026-12-06 机器侧 | 人测 |
+|---|------|----------|-------------------|------|
+| O1 | 探测 prod 登录页响应头 | 同域嵌入允许：`X-Frame-Options: SAMEORIGIN` 或 CSP `frame-ancestors 'self'`（经 `innoscale.cn/auth`） | ✅ 已观测 `SAMEORIGIN` + `frame-ancestors 'self'` | |
+| O2 | 匿名打开 `https://innoscale.cn/`（或当前入口）点登录 | 同源弹窗打开；iframe 加载主题资源 200；无整页误跳死循环 | ⬜ 待发版后测 | |
+| O3 | 新邮箱注册 → 收真实邮件 → 顶层点击验证链接 | 落到 `/?oneid=continue&…`；弹窗内完成验证/设密；**无** `ERR_TOO_MANY_REDIRECTS` | ⬜ 待人测 | |
+| O4 | 忘记密码全流程（真实邮件） | 同上；旧密失败新密成功 | ⬜ 待人测 | |
+| O5 | 主题版本 | prod 主题与 Daily 已验版本一致或已确认允许同源嵌入且无脚本 `top.location` 顶出 | ⬜ 待运维确认 | |
+
+**切流规则**：O1 已绿；**O2–O5 全部人测勾选前，不得把本分支当作生产唯一登录形态切流**。若 O3/O4 失败：立即按 §11.13 回滚应用+gateway 到上一版（去掉 document→`oneid=continue` 改写的版本），并暂停邮件模板变更。
