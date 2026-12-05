@@ -33,6 +33,8 @@ export interface Article {
   pdfUrl?: string;
   /** Publication or submission date (ISO 8601). */
   publishedDate: string;
+  /** 日期精度：day=确切到日；year=仅能确定到年份（如 Semantic Scholar 只返回 year）。缺省视为 day。 */
+  datePrecision?: "day" | "year";
   /** Data source. */
   source: ArticleSource;
   /** Upvote count (from HuggingFace). */

@@ -647,6 +647,93 @@ export const oidcTransactions = mysqlTable("oidc_transactions", {
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
 }, (table) => [index("oidc_transaction_expiry_idx").on(table.expiresAt)]);
 
+// ============================================================
+// AGENT RUNTIME (control plane)
+// One InnoScale agent session bound to its sessions in a runtime such as OpenCode.
+// Written only by apps/api; MySQL is the authority, never process memory.
+// ============================================================
+export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
+  id: id("id").primaryKey(),
+  // `AgentSessionMeta.id` of the InnoScale agent session in Agent History (COS).
+  productSessionId: id("product_session_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  // Owner of the product session's history (the workspace owner), not the caller.
+  ownerUserId: id("owner_user_id").notNull(),
+  runtime: varchar("runtime", { length: 32 }).notNull(),
+  // Canonical workspace folder. Every request to the runtime is pinned to it.
+  directory: varchar("directory", { length: 768 }).notNull(),
+  // Which sandbox runs the session ("static-sidecar" until the Broker exists).
+  sandboxId: varchar("sandbox_id", { length: 191 }).notNull(),
+  // The first runtime session; null until the app creates one.
+  opencodeSessionId: varchar("opencode_session_id", { length: 191 }),
+  // Every runtime session created under the product session, as a JSON array.
+  // Requests addressed to any other runtime session are refused.
+  opencodeSessionIds: longtext("opencode_session_ids").notNull().default(sql`('[]')`),
+  runtimePin: varchar("runtime_pin", { length: 64 }).notNull(),
+  // Key of the last L2 checkpoint; null until the control plane writes one.
+  l2CheckpointKey: varchar("l2_checkpoint_key", { length: 1024 }),
+  // `pending` until the first runtime session exists, `ready` after that.
+  state: varchar("state", { length: 32 }).notNull(),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+}, (table) => [
+  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId)
+]);
+
+// ============================================================
+// SANDBOX BROKER (apps/api/src/broker)
+//
+// One row per sandbox instance; an agent session has at most one live row.
+// No foreign keys on purpose: instance and event rows are the audit and
+// core-hour record and must outlive deleted users, workspaces and sessions.
+// ============================================================
+export const sandboxInstances = mysqlTable("sandbox_instances", {
+  id: id("id").primaryKey(),
+  userId: id("user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  /** Product agent session id (control-plane session mapping key). */
+  sessionId: id("session_id").notNull(),
+  provider: varchar("provider", { length: 32 }).notNull(),
+  providerRef: varchar("provider_ref", { length: 191 }),
+  tier: varchar("tier", { length: 32 }).notNull(),
+  cpu: int("cpu").notNull(),
+  memoryMib: int("memory_mib").notNull(),
+  diskGib: int("disk_gib").notNull(),
+  runtimePin: varchar("runtime_pin", { length: 128 }),
+  endpoint: varchar("endpoint", { length: 512 }),
+  status: varchar("status", { length: 32 }).notNull(),
+  statusDetail: longtext("status_detail"),
+  lastCheckpointId: varchar("last_checkpoint_id", { length: 191 }),
+  lastCheckpointAt: ts("last_checkpoint_at"),
+  lastActiveAt: ts("last_active_at").notNull(),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+  readyAt: ts("ready_at"),
+  releasedAt: ts("released_at"),
+  releaseReason: varchar("release_reason", { length: 32 }),
+}, (table) => [
+  index("sandbox_instances_user_status_idx").on(table.userId, table.status),
+  index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),
+  index("sandbox_instances_status_active_idx").on(table.status, table.lastActiveAt),
+]);
+
+export const sandboxEvents = mysqlTable("sandbox_events", {
+  id: id("id").primaryKey(),
+  instanceId: id("instance_id"),
+  userId: id("user_id"),
+  sessionId: id("session_id"),
+  type: varchar("type", { length: 64 }).notNull(),
+  /** cpu × seconds for a finished run segment; null for other events. */
+  coreSeconds: bigint("core_seconds", { mode: "number" }),
+  /** JSON object */
+  detail: longtext("detail"),
+  createdAt: ts("created_at").notNull(),
+}, (table) => [
+  index("sandbox_events_instance_idx").on(table.instanceId),
+  index("sandbox_events_user_created_idx").on(table.userId, table.createdAt),
+  index("sandbox_events_created_idx").on(table.createdAt),
+]);
+
 // Billing is isolated from provider credentials and cloud resource settings.
 export const billingAccounts = mysqlTable("billing_accounts", {
   userId: id("user_id").primaryKey().references(() => users.id),
@@ -722,90 +809,3 @@ export const userModelApiKeys = mysqlTable("user_model_api_keys", {
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [uniqueIndex("user_model_api_keys_api_key_id_idx").on(table.apiKeyId)]);
-
-// ============================================================
-// AGENT RUNTIME (control plane)
-// One InnoScale agent session bound to its sessions in a runtime such as OpenCode.
-// Written only by apps/api; MySQL is the authority, never process memory.
-// ============================================================
-export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
-  id: id("id").primaryKey(),
-  // `AgentSessionMeta.id` of the InnoScale agent session in Agent History (COS).
-  productSessionId: id("product_session_id").notNull(),
-  workspaceId: id("workspace_id").notNull(),
-  // Owner of the product session's history (the workspace owner), not the caller.
-  ownerUserId: id("owner_user_id").notNull(),
-  runtime: varchar("runtime", { length: 32 }).notNull(),
-  // Canonical workspace folder. Every request to the runtime is pinned to it.
-  directory: varchar("directory", { length: 768 }).notNull(),
-  // Which sandbox runs the session ("static-sidecar" until the Broker exists).
-  sandboxId: varchar("sandbox_id", { length: 191 }).notNull(),
-  // The first runtime session; null until the app creates one.
-  opencodeSessionId: varchar("opencode_session_id", { length: 191 }),
-  // Every runtime session created under the product session, as a JSON array.
-  // Requests addressed to any other runtime session are refused.
-  opencodeSessionIds: longtext("opencode_session_ids").notNull().default(sql`('[]')`),
-  runtimePin: varchar("runtime_pin", { length: 64 }).notNull(),
-  // Key of the last L2 checkpoint; null until the control plane writes one.
-  l2CheckpointKey: varchar("l2_checkpoint_key", { length: 1024 }),
-  // `pending` until the first runtime session exists, `ready` after that.
-  state: varchar("state", { length: 32 }).notNull(),
-  createdAt: ts("created_at").notNull().default(NOW_UTC),
-  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
-}, (table) => [
-  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId),
-]);
-
-// ============================================================
-// SANDBOX BROKER (apps/api/src/broker)
-//
-// One row per sandbox instance; an agent session has at most one live row.
-// No foreign keys on purpose: instance and event rows are the audit and
-// core-hour record and must outlive deleted users, workspaces and sessions.
-// ============================================================
-export const sandboxInstances = mysqlTable("sandbox_instances", {
-  id: id("id").primaryKey(),
-  userId: id("user_id").notNull(),
-  workspaceId: id("workspace_id").notNull(),
-  /** Product agent session id (control-plane session mapping key). */
-  sessionId: id("session_id").notNull(),
-  provider: varchar("provider", { length: 32 }).notNull(),
-  providerRef: varchar("provider_ref", { length: 191 }),
-  tier: varchar("tier", { length: 32 }).notNull(),
-  cpu: int("cpu").notNull(),
-  memoryMib: int("memory_mib").notNull(),
-  diskGib: int("disk_gib").notNull(),
-  runtimePin: varchar("runtime_pin", { length: 128 }),
-  endpoint: varchar("endpoint", { length: 512 }),
-  status: varchar("status", { length: 32 }).notNull(),
-  statusDetail: longtext("status_detail"),
-  lastCheckpointId: varchar("last_checkpoint_id", { length: 191 }),
-  lastCheckpointAt: ts("last_checkpoint_at"),
-  lastActiveAt: ts("last_active_at").notNull(),
-  createdAt: ts("created_at").notNull(),
-  updatedAt: ts("updated_at").notNull(),
-  readyAt: ts("ready_at"),
-  releasedAt: ts("released_at"),
-  releaseReason: varchar("release_reason", { length: 32 }),
-}, (table) => [
-  index("sandbox_instances_user_status_idx").on(table.userId, table.status),
-  index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),
-  index("sandbox_instances_status_active_idx").on(table.status, table.lastActiveAt),
-]);
-
-export const sandboxEvents = mysqlTable("sandbox_events", {
-  id: id("id").primaryKey(),
-  instanceId: id("instance_id"),
-  userId: id("user_id"),
-  sessionId: id("session_id"),
-  type: varchar("type", { length: 64 }).notNull(),
-  /** cpu × seconds for a finished run segment; null for other events. */
-  coreSeconds: bigint("core_seconds", { mode: "number" }),
-  /** JSON object */
-  detail: longtext("detail"),
-  createdAt: ts("created_at").notNull(),
-}, (table) => [
-  index("sandbox_events_instance_idx").on(table.instanceId),
-  index("sandbox_events_user_created_idx").on(table.userId, table.createdAt),
-  index("sandbox_events_created_idx").on(table.createdAt),
-]);

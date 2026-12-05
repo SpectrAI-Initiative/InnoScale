@@ -6,12 +6,3 @@ services:
       - .env.docker.online
     ports:
       - "${PUBLISH_PORT:-3000}:3000"
-
-  # Same env as the app when the opencode profile is enabled (I7 cutover).
-  api:
-    env_file:
-      - .env.docker.online
-
-  opencode:
-    env_file:
-      - .env.docker.online

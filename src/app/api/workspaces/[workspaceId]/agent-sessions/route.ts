@@ -13,7 +13,7 @@ export async function GET(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const ownerUserId = historyOwnerId(access.workspace);
     const listed = await getAgentHistoryStore().listSessions(ownerUserId, workspaceId);
@@ -29,7 +29,7 @@ export async function POST(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const body = await request.json().catch(() => ({}));
     const name = typeof body.name === "string" ? body.name : undefined;
@@ -47,7 +47,7 @@ export async function PATCH(
 ) {
   try {
     const { workspaceId } = await params;
-    const access = await requireWorkspaceAccess(request, workspaceId);
+    const access = await requireWorkspaceAccess(request, workspaceId, { personal: true });
     if (access instanceof NextResponse) return access;
     const body = await request.json().catch(() => ({}));
     const activeSessionId = typeof body.activeSessionId === "string" ? body.activeSessionId.trim() : "";

@@ -12,7 +12,7 @@ interface Connection {
   release(): void;
 }
 interface Pool { getConnection(): Promise<Connection> }
-interface IdentityRow { id: string; role: "admin" | "user"; is_active: number; issuer: string; subject: string }
+interface IdentityRow { id: string; role: "admin" | "user"; is_active: number; name: string; issuer: string; subject: string }
 
 async function rows<T>(connection: Connection, sql: string, args: unknown[]): Promise<T[]> {
   const result = await connection.query(sql, args) as [T[], unknown];
@@ -34,14 +34,14 @@ export function createMysqlOidcRepository(pool: Pool): OidcRepository {
   }
   async function findIdentity(connection: Connection, identity: Identity) {
     const [row] = await rows<IdentityRow>(connection,
-      `SELECT u.id,u.role,u.is_active,i.issuer,i.subject FROM oidc_identities i
+      `SELECT u.id,u.role,u.is_active,u.name,i.issuer,i.subject FROM oidc_identities i
        INNER JOIN users u ON u.id=i.user_id WHERE i.id=? FOR UPDATE`,
       [digest(JSON.stringify([identity.issuer, identity.subject]))]);
     if (!row) return null;
     if (!row.is_active || row.issuer !== identity.issuer || row.subject !== identity.subject) throw new Error("Identity is unavailable");
     const now = new Date().toISOString();
     await connection.query("UPDATE users SET last_login_at=?,updated_at=? WHERE id=?", [now, now, row.id]);
-    return { id: row.id, role: row.role };
+    return { id: row.id, role: row.role, needsNickname: !row.name.trim() };
   }
   return {
     async save(tx) {
@@ -77,7 +77,7 @@ export function createMysqlOidcRepository(pool: Pool): OidcRepository {
             [id, identity.email, identity.name, "oidc-only", "user", true, now, now, now]);
           await connection.query("INSERT INTO oidc_identities (id,user_id,issuer,subject,created_at) VALUES (?,?,?,?,?)",
             [digest(JSON.stringify([identity.issuer, identity.subject])), id, identity.issuer, identity.subject, now]);
-          return { id, role: "user" as const };
+          return { id, role: "user" as const, needsNickname: !identity.name.trim() };
         });
       } catch (error) {
         // Concurrent first logins can race on unique indexes or deadlock. Only

@@ -77,7 +77,7 @@ export async function createAgentTools(
     ...createFileTools(ctx),
     grep: shellTools.grep,
     ...createSearchTools(),
-    ...createSkillTools(workspaceId),
+    ...createSkillTools(workspaceId, access?.skillOwnerId, { cwd: validatedCwd, workspaceRoot: workspaceBoundary }),
   };
   const highRiskTools = access?.allowHighRisk === false
     ? {}

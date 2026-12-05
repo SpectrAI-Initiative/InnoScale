@@ -3,7 +3,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { validateEndpoint, type OidcConfig } from "./config";
 
 export const OIDC_COOKIE = "INNOSCALE_oidc_binding";
-export const TRANSACTION_SECONDS = 600;
+export const TRANSACTION_SECONDS = 1200;
 export const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
 export const randomValue = () => randomBytes(32).toString("base64url");
 export interface Identity { issuer: string; subject: string; email: string; name: string }
@@ -51,6 +51,9 @@ export function authorizationUrl(config: OidcConfig, metadata: Metadata, state: 
     client_id: config.clientId, redirect_uri: config.redirectUri, response_type: "code",
     scope: config.scope, response_mode: "query", state, nonce: tx.nonce,
     code_challenge: digest(tx.verifier), code_challenge_method: "S256",
+    // Keep the hosted login theme in Chinese; browser Accept-Language alone can
+    // flip Keycloak to English and surface the stock locale dropdown / "or" copy.
+    ui_locales: "zh-CN",
   })) url.searchParams.set(key, value);
   return url.toString();
 }
@@ -114,5 +117,5 @@ export async function exchange(config: OidcConfig, code: string, tx: Transaction
     throw new Error("A verified email claim is required");
   }
   return { issuer: config.issuer, subject: payload.sub, email,
-    name: (name ?? "Researcher").slice(0, 200) };
+    name: (name ?? "").slice(0, 200) };
 }

@@ -8,7 +8,7 @@ services:
       AUTH_COOKIE_SECURE: "true"
       AUTH_OIDC_ALLOW_HTTP: "true"
   https:
-    image: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:stable-alpine}
+    image: nginx:stable-alpine
     ports:
       - "127.0.0.1:8443:443"
     volumes:

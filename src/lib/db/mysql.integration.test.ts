@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { and, eq, getTableName, is, isNull } from "drizzle-orm";
-import { MySqlTable } from "drizzle-orm/mysql-core";
+import { and, eq, getTableName, isNull, isTable } from "drizzle-orm";
 import { SETUP_TIMEOUT_MS, describeMysql, setUpTestDatabase } from "./test-mysql";
 
 /**
@@ -64,12 +63,8 @@ describeMysql("MySQL schema integration", () => {
        WHERE table_schema = DATABASE() AND table_name <> '__drizzle_migrations'`,
     );
     const tables = rows as Array<{ name: string; collation: string }>;
-    // Every table declared in schema.ts exists, and nothing else does.
-    const declared = Object.values(schema)
-      .filter((value) => is(value, MySqlTable))
-      .map((table) => getTableName(table as MySqlTable))
-      .sort();
-    expect(tables.map((t) => t.name).sort()).toEqual(declared);
+    const schemaTables = Object.values(schema).flatMap((value) => isTable(value) ? [getTableName(value)] : []);
+    expect(tables.map(({ name }) => name).sort()).toEqual(schemaTables.sort());
     expect(new Set(tables.map((t) => t.collation))).toEqual(new Set(["utf8mb4_bin"]));
   });
 

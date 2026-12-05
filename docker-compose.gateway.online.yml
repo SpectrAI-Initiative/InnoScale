@@ -6,7 +6,7 @@ services:
   innoscale:
     ports: !override []
   gateway:
-    image: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:stable-alpine}
+    image: nginx:stable-alpine
     ports:
       - "${PUBLISH_PORT:-3000}:80"
     volumes:

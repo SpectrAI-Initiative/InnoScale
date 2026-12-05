@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import type { Note } from "@/types";
 import useSWR from "swr";
 import { swrFetcher as fetcher } from "@/lib/fetcher";
+import type { ClientAppSettings } from "@/lib/settings-client";
 
 interface NotesPanelProps {
   workspaceId: string;
@@ -51,7 +52,7 @@ export function NotesPanel({ workspaceId }: NotesPanelProps) {
   const tCommon = useTranslations("common");
   const locale = useLocale();
   const { notes, isLoading, mutate } = useNotes(workspaceId);
-  const { data: settings } = useSWR("/api/settings", fetcher);
+  const { data: settings } = useSWR<ClientAppSettings>("/api/settings", fetcher);
   const aiEnabled = settings?.hasAIKey ?? false;
   const [generating, setGenerating] = useState(false);
   const [generatingDailyReport, setGeneratingDailyReport] = useState(false);

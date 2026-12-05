@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * Verify a mysql:// DATABASE_URL is reachable with the configured credentials.
  * Node twin of assert-mysql-url.py for hosts without a real Python on PATH

@@ -1,3 +1,4 @@
+import { getPaperUsage } from "./paper-usage";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { wrapLanguageModel } from "ai";
@@ -7,9 +8,9 @@ import type { AgentReplyMeter } from "@/lib/runtime/billing-contract/types";
 import { recordResearchSettlement } from "./research-reply-usage";
 import { tokensToCredits } from "./credits";
 
-const owners = new AsyncLocalStorage<{ userId: string; reply?: AgentReplyMeter }>();
-export function withBillingUser<T>(userId: string, work: () => T, reply?: AgentReplyMeter): T {
-  return owners.run({ userId, reply }, work);
+const owners = new AsyncLocalStorage<{ userId: string; reply?: AgentReplyMeter; source?: string }>();
+export function withBillingUser<T>(userId: string, work: () => T, reply?: AgentReplyMeter, source?: string): T {
+  return owners.run({ userId, reply, source }, work);
 }
 export function activeBillingUserId(): string | undefined {
   return owners.getStore()?.userId;
@@ -45,18 +46,21 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
       const userId = explicitUserId ?? context?.userId;
       const reply = context?.userId === userId ? context?.reply : undefined;
       if (!userId) throw new Error("Missing billing user context");
+      const paper = getPaperUsage(userId);
+      const deferred = reply?.deferSettlement || Boolean(paper);
       const id = randomUUID();
-      if (!reply?.deferSettlement) await openUsage(userId, id, reply?.attribution);
+      if (!deferred) await openUsage(userId, id, reply?.attribution);
       reply?.started(id);
       try {
         const result = await doGenerate();
         const tokens = usageTokens(result.usage);
-        if (!reply?.deferSettlement) await commit(userId, id, tokens);
+        if (!deferred) await (context?.source ? commit(userId, id, tokens, context.source) : commit(userId, id, tokens));
+        if (paper) paper.tokens += tokens;
         reply?.settled(id, tokens, tokensToCredits(tokens));
-        if (!reply?.deferSettlement) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+        if (!deferred) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
         return result;
       } catch (error) {
-        if (!reply?.deferSettlement) await releaseUnverifiedReservation(userId, id);
+        if (!deferred) await releaseUnverifiedReservation(userId, id);
         throw error;
       }
     },
@@ -66,19 +70,21 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
       const userId = explicitUserId ?? context?.userId;
       const reply = context?.userId === userId ? context?.reply : undefined;
       if (!userId) throw new Error("Missing billing user context");
+      const paper = getPaperUsage(userId);
+      const deferred = reply?.deferSettlement || Boolean(paper);
       const id = randomUUID();
-      if (!reply?.deferSettlement) await openUsage(userId, id, reply?.attribution);
+      if (!deferred) await openUsage(userId, id, reply?.attribution);
       reply?.started(id);
       let result;
       try {
         result = await doStream();
       } catch (error) {
-        if (!reply?.deferSettlement) await releaseUnverifiedReservation(userId, id);
+        if (!deferred) await releaseUnverifiedReservation(userId, id);
         throw error;
       }
       const reader = result.stream.getReader();
       let finished = false;
-      const releaseIfUnverified = () => finished || reply?.deferSettlement
+      const releaseIfUnverified = () => finished || deferred
         ? Promise.resolve()
         : releaseUnverifiedReservation(userId, id);
 
@@ -93,9 +99,10 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
             }
             if (chunk.type === "finish" && !finished) {
               const tokens = usageTokens(chunk.usage);
-              if (!reply?.deferSettlement) await commit(userId, id, tokens);
+              if (!deferred) await (context?.source ? commit(userId, id, tokens, context.source) : commit(userId, id, tokens));
+              if (paper) paper.tokens += tokens;
               reply?.settled(id, tokens, tokensToCredits(tokens));
-              if (!reply?.deferSettlement) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+              if (!deferred) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
               finished = true;
             }
             controller.enqueue(chunk);

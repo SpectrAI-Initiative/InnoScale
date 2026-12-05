@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import path from "path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/lib/auth/server";
 
@@ -105,15 +104,13 @@ describe("POST /api/terminal/exec", () => {
         NextResponse.json({ error: "Path access denied" }, { status: 403 }),
       );
 
-    const cwd = "/research/users/user-a/workspace";
-    const destination = "/research/users/user-b/workspace";
-    const response = await POST(request(`cd ${destination}`, cwd));
+    const response = await POST(request("cd /research/users/user-b/workspace"));
 
     expect(response.status).toBe(403);
     expect(mocks.requirePathAccess).toHaveBeenNthCalledWith(
       2,
       expect.any(NextRequest),
-      path.resolve(cwd, destination),
+      "/research/users/user-b/workspace",
     );
     expect(mocks.stat).not.toHaveBeenCalled();
   });

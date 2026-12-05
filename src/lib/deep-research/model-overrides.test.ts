@@ -9,19 +9,19 @@ async function importWithEnv(env: Record<string, string>) {
 }
 
 describe("deep research model overrides", () => {
-  it("prefers DeepSeek Pro for final-report packaging when DeepSeek is configured", async () => {
+  it("prefers the SciReasoner Max alias for final-report packaging", async () => {
     const mod = await importWithEnv({
       DEEPSEEK_API_KEY: "test-key",
     });
 
     const overrides = mod.getDefaultDeepResearchModelOverrides({
-      provider: "deepseek",
-      modelId: "deepseek-v4.1-flash",
+      provider: "scireasoner",
+      modelId: "sci-reasoner-medium",
     });
 
     expect(overrides?.research_asset_reuse_specialist).toEqual({
-      provider: "deepseek",
-      modelId: "deepseek-v4-pro",
+      provider: "scireasoner",
+      modelId: "sci-reasoner-max",
     });
   });
 

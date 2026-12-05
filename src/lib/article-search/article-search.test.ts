@@ -441,3 +441,48 @@ describe("pubmed", () => {
     });
   });
 });
+
+describe("filterByDateRange", () => {
+  const mk = (id: string, publishedDate: string, datePrecision?: "day" | "year"): Article => ({
+    id, title: id, authors: [], abstract: "", url: "", publishedDate,
+    datePrecision, source: "semantic-scholar",
+  });
+
+  it("keeps all articles when no date window is set", async () => {
+    const { filterByDateRange } = await import("./index");
+    const list = [mk("a", "2026-01-01"), mk("b", "2020-05-10")];
+    expect(filterByDateRange(list)).toHaveLength(2);
+  });
+
+  it("filters exact-day articles by inclusive YYYY-MM-DD range", async () => {
+    const { filterByDateRange } = await import("./index");
+    const list = [
+      mk("before", "2026-11-01"),
+      mk("from", "2026-11-02"),
+      mk("inside", "2026-11-15"),
+      mk("to", "2026-12-01"),
+      mk("after", "2026-12-02"),
+    ];
+    const out = filterByDateRange(list, "2026-11-02", "2026-12-01");
+    expect(out.map((a) => a.id)).toEqual(["from", "inside", "to"]);
+  });
+
+  it("filters year-precision articles by year, not the fake 01-01 day", async () => {
+    const { filterByDateRange } = await import("./index");
+    const list = [
+      mk("y2025", "2025-01-01", "year"),
+      mk("y2026", "2026-01-01", "year"),
+      mk("y2027", "2027-01-01", "year"),
+    ];
+    // 用户选 2026/11/02—2026/12/01：只有 2026 年的文章应保留，
+    // 即使它的占位日期是 2026-01-01（看似落在范围外）。
+    const out = filterByDateRange(list, "2026-11-02", "2026-12-01");
+    expect(out.map((a) => a.id)).toEqual(["y2026"]);
+  });
+
+  it("excludes articles without a date when a window is set", async () => {
+    const { filterByDateRange } = await import("./index");
+    const out = filterByDateRange([mk("none", "")], "2026-01-01", "2026-12-31");
+    expect(out).toHaveLength(0);
+  });
+});

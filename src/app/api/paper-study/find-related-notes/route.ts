@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -8,7 +9,7 @@ import { requireWorkspaceProvisioningPathsAccess } from "@/lib/auth/ownership";
 import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
 import type { AuthContext } from "@/lib/auth/server";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { notesDir, article, llmProvider, llmModel } = await req.json();
 
@@ -151,4 +152,8 @@ async function collectMdFiles(
     // Skip inaccessible directories
   }
   return results;
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

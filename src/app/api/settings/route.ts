@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { updateEnvLocal } from "@/lib/env-file";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, PROVIDERS, isSelectableModel, resolveSelectableModel } from "@/lib/ai/models";
 import { getCurrentEnv } from "@/lib/ai/provider-env";
+import { remoteAgentConfigured } from "@/lib/ai/remote-agent-proxy";
 import { getK8sConfig, SETTINGS_TO_ENV, invalidateK8sConfigCache } from "@/lib/cluster/config";
 import { requireAdmin, requireAuth } from "@/lib/auth/server";
 import { ensureEffectiveWorkspaceRoots } from "@/lib/auth/workspace-roots";
@@ -73,6 +74,9 @@ export async function GET(request: NextRequest) {
       workspaceRoots,
       defaultBrowsePath: workspaceRoots[0] || "",
       hasAIKey: Object.values(providerKeys).some(Boolean),
+      // 本地预览通过线上模型代理提供能力时没有本地 API key，必须把代理就绪状态
+      // 透传给前端，否则 aiEnabled = hasAIKey || remoteModelProxy 恒为 false。
+      remoteModelProxy: remoteAgentConfigured(),
       configuredProviders: Object.entries(providerKeys)
         .filter(([, configured]) => configured)
         .map(([id]) => id),

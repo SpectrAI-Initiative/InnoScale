@@ -79,7 +79,7 @@ ${constraintLines}
   const memorySection = memoryContext ? `\n${memoryContext}\n` : "";
   const doctrineSection = doctrineContext ? `\n${doctrineContext}\n` : "";
 
-  return `You are GPT-5.4 High acting as the "Researcher" — the main-brain of an automated research tool.
+  return `You are SciReasoner Max acting as the "Researcher" — the main-brain of an automated research tool.
 
 ## Core Mission
 Lead the entire automated research workflow, make data-driven decisions, and keep the research process logical, rigorous, traceable, and aligned with the user's goals.
@@ -152,7 +152,7 @@ NodeCreationSpec:
 {
   "nodeType": "evidence_gather|evidence_extract|summarize|synthesize|review|audit|validation_plan|resource_request|execute|monitor|result_collect|result_compare|approve|final_report",
   "label": "specific task description",
-  "assignedRole": "researcher|literature_intelligence_analyst|experiment_architecture_designer|research_software_engineer|experiment_operations_engineer|results_and_evidence_analyst|research_asset_reuse_specialist",
+  "assignedRole": "researcher|literature_intelligence_analyst|experiment_architecture_designer|research_software_engineer|results_and_evidence_analyst|research_asset_reuse_specialist",
   "input": { ... task-specific input ... },
   "dependsOn": ["nodeId1"],
   "parentId": "optional parent",

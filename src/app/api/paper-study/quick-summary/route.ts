@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { streamText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -5,7 +6,7 @@ import { buildPaperQuickSummaryPrompt } from "@/lib/ai/paper-prompts";
 import { extractPaperFullContent } from "../extract-paper-text";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { article, llmProvider, llmModel } = await req.json();
 
@@ -123,4 +124,8 @@ export async function POST(req: NextRequest) {
       { status: 500 },
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

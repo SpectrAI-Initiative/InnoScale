@@ -264,7 +264,8 @@
 .ps-spin { width: 13px; height: 13px; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ps-progress-t { margin: 12px 0 0; font-size: calc(14px * var(--ui-font-scale, 1)); font-weight: 600; }
-.ps-progress-s, .ps-progress-src { margin: 4px 0 0; font-size: calc(12px * var(--ui-font-scale, 1)); color: #8c8c85; }
+.ps-progress-s, .ps-progress-src, .ps-progress-elapsed { margin: 4px 0 0; font-size: calc(12px * var(--ui-font-scale, 1)); color: #8c8c85; }
+.ps-progress-elapsed { font-variant-numeric: tabular-nums; opacity: 0.85; }
 .ps-progress-src { color: #2563eb; }
 .ps-progress-bar { max-width: 320px; height: 4px; margin: 16px auto 0; border-radius: 999px; background: #ecece6; overflow: hidden; }
 .ps-progress-bar i { display: block; width: 34%; height: 100%; border-radius: 999px; background: #2563eb; animation: ibslide 1.2s ease-in-out infinite; }

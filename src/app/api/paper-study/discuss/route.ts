@@ -1,3 +1,5 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
+import { paperBilling, type SettlePaperUsage } from "../paper-billing";
 import { NextRequest, NextResponse } from "next/server";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { modelSupportsVision } from "@/lib/ai/models";
@@ -6,7 +8,7 @@ import { buildPaperModelContext } from "../paper-model-context";
 import type { PaperDiscussionSharedContext, DiscussionTurn } from "@/lib/paper-discussion/types";
 import { requireLocalReferenceAccess } from "@/lib/auth/local-reference";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest, settle: SettlePaperUsage) {
   try {
     const { article, mode = "quick", locale = "en", llmProvider, llmModel } = await req.json();
 
@@ -51,7 +53,7 @@ export async function POST(req: NextRequest) {
       providerId = configured.providerId;
       modelId = configured.modelId;
     }
-    const visionCapable = modelSupportsVision(providerId, modelId);
+    const visionCapable = !billingGate.isEnforced() && modelSupportsVision(providerId, modelId);
 
     const context: PaperDiscussionSharedContext = {
       article: {
@@ -86,7 +88,7 @@ export async function POST(req: NextRequest) {
             }
           }
 
-          await runFullPaperDiscussion(
+          const turns = await runFullPaperDiscussion(
             context,
             model,
             (turn: DiscussionTurn) => {
@@ -94,6 +96,10 @@ export async function POST(req: NextRequest) {
             },
             req.signal,
           );
+          if (!req.signal.aborted && turns.length > 0 && turns.every(turn => !turn.error)) {
+            const credits = await settle();
+            if (credits !== undefined) controller.enqueue(encoder.encode(JSON.stringify({ type: "billing_usage", credits }) + "\n"));
+          }
           controller.close();
         } catch (error) {
           if (req.signal.aborted) {
@@ -120,4 +126,8 @@ export async function POST(req: NextRequest) {
       { status: 500 },
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  return paperBilling(request, "讨论", settle => billingPOSTHandler(request, settle));
 }

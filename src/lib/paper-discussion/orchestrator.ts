@@ -1,4 +1,5 @@
 import { generateText } from "ai";
+import { paperStageFailure } from "@/lib/ai/paper-stage-error";
 import type { LanguageModel } from "ai";
 import type {
   DiscussionTurn,
@@ -25,7 +26,8 @@ const STAGE_TOKEN_LIMITS: Record<DiscussionStageId, { quick: number; full: numbe
 // =============================================================
 // Retry helpers
 // =============================================================
-const MAX_RETRIES = 3;
+const MAX_ATTEMPTS = 2;
+const STAGE_TIMEOUT_MS = 60_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -59,6 +61,7 @@ export async function runPaperDiscussionStage(
     system: promptResult.system,
     messages: [{ role: "user", content: promptResult.userContent }],
     maxOutputTokens: tokenLimit,
+    maxRetries: 0,
     abortSignal,
   });
 
@@ -116,16 +119,22 @@ export async function runFullPaperDiscussion(
     const stage = DISCUSSION_STAGES[i];
 
     let turn: DiscussionTurn | null = null;
-    let lastError: Error | null = null;
+    let failure = paperStageFailure(undefined);
 
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
-        turn = await runPaperDiscussionStage(state, model, abortSignal);
+        const timeout = AbortSignal.timeout(STAGE_TIMEOUT_MS);
+        const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
+        try {
+          turn = await runPaperDiscussionStage(state, model, signal);
+        } catch (error) {
+          throw timeout.aborted ? timeout.reason : error;
+        }
         break;
       } catch (err) {
-        lastError = err as Error;
-        if (abortSignal?.aborted) break;
-        if (attempt < MAX_RETRIES - 1) {
+        failure = paperStageFailure(err);
+        if (abortSignal?.aborted || !failure.retry) break;
+        if (attempt < MAX_ATTEMPTS - 1) {
           await sleep(1000 * (attempt + 1));
         }
       }
@@ -134,17 +143,18 @@ export async function runFullPaperDiscussion(
     if (abortSignal?.aborted) break;
 
     if (!turn) {
+      console.warn("[paper-discussion] stage failed", { stage: stage.id, code: failure.code });
       // Emit error turn so frontend knows this stage failed
       const errorTurn: DiscussionTurn = {
         stageId: stage.id,
         roleId: stage.roleId,
-        content: `[Error: ${lastError?.message || "Generation failed after retries"}]`,
+        content: failure.message,
         timestamp: new Date().toISOString(),
         error: true,
       };
       state.transcript.push(errorTurn);
       onTurnComplete(errorTurn);
-      continue;
+      break;
     }
 
     state.transcript.push(turn);

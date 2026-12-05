@@ -3,7 +3,7 @@
 import { formatReplyUsage } from "@/lib/billing/reply-usage-types";
 
 import { useState } from "react";
-import { Copy, ThumbsUp, ThumbsDown, Volume2, Gem, Sparkles } from "lucide-react";
+import { Copy, ThumbsUp, ThumbsDown, Volume2, Gem } from "lucide-react";
 import { toast } from "sonner";
 import { REPLY_FEEDBACK_REASONS, type FeedbackReason, type FeedbackTarget } from "@/lib/reply-feedback";
 import { ReplyShareDialog } from "./reply-share-dialog";
@@ -11,11 +11,10 @@ import { useReplyFeedback } from "./use-reply-feedback";
 
 /**
  * 助手回答底部统一操作栏：复制 / 赞 / 踩 / 朗读 / 转发 / 更多，
- * 右侧展示 Credit 消耗、模型名与时间。
+ * 右侧展示算力消耗与时间。
  */
 export function MessageActionBar({
   text,
-  modelName,
   billingUsage,
   createdAt,
   durationMs,
@@ -87,7 +86,6 @@ export function MessageActionBar({
 
       <span className="msg-actionbar-sp" />
       {usageText && <span className="msg-actionbar-meta"><Gem /> {usageText}</span>}
-      {modelName ? <span className="msg-actionbar-meta"><Sparkles /> {modelName}</span> : null}
       {typeof durationMs === "number" ? (
         <span className="msg-actionbar-meta">{durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`}</span>
       ) : null}

@@ -32,6 +32,15 @@ describe("auth middleware policy", () => {
     });
   });
 
+  it("allows the guest home without exposing profile or workspace data", () => {
+    expect(getAuthMiddlewareAction({ pathname: "/", authDisabled: false, hasSession: false })).toEqual({
+      type: "next",
+    });
+    expect(getAuthMiddlewareAction({ pathname: "/api/user/profile", authDisabled: false, hasSession: false })).toEqual({
+      type: "unauthorized-json",
+    });
+  });
+
   it("allows public auth routes in local auth mode", () => {
     expect(getAuthMiddlewareAction({ pathname: "/login", authDisabled: false, hasSession: false })).toEqual({
       type: "next",

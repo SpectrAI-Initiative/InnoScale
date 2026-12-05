@@ -1,3 +1,4 @@
+import { readReplyUsage, withReplyUsage } from "@/lib/billing/reply-usage-types";
 import type { UIMessage } from "ai";
 import { stripFilePartsForStorage } from "@/lib/ai/message-attachments";
 import {
@@ -199,7 +200,11 @@ export function hydrateMessages(
   remote: UIMessage[],
   local: UIMessage[],
 ): { messages: UIMessage[]; shouldPersist: boolean } {
-  const merged = mergeMessageLists(remote, local);
+  const remoteById = new Map(remote.map(message => [message.id, message]));
+  const merged = mergeMessageLists(remote, local).map(message => {
+    const canonical = remoteById.get(message.id);
+    return canonical ? withReplyUsage(message, readReplyUsage(canonical.metadata)) : message;
+  });
   const shouldPersist = remote.length === 0 && local.length > 0
     || (!messagesEqual(merged, remote) && merged.length > remote.length);
   return { messages: merged, shouldPersist };

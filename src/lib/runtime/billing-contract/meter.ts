@@ -18,6 +18,7 @@ export interface UsageMeter {
     attribution: AgentBillingAttribution,
     usage: AgentTurnUsage,
     signal: AbortSignal,
+    source?: string,
   ): Promise<void>;
   consumeContinuation(userId: string, runId: string): Promise<boolean>;
   issueContinuation(

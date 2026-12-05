@@ -1,3 +1,4 @@
+import { deriveAgentSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
 import { stageWorkspaceSkillAssets } from "@/lib/skills/workspace-skill-assets";
 import { withWorkspaceAttachmentContext } from "@/lib/agent/workspace-attachments";
 import { randomUUID } from "node:crypto";
@@ -10,6 +11,7 @@ import {
   type ReplyUsage,
 } from "@/lib/runtime/billing-contract/types";
 import { NextRequest } from "next/server";
+import { handleRemoteAgent, remoteAgentConfigured } from "@/lib/ai/remote-agent-proxy";
 import { streamText, convertToModelMessages, UIMessage, stepCountIs } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { createAgentTools } from "@/lib/ai/tools";
@@ -24,12 +26,24 @@ import { ensureProjectDefaultSkills } from "@/lib/db/default-skills";
 import { requirePathAccess, requireSkillAccess, requireWorkspaceAccess } from "@/lib/auth/ownership";
 import { HISTORY_ID_RE } from "@/lib/storage/agent-history";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
-import { isOpencodeRuntime } from "@/lib/agent-runtime";
 import { jsonError } from "@/lib/api-errors";
+import { isOpencodeRuntime } from "@/lib/agent-runtime";
 
 async function billingPostHandler(req: NextRequest) {
+  // AGENT_RUNTIME=opencode: agent sessions run on OpenCode through the control
+  // plane's gateway, which only the embedded OpenCode app speaks. This legacy
+  // route refuses; it never falls back to the loop below.
+  if (isOpencodeRuntime()) {
+    return jsonError(
+      "This chat endpoint is not available with AGENT_RUNTIME=opencode; use the view that embeds the OpenCode app.",
+      501,
+    );
+  }
+  // 本地预览且没有真实模型 key 时，整条 Agent 流直接转发到线上 InnoScale。
+  // 这会保留线上工具调用与流式事件，避免本地 model 中继丢失工具能力。
+  if (remoteAgentConfigured()) return handleRemoteAgent(req);
   try {
-    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId } =
+    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId, sessionName } =
       await req.json();
 
     if (!workspaceId || !cwd || typeof cwd !== "string") {
@@ -263,6 +277,11 @@ async function billingPostHandler(req: NextRequest) {
     if (continuation && !await usageMeter.consumeContinuation(workspaceAccess.auth.user.id, previous.id)) {
       return new Response("Agent continuation already used", { status: 409 });
     }
+    const firstQuestion = collapsedMessages.find(message => message.role === "user");
+    const firstText = firstQuestion?.parts?.filter(part => part.type === "text").map(part => part.text).join(" ") ?? "";
+    const namedSession = typeof sessionName === "string" ? sessionName.trim() : "";
+    const sourceTitle = (isDefaultSessionName(namedSession) ? deriveAgentSessionTitle(firstText) || namedSession : namedSession)
+      .slice(0, 160) || "未命名对话";
     const runId = randomUUID();
     const reply = usageMeter.createReplyMeter({
       agentRunId: runId,
@@ -295,7 +314,7 @@ async function billingPostHandler(req: NextRequest) {
               if (part.finishReason === "tool-calls" && remaining > 0) {
                 nextReceipt = usageMeter.issueContinuation(billingScope, runId, expires, remaining, usage);
               } else if (part.finishReason === "stop" && hasReplyText) {
-                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal);
+                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal, `Agent · ${sourceTitle}`);
                 settledUsage = { status: "settled", ...usage };
               }
             }
@@ -343,15 +362,6 @@ async function billingPostHandler(req: NextRequest) {
 }
 
 export async function POST(...args: Parameters<typeof billingPostHandler>) {
-  // AGENT_RUNTIME=opencode: agent sessions run on OpenCode through the control
-  // plane's gateway. This legacy route refuses; it never falls back below.
-  if (isOpencodeRuntime()) {
-    return jsonError(
-      "This chat endpoint is not available with AGENT_RUNTIME=opencode; use the view that embeds the OpenCode app.",
-      501,
-    );
-  }
-
   const [request] = args;
   if (billingGate.isEnforced()) {
     const body = await request.clone().json().catch(() => null);

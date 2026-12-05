@@ -1,4 +1,4 @@
-import { getStructuredRoleDefinition } from "./role-registry";
+import { ACTIVE_MODEL_ROLES, getStructuredRoleDefinition, normalizeActiveRole } from "./role-registry";
 import { alignNodeCreationSpecWithTemplate } from "./node-spec-templates";
 import type { ContextTag, ModelRole, NodeCreationSpec, NodeType } from "./types";
 import { VALID_CONTEXT_TAGS } from "./types";
@@ -33,24 +33,7 @@ const VALID_NODE_TYPES = new Set<NodeType>([
   "sentinel_check",
 ]);
 
-const VALID_MODEL_ROLES = new Set<ModelRole>([
-  "main_brain",
-  "researcher",
-  "literature_intelligence_analyst",
-  "experiment_architecture_designer",
-  "research_software_engineer",
-  "experiment_operations_engineer",
-  "results_and_evidence_analyst",
-  "research_asset_reuse_specialist",
-  "worker",
-  "synthesizer",
-  "debate_moderator",
-  "debate_skeptic",
-  "debate_librarian",
-  "sentinel_watchdog",
-  "repair_specialist",
-  "hardware_profiler",
-]);
+const ACTIVE_ROLE_IDS = new Set<string>(ACTIVE_MODEL_ROLES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,9 +87,10 @@ function normalizeContextTag(rawContextTag: string | undefined, defaultContextTa
   return "planning";
 }
 
-function normalizeRole(rawRole: string | undefined): ModelRole | undefined {
+function normalizeRole(rawRole: string | undefined, nodeType?: string): ModelRole | undefined {
   if (!rawRole) return undefined;
-  return VALID_MODEL_ROLES.has(rawRole as ModelRole) ? rawRole as ModelRole : undefined;
+  const activeRole = normalizeActiveRole(rawRole as ModelRole, nodeType);
+  return ACTIVE_ROLE_IDS.has(activeRole) ? activeRole : undefined;
 }
 
 function inferNodeType(role: ModelRole | undefined, contextTag: ContextTag): NodeType | undefined {
@@ -176,21 +160,19 @@ export function normalizeNodeCreationSpec(
     asString(rawSpec.contextTag) ?? asString(rawSpec.phase) ?? asString(rawSpec.nextContextTag) ?? asString(rawSpec.nextPhase),
     defaultContextTag,
   );
+  const rawNodeType = asString(rawSpec.nodeType)
+    ?? asString(rawSpec.type)
+    ?? asString(rawSpec.taskType)
+    ?? asString(rawSpec.stepType);
   const assignedRole = normalizeRole(
     asString(rawSpec.assignedRole) ??
     asString(rawSpec.role) ??
     asString(rawSpec.owner) ??
     asString(rawSpec.responsibleRole),
+    rawNodeType,
   );
   const taskText = buildTaskText(rawSpec);
-  let nodeType = normalizeNodeType(
-    asString(rawSpec.nodeType) ??
-    asString(rawSpec.type) ??
-    asString(rawSpec.taskType) ??
-    asString(rawSpec.stepType),
-    assignedRole,
-    contextTag,
-  );
+  let nodeType = normalizeNodeType(rawNodeType, assignedRole, contextTag);
 
   if (!assignedRole || !nodeType) {
     return null;

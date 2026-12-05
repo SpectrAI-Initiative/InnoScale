@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import useSWR from "swr";
 import { swrFetcher } from "@/lib/fetcher";
+import type { ClientAppSettings } from "@/lib/settings-client";
 import { modelSupportsVision, PROVIDERS, type ProviderId } from "@/lib/ai/models";
 import {
   resolveModelSelection,
@@ -55,10 +56,10 @@ export function useModelSelection(storageKey: string) {
     () => readStoredSelection(storageKey)
   );
 
-  const { data: settings } = useSWR("/api/settings", swrFetcher);
+  const { data: settings } = useSWR<ClientAppSettings>("/api/settings", swrFetcher);
 
   const availableProviders = useMemo<ProviderModelCatalog[]>(() => {
-    const configured = settings?.configuredProviders as string[] | undefined;
+    const configured = settings?.configuredProviders;
     if (!configured) return [];
     return configured
       .map((id: string) => PROVIDERS[id as ProviderId])
@@ -68,9 +69,9 @@ export function useModelSelection(storageKey: string) {
   // Derive effective provider/model: user selection > settings fallback
   const settingsFallback = useMemo(() => {
     if (!settings?.llmProvider || !settings?.llmModel) return null;
-    const configuredProviders = settings.configuredProviders as string[] | undefined;
-    const provider = settings.llmProvider as string;
-    const model = settings.llmModel as string;
+    const configuredProviders = settings.configuredProviders;
+    const provider = settings.llmProvider;
+    const model = settings.llmModel;
     if (
       configuredProviders &&
       configuredProviders.length > 0 &&
@@ -176,7 +177,7 @@ export function ModelSelector({
               className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
                 selectedSupportsVision
                   ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                  : "border-amber-500/40 text-amber-700 dark:text-amber-300"
+                  : "border-[#e3e5df] text-[#6b7069] dark:border-[#2e332d] dark:text-[#a0a69c]"
               }`}
             >
               {selectedSupportsVision ? tCommon("multimodal") : tCommon("textOnly")}
@@ -206,7 +207,7 @@ export function ModelSelector({
                       className={`shrink-0 px-1 py-0 text-[10px] leading-4 ${
                         modelSupportsVision(provider.id, model.id)
                           ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                          : "border-amber-500/40 text-amber-700 dark:text-amber-300"
+                          : "border-[#e3e5df] text-[#6b7069] dark:border-[#2e332d] dark:text-[#a0a69c]"
                       }`}
                     >
                       {modelSupportsVision(provider.id, model.id) ? tCommon("multimodal") : tCommon("textOnly")}

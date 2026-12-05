@@ -42,7 +42,7 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-export function normalizeUserEmail(email: string) {
+export function normalizeUserEmail(email: string): string {
   return normalizeEmail(email);
 }
 
@@ -177,6 +177,7 @@ export async function getAuthContext(request?: NextRequest): Promise<AuthContext
     return getAuthContextFromToken(null);
   }
 
+  // Platform isk_ Bearer AccessKeys are not offered; session cookies only.
   const token = request ? getTokenFromRequest(request) : await getTokenFromCookies();
   return getAuthContextFromToken(token);
 }

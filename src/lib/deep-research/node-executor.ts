@@ -1,3 +1,7 @@
+import { relayErrorFromText } from "@/lib/ai/remote-agent-proxy";
+import { buildLeadRolePromptBlock } from "./role-registry";
+import { usageMeter } from "@/lib/runtime/billing-contract/default";
+import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";
 import { generateText, stepCountIs } from "ai";
 import type { LanguageModel } from "ai";
 import { getModelForRole, getModelChainForRole, checkBudget, trackUsage } from "./model-router";
@@ -106,6 +110,15 @@ export async function executeNode(
     try {
       const result = await executeByNodeType(node, ctx, model, abortSignal);
 
+      // 中继彻底失败时会返回带标记的合法响应。这里识别后走模型回退链，
+      // 避免把错误文本当成节点产物落库。
+      const relayError = relayErrorFromText(
+        typeof result.output === "string" ? result.output : JSON.stringify(result.output ?? {}),
+      );
+      if (relayError) {
+        throw new Error(`模型服务错误：${relayError}`);
+      }
+
       // Mark node as completed
       await eventStore.updateNode(node.id, {
         status: "completed",
@@ -116,14 +129,17 @@ export async function executeNode(
       // Create artifacts
       const createdArtifacts: DeepResearchArtifact[] = [];
       for (const art of result.artifacts) {
-        const created = await eventStore.createArtifact(
+        const write = (billingUsage?: ReplyUsage) => eventStore.createArtifact(
           ctx.session.id,
           node.id,
           art.artifactType,
           art.title,
           art.content,
-          art.provenance ?? undefined
+          billingUsage && art.provenance ? { ...art.provenance, billingUsage } : art.provenance ?? undefined,
         );
+        const created = art.artifactType === "final_report" && art.provenance
+          ? await usageMeter.persistResearchUsage(ctx.session.id, write)
+          : await write();
         createdArtifacts.push(created);
       }
 
@@ -531,7 +547,7 @@ async function executeBrainNode(
   const combinedMemoryContext = [memoryContext, archiveContext]
     .filter((block): block is string => typeof block === "string" && block.length > 0)
     .join("\n\n");
-  const systemPrompt = buildMainBrainSystemPrompt(
+  let systemPrompt = buildMainBrainSystemPrompt(
     ctx.session,
     ctx.messages,
     ctx.allNodes,
@@ -542,6 +558,7 @@ async function executeBrainNode(
     combinedMemoryContext || null,
     doctrineContext,
   );
+  systemPrompt += `\n\n${buildLeadRolePromptBlock(ctx.session.config?.leadRole)}`;
 
   const taskPrompt = node.input
     ? JSON.stringify(node.input)

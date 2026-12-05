@@ -8,6 +8,7 @@
 import {
   SEARCHABLE_ARTICLE_SOURCES,
   type Article,
+  type ArticleSource,
   type SearchParams,
   type SearchResult,
 } from "./types";
@@ -32,6 +33,47 @@ export {
 const cache = new SearchCache<Article[]>(15);
 
 /**
+ * 整体检索预算（毫秒）。外网数据源可能长时间挂起（429 退避重试、代理超时等），
+ * 若等所有源完成，个别慢源会拖垮整个检索。超过该预算就把仍未完成的源标记为超时，
+ * 立即用已成功源的结果返回。
+ * 25s 是平衡点：PubMed/PubChem 等快速源 1~3s 即可返回，慢源（arXiv 403、
+ * HuggingFace 超时、S2 429 退避）最多等到 25s 就被截断，用户最迟 25s 看到结果。
+ * 必须小于前端 library-view 的 90s abort 时间，留足网络余量。
+ */
+const SEARCH_BUDGET_MS = 25_000;
+
+interface SourceOutcome {
+  source: ArticleSource;
+  articles: Article[];
+  error?: string;
+}
+
+/** 给单个源的检索套上软超时：超时不 reject 整体，而是产出带 error 的空结果。 */
+function withDeadline(
+  source: SourceOutcome["source"],
+  work: Promise<SourceOutcome>
+): Promise<SourceOutcome> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        source,
+        articles: [],
+        error: `数据源响应超时（>${SEARCH_BUDGET_MS / 1000}s）`,
+      });
+    }, SEARCH_BUDGET_MS);
+    work.then((outcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    });
+  });
+}
+
+/**
  * Search for articles across configured sources.
  *
  * Results are cached to avoid repeated API requests for the same query.
@@ -44,7 +86,7 @@ export async function searchArticles(
   const errors: Record<string, string> = {};
 
   // Run searches concurrently across requested sources
-  const tasks = sources.map(async (source) => {
+  const tasks = sources.map((source) => withDeadline(source, (async () => {
     // Build cache key per-source; exclude the original `sources` array to
     // avoid redundant entries when sources are specified in different orders.
     const { sources: _ignored, ...restParams } = params;
@@ -77,7 +119,7 @@ export async function searchArticles(
       const msg = err instanceof Error ? err.message : String(err);
       return { source, articles: [], error: msg };
     }
-  });
+  })()));
 
   const results = await Promise.all(tasks);
 
@@ -88,13 +130,51 @@ export async function searchArticles(
     }
   }
 
-  const ranked = rankArticlesByKeywords(allArticles, params.keywords ?? []);
+  // 日期范围二次校验：部分数据源（如 Semantic Scholar）只支持年份过滤，
+  // 无法精确到日；这里统一再过滤一次，确保返回的文章确实落在用户选择的时间窗内。
+  const dateFiltered = filterByDateRange(allArticles, params.dateFrom, params.dateTo);
+
+  const ranked = rankArticlesByKeywords(dateFiltered, params.keywords ?? []);
 
   return {
     articles: ranked,
     totalCount: ranked.length,
     errors: Object.keys(errors).length > 0 ? errors : undefined,
   };
+}
+
+/**
+ * 按 dateFrom/dateTo 复核文章日期。
+ * - 年份精度（datePrecision=year）只按年份比对；
+ * - 精确日期按 YYYY-MM-DD 字符串比对。
+ * 无日期或日期无法解析的文章在设置了时间窗时一律排除。
+ */
+export function filterByDateRange(
+  articles: Article[],
+  dateFrom?: string,
+  dateTo?: string,
+): Article[] {
+  if (!dateFrom && !dateTo) return articles;
+  const from = dateFrom ? dateFrom.slice(0, 10) : undefined;
+  const to = dateTo ? dateTo.slice(0, 10) : undefined;
+  const fromYear = from ? Number(from.slice(0, 4)) : undefined;
+  const toYear = to ? Number(to.slice(0, 4)) : undefined;
+
+  return articles.filter((article) => {
+    const raw = article.publishedDate;
+    if (!raw) return false;
+    if (article.datePrecision === "year") {
+      const y = Number(raw.slice(0, 4));
+      if (!Number.isFinite(y)) return false;
+      if (fromYear !== undefined && y < fromYear) return false;
+      if (toYear !== undefined && y > toYear) return false;
+      return true;
+    }
+    const day = raw.slice(0, 10);
+    if (from && day < from) return false;
+    if (to && day > to) return false;
+    return true;
+  });
 }
 
 /** Very light English stemming so "batteries" matches "battery". */

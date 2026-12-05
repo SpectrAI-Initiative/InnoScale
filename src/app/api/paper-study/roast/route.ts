@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -7,7 +8,7 @@ import { jsonError } from "@/lib/api-errors";
 import { filterAndRankPapers } from "@/lib/paper-study/scoring";
 import { loadConfig } from "@/lib/paper-study/config";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { articles, llmProvider, llmModel, useScoring } = await req.json();
 
@@ -67,4 +68,8 @@ export async function POST(req: NextRequest) {
       error instanceof Error ? error.message : "Roast generation failed";
     return jsonError(message, 500);
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }

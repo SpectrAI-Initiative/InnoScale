@@ -25,6 +25,7 @@ import {
   modelSupportsVision,
 } from "@/lib/ai/models";
 import { swrFetcher as fetcher } from "@/lib/fetcher";
+import type { ClientAppSettings } from "@/lib/settings-client";
 import {
   createImageFileParts,
   extractImageFilesFromClipboard,
@@ -325,8 +326,10 @@ export function ChatPanel({ workspaceId, workspaceName }: ChatPanelProps) {
   // Track overflow-triggered dialog: stores messages to keep after memory save
   const overflowKeepRef = useRef<UIMessage[] | null>(null);
 
-  const { data: settings } = useSWR("/api/settings", fetcher);
-  const aiEnabled = settings?.hasAIKey ?? false;
+  const { data: settings } = useSWR<ClientAppSettings>("/api/settings", fetcher);
+  const aiEnabled = !settings
+    ? true
+    : Boolean(settings.hasAIKey || settings.remoteModelProxy);
 
   const { messages, sendMessage, setMessages, status } = useChat({
     transport: new TextStreamChatTransport({

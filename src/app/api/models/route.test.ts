@@ -20,27 +20,15 @@ describe("/api/models", () => {
     vi.restoreAllMocks();
   });
 
-  it("returns the managed SciReasoner catalog by default", async () => {
+  it("returns the SciReasoner catalog by default", async () => {
     const req = new FakeNextRequest("http://localhost/api/models");
     const res = await GET(req);
     const body = await res.json();
 
     expect(res.status).toBe(200);
     expect(body.models).toEqual([
-      { id: "sci-reasoner-medium", name: "SciReasoner medium" },
-      { id: "sci-reasoner-max", name: "SciReasoner max" },
-    ]);
-  });
-
-  it("returns the DeepSeek catalog when provider=deepseek", async () => {
-    const req = new FakeNextRequest("http://localhost/api/models?provider=deepseek");
-    const res = await GET(req);
-    const body = await res.json();
-
-    expect(res.status).toBe(200);
-    expect(body.models).toEqual([
-      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
-      { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+      { id: "sci-reasoner-medium", name: "SciReasoner Medium" },
+      { id: "sci-reasoner-max", name: "SciReasoner Max" },
     ]);
   });
 

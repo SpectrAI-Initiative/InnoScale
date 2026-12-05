@@ -1,3 +1,4 @@
+import { resolveRuntimeModel } from "@/lib/ai/models";
 import { NextRequest } from "next/server";
 import {
   buildDiscussionDemo,
@@ -22,11 +23,55 @@ type RemoteConfig = {
 let cachedCookie = "";
 let cachedCookieAt = 0;
 let cachedCwd = "";
+/** Set when the upstream rejected the configured cookie twice in a row. */
+let authFailed = false;
+
+/** True when the last upstream call failed authentication (cookie expired). */
+export function remoteAgentAuthFailed(): boolean {
+  return authFailed;
+}
 
 export function shouldUseRemoteAgent(): boolean {
   return Boolean(
     process.env.REMOTE_AGENT_COOKIE?.trim() &&
       process.env.REMOTE_AGENT_WORKSPACE_ID,
+  );
+}
+
+/**
+ * Local preview only. "ask" keeps the upstream agent read-only so clicking
+ * around the local UI can never modify the online workspace or start jobs.
+ * Set REMOTE_AGENT_MODE=agent when you explicitly want tools to run remotely.
+ */
+function remoteAgentMode(): "ask" | "agent" {
+  return process.env.REMOTE_AGENT_MODE === "agent" ? "agent" : "ask";
+}
+
+/**
+ * True when a real model credential is present locally. In that case the
+ * local server must call the provider directly instead of proxying upstream.
+ */
+export function hasLocalModelKey(): boolean {
+  const key = process.env.DEEPSEEK_API_KEY?.trim();
+  if (!key) return false;
+  return !(key === "none" || key.startsWith("ssm:"));
+}
+
+/** Local preview can use the remote model without exposing its cookie to the browser. */
+export function remoteAgentConfigured(): boolean {
+  return localPreviewEnabled() && shouldUseRemoteAgent() && !hasLocalModelKey();
+}
+
+/**
+ * Local preview mode: a dev server, or a production build that was explicitly
+ * started with LOCAL_PREVIEW=1 while auth is disabled. The remote model proxy
+ * must never be reachable from a real deployment.
+ */
+export function localPreviewEnabled(): boolean {
+  if (process.env.NODE_ENV !== "production") return true;
+  return (
+    process.env.LOCAL_PREVIEW === "1" &&
+    process.env.AUTH_MODE === "disabled"
   );
 }
 
@@ -86,6 +131,56 @@ export async function proxyRemoteFileRequest(
         "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
       },
     });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Local verification only: upload a file to the ONLINE workspace so the remote
+ * Agent (whose cwd lives on the server) can actually read and analyse it.
+ * Without this, files uploaded to the local workspace are invisible upstream.
+ * Returns the online file path, or null when remote upload is unavailable.
+ */
+export async function uploadFileToRemoteWorkspace(
+  file: File,
+): Promise<{ path: string } | null> {
+  if (!shouldUseRemoteAgent()) return null;
+  const cfg = getRemoteConfig();
+  if (!cfg) return null;
+  // Target the online workspace's own cwd (not the local folder path).
+  let folderPath: string;
+  try {
+    const cookie = await getCookie(cfg);
+    folderPath = await getRemoteCwd(cfg, cookie);
+  } catch {
+    return null;
+  }
+  if (!isValidRemoteProxyPath(folderPath)) return null;
+
+  const send = (authCookie: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("targetDir", folderPath);
+    return fetch(`${cfg.baseUrl}/api/files/upload`, {
+      method: "POST",
+      headers: { cookie: authCookie },
+      body: form,
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+  };
+
+  try {
+    let cookie = await getCookie(cfg);
+    let upstream = await send(cookie);
+    if (upstream.status === 401 || upstream.status === 403) {
+      cookie = await getCookie(cfg, true);
+      upstream = await send(cookie);
+    }
+    if (!upstream.ok) return null;
+    const data = (await upstream.json()) as { path?: string };
+    return data.path ? { path: data.path } : null;
   } catch {
     return null;
   }
@@ -178,6 +273,54 @@ export async function generateViaRemoteModel(params: {
   return { text };
 }
 
+/**
+ * Local verification only: replay a JSON request against the SAME endpoint on
+ * the online deployment. Paper-study features (summarize, query expansion) call
+ * the model server-side, so without a local DEEPSEEK_API_KEY they returned a
+ * "not configured" error even though the preview has a working model upstream.
+ * Returns null when the proxy is not enabled or the upstream call fails, so the
+ * caller can fall back to its own error path.
+ */
+export async function proxyRemoteJson(
+  path: string,
+  body: unknown,
+  timeoutMs = 90_000,
+): Promise<Record<string, unknown> | null> {
+  if (!remoteAgentConfigured()) return null;
+  const cfg = getRemoteConfig();
+  if (!cfg) return null;
+
+  const send = (authCookie: string) =>
+    fetch(`${cfg.baseUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: authCookie },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+  try {
+    let cookie = await getCookie(cfg);
+    let upstream = await send(cookie);
+    if (upstream.status === 401 || upstream.status === 403) {
+      cookie = await getCookie(cfg, true);
+      upstream = await send(cookie);
+    }
+    if (!upstream.ok) {
+      const detail = await upstream.text().catch(() => "");
+      console.error(
+        `Remote JSON proxy ${path} failed: HTTP ${upstream.status} ${detail.slice(0, 200)}`,
+      );
+      return null;
+    }
+    const data = (await upstream.json()) as unknown;
+    return data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  } catch (error) {
+    console.error(`Remote JSON proxy ${path} error:`, error);
+    return null;
+  }
+}
+
 function getRemoteConfig(): RemoteConfig | null {
   const cookie = process.env.REMOTE_AGENT_COOKIE?.trim();
   const workspaceId = process.env.REMOTE_AGENT_WORKSPACE_ID;
@@ -199,9 +342,9 @@ async function login(cfg: RemoteConfig): Promise<string> {
 
   cachedCookie = cookie;
   cachedCookieAt = Date.now();
+  authFailed = false;
   return cookie;
 }
-
 async function getCookie(cfg: RemoteConfig, force = false): Promise<string> {
   if (!force && cachedCookie && Date.now() - cachedCookieAt < 30 * 60 * 1000) {
     return cachedCookie;
@@ -216,6 +359,9 @@ async function getRemoteCwd(cfg: RemoteConfig, cookie: string): Promise<string> 
     { headers: { cookie }, cache: "no-store" },
   );
   if (!res.ok) {
+    // 会话过期时明确置位，让 /api/settings 下发 remoteModelAuthFailed，
+    // 前端可提示「远程会话已过期」而不是笼统的 AI 不可用。
+    if (res.status === 401 || res.status === 403) authFailed = true;
     throw new Error(`读取远程工作空间失败（HTTP ${res.status}）`);
   }
   const workspace = (await res.json()) as { folderPath?: string };
@@ -226,12 +372,22 @@ async function getRemoteCwd(cfg: RemoteConfig, cookie: string): Promise<string> 
   return cachedCwd;
 }
 
+/**
+ * Errors from this module are rendered verbatim in the chat bubble, so return
+ * plain text: the AI SDK surfaces `response.text()` as the error message.
+ */
 function errorResponse(message: string, status = 502): Response {
-  return new Response(JSON.stringify({ error: message }), {
+  return new Response(message, {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "text/plain; charset=utf-8" },
   });
 }
+
+const COOKIE_EXPIRED_HINT =
+  "本地预览使用的线上会话已失效（HTTP 401/403）。\n" +
+  "处理方式：浏览器登录 http://innoscale.cn → DevTools → Network → 任意 /api 请求 → 复制完整 cookie → " +
+  "更新 .env.local 里的 REMOTE_AGENT_COOKIE → 重启开发服务（Cookie 只能用于本地验证）。\n" +
+  "或者在本机配置真实模型密钥 DEEPSEEK_API_KEY，本地将改为直连模型，不再依赖线上会话。";
 
 export async function handleRemoteAgent(req: NextRequest): Promise<Response> {
   const cfg = getRemoteConfig();
@@ -254,16 +410,19 @@ export async function handleRemoteAgent(req: NextRequest): Promise<Response> {
       ...incoming,
       workspaceId: cfg.workspaceId,
       cwd,
+      // The local workspace path and local file data must never be sent upstream.
+      // Default preview mode is read-only (see remoteAgentMode).
+      mode: remoteAgentMode(),
     };
     // Local skill ids are not guaranteed to exist online; keep the plain agent mode.
     delete payload.skillId;
     delete payload.paramValues;
+    delete payload.sessionCreatedAt;
 
-    // The online deployment does not know about the UI-only SciReasoner alias
-    // yet. Map it to a real callable model before forwarding.
-    if (payload.llmProvider === "scireasoner" && payload.llmModel === "sci-reasoner") {
-      payload.llmProvider = "deepseek";
-      payload.llmModel = "deepseek-v4-pro";
+    if (typeof payload.llmProvider === "string" && typeof payload.llmModel === "string") {
+      const selection = resolveRuntimeModel(payload.llmProvider, payload.llmModel);
+      payload.llmProvider = selection.providerId;
+      payload.llmModel = selection.modelId;
     }
 
     // Conversation style is a local-only setting for now. Turn it into a
@@ -303,13 +462,22 @@ export async function handleRemoteAgent(req: NextRequest): Promise<Response> {
     if (upstream.status === 401 || upstream.status === 403) {
       cookie = await getCookie(cfg, true);
       cachedCwd = "";
+      const refreshedCwd = await getRemoteCwd(cfg, cookie);
+      payload.cwd = refreshedCwd;
       upstream = await send(cookie);
+    }
+
+    if (upstream.status === 401 || upstream.status === 403) {
+      // The configured cookie is stale and cannot be refreshed without a
+      // browser login. Remember it so the settings UI can flag the state.
+      authFailed = true;
+      return errorResponse(COOKIE_EXPIRED_HINT, 401);
     }
 
     if (!upstream.ok || !upstream.body) {
       const detail = await upstream.text().catch(() => "");
       return errorResponse(
-        `远程对话接口 HTTP ${upstream.status}：${detail.slice(0, 400)}`,
+        `远程对话接口返回 HTTP ${upstream.status}。${detail.slice(0, 400)}`,
       );
     }
 
@@ -366,24 +534,56 @@ async function generateRealPaperStudy(params: {
       ? ["提出可检验假设", "评估可行性与风险", "给出可落地的实验设计", "批判性审查并补漏", "汇总为最终构思"][i]
       : ["拟定讨论议程", "梳理论文证据", "提出批判性意见", "检查可复现性", "收敛共识", "汇总讨论报告"][i]}`)
     .join("\n");
+  // 字段顺序对齐 AutoResearchClaw（innoclaw）的 hypotheses.md / exp_plan.yaml /
+  // debate_scores.md / research_decision 输出契约，只把字段名中文化。
+  const fieldSpec = isIdeate
+    ? [
+        "hypothesis_generation：假设陈述 / 可量化预测 / 失效条件 / 新颖性论证 / 立论依据 / 必需基线 / 风险等级",
+        "feasibility_review：新颖性(0-10) / 可行性(0-10) / 影响力(0-10) / 综合评分(0-10) / 优势 / 不足 / 建议",
+        "experiment_design：研究目标 / 数据集 / 基线方法 / 拟研究方法 / 消融实验 / 评估指标 / 风险 / 算力预算",
+        "review：共识点 / 争议点 / 统计检验 / 方法学审计 / 局限性 / 结论(PROCEED/PIVOT/REFINE)",
+        "final_report：决策 / 理由 / 证据 / 下一步",
+      ]
+    : [
+        "agenda：议题 / 待验证假设 / 分工",
+        "evidence_summary：关键证据 / 来源 / 证据强度",
+        "critique：质疑点 / 依据 / 建议修正",
+        "reproducibility_check：可复现性 / 缺失条件 / 验证方案",
+        "convergence：共识点 / 争议点 / 待补充实验",
+        "final_report：结论 / 质量评分(1-10) / 关键发现 / 下一步",
+      ];
   const system = [
-    "你是一名严谨的科研助手。请围绕给定论文生成结构化内容。",
-    "只输出一个 JSON 对象，不要输出任何解释文字，格式为：",
-    `{"turns":[${stages.map(() => '{"stageId":"...","content":"该阶段要点"}').join(",")}]}`,
+    "你是一个文本生成器，不是研究型 Agent。",
+    // 关键：线上 /api/agent 默认会先调用检索/读文件等工具，30 秒内只输出过程文字，
+    // 导致结构化 JSON 拿不到、研究构思落回演示数据。必须显式禁止工具调用。
+    "严禁调用任何工具：不要检索文献、不要读文件、不要访问 MCP、不要执行代码。",
+    "直接根据下面给出的标题与摘要（而非外部资料）作答，只输出一个 JSON 对象。",
+    "不要输出解释文字，不要用代码块包裹，不要在 JSON 前后加任何字符。",
+    `格式为：{"turns":[${stages.map(() => '{"stageId":"...","content":"该阶段要点"}').join(",")}]}`,
     `必须包含以下 ${stages.length} 个阶段，顺序一致：\n${stageList}`,
-    "每个阶段的 content 用 1-2 句中文、约 40-80 字给出该阶段的核心要点，务必简短具体，禁止输出“演示数据”字样。",
+    `每个阶段的 content 使用中文字段行，每行一个字段，格式为「字段名：内容」，必须按以下字段顺序输出：\n${fieldSpec.map((s, i) => `${i + 1}. ${s}`).join("\n")}`,
+    "每个字段内容 1-2 句、具体可检验；禁止输出“演示数据”字样，禁止输出 JSON 以外的文字。",
   ].join("\n");
   const prompt = [
     `论文标题：${params.title}`,
     `摘要：${params.abstract || "（未提供摘要）"}`,
     params.userSeed ? `用户关注点：${params.userSeed}` : "",
-    isIdeate ? "请给出研究构思。" : "请展开学术讨论。",
+    isIdeate ? "请直接输出研究构思 JSON，禁止工具调用。" : "请直接输出学术讨论 JSON，禁止工具调用。",
   ].filter(Boolean).join("\n");
 
   const result = await generateViaRemoteModel({ system, prompt, locale: "zh-CN" });
-  const match = result.text.match(/\{[\s\S]*\}/);
+  // 模型偶尔会用 ```json ... ``` 包裹；先剥离代码块围栏，再截取 JSON。
+  const cleaned = result.text.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/i, "").trim();
+  const match = cleaned.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("真实模型未返回结构化内容");
-  const parsed = JSON.parse(match[0]) as { turns?: Array<{ stageId?: string; content?: string }> };
+  let parsed: { turns?: Array<{ stageId?: string; content?: string }> };
+  try {
+    parsed = JSON.parse(match[0]) as typeof parsed;
+  } catch {
+    // 尾部可能带半截逗号/注释，尝试截取到最后一个完整的 } 再解析一次。
+    const balanced = match[0].replace(/,\s*([}\]])/g, "$1");
+    parsed = JSON.parse(balanced) as typeof parsed;
+  }
   const rawTurns = Array.isArray(parsed.turns) ? parsed.turns : [];
   const turns = rawTurns
     .filter((t) => typeof t.content === "string" && t.content.trim())
@@ -400,6 +600,7 @@ async function generateRealPaperStudy(params: {
 export async function handleRemotePaperStudy(
   req: NextRequest,
   endpoint: "ideate" | "discuss",
+  parsedBody?: Record<string, unknown>,
 ): Promise<Response> {
   const cfg = getRemoteConfig();
   if (!cfg) return errorResponse("远程服务未配置", 503);
@@ -408,7 +609,7 @@ export async function handleRemotePaperStudy(
   let userSeed: string | undefined;
   let mode: string | undefined;
   try {
-    const payload = (await req.json()) as Record<string, unknown>;
+    const payload = (parsedBody ?? (await req.json())) as Record<string, unknown>;
     if (payload.article && typeof payload.article === "object") {
       const article = payload.article as { title?: string; abstract?: string };
       articleInfo = {
@@ -436,7 +637,7 @@ export async function handleRemotePaperStudy(
       generateRealPaperStudy({ endpoint, title: articleInfo.title, abstract: articleInfo.abstract, userSeed }),
       timeout,
     ]);
-    return new Response(toNdjson(turns), { status: 200, headers: ndjsonHeaders });
+    return new Response(toNdjson(turns, "real"), { status: 200, headers: ndjsonHeaders });
   } catch (error) {
     console.error("Real paper study failed, will use demo fallback:", error);
   }
@@ -452,4 +653,14 @@ export async function handleRemotePaperStudy(
     `真实模型不可用，且演示数据已关闭（INSIGHT_DEMO_MODE=0）`,
     502,
   );
+}
+
+export function relayErrorFromText(text: string): string | null {
+  try {
+    const parsed = JSON.parse(text.trim()) as Record<string, unknown>;
+    const message = parsed.__relay_error__;
+    return typeof message === "string" && message ? message : null;
+  } catch {
+    return null;
+  }
 }

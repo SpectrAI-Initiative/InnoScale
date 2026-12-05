@@ -12,6 +12,11 @@ vi.mock("@/lib/ai/provider", () => ({
   getModelFromOverride: vi.fn(),
 }));
 
+vi.mock("@/lib/auth/session-http", () => ({
+  withSessionAuth: (_request: unknown, handler: (auth: { user: { id: string } }) => unknown) =>
+    handler({ user: { id: "paper-test-user" } }),
+}));
+
 import { POST } from "./route";
 
 beforeEach(() => {

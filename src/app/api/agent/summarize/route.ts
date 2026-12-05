@@ -1,3 +1,4 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest, NextResponse } from "next/server";
 import { generateText } from "ai";
 import { getConfiguredModel, isAIAvailable } from "@/lib/ai/provider";
@@ -62,7 +63,7 @@ function messagesToTranscript(
     .join("\n\n");
 }
 
-export async function POST(req: NextRequest) {
+async function billingPostHandler(req: NextRequest) {
   try {
     const { workspaceId, messages, trigger, preview, compact, locale, sessionName } = await req.json();
 
@@ -159,4 +160,8 @@ export async function POST(req: NextRequest) {
       error instanceof Error ? error.message : "Summarization failed";
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPostHandler(...args));
 }

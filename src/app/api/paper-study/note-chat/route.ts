@@ -1,9 +1,10 @@
+import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { NextRequest } from "next/server";
 import { streamText, convertToModelMessages, UIMessage } from "ai";
 import { getConfiguredModel, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { buildNoteChatPrompt } from "@/lib/ai/prompts";
 
-export async function POST(req: NextRequest) {
+async function billingPOSTHandler(req: NextRequest) {
   try {
     const { messages: uiMessages, noteTitle, noteContent, relatedNotes, llmProvider, llmModel } = await req.json();
 
@@ -45,4 +46,8 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPOSTHandler>) {
+  return billingGate.guardRequest(args[0], () => billingPOSTHandler(...args));
 }
