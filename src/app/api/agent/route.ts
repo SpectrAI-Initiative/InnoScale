@@ -1,3 +1,14 @@
+import { stageWorkspaceSkillAssets } from "@/lib/skills/workspace-skill-assets";
+import { withWorkspaceAttachmentContext } from "@/lib/agent/workspace-attachments";
+import { randomUUID } from "node:crypto";
+import { billingGate, usageMeter } from "@/lib/runtime/billing-contract/default";
+import {
+  InsufficientCreditsError,
+  isAgentContinuation,
+  type AgentContinuationScope,
+  type AgentTurnUsage,
+  type ReplyUsage,
+} from "@/lib/runtime/billing-contract/types";
 import { NextRequest } from "next/server";
 import { streamText, convertToModelMessages, UIMessage, stepCountIs } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
@@ -11,33 +22,37 @@ import { and, eq, or, isNull } from "drizzle-orm";
 import { parseSkillRow } from "@/lib/db/skills-utils";
 import { ensureProjectDefaultSkills } from "@/lib/db/default-skills";
 import { requirePathAccess, requireSkillAccess, requireWorkspaceAccess } from "@/lib/auth/ownership";
+import { HISTORY_ID_RE } from "@/lib/storage/agent-history";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
-import { jsonError } from "@/lib/api-errors";
 import { isOpencodeRuntime } from "@/lib/agent-runtime";
+import { jsonError } from "@/lib/api-errors";
 
-export async function POST(req: NextRequest) {
-  // AGENT_RUNTIME=opencode: agent sessions run on OpenCode through the control
-  // plane's gateway, which only the embedded OpenCode app speaks. This legacy
-  // route refuses; it never falls back to the loop below.
-  if (isOpencodeRuntime()) {
-    return jsonError(
-      "This chat endpoint is not available with AGENT_RUNTIME=opencode; use the view that embeds the OpenCode app.",
-      501,
-    );
-  }
-
+async function billingPostHandler(req: NextRequest) {
   try {
-    await ensureProjectDefaultSkills();
-
-    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale } =
+    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId } =
       await req.json();
 
     if (!workspaceId || !cwd || typeof cwd !== "string") {
       return new Response("Missing workspaceId or cwd", { status: 400 });
     }
-    const workspaceAccess = await requireWorkspaceAccess(req, workspaceId);
+    const workspaceAccess = await requireWorkspaceAccess(req, workspaceId, { personal: true });
     if (workspaceAccess instanceof Response) {
       return workspaceAccess;
+    }
+    const enforceCredits = billingGate.isEnforced();
+    const billingSessionId = typeof sessionId === "string" && HISTORY_ID_RE.test(sessionId) ? sessionId : null;
+    const billingScope: AgentContinuationScope = [
+      workspaceAccess.auth.user.id, workspaceAccess.workspace.id, billingSessionId,
+    ];
+    const last = Array.isArray(uiMessages) ? uiMessages.at(-1) : undefined;
+    const previous = Array.isArray(uiMessages) ? uiMessages.at(-2) : undefined;
+    const continuation = enforceCredits && last && isAgentContinuation(last) && previous?.role === "assistant"
+      ? usageMeter.verifyContinuation(billingScope, previous.id, previous.metadata?.billingContinuation) : null;
+    const expires = continuation?.expires ?? Date.now() + 30 * 60 * 1000;
+    const remaining = continuation ? continuation.remaining - 1 : mode === "long-agent" ? 100 : 20;
+    if (enforceCredits && !continuation) {
+      await billingGate.ensurePeriodGrant(workspaceAccess.auth.user.id);
+      await billingGate.assertAdmissible(workspaceAccess.auth.user.id);
     }
     const pathAccess = await requirePathAccess(req, cwd);
     if (pathAccess instanceof Response) {
@@ -45,6 +60,7 @@ export async function POST(req: NextRequest) {
     }
     const toolAccess = {
       workspaceRoot: workspaceAccess.workspace.folderPath,
+      skillOwnerId: workspaceAccess.auth.user.id,
       allowHighRisk: canUseHighRiskExecution(workspaceAccess.auth),
     };
 
@@ -75,6 +91,8 @@ export async function POST(req: NextRequest) {
         { status: 503 }
       );
     }
+
+    await ensureProjectDefaultSkills();
 
     const { providerId, model } = llmProvider && llmModel
       ? getModelFromOverride(llmProvider, llmModel)
@@ -113,6 +131,9 @@ export async function POST(req: NextRequest) {
         return new Response("Skill not found", { status: 404 });
       }
 
+      if (skillRows[0].ownerUserId === null && skill.workspaceId === null) {
+        await stageWorkspaceSkillAssets(skill.slug, cwd, workspaceAccess.workspace.folderPath);
+      }
       systemPrompt = buildSkillSystemPrompt(skill, cwd, paramValues || {});
       tools = await createAgentTools(
         cwd,
@@ -220,7 +241,7 @@ export async function POST(req: NextRequest) {
       return false;
     });
 
-    const modelMessages = await convertToModelMessages(collapsedMessages);
+    const modelMessages = await convertToModelMessages(collapsedMessages.map(withWorkspaceAttachmentContext));
 
     const DEFAULT_MAX_STEPS = 50;
     const LONG_AGENT_MAX_STEPS = 200;
@@ -239,32 +260,104 @@ export async function POST(req: NextRequest) {
       typeof uiLocale === "string" ? uiLocale : undefined
     );
 
-    const result = streamText({
+    if (continuation && !await usageMeter.consumeContinuation(workspaceAccess.auth.user.id, previous.id)) {
+      return new Response("Agent continuation already used", { status: 409 });
+    }
+    const runId = randomUUID();
+    const reply = usageMeter.createReplyMeter({
+      agentRunId: runId,
+      agentWorkspaceId: workspaceAccess.workspace.id,
+      agentSessionId: billingSessionId,
+    }, true);
+    let interrupted = false;
+    let hasReplyText = false;
+    let settledUsage: ReplyUsage | undefined;
+    let nextReceipt: string | undefined;
+    const result = billingGate.runWithUser(workspaceAccess.auth.user.id, () => streamText({
       model,
       system: systemPrompt,
       messages: modelMessages,
       ...(useTools ? { tools } : {}),
       stopWhen: stepCountIs(maxSteps),
       abortSignal: req.signal,
+      experimental_transform: () => new TransformStream({
+        async transform(part, controller) {
+          if (part.type === "error" || part.type === "abort") interrupted = true;
+          if (part.type === "text-delta" && part.text.trim()) hasReplyText = true;
+          if (part.type === "finish" && !interrupted && !req.signal.aborted) {
+            const current = reply.usage();
+            const previousUsage = continuation?.usage;
+            if (enforceCredits && current?.status === "settled") {
+              const usage: AgentTurnUsage = {
+                tokens: current.tokens + (previousUsage?.tokens ?? 0),
+                credits: current.credits + (previousUsage?.credits ?? 0),
+              };
+              if (part.finishReason === "tool-calls" && remaining > 0) {
+                nextReceipt = usageMeter.issueContinuation(billingScope, runId, expires, remaining, usage);
+              } else if (part.finishReason === "stop" && hasReplyText) {
+                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal);
+                settledUsage = { status: "settled", ...usage };
+              }
+            }
+            const incomplete = part.finishReason === "tool-calls"
+              ? enforceCredits && !nextReceipt
+              : part.finishReason !== "stop" || !hasReplyText || (enforceCredits && !settledUsage);
+            if (incomplete) {
+              controller.enqueue({ type: "error", error: new Error("Agent execution ended before a complete reply") });
+            }
+          }
+          controller.enqueue(part);
+        },
+      }),
       onError({ error }) {
         console.error("Agent stream error:", error);
       },
-    });
+    }), reply);
 
     // Resolve the model ID string for cost tracking on the client side
     const modelIdStr = typeof model === "string" ? model : model.modelId;
 
     return result.toUIMessageStreamResponse({
+      generateMessageId: () => runId,
+      onError: error => error instanceof InsufficientCreditsError ? error.message : "Agent execution failed.",
+      messageMetadata: ({ part }) => {
+        if (part.type !== "finish") return;
+        return {
+          ...(settledUsage && { billingUsage: settledUsage }),
+          ...(nextReceipt && { billingContinuation: nextReceipt }),
+        };
+      },
       headers: {
         "X-Agent-Model": modelIdStr,
         "X-Agent-Provider": providerId,
       },
     });
   } catch (error) {
+    if (error instanceof InsufficientCreditsError) return new Response(error.message, { status: 402 });
     console.error("Agent error:", error);
     return new Response(
       error instanceof Error ? error.message : "Agent failed",
       { status: 500 }
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof billingPostHandler>) {
+  // AGENT_RUNTIME=opencode: agent sessions run on OpenCode through the control
+  // plane's gateway. This legacy route refuses; it never falls back below.
+  if (isOpencodeRuntime()) {
+    return jsonError(
+      "This chat endpoint is not available with AGENT_RUNTIME=opencode; use the view that embeds the OpenCode app.",
+      501,
+    );
+  }
+
+  const [request] = args;
+  if (billingGate.isEnforced()) {
+    const body = await request.clone().json().catch(() => null);
+    const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined;
+    // The handler verifies the prior server receipt before bypassing the balance check.
+    if (last && isAgentContinuation(last)) return billingPostHandler(request);
+  }
+  return billingGate.guardRequest(request, () => billingPostHandler(request));
 }

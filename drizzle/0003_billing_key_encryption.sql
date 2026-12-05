@@ -1,0 +1,1 @@
+ALTER TABLE `user_access_keys` ADD `encrypted_token` longtext NOT NULL;

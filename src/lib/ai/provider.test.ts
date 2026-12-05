@@ -185,8 +185,8 @@ describe("getPerModelProvider – base URL resolution", () => {
     ]);
 
     await expect(mod.getConfiguredModelSelection()).resolves.toEqual({
-      providerId: "deepseek",
-      modelId: "deepseek-v4.1-flash",
+      providerId: "scireasoner",
+      modelId: "sci-reasoner-medium",
     });
   });
 

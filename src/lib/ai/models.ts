@@ -23,8 +23,14 @@ export const PROVIDERS = {
     name: "SciReasoner",
     models: [
       {
-        id: "sci-reasoner",
-        name: "SciReasoner",
+        id: "sci-reasoner-medium",
+        name: "SciReasoner medium",
+        contextWindow: 1_000_000,
+        supportsVision: false,
+      },
+      {
+        id: "sci-reasoner-max",
+        name: "SciReasoner max",
         contextWindow: 1_000_000,
         supportsVision: false,
       },
@@ -41,18 +47,18 @@ export const PROVIDERS = {
         id: "deepseek-v4.1-flash",
         name: "DeepSeek V4.1 Flash",
         contextWindow: 1_000_000,
-        supportsVision: false,
+        supportsVision: true,
       },
       {
         id: "deepseek-v4-pro",
         name: "DeepSeek V4 Pro",
         contextWindow: 1_000_000,
-        supportsVision: false,
+        supportsVision: true,
       },
     ] satisfies ModelDefinition[],
     envKey: "DEEPSEEK_API_KEY",
     supportsTools: true,
-    supportsVision: false,
+    supportsVision: true,
   },
 } as const;
 
@@ -122,8 +128,8 @@ export function modelSupportsVision(
 }
 
 /** Active defaults. Stored or environment selections outside the catalog fall back here. */
-export const DEFAULT_PROVIDER: ProviderId = "deepseek";
-export const DEFAULT_MODEL = "deepseek-v4.1-flash";
+export const DEFAULT_PROVIDER: ProviderId = "scireasoner";
+export const DEFAULT_MODEL = "sci-reasoner-medium";
 
 export const CONTEXT_MODES = {
   conservative: { id: "conservative", ratio: 0.6 },
@@ -216,4 +222,22 @@ export function getMessageTextLength(
     }
   }
   return total;
+}
+
+/**
+ * UI-facing model aliases that are served by a real callable model.
+ * SciReasoner is the default shown in the composer; until a dedicated
+ * endpoint exists it runs on the configured DeepSeek Flash and Pro endpoints.
+ */
+const MODEL_ALIASES: Record<string, { providerId: string; modelId: string }> = {
+  // SciReasoner medium: balanced latency for everyday research drafting.
+  "scireasoner/sci-reasoner-medium": { providerId: "deepseek", modelId: "deepseek-v4.1-flash" },
+  // SciReasoner max: deeper reasoning for long-horizon research tasks.
+  "scireasoner/sci-reasoner-max": { providerId: "deepseek", modelId: "deepseek-v4-pro" },
+  // Backward compatibility for sessions created before the mode split.
+  "scireasoner/sci-reasoner": { providerId: "deepseek", modelId: "deepseek-v4.1-flash" },
+};
+
+export function resolveRuntimeModel(provider: string, modelId: string) {
+  return MODEL_ALIASES[`${provider}/${modelId}`] ?? { providerId: provider, modelId };
 }

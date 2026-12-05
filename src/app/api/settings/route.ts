@@ -55,7 +55,16 @@ export async function GET(request: NextRequest) {
     const llmModel = selected.modelId;
     const hasHfToken = !!settingsMap["hf_token"] || !!env.HF_TOKEN;
     const { providerKeys, providerBaseUrls } = getProviderEnvInfo();
-    const workspaceRoots = ensureEffectiveWorkspaceRoots(auth);
+    // Workspace provisioning must not take down AI readiness: a mkdir/EACCES
+    // failure used to 500 this route, and the client treated the error JSON as
+    // settings with hasAIKey missing → permanent "AI unavailable".
+    let workspaceRoots: string[] = [];
+    try {
+      workspaceRoots = ensureEffectiveWorkspaceRoots(auth);
+    } catch (error) {
+      console.error("[settings] ensureEffectiveWorkspaceRoots failed", error);
+      workspaceRoots = [];
+    }
     const common = {
       llmProvider,
       llmModel,

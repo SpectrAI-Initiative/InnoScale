@@ -4,7 +4,7 @@ export interface ConclusionFile {
   name: string;
 }
 
-const CONCLUSION_EXT = /\.(md|html)$/i;
+const CONCLUSION_EXT = /\.(md|markdown|html?|pptx|docx|xlsx|pdf|png|jpe?g|csv)$/i;
 
 function filePathFromInput(input: unknown): string | null {
   if (!input || typeof input !== "object") return null;
@@ -25,4 +25,26 @@ export function conclusionFilesFromToolInputs(inputs: unknown[]): ConclusionFile
   }
 
   return files;
+}
+
+/** Prefer the successful tool result, which contains the server-resolved file path. */
+export function conclusionFilesFromToolParts(parts: unknown[]): ConclusionFile[] {
+  const paths = parts.flatMap((part) => {
+    if (!part || typeof part !== "object") return [];
+    const { type, state, input, output, toolName } = part as {
+      type?: string; state?: string; input?: unknown; output?: unknown; toolName?: string;
+    };
+    if (state !== "output-available") return [];
+    if (type !== "tool-writeFile" && !(type === "dynamic-tool" && toolName === "writeFile")) return [];
+    const result = output as { success?: boolean; path?: unknown } | undefined;
+    if (result?.success === false) return [];
+    return [{ filePath: typeof result?.path === "string" ? result.path : filePathFromInput(input) }];
+  });
+  return conclusionFilesFromToolInputs(paths);
+}
+
+export function resolveWorkspacePreviewPath(workspacePath: string, path: string): string {
+  if (/^(?:\/|[a-z]:[/\\]|\\\\)/i.test(path)) return path;
+  const separator = /^[a-z]:|^\\/i.test(workspacePath) ? "\\" : "/";
+  return workspacePath.replace(/[/\\]+$/, "") + separator + path.replace(/[/\\]/g, separator);
 }

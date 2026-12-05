@@ -43,6 +43,7 @@ export const users = mysqlTable("users", {
   id: id("id").primaryKey(),
   email: varchar("email", { length: 320 }).notNull(),
   name: longtext("name").notNull(),
+  avatar: longtext("avatar"),
   passwordHash: longtext("password_hash").notNull(),
   role: varchar("role", { length: 64, enum: ["admin", "user"] }).notNull().default("user"),
   isActive: boolean("is_active").notNull().default(true),
@@ -51,6 +52,22 @@ export const users = mysqlTable("users", {
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [
   uniqueIndex("users_email_unique_idx").on(table.email),
+]);
+
+export const replyFeedback = mysqlTable("reply_feedback", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  userId: id("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  workspaceId: id("workspace_id").notNull(),
+  source: varchar("source", { length: 16, enum: ["agent", "research"] }).notNull(),
+  sessionId: id("session_id").notNull(),
+  replyId: id("reply_id").notNull(),
+  vote: varchar("vote", { length: 8, enum: ["up", "down"] }).notNull(),
+  reason: varchar("reason", { length: 24, enum: ["inaccurate", "incomplete", "irrelevant", "other"] }),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  index("reply_feedback_session_user_idx").on(table.source, table.workspaceId, table.sessionId, table.userId),
+  index("reply_feedback_analysis_idx").on(table.source, table.vote, table.reason, table.updatedAt),
 ]);
 
 export const userSessions = mysqlTable("user_sessions", {
@@ -630,6 +647,82 @@ export const oidcTransactions = mysqlTable("oidc_transactions", {
   expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
 }, (table) => [index("oidc_transaction_expiry_idx").on(table.expiresAt)]);
 
+// Billing is isolated from provider credentials and cloud resource settings.
+export const billingAccounts = mysqlTable("billing_accounts", {
+  userId: id("user_id").primaryKey().references(() => users.id),
+  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull().default(0),
+  reservedCredits: bigint("reserved_credits", { mode: "number" }).notNull().default(0),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+});
+
+export const billingLedger = mysqlTable("billing_ledger", {
+  id: id("id").primaryKey(),
+  userId: id("user_id").notNull().references(() => users.id),
+  idempotencyKey: id("idempotency_key").notNull(),
+  kind: varchar("kind", { length: 40 }).notNull(),
+  deltaCredits: bigint("delta_credits", { mode: "number" }).notNull(),
+  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull(),
+  tokens: bigint("tokens", { mode: "number" }),
+  actorUserId: id("actor_user_id").references(() => users.id),
+  reason: longtext("reason"),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+}, (table) => [
+  uniqueIndex("billing_ledger_user_key_idx").on(table.userId, table.idempotencyKey),
+  index("billing_ledger_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const billingPeriodGrants = mysqlTable("billing_period_grants", {
+  id: id("id").primaryKey(),
+  userId: id("user_id").notNull().references(() => users.id),
+  periodId: varchar("period_id", { length: 7 }).notNull(),
+  grantType: varchar("grant_type", { length: 40 }).notNull(),
+  credits: bigint("credits", { mode: "number" }).notNull(),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+}, (table) => [uniqueIndex("billing_period_grants_unique_idx").on(table.userId, table.periodId, table.grantType)]);
+
+export const billingReservations = mysqlTable("billing_reservations", {
+  id: id("id").primaryKey(),
+  userId: id("user_id").notNull().references(() => users.id),
+  credits: bigint("credits", { mode: "number" }).notNull(),
+  status: varchar("status", { length: 24, enum: ["reserved", "committed", "refunded", "unverified"] }).notNull(),
+  tokens: bigint("tokens", { mode: "number" }),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+  agentRunId: id("agent_run_id"),
+  agentWorkspaceId: id("agent_workspace_id"),
+  agentSessionId: id("agent_session_id"),
+}, (table) => [
+  index("billing_reservations_user_idx").on(table.userId),
+  index("billing_reservations_agent_run_idx").on(table.userId, table.agentWorkspaceId, table.agentSessionId, table.agentRunId),
+]);
+
+export const userAccessKeys = mysqlTable("user_access_keys", {
+  userId: id("user_id").primaryKey().references(() => users.id),
+  tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+  encryptedToken: longtext("encrypted_token").notNull(),
+  prefix: varchar("prefix", { length: 20 }).notNull(),
+  revokedAt: ts("revoked_at"),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+}, (table) => [uniqueIndex("user_access_keys_hash_idx").on(table.tokenHash)]);
+
+/**
+ * Per-user TokenHub maas model key (sk-…). Separate from InnoScale isk_ access keys.
+ * `encryptedSecret` is AES-GCM via billing secret-crypto (purpose model-api-key).
+ * Never expose plaintext/ciphertext through user-facing billing APIs or UI.
+ */
+export const userModelApiKeys = mysqlTable("user_model_api_keys", {
+  userId: id("user_id").primaryKey().references(() => users.id),
+  provider: varchar("provider", { length: 40 }).notNull().default("tokenhub"),
+  apiKeyId: varchar("api_key_id", { length: 128 }).notNull(),
+  encryptedSecret: longtext("encrypted_secret").notNull(),
+  /** Ops-only mask; not returned by subscription/usage presentation. */
+  prefix: varchar("prefix", { length: 24 }).notNull(),
+  region: varchar("region", { length: 32 }).notNull(),
+  status: varchar("status", { length: 24 }).notNull().default("enable"),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+}, (table) => [uniqueIndex("user_model_api_keys_api_key_id_idx").on(table.apiKeyId)]);
+
 // ============================================================
 // AGENT RUNTIME (control plane)
 // One InnoScale agent session bound to its sessions in a runtime such as OpenCode.
@@ -660,7 +753,7 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [
-  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId)
+  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId),
 ]);
 
 // ============================================================

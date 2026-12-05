@@ -41,6 +41,8 @@ const eslintConfig = defineConfig([
     ".worktrees/**",
     // Local runtime scratch of the same list (logs, samples, throwaway scripts).
     ".runtime/**",
+    // Bundled skill scripts (not app TypeScript).
+    "skills/**",
   ]),
 ]);
 

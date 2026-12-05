@@ -45,4 +45,4 @@ daily redirect 仍为 `http://127.0.0.1:3000/api/auth/oidc/callback`。注册验
 - Keycloak `KC_HOSTNAME` 必须是浏览器可见的 frontend URL（含 `/auth` 路径），例如 daily：`http://127.0.0.1:3000/auth`。
 - 已导入 realm 不会在重启时被 `--import-realm` 覆盖。
 - 不要把腾讯云账号 API Secret 当成 OIDC client secret。
-- `deploy/keycloak/` 仅参考；日常以云上 CVM Compose 为准。
+- 登录主题以仓库 `deploy/keycloak/themes/innoscale` 为准。daily 与 prod 都挂在 Keycloak 宿主机 `/opt/innoscale-keycloak/themes/innoscale`（容器内 `/opt/keycloak/themes/innoscale`）。容器命令是 `start`，主题会进缓存；换完文件后重启 `innoscale-keycloak-identity-keycloak-1`，否则登录/注册继续引用旧的 `innoscale.css`。`compose*.yml` 与 `init.py` 只作离线参考，不要拿它们覆盖云上 Compose。

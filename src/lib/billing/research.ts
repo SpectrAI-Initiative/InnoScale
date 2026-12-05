@@ -1,0 +1,25 @@
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { deepResearchSessions, workspaces } from "@/lib/db/schema";
+import { withResearchUsage } from "./research-reply-usage";
+import { billingEnforced, withBillingUser } from "./model";
+import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
+import { ensurePeriodFreeGrant, getUsage } from "./ledger";
+async function researchOwner(sessionId: string) {
+  const [row] = await db.select({ userId: workspaces.ownerUserId }).from(deepResearchSessions)
+    .innerJoin(workspaces, eq(deepResearchSessions.workspaceId, workspaces.id))
+    .where(eq(deepResearchSessions.id, sessionId));
+  if (!row?.userId) throw new Error("Research session has no billing owner");
+  return row.userId;
+}
+export async function requireResearchCredits(sessionId: string) {
+  const userId = await researchOwner(sessionId);
+  await ensurePeriodFreeGrant(userId);
+  if ((await getUsage(userId)).balanceCredits <= 0) throw new InsufficientCreditsError();
+  return userId;
+}
+export async function withResearchBilling<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+  if (!billingEnforced()) return work();
+  const userId = await researchOwner(sessionId);
+  return withResearchUsage(sessionId, userId, () => withBillingUser(userId, work));
+}
