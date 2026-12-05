@@ -414,7 +414,7 @@ export function ResearchIdeationPanel({ article, workspaceId, llmProvider, llmMo
                 </div>
                 {isReport && !isError && credits !== undefined && (
                   <p className="mt-2 text-right text-xs text-muted-foreground">
-                    {locale.startsWith("zh") ? `已扣 ${credits} Credit` : `${credits} Credit used`}
+                    {locale.startsWith("zh") ? `已扣 ${credits} 算力` : `${credits} credits used`}
                   </p>
                 )}
               </div>

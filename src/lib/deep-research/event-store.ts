@@ -12,7 +12,7 @@ import {
   deepResearchRequirements,
   deepResearchExecutionRecords,
 } from "@/lib/db/schema";
-import { eq, and, desc, gt } from "drizzle-orm";
+import { eq, and, asc, desc, gt } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { buildDeepResearchConfigForResolvedModel } from "./model-overrides";
 import {
@@ -245,7 +245,8 @@ export async function listSessions(workspaceId: string): Promise<DeepResearchSes
     .select()
     .from(deepResearchSessions)
     .where(eq(deepResearchSessions.workspaceId, workspaceId))
-    .orderBy(desc(deepResearchSessions.createdAt))
+    // 新任务追加在列表最下方，符合左栏按创建顺序排列的预期。
+    .orderBy(asc(deepResearchSessions.createdAt))
     .limit(50);
   return rows.map(parseSession);
 }

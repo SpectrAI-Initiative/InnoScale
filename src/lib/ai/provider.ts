@@ -1,6 +1,6 @@
 import { modelVendorKeys, usageMeter } from "@/lib/runtime/billing-contract/default";
 import { createOpenAI } from "@ai-sdk/openai";
-import { shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
+import { remoteAgentConfigured, shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
 import { db } from "@/lib/db";
 import { appSettings } from "@/lib/db/schema";
 import { inArray } from "drizzle-orm";
@@ -29,7 +29,9 @@ import {
  */
 export function isAIAvailable(): boolean {
   const env = getCurrentEnv();
-  return Object.values(PROVIDERS).some((p) => !!env[p.envKey]);
+  if (Object.values(PROVIDERS).some((p) => !!env[p.envKey])) return true;
+  // 本地预览没有真实 key，但配好了线上会话时，由本地中继/代理提供模型能力。
+  return remoteAgentConfigured();
 }
 
 const perModelProviderCache = new Map<string, ReturnType<typeof createOpenAI>>();

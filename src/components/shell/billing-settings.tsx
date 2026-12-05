@@ -45,7 +45,7 @@ function ContactCard({ contact }: { contact: SubscriptionView["contact"] }) {
     <div className="bl2-cta-icon"><Zap size={18} /></div>
     <div className="bl2-cta-tx">
       <h3>需要更多 AI 使用额度?</h3>
-      <p>如果你的研究或 Agent 工作流需要更多资源，可以联系团队申请额外 Credit。</p>
+      <p>如果你的研究或 Agent 工作流需要更多资源，可以联系团队申请额外算力。</p>
     </div>
     {contact.email && <div className="bl2-cta-acts">
       <a className="bl2-btn primary" href={`mailto:${contact.email}?subject=${encodeURIComponent(contact.subject)}`}>
@@ -75,32 +75,22 @@ export function SubscriptionSettings({ userId }: { userId?: string }) {
             {plan.status === "active" && plan.freeWindowUntil &&
               <span className="bl2-badge">免费窗口至 {date.format(new Date(plan.freeWindowUntil))}</span>}
           </div>
-          <p>{plan.status === "active" ? "无需订阅与付款。账期开始自动入账，使用后按实际消耗扣除 Credit。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
+          <p>{plan.status === "active" ? "无需订阅与付款。账期开始自动入账，使用后按实际消耗扣除算力。" : "当前不自动赠送额度，已发放额度仍可使用。"}</p>
         </div>
         <div className="bl2-hero-quota">
-          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>Credit / 账期</span></div>
+          <div className="bl2-hero-main"><b>{number.format(plan.periodCredits)}</b><span>算力 / 账期</span></div>
 
         </div>
         <div className="bl2-hero-perks">
           {plan.status === "active" && <>
-            <div><Check />每账期 {number.format(plan.periodCredits)} Credit，按实际消耗扣除</div>
+            <div><Check />每个账期提供 {number.format(plan.periodCredits)} 算力，按实际消耗扣除</div>
           </>}
-          <div><Check />SciReasoner 科研模型与通用模型自由切换</div>
+          <div><Check />基于SciReasoner自研科学专用大模型</div>
           <div><Check />证据链可追溯，结论如何成立、下一步怎么验证一目了然</div>
           <div><Check />长程记忆保留研究方向，跨会话不必重复交代背景</div>
         </div>
       </div>
-      <div className="bl2-minigrid">
-        <div className="bl2-mini"><span>账本主单位</span><b>Credit</b></div>
-        <div className="bl2-mini"><span>自然月 · 上海时间</span><b>{data.period}</b>
-          {plan.nextGrantAt && <i>下次发放 {date.format(new Date(plan.nextGrantAt))}</i>}
-        </div>
-      </div>
       <ContactCard contact={data.contact} />
-      <p className="bl2-footnote">
-        在线支付、自助购包与发票功能暂未开放；免费窗口结束后停止自动赠送，已发放余额不清零。
-        {data.contact.email && <a href={`mailto:${data.contact.email}`}>反馈问题</a>}
-      </p>
     </>}
   </section>;
 }
@@ -119,7 +109,7 @@ function TrendChart({ trend }: { trend: UsageView["trend"] }) {
   const area = `M ${x(0)} 128 L ${line} L ${x(trend.length - 1)} 128 Z`;
   const labelEvery = Math.ceil(trend.length / 6);
   return <div className="bl2-chart">
-    <svg viewBox="0 0 640 155" role="img" aria-label="每日 Credit 消耗趋势">
+    <svg viewBox="0 0 640 155" role="img" aria-label="每日算力消耗趋势">
       <defs><linearGradient id={fillId} x2="0" y2="1"><stop stopColor="#6d7cff" stopOpacity=".24" />
         <stop offset="100%" stopColor="#6d7cff" stopOpacity="0" /></linearGradient></defs>
       {[0, step, step * 2, step * 3].map(value => <g key={value}>
@@ -130,7 +120,7 @@ function TrendChart({ trend }: { trend: UsageView["trend"] }) {
       <polyline points={line} fill="none" stroke="#6d7cff" strokeWidth="2" strokeLinejoin="round" />
       {trend.map((point, i) => <g key={point.label}>
         <circle cx={x(i)} cy={y(point.credits)} r="3" fill="#fff" stroke="#6d7cff" strokeWidth="2">
-          <title>{point.label} · {number.format(point.credits)} Credit</title>
+          <title>{point.label} · {number.format(point.credits)} 算力</title>
         </circle>
         {i % labelEvery === 0 && <text x={x(i)} y="148" textAnchor="middle" fontSize="10" fill="currentColor">{point.label}</text>}
       </g>)}
@@ -146,7 +136,7 @@ function Ledger({ data }: { data: UsageView }) {
   const [expanded, setExpanded] = useState(false);
   if (!data.ledger.length) return <p className="bl2-detail">此时间范围暂无流水。</p>;
   return <div className="bl2-detail">
-    <table><thead><tr><th>类型与时间</th><th>Credit 变动</th><th>账面余额</th></tr></thead>
+    <table><thead><tr><th>类型与时间</th><th>算力变动</th><th>账面余额</th></tr></thead>
       <tbody>{data.ledger.slice(0, expanded ? 50 : 5).map(row => <tr key={row.id}>
         <td><div className="bl2-detail-req">{row.kind === "usage" && row.reason && /^(Agent|Deep Research|文献库) · /.test(row.reason) ? row.reason : kinds[row.kind] ?? row.kind}</div><time>{ledgerTime(row.at)}</time></td>
         <td>{row.deltaCredits > 0 ? "+" : ""}{number.format(row.deltaCredits)}</td>
@@ -173,16 +163,16 @@ export function UsageSettings({ userId }: { userId?: string }) {
       <div className="bl2-hero bl2-usage-hero">
         <div className="bl2-usage-top"><span>本期剩余额度</span>
           <span className="bl2-period"><CalendarDays size={13} />账期 {data.period}</span></div>
-        <div className="bl2-usage-num"><b>{number.format(data.availableCredits)}</b><span>Credit</span></div>
+        <div className="bl2-usage-num"><b>{number.format(data.availableCredits)}</b><span>算力</span></div>
         <div className="bl2-usage-eq bl2-usage-summary">
           <div className="bl2-usage-summary-used">
-            <span>已使用 {number.format(data.usedCredits)} Credit</span>
+            <span>已使用 {number.format(data.usedCredits)} 算力</span>
             {data.accountStatus === "exhausted" ? <strong className="bl2-remain">额度不足</strong> :
               data.usedPercent !== null && <strong className="bl2-remain">剩余 {Math.max(0, 100 - data.usedPercent)}%</strong>}
           </div>
-          <span>总额度 {number.format(data.totalCredits)} Credit</span>
+          <span>总额度 {number.format(data.totalCredits)} 算力</span>
         </div>
-        {data.usedPercent !== null && <div className="bl2-progress" role="progressbar" aria-label="本期 Credit 已使用"
+        {data.usedPercent !== null && <div className="bl2-progress" role="progressbar" aria-label="本期算力已使用"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, data.usedPercent))}>
           <i style={{ width: `${Math.min(100, Math.max(0, data.usedPercent))}%` }} /></div>}
         <div className="bl2-usage-foot"><CalendarDays size={13} />
@@ -193,7 +183,7 @@ export function UsageSettings({ userId }: { userId?: string }) {
       </div>
       <div className="bl2-minigrid">
         {[["本期赠送", data.grantedCredits], ["人工加额", data.manualTopupCredits], ["本期消耗", data.usedCredits]].map(([label, value]) =>
-          <div className="bl2-mini" key={label}><span>{label}</span><b>{number.format(Number(value))} Credit</b></div>)}
+          <div className="bl2-mini" key={label}><span>{label}</span><b>{number.format(Number(value))} 算力</b></div>)}
       </div>
       <div className="bl2-trend">
         <div className="bl2-trend-hd">

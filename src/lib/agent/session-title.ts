@@ -35,24 +35,33 @@ export function deriveAgentSessionTitle(input: string): string {
   return deriveSessionTitle(input, Infinity);
 }
 
-/** 只有默认名（任务1 / 任务2 …）才允许被首条提问自动覆盖。 */
+/** 只有默认名（新对话 / 新对话1 …，兼容历史 任务N）才允许被首条提问自动覆盖。 */
 export function isDefaultSessionName(name: string | undefined): boolean {
-  return !!name && /^任务\d+$/.test(name.trim());
+  if (!name) return false;
+  const trimmed = name.trim();
+  return /^新对话\d*$/.test(trimmed) || /^任务\d+$/.test(trimmed);
 }
 
-/** 深度研究的默认名判断：既认新建研究用的「研究N」，也认首次进入 seed 的「任务N」。 */
+/** 深度研究的默认名判断：新命名「新研究 / 新研究N」，同时兼容历史「研究N」「任务N」。 */
 export function isDefaultResearchName(name: string | undefined): boolean {
   if (!name) return false;
   const trimmed = name.trim();
-  return /^研究\d+$/.test(trimmed) || /^任务\d+$/.test(trimmed);
+  return /^新研究\d*$/.test(trimmed) || /^研究\d+$/.test(trimmed) || /^任务\d+$/.test(trimmed);
 }
 
-/** 按已有名称推导下一个「研究N」，用于新建深度研究的初始名。 */
+/** 按已有名称推导下一个「新研究 / 新研究N」，用于新建深度研究的初始名。 */
 export function nextResearchName(names: Array<string | undefined>): string {
+  let hasBase = false;
   let max = 0;
   for (const name of names) {
-    const match = name?.trim().match(/^研究(\d+)$/);
+    const trimmed = name?.trim() ?? "";
+    if (trimmed === "新研究") {
+      hasBase = true;
+      continue;
+    }
+    const match = trimmed.match(/^新研究(\d+)$/);
     if (match) max = Math.max(max, parseInt(match[1], 10));
   }
-  return `研究${max + 1}`;
+  if (!hasBase) return "新研究";
+  return `新研究${max + 1}`;
 }

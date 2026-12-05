@@ -316,7 +316,7 @@ function SummaryPanel({
             </div>
           )}
           {renderSummaryText(summary.text)}
-          {summary.credits !== undefined && <p className="text-xs text-muted-foreground">已扣 {summary.credits} Credit</p>}
+          {summary.credits !== undefined && <p className="text-xs text-muted-foreground">已扣 {summary.credits} 算力</p>}
         </div>
       )}
       {/* loading 阶段只保留上方步骤条，不再重复放一句占位文案，避免多余留白。 */}
@@ -344,12 +344,14 @@ export function LibraryView() {
   const [mode, setMode] = useState<"kw" | "title">("title");
   const [query, setQuery] = useState("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
+  // 默认全选，与账号切换/重置时的行为保持一致；个别源失败会在结果区显式提示。
   const [sources, setSources] = useState<string[]>([...SEARCHABLE_ARTICLE_SOURCES]);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [state, setState] = useState<LoadState>("idle");
   const [articles, setArticles] = useState<LibraryArticle[]>([]);
   const [error, setError] = useState("");
+  const [sourceErrors, setSourceErrors] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [tab, setTab] = useState<"abstract" | "idea" | "talk">("abstract");
@@ -557,6 +559,7 @@ export function LibraryView() {
     }, 90000);
     setState("loading");
     setError("");
+    setSourceErrors({});
     setOpenId(null);
     setSelected([]);
     setMultiSummary({ status: "idle" });
@@ -579,6 +582,11 @@ export function LibraryView() {
         throw new Error(typeof body.error === "string" ? body.error : t("searchFailed"));
       }
       const data = (await res.json()) as SearchResult;
+      // 部分数据源失败时后端仍返回 200 + errors 字段。之前被完全忽略，用户只看到
+      // "结果变少/没有结果"，无法判断是没命中还是数据源挂了。这里显式展示。
+      if (data.errors && Object.keys(data.errors).length > 0) {
+        setSourceErrors(data.errors as Record<string, string>);
+      }
       let list = (Array.isArray(data.articles) ? data.articles : []) as LibraryArticle[];
       // 标题模式（手动输入标题查找）：优先展示标题命中查询实词的结果，按命中数排序。
       // 若过滤后为空（例如关键词只出现在摘要里），回退到接口原始结果，避免"有结果却显示 0 篇"。
@@ -999,6 +1007,12 @@ export function LibraryView() {
               </button>
             </div>
 
+            {state === "ready" && Object.keys(sourceErrors).length > 0 && (
+              <p className="ps-source-warn">
+                部分数据源本次不可用（{Object.entries(sourceErrors).map(([src]) => SOURCE_LABELS[src] ?? src).join("、")}），已用其余数据源检索。可稍后重试或取消勾选这些数据源。
+              </p>
+            )}
+
             {multiSummary.status !== "idle" && articles.length > 0 && (
               <SummaryPanel
                 summary={multiSummary}
@@ -1014,7 +1028,13 @@ export function LibraryView() {
               {state === "loading" && <SearchProgress sources={sources} />}
               {state === "error" && <p className="ps-empty">{error}</p>}
               {state === "idle" && <p className="ps-empty">{mode === "kw" ? "输入关键词后，检索相关文献。" : "输入论文标题，检索相关文献。"}</p>}
-              {state === "ready" && articles.length === 0 && <p className="ps-empty">{t("searchEmpty")}</p>}
+              {state === "ready" && articles.length === 0 && (
+                <p className="ps-empty">
+                  {/[\u4e00-\u9fa5]/.test(query)
+                    ? "学术论文库以英文索引为主，中文关键词通常检索不到结果。请改用英文关键词（如 large language model）后重试。"
+                    : t("searchEmpty")}
+                </p>
+              )}
               {state === "ready" && articles.map((article, i) => {
                 const key = articleKey(article);
                 return (
@@ -1168,7 +1188,7 @@ export function LibraryView() {
                       <div className="ps-gen-stage">{genStageLabel(turn.stageId)}</div>
                       {renderGenContent(turn.content)}
                       {i === ideaState.turns.length - 1 && ideaState.credits !== undefined && (
-                        <p className="text-right text-xs text-muted-foreground">已扣 {ideaState.credits} Credit</p>
+                        <p className="text-right text-xs text-muted-foreground">已扣 {ideaState.credits} 算力</p>
                       )}
                     </div>
                   ))}
@@ -1219,7 +1239,7 @@ export function LibraryView() {
                     </div>
                   ))}
                 </div>
-                {talkState.credits !== undefined && <p className="text-right text-xs text-muted-foreground">已扣 {talkState.credits} Credit</p>}
+                {talkState.credits !== undefined && <p className="text-right text-xs text-muted-foreground">已扣 {talkState.credits} 算力</p>}
                 {talkState.turns.length > 0 && (
                   <div className="ps-gen-actions">
                     {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("talk")}>停止</button>}

@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ArtifactViewer } from "./artifact-viewer";
+import { formatModelRouteName } from "@/lib/ai/models";
 import { Bot, CheckCircle, Clock, Loader2, Send, User, XCircle, Zap } from "lucide-react";
 import {
   buildNodeTranscriptMetadata,
@@ -444,7 +445,7 @@ export function NodeDetailDrawer({
             {node.assignedModel && (
               <>
                 <span>&middot;</span>
-                <span>{node.assignedModel}</span>
+                <span>{formatModelRouteName(node.assignedModel)}</span>
               </>
             )}
           </div>

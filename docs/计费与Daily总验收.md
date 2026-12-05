@@ -683,3 +683,99 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 | 用量 UI | ✅ | 「4,998 Credit」· 已使用 2 · 本期赠送 5,000 · 人工加额 0 · 账期 2026-12；无 AccessKey/sk |
 | 技能库 R06 | ✅ | 科研技能 221 / 通用技能 8；分类筛选可达 |
 | 收尾 | ✅ | 402 探针后余额已恢复并落到自然扣费后的 **4998**；临时部署密钥本地清理 |
+
+---
+
+### 11.12 前端界面整合（fix/shawn/vibe-ui/1205）
+
+**来源与形态**
+
+| 项 | 值 |
+|----|-----|
+| 分支 | `fix/shawn/vibe-ui/1205`（单提交 `10967af`，"Add files via upload"，shawnjiang001） |
+| 分叉点 | `d883757`（12-05 10:40），与 `jinglin/oneid-billing-source` 同基点 |
+| 原始形态 | 27 个文件、12685 行纯新增，落在**仓库根目录** `app/ components/ lib/`（`src/` 下另有一份可被引用的副本） |
+| 问题 | 工程 `@/*` → `./src/*`，Next 使用 `src/app`，根目录副本不被引用 → **合入前零生效** |
+| 整合方式 | 逐文件三方合并（base=`d883757`、ours=`8c285d8`、theirs=`10967af`），落到 `src/` 对应路径 |
+| 结果 | 26 改 + 1 新增（`src/app/api/llm-relay/v1/chat/completions/route.ts`），679 insertions / 150 deletions |
+
+**取舍原则**
+
+1. 以 `jinglin/oneid-billing-source` 为主干；jinglin 三个 commit 的功能（文献库 keep-alive、论文任务按篇结算 credits、branded account dialogs、会话/研究命名与排序）**不得被覆盖**。
+2. 登录后界面尽量与 Shawn 一致：能从 Shawn 精简处照搬的一律照搬。
+3. Shawn 为 mock 写死的展示，**后端能接管的一律接管**；无后端支撑的假数据不留在生产路径。
+4. 术语 `Credit` → `算力` 全量替换用户可见文案；字段名、API 契约、内部异常串（`Credit balance overflow`）保持不变。
+
+**按 Shawn 采纳的精简**
+
+| 项 | 处理 |
+|----|------|
+| 账户设置 | 去掉「用户 ID / 最近登录 / 注册时间 / 退出登录」四项；退出登录仍保留在左栏账号菜单（`logoutThroughIdentityProvider`） |
+| 技能页 | 去掉「社区导入 / ClawHub 导入」按钮与两个对话框入口 |
+| 消息操作栏 | 去掉模型名，只保留算力消耗与耗时 |
+| 文献库默认源 | 初始值与「重置」统一为全选 `SEARCHABLE_ARTICLE_SOURCES`，不再出现初始全选、重置回部分源的不一致 |
+| 订阅页 | 去掉「账本主单位 / 自然月·上海时间」两个 mini 框，只留 `plan.periodCredits` 动态额度；去掉底部「在线支付、自助购包与发票功能暂未开放…」小字（Shawn 分支原文仍带，本次按验收要求删除） |
+| 用量页 | 保留三项 mini（本期赠送/人工加额/本期消耗）与底部「本账期不提供在线支付，人工审核与加量」，与 Shawn 一致 |
+
+**按主干保留（Shawn 删过、现已恢复语义）**
+
+| 项 | 说明 |
+|----|------|
+| 文献库 keep-alive | `(showingLibrary \|\| visitedLibraryWorkspace === workspace.id)` + `display:none`，按 workspace 缓存；切换视图不中断进行中的总结/构思/讨论 |
+| 计费数值来源 | `periodCredits` / `nextGrantAt` / 流水全部取自 `/api/billing/*`，前端无 `5000` 之类硬编码 |
+| 模型显示名 | 保留 `modelDisplayName`（来自 `/api/models` 与已选模型），只在消息操作栏隐藏 |
+| Deep Research 角色工作台 | 按 Shawn 最新版：顶部「主导角色」卡片 3 列 1080px，点击卡片联动下方详情（`focusedRoleId`），去掉左栏角色列表 |
+| 引导第 4 步 | 沿用 `placement="region"` + `cardAnchor`（主干与 Shawn 分支一致，未精简） |
+| Agent 失败卡片 | 除固定文案外显示服务端 `error.message`（截断 400 字） |
+
+**文案与命名**
+
+- 任务命名 `任务N` → `新对话 / 新对话N`；研究命名 `研究N` → `新研究 / 新研究N`，兼容历史名（`nextResearchName`）。
+- Deep Research 列表 `createdAt` 由 `desc` 改 `asc`（新任务在下方），与左栏「追加到底部」一致。
+- 模型名 `SciReasoner medium/max` → `Medium/Max`；订阅页标题保持「订阅与额度」。
+- 模型菜单去掉 DeepSeek 分组（只留 SciReasoner 系列）；`deepseek` 仍作为 `sci-reasoner-*` 的运行时映射留在 provider 集合，保证历史选择可解析。
+- Deep Research 角色工作台的模型展示统一经 `getPublicModelName()` / `formatModelRouteName()`（`src/lib/ai/models.ts`）转换，只出现 `SciReasoner Medium` / `SciReasoner Max`；角色面板、工作流节点 chip、节点详情抽屉三处均不再出现 `deepseek/...` 原始路由。
+- 终稿/长文角色的默认偏好由 `deepseek/deepseek-v4-pro` 改为 `scireasoner/sci-reasoner-max`（指向同一后端模型，行为不变），新会话不再写入供应商原始名；历史会话由展示层兜底。
+
+**后端接管清单（Shawn 前端 mock → 真接口）**
+
+| 前端位置 | 接管接口 | 说明 |
+|---|---|---|
+| 订阅 / 用量 | `/api/billing/subscription`、`/api/billing/usage` | 额度、账期、下次发放、ledger、trend 全动态 |
+| 模型列表 | `/api/models`、`/api/settings.configuredProviders` | 不再写死模型名 |
+| 文献库 | `/api/paper-study/*` | 流内 `billing_usage` 事件回填「已扣 N 算力」并刷新计费 SWR |
+| Agent | `/api/agent` | 失败卡片展示真实错误；额度不足走 402 + `CreditLimitNotice` |
+| 本地无 key 预览 | `/api/llm-relay/v1/chat/completions` | OpenAI 兼容中继；`/api/agent` 在 `remoteAgentConfigured()` 时整流转发；`/api/settings` 透传 `remoteModelProxy` |
+
+**已知遗留（本次未改）**
+
+- `src/lib/demo-seed.ts` 仍调用 `POST /api/deep-research/demo-seed`，该路由在所有分支都不存在；仅 `AUTH_MODE=disabled` 演示模式触发且被 try/catch 吞掉，登录流程不受影响。
+- `skill-community-import-dialog.tsx` / `skill-clawhub-import-dialog.tsx` 入口已删、文件成孤儿（Shawn 交付包已删掉 clawhub 那个）。
+
+**门禁**
+
+| 项 | 结果 |
+|----|------|
+| `tsc --noEmit` | ✅ exit 0 |
+| `eslint`（改动文件） | ✅ 0 error（仅存量 warning） |
+| `vitest run`（整合分支） | 7 files / 10 tests 失败，147 files / 787 tests 通过 |
+| `vitest run`（干净 `8c285d8` 工作树对照） | 7 files / 10 tests 失败，139 files / 787 tests 通过 —— **与基线完全一致，合并未引入新失败** |
+| 失败原因 | 均为 `NextRequest` mock 缺 `cookies`（`request.cookies.get` undefined），属既有测试环境问题，与本次改动无关 |
+
+**本地验收清单（端口 3000）**
+
+- [ ] 模型下拉只有「SciReasoner 科研模型」一组，无 DeepSeek 项；触发区显示当前模型名而非写死
+- [ ] 订阅页：额度按账期动态值（不是 5000）；无「账本主单位 / 自然月 · 上海时间」两框；无底部「在线支付、自助购包与发票…」小字
+- [ ] 用量页：趋势图、流水表、本期赠送/人工加额/本期消耗均为「算力」，底部小字保留
+- [ ] 设置 → 账户：只有头像/昵称/邮箱与保存；无用户 ID、最近登录、注册时间、退出登录
+- [ ] 左栏账号菜单可退出登录
+- [ ] 技能页无「社区导入 / ClawHub 导入」
+- [ ] 消息操作栏只有算力消耗与耗时，无模型名
+- [ ] Deep Research：角色面板「模型：」、工作流节点、节点详情抽屉只出现 SciReasoner Medium / SciReasoner Max，无 `deepseek` 字样（含历史会话）
+- [ ] 角色配置：顶部主导角色为 3 列卡片（1080px），点击任一卡片下方详情切到该角色，左侧无角色列表
+- [ ] Agent 失败卡片：除固定文案外显示具体错误信息
+- [ ] 文献库：默认勾选 arxiv/pubmed/semantic-scholar/pubchem，重置后仍是全选；切走再回来不中断；部分源失败有提示条；中文关键词无结果提示改英文
+- [ ] 新建会话命名「新对话 / 新对话1…」，新建研究「新研究 / 新研究1…」
+- [ ] 深度研究：新任务出现在左栏最下方
+- [ ] 引导第 4 步：高亮左栏 Deep Research 整块（region），卡片落在主内容区比例位置，遮罩不过暗
+- [ ] 暗色主题：模型菜单、文献库 tab、AI 总结、阶段条、空间下拉均可读

@@ -13,7 +13,7 @@ export function CreditLimitNotice({ onRetry, details }: {
       <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
       <div className="min-w-0 flex flex-wrap items-center gap-x-4 gap-y-2">
         <p>{details
-          ? `可用 ${details.available} Credit，此次模型调用需要预占 ${details.required} Credit，未启动该调用。`
+          ? `可用 ${details.available} 算力，此次模型调用需要预占 ${details.required} 算力，未启动该调用。`
           : "可用额度不足，本次未执行。加额后可重试。"}</p>
         <div className="flex flex-wrap items-center gap-2">
           {onRetry && <Button type="button" size="xs" variant="outline" onClick={onRetry}><RotateCcw />重试</Button>}

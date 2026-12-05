@@ -1,9 +1,8 @@
 "use client";
 
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { Camera, LogOut, X } from "lucide-react";
+import { Camera, X } from "lucide-react";
 import { UserAvatar } from "@/components/auth/user-avatar";
-import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import type { PublicUser } from "@/types/auth";
 
@@ -29,12 +28,6 @@ async function compressAvatar(file: File): Promise<string> {
   } finally {
     URL.revokeObjectURL(url);
   }
-}
-
-function formatTime(value?: string | null) {
-  if (!value) return "—";
-  const date = new Date(value.includes("T") ? value : value.replace(" ", "T") + "Z");
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN", { hour12: false });
 }
 
 export function AccountSettings() {
@@ -140,13 +133,6 @@ export function AccountSettings() {
         </div>
 
         <div className="ac-row"><span className="ac-k">邮箱</span><span className="ac-v ac-mono">{user?.email || "—"}</span></div>
-        <div className="ac-row"><span className="ac-k">用户 ID</span><span className="ac-v ac-mono">{user?.id || "—"}</span></div>
-        <div className="ac-row"><span className="ac-k">最近登录</span><span className="ac-v ac-dim">{formatTime(user?.lastLoginAt)}</span></div>
-        <div className="ac-row"><span className="ac-k">注册时间</span><span className="ac-v ac-dim">{formatTime(user?.createdAt)}</span></div>
-        {editable && (
-          <button type="button" className="ac-row ac-action ac-logout w-full" disabled={disabled}
-            onClick={() => void perform(logoutThroughIdentityProvider)}><LogOut />退出登录</button>
-        )}
       </div>
 
       {notice && <p className={`st-profile-notice ${notice.error ? "err" : "ok"}`} role={notice.error ? "alert" : "status"}>{notice.text}</p>}

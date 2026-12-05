@@ -21,8 +21,6 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { SkillCommunityImportDialog } from "@/components/skills/skill-community-import-dialog";
-import { SkillClawHubImportDialog } from "@/components/skills/skill-clawhub-import-dialog";
 import { useSkills } from "@/lib/hooks/use-skills";
 import zhTranslations from "@/lib/skills/generated-zh-translations.json";
 import {
@@ -74,8 +72,6 @@ function skillZh(skill: Skill): string {
 export function SkillsView({ workspaceId }: { workspaceId: string }) {
   const { skills, isLoading, mutate } = useSkills(workspaceId);
   const [query, setQuery] = useState("");
-  const [communityOpen, setCommunityOpen] = useState(false);
-  const [clawHubOpen, setClawHubOpen] = useState(false);
   const [group, setGroup] = useState<SkillGroupId>("research");
   const [category, setCategory] = useState("all");
   const [enabledOnly, setEnabledOnly] = useState(false);
@@ -215,10 +211,6 @@ export function SkillsView({ workspaceId }: { workspaceId: string }) {
             aria-label="搜索技能"
           />
         </label>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent" onClick={() => setCommunityOpen(true)}>社区导入</button>
-          <button type="button" className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent" onClick={() => setClawHubOpen(true)}>ClawHub 导入</button>
-        </div>
       </div>
 
       <div className="sklib-body">
@@ -339,8 +331,6 @@ export function SkillsView({ workspaceId }: { workspaceId: string }) {
           </div>
         </section>
       </div>
-      <SkillCommunityImportDialog open={communityOpen} onOpenChange={setCommunityOpen} onImported={mutate} />
-      <SkillClawHubImportDialog open={clawHubOpen} onOpenChange={setClawHubOpen} onImported={mutate} />
     </div>
   );
 }

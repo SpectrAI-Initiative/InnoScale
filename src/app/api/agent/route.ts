@@ -11,6 +11,7 @@ import {
   type ReplyUsage,
 } from "@/lib/runtime/billing-contract/types";
 import { NextRequest } from "next/server";
+import { handleRemoteAgent, remoteAgentConfigured } from "@/lib/ai/remote-agent-proxy";
 import { streamText, convertToModelMessages, UIMessage, stepCountIs } from "ai";
 import { getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { createAgentTools } from "@/lib/ai/tools";
@@ -27,6 +28,9 @@ import { HISTORY_ID_RE } from "@/lib/storage/agent-history";
 import { canUseHighRiskExecution } from "@/lib/auth/privileges";
 
 async function billingPostHandler(req: NextRequest) {
+  // 本地预览且没有真实模型 key 时，整条 Agent 流直接转发到线上 InnoScale。
+  // 这会保留线上工具调用与流式事件，避免本地 model 中继丢失工具能力。
+  if (remoteAgentConfigured()) return handleRemoteAgent(req);
   try {
     const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId, sessionName } =
       await req.json();

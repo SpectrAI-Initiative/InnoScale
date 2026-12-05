@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import type { DeepResearchNode } from "@/lib/deep-research/types";
+import { formatModelRouteName } from "@/lib/ai/models";
 import { Badge } from "@/components/ui/badge";
 import {
   getNodeDisplayLabel,
@@ -252,7 +253,7 @@ function RoadmapRow({
               </Badge>
                   {node.assignedModel && (
                     <span className="max-w-full break-all text-[10px] text-muted-foreground font-mono">
-                      {node.assignedModel}
+                      {formatModelRouteName(node.assignedModel)}
                     </span>
                   )}
             </div>

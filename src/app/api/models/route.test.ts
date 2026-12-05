@@ -27,8 +27,8 @@ describe("/api/models", () => {
 
     expect(res.status).toBe(200);
     expect(body.models).toEqual([
-      { id: "sci-reasoner-medium", name: "SciReasoner medium" },
-      { id: "sci-reasoner-max", name: "SciReasoner max" },
+      { id: "sci-reasoner-medium", name: "SciReasoner Medium" },
+      { id: "sci-reasoner-max", name: "SciReasoner Max" },
     ]);
   });
 
