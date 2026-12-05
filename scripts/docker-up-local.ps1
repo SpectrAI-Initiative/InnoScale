@@ -82,7 +82,9 @@ function Assert-MysqlUrl([string]$Key, [string]$Label, [bool]$Required = $true) 
     throw "$Key still points at a local MySQL host. Use the cloud daily instance."
   }
   Write-Host "==> checking cloud daily $Label MySQL"
-  & python (Join-Path $PSScriptRoot "assert-mysql-url.py") $url
+  # Prefer Node (always present for this repo). Python is optional; the
+  # Windows Store python stub often returns exit 9009 without a real interpreter.
+  & node (Join-Path $PSScriptRoot "assert-mysql-url.mjs") $url
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -97,6 +99,43 @@ function Test-NeedsSameOriginOidc([string]$Issuer) {
   # Legacy direct-to-Keycloak-IP issuer (with or without /auth).
   if ($Issuer -match '101\.35\.141\.189:8280') { return $true }
   return $false
+}
+
+function New-HexSecret([int]$ByteCount) {
+  $bytes = New-Object byte[] $ByteCount
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  return [BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant()
+}
+
+function Ensure-OpencodeRuntimeEnv([string]$PreviousPassword, [string]$PreviousRelayKey) {
+  $map = Read-EnvMap $EnvFile
+  $runtime = [string]$map["AGENT_RUNTIME"]
+  if ([string]::IsNullOrWhiteSpace($runtime)) {
+    throw "AGENT_RUNTIME is missing after materialize. Set it in config/secrets/docker.local.env (acceptance expects opencode)."
+  }
+  if ($runtime -ne "legacy" -and $runtime -ne "opencode") {
+    throw "AGENT_RUNTIME must be legacy|opencode (got '$runtime'). Refusing to start."
+  }
+
+  $password = [string]$map["OPENCODE_PASSWORD"]
+  if ([string]::IsNullOrWhiteSpace($password)) {
+    $password = if (-not [string]::IsNullOrWhiteSpace($PreviousPassword)) { $PreviousPassword } else { New-HexSecret 24 }
+    Set-EnvValue $EnvFile "OPENCODE_PASSWORD" $password
+    Write-Host "[ok] OPENCODE_PASSWORD -> generated/preserved for local sidecar"
+  }
+
+  $relayKey = [string]$map["RELAY_KEY"]
+  if ([string]::IsNullOrWhiteSpace($relayKey)) {
+    $relayKey = if (-not [string]::IsNullOrWhiteSpace($PreviousRelayKey)) { $PreviousRelayKey } else { New-HexSecret 32 }
+    Set-EnvValue $EnvFile "RELAY_KEY" $relayKey
+    Write-Host "[ok] RELAY_KEY -> generated/preserved for model relay"
+  }
+
+  if (-not $map.ContainsKey("OPENCODE_FORCE_DENY")) {
+    Set-EnvValue $EnvFile "OPENCODE_FORCE_DENY" ""
+  }
+
+  Write-Host "[ok] AGENT_RUNTIME=$runtime"
 }
 
 function Ensure-CloudOidc {
@@ -176,6 +215,11 @@ if ($env:INNOSCALE_LOCAL_ENV_ONLY -eq "true" -and -not (Test-Path $EnvFile)) {
   throw "Local env file is required when INNOSCALE_LOCAL_ENV_ONLY=true."
 }
 
+# Preserve sidecar secrets across SSM materialize (sealed file does not own them).
+$previousEnv = Read-EnvMap $EnvFile
+$previousOpencodePassword = [string]$previousEnv["OPENCODE_PASSWORD"]
+$previousRelayKey = [string]$previousEnv["RELAY_KEY"]
+
 if ((Test-Path $SealedFile) -and $env:INNOSCALE_LOCAL_ENV_ONLY -ne "true") {
   & (Join-Path $PSScriptRoot "ssm-env.ps1") materialize $SealedFile $EnvFile
 }
@@ -184,12 +228,8 @@ if (-not (Test-Path $SealedFile) -and -not (Test-Path $EnvFile)) {
   $bytes = New-Object byte[] 32
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $secret = [Convert]::ToBase64String($bytes)
-  $hex24 = New-Object byte[] 24
-  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex24)
-  $opencodePassword = [BitConverter]::ToString($hex24).Replace("-", "").ToLowerInvariant()
-  $hex32 = New-Object byte[] 32
-  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex32)
-  $relayKey = [BitConverter]::ToString($hex32).Replace("-", "").ToLowerInvariant()
+  $opencodePassword = New-HexSecret 24
+  $relayKey = New-HexSecret 32
   $text = @"
 # 本地 Docker。只改这一个文件。
 # 启动：.\scripts\docker-up-local.ps1
@@ -233,7 +273,7 @@ COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
 # Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
-AGENT_RUNTIME=legacy
+AGENT_RUNTIME=opencode
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
 OPENCODE_PASSWORD=$opencodePassword
 RELAY_KEY=$relayKey
@@ -245,8 +285,9 @@ OPENCODE_FORCE_DENY=
   Write-Host "Created .env.docker.local"
 }
 
-# Materialize overwrites the runtime env file; re-assert cloud OIDC afterwards.
+# Materialize overwrites the runtime env file; re-assert cloud OIDC + OpenCode keys afterwards.
 Ensure-CloudOidc
+Ensure-OpencodeRuntimeEnv $previousOpencodePassword $previousRelayKey
 
 $hostPath = "./workspace"
 $map = Read-EnvMap $EnvFile
@@ -271,14 +312,24 @@ $BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BAS
 $env:BASE_IMAGE = $BaseImage
 $DepsImage = if ($env:DEPS_IMAGE) { $env:DEPS_IMAGE } elseif ($env:INNOSCALE_DEPS_IMAGE) { $env:INNOSCALE_DEPS_IMAGE } else { "innoscale-deps:24.04-node24.22.3" }
 $env:DEPS_IMAGE = $DepsImage
-$baseExists = docker image inspect $BaseImage 2>$null
-if (-not $baseExists) {
+# Windows PowerShell treats native stderr as terminating when ErrorActionPreference=Stop;
+# probe with Continue so a missing image falls through to the build path.
+function Test-DockerImage([string]$Name) {
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    docker image inspect $Name 1>$null 2>$null
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+if (-not (Test-DockerImage $BaseImage)) {
   Write-Host "==> base image missing, building $BaseImage"
   & (Join-Path $PSScriptRoot "docker-build-base.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-$depsExists = docker image inspect $DepsImage 2>$null
-if (-not $depsExists) {
+if (-not (Test-DockerImage $DepsImage)) {
   Write-Host "==> deps image missing, building $DepsImage (skips npm ci in app build)"
   & (Join-Path $PSScriptRoot "docker-build-deps.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

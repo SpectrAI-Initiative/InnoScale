@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/lib/auth/server";
 
@@ -105,7 +106,7 @@ beforeEach(() => {
     id: "workspace-new",
     ownerUserId: "user-a",
     name: "sample-repo",
-    folderPath: "/research/users/user-a/sample-repo",
+    folderPath: path.join("/research/users/user-a", "sample-repo"),
   }]);
 });
 
@@ -119,6 +120,7 @@ afterEach(() => {
 
 describe("POST /api/git/clone", () => {
   it("clones an ordinary user's repository into their private root", async () => {
+    const targetPath = path.join("/research/users/user-a", "sample-repo");
     const response = await POST(request({
       repoUrl: "https://github.com/example/sample-repo.git",
     }));
@@ -126,12 +128,12 @@ describe("POST /api/git/clone", () => {
     expect(response.status).toBe(201);
     expect(mocks.cloneRepo).toHaveBeenCalledWith(
       "https://github.com/example/sample-repo.git",
-      "/research/users/user-a/sample-repo",
+      targetPath,
     );
     expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({
       ownerUserId: "user-a",
       name: "sample-repo",
-      folderPath: "/research/users/user-a/sample-repo",
+      folderPath: targetPath,
     }));
   });
 

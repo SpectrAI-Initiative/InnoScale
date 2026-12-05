@@ -17,6 +17,8 @@ echo "==> building deps image $tag from $base"
 docker build \
   -f Dockerfile.deps \
   -t "$tag" \
+  --provenance=false \
+  --sbom=false \
   --build-arg "BASE_IMAGE=$base" \
   --build-arg "NPM_REGISTRY=$registry" \
   --build-arg "CANVAS_BINARY_HOST=https://registry.npmmirror.com/-/binary/canvas" \

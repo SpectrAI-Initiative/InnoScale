@@ -11,9 +11,12 @@ ubuntu_image="${UBUNTU_IMAGE:-docker.1ms.run/library/ubuntu:24.04}"
 echo "==> building base image $tag"
 echo "    UBUNTU_IMAGE=$ubuntu_image"
 
+# Disable provenance/sbom: attestation manifest lists break later FROM ${DEPS_IMAGE}.
 docker build \
   -f Dockerfile.base \
   -t "$tag" \
+  --provenance=false \
+  --sbom=false \
   --build-arg "UBUNTU_IMAGE=$ubuntu_image" \
   --build-arg "NODE_VERSION=24.22.3" \
   --build-arg "NODE_DIST_URL=https://cdn.npmmirror.com/binaries/node" \

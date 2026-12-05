@@ -80,7 +80,8 @@ assert_mysql_url() {
     exit 1
   fi
   echo "==> checking cloud daily $label MySQL"
-  python3 "$root/scripts/assert-mysql-url.py" "$url"
+  # Prefer Node (always present for this repo). Keep the .py twin for manual use.
+  node "$root/scripts/assert-mysql-url.mjs" "$url"
 }
 
 assert_database_ready() {
@@ -94,6 +95,52 @@ needs_same_origin_oidc() {
   [[ "$issuer" == *localhost:8280* || "$issuer" == *127.0.0.1:8280* ]] && return 0
   [[ "$issuer" == *101.35.141.189:8280* ]] && return 0
   return 1
+}
+
+ensure_opencode_runtime_env() {
+  local previous_password="${1:-}"
+  local previous_relay_key="${2:-}"
+  local runtime password relay_key
+  runtime="$(read_env_value AGENT_RUNTIME || true)"
+  if [[ -z "$runtime" ]]; then
+    echo "AGENT_RUNTIME is missing after materialize. Set it in config/secrets/docker.local.env (acceptance expects opencode)." >&2
+    exit 1
+  fi
+  case "$runtime" in
+    legacy|opencode) ;;
+    *)
+      echo "AGENT_RUNTIME must be legacy|opencode (got '$runtime'). Refusing to start." >&2
+      exit 1
+      ;;
+  esac
+
+  password="$(read_env_value OPENCODE_PASSWORD || true)"
+  if [[ -z "$password" ]]; then
+    if [[ -n "$previous_password" ]]; then
+      password="$previous_password"
+    else
+      password="$(openssl rand -hex 24)"
+    fi
+    set_env_value OPENCODE_PASSWORD "$password"
+    echo "[ok] OPENCODE_PASSWORD -> generated/preserved for local sidecar"
+  fi
+
+  relay_key="$(read_env_value RELAY_KEY || true)"
+  if [[ -z "$relay_key" ]]; then
+    if [[ -n "$previous_relay_key" ]]; then
+      relay_key="$previous_relay_key"
+    else
+      relay_key="$(openssl rand -hex 32)"
+    fi
+    set_env_value RELAY_KEY "$relay_key"
+    echo "[ok] RELAY_KEY -> generated/preserved for model relay"
+  fi
+
+  if [[ -z "$(read_env_value OPENCODE_FORCE_DENY || true)" ]] && ! grep -qE '^OPENCODE_FORCE_DENY=' "$env_file" 2>/dev/null; then
+    set_env_value OPENCODE_FORCE_DENY ""
+  fi
+
+  echo "[ok] AGENT_RUNTIME=$runtime"
 }
 
 ensure_cloud_oidc() {
@@ -181,6 +228,10 @@ if [[ "${INNOSCALE_LOCAL_ENV_ONLY:-false}" == "true" && ! -f "$env_file" ]]; the
   exit 1
 fi
 
+# Preserve sidecar secrets across SSM materialize (sealed file does not own them).
+previous_opencode_password="$(read_env_value OPENCODE_PASSWORD || true)"
+previous_relay_key="$(read_env_value RELAY_KEY || true)"
+
 if [[ -f "$sealed_file" && "${INNOSCALE_LOCAL_ENV_ONLY:-false}" != "true" ]]; then
   bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
 fi
@@ -232,7 +283,7 @@ COS_KEY_PREFIX=agent
 COS_SECRET_ID=
 COS_SECRET_KEY=
 # Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
-AGENT_RUNTIME=legacy
+AGENT_RUNTIME=opencode
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
 OPENCODE_PASSWORD=${opencode_password}
 RELAY_KEY=${relay_key}
@@ -243,8 +294,9 @@ EOF
   echo "Created .env.docker.local"
 fi
 
-# Materialize overwrites the runtime env file; re-assert cloud OIDC afterwards.
+# Materialize overwrites the runtime env file; re-assert cloud OIDC + OpenCode keys afterwards.
 ensure_cloud_oidc
+ensure_opencode_runtime_env "$previous_opencode_password" "$previous_relay_key"
 
 host_path="$(read_env_value HOST_WORKSPACE_PATH || true)"
 host_path="${host_path:-./workspace}"

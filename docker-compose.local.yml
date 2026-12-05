@@ -3,7 +3,8 @@
 # Optional Compose MySQL: docker compose --profile compose-mysql ... up mysql
 services:
   innoscale:
-    platform: ${INNOSCALE_PLATFORM:-linux/arm64}
+    # Default amd64 for workstation/CVM; Apple Silicon sets INNOSCALE_PLATFORM=linux/arm64.
+    platform: ${INNOSCALE_PLATFORM:-linux/amd64}
     env_file:
       - .env.docker.local
     environment:
@@ -13,6 +14,24 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${PUBLISH_PORT:-3000}:3000"
+
+  # Control plane + OpenCode sidecar share the sealed local env (AGENT_RUNTIME,
+  # OPENCODE_*, RELAY_*, DATABASE_URL, AUTH_SECRET, COS_*). Without this the api
+  # process defaults to AGENT_RUNTIME=legacy and never mounts /api/agent-runtime.
+  api:
+    platform: ${INNOSCALE_PLATFORM:-linux/amd64}
+    env_file:
+      - .env.docker.local
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Local-only debug / accept smoke (ACCEPT_API_URL). Not published online.
+    ports:
+      - "127.0.0.1:8787:8787"
+
+  opencode:
+    platform: ${INNOSCALE_PLATFORM:-linux/amd64}
+    env_file:
+      - .env.docker.local
 
   mysql:
     profiles: ["compose-mysql"]

@@ -78,7 +78,7 @@ assert_database_ready() {
     exit 1
   fi
   echo "==> checking business MySQL"
-  python3 "$root/scripts/assert-mysql-url.py" "$url"
+  node "$root/scripts/assert-mysql-url.mjs" "$url"
 }
 
 assert_oidc_issuer_ready() {

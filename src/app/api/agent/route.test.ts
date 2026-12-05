@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   requireSkillAccess: vi.fn(),
   requireWorkspaceAccess: vi.fn(),
   skillRows: [] as unknown[],
+  withSessionAuth: vi.fn(),
 }));
 
 vi.mock("ai", () => ({
@@ -73,6 +74,10 @@ vi.mock("@/lib/auth/ownership", () => ({
 vi.mock("@/lib/auth/privileges", () => ({
   canUseHighRiskExecution: mocks.canUseHighRiskExecution,
 }));
+// billingGate.guardRequest always goes through withSessionAuth before the handler.
+vi.mock("@/lib/auth/session-http", () => ({
+  withSessionAuth: mocks.withSessionAuth,
+}));
 
 import { streamText } from "ai";
 import { POST } from "./route";
@@ -113,6 +118,9 @@ function request(body: Record<string, unknown>): NextRequest {
 beforeEach(() => {
   vi.clearAllMocks();
   const auth = userAuth();
+  mocks.withSessionAuth.mockImplementation(
+    async (_request: NextRequest, work: (auth: AuthContext) => Promise<unknown>) => work(auth),
+  );
   mocks.canUseHighRiskExecution.mockReturnValue(false);
   mocks.createAgentTools.mockResolvedValue({});
   mocks.ensureProjectDefaultSkills.mockResolvedValue(undefined);
@@ -155,6 +163,7 @@ describe("POST /api/agent tool access context", () => {
         false,
         {
           workspaceRoot: "/research/users/user-a/workspace",
+          skillOwnerId: "user-a",
           allowHighRisk: false,
         },
       );

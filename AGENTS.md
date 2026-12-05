@@ -63,6 +63,15 @@ Scratch. Do not import these into shipped code:
 
 Do not commit secrets, `.env.docker.local`, `.env.docker.online`, `.runtime/`, or build output.
 
+## Face Problems Head-On
+
+When accepting, debugging, or implementing: **fix the real failure; do not bypass it.**
+
+- Prefer diagnosing and correcting the broken path over workarounds, silent fallbacks, skipped checks, softened assertions, or “temporary” shims that leave the contract green while the user-visible path stays wrong.
+- Do not delete, disable, or weaken a failing test / gate / typecheck just to proceed. Fix the product code or the shared contract so the check passes for the right reason.
+- Do not paper over missing env, auth, Broker, Gateway, or pin mismatches with mocks that hide the integration failure unless the task is explicitly mock-mode only.
+- Reach for an alternate design **only** when the current approach is fundamentally incapable of meeting the contract (wrong abstraction, impossible under the hard constraints in the acceptance docs)—not because the fix is hard, slow, or inconvenient. State that judgment explicitly before switching.
+
 ## Before Editing
 
 - Run `git status --short` before a large edit. A dirty worktree is shared until you confirm otherwise. Do not overwrite or revert changes you did not make.

@@ -17,6 +17,8 @@ Write-Host "==> building deps image $Tag from $Base"
 docker build `
   -f Dockerfile.deps `
   -t $Tag `
+  --provenance=false `
+  --sbom=false `
   --build-arg "BASE_IMAGE=$Base" `
   --build-arg "NPM_REGISTRY=$Registry" `
   --build-arg "CANVAS_BINARY_HOST=https://registry.npmmirror.com/-/binary/canvas" `

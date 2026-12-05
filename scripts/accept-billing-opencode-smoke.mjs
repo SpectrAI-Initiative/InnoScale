@@ -23,11 +23,25 @@ function record(id, ok, note) {
   console.log(`${ok ? "PASS" : "FAIL"} ${id} — ${note}`);
 }
 
+// Transitional Daily still serves the Next login shell at `/` (I7 retires it).
+// Accept 200 or a redirect into /login|/api/auth — never a 5xx or empty hang.
 const home = await get(`${base}/`);
-record("E01", home.status === 200, `home ${home.status}`);
+const homeOk =
+  home.status === 200 ||
+  home.status === 302 ||
+  home.status === 307;
+record("E01", homeOk, `home ${home.status}`);
 
 const health = await get(`${api}/health`);
 record("API-health", health.status === 200 && health.body?.ok === true, JSON.stringify(health.body));
+
+// Control-plane config via same-origin gateway (anonymous must be 401, not Next 404).
+const runtimeConfigAnon = await get(`${base}/api/agent-runtime/config`);
+record(
+  "E03-anon",
+  runtimeConfigAnon.status === 401 && runtimeConfigAnon.body?.error === "Unauthorized",
+  `runtime config anon ${runtimeConfigAnon.status}`,
+);
 
 const usageAnon = await get(`${base}/api/billing/usage`);
 record("#6-anon", usageAnon.status === 401 || usageAnon.status === 403, `usage anon ${usageAnon.status}`);

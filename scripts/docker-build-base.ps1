@@ -9,9 +9,14 @@ $UbuntuImage = if ($env:UBUNTU_IMAGE) { $env:UBUNTU_IMAGE } else { "docker.1ms.r
 Write-Host "==> building base image $Tag"
 Write-Host "    UBUNTU_IMAGE=$UbuntuImage"
 
+# Disable provenance/sbom attestations: local tags that become attestation
+# manifest lists break later `FROM ${DEPS_IMAGE}` with
+# "no match for platform in manifest".
 docker build `
   -f Dockerfile.base `
   -t $Tag `
+  --provenance=false `
+  --sbom=false `
   --build-arg "UBUNTU_IMAGE=$UbuntuImage" `
   --build-arg "NODE_VERSION=24.22.3" `
   --build-arg "NODE_DIST_URL=https://cdn.npmmirror.com/binaries/node" `

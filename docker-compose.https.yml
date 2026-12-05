@@ -7,7 +7,7 @@ services:
     environment:
       AUTH_COOKIE_SECURE: "true"
   https:
-    image: nginx:stable-alpine
+    image: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:stable-alpine}
     ports:
       - "80:80"
       - "443:443"
