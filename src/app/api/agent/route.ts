@@ -1,3 +1,4 @@
+import { deriveAgentSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
 import { stageWorkspaceSkillAssets } from "@/lib/skills/workspace-skill-assets";
 import { withWorkspaceAttachmentContext } from "@/lib/agent/workspace-attachments";
 import { randomUUID } from "node:crypto";
@@ -27,7 +28,7 @@ import { canUseHighRiskExecution } from "@/lib/auth/privileges";
 
 async function billingPostHandler(req: NextRequest) {
   try {
-    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId } =
+    const { messages: uiMessages, workspaceId, cwd, skillId, paramValues, mode, llmProvider, llmModel, sessionCreatedAt, uiLocale, sessionId, sessionName } =
       await req.json();
 
     if (!workspaceId || !cwd || typeof cwd !== "string") {
@@ -261,6 +262,11 @@ async function billingPostHandler(req: NextRequest) {
     if (continuation && !await usageMeter.consumeContinuation(workspaceAccess.auth.user.id, previous.id)) {
       return new Response("Agent continuation already used", { status: 409 });
     }
+    const firstQuestion = collapsedMessages.find(message => message.role === "user");
+    const firstText = firstQuestion?.parts?.filter(part => part.type === "text").map(part => part.text).join(" ") ?? "";
+    const namedSession = typeof sessionName === "string" ? sessionName.trim() : "";
+    const sourceTitle = (isDefaultSessionName(namedSession) ? deriveAgentSessionTitle(firstText) || namedSession : namedSession)
+      .slice(0, 160) || "未命名对话";
     const runId = randomUUID();
     const reply = usageMeter.createReplyMeter({
       agentRunId: runId,
@@ -293,7 +299,7 @@ async function billingPostHandler(req: NextRequest) {
               if (part.finishReason === "tool-calls" && remaining > 0) {
                 nextReceipt = usageMeter.issueContinuation(billingScope, runId, expires, remaining, usage);
               } else if (part.finishReason === "stop" && hasReplyText) {
-                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal);
+                await usageMeter.settleTurn(workspaceAccess.auth.user.id, reply.attribution, usage, req.signal, `Agent · ${sourceTitle}`);
                 settledUsage = { status: "settled", ...usage };
               }
             }

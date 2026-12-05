@@ -293,7 +293,7 @@ describe("Agent turn settlement", () => {
     await runStream([{ type: "text-delta", text: "complete" }, { type: "finish", finishReason: "stop" }]);
     expect(mocks.settleTurn).toHaveBeenCalledExactlyOnceWith(
       "user-a", expect.objectContaining({ agentWorkspaceId: "workspace-a" }),
-      { tokens: 30001, credits: 3 }, expect.any(AbortSignal),
+      { tokens: 30001, credits: 3 }, expect.any(AbortSignal), "Agent · 未命名对话",
     );
   });
 });

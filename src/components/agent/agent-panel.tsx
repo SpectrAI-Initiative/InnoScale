@@ -343,11 +343,12 @@ export function AgentPanel({
   useEffect(() => {
     agentBody.workspaceId = workspaceId;
     agentBody.sessionId = sessionId;
+    agentBody.sessionName = sessionName;
     agentBody.cwd = folderPath;
     agentBody.sessionCreatedAt = sessionCreatedAt;
     agentBody.uiLocale = locale;
     agentBody.conversationStyle = conversationStyle.trim();
-  }, [workspaceId, sessionId, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
+  }, [workspaceId, sessionId, sessionName, folderPath, sessionCreatedAt, locale, conversationStyle, agentBody]);
 
   // Stream key for the background stream manager (use refs so the memoized
   // transport always reads the latest values).
