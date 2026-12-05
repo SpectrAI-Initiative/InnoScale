@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { useSWRConfig } from "swr";
 import { useTranslations } from "next-intl";
 import {
   Loader2, Search as SearchIcon, FileText, X, ExternalLink, Sparkles,
@@ -13,11 +14,11 @@ type LoadState = "idle" | "loading" | "error" | "ready";
 type SummaryState =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "done"; text: string; basis?: "full" | "abstract" }
+  | { status: "done"; text: string; credits?: number; basis?: "full" | "abstract" }
   | { status: "error"; message: string; fallback: string };
 type Insight = { heading: string; text?: string; bullets?: string[] };
 type GenTurn = { stageId?: string; roleId?: string; content?: string; error?: boolean };
-type GenState = { status: "idle" | "loading" | "done" | "error"; turns: GenTurn[]; error?: string; source?: "real" | "demo" };
+type GenState = { status: "idle" | "loading" | "done" | "error"; turns: GenTurn[]; credits?: number; error?: string; source?: "real" | "demo" };
 /* 单篇总结按文献独立保存，避免对 ABC 总结时覆盖对 A 的总结。 */
 type SingleSummaryEntry = { summary: SummaryState; expanded: boolean };
 
@@ -315,6 +316,7 @@ function SummaryPanel({
             </div>
           )}
           {renderSummaryText(summary.text)}
+          {summary.credits !== undefined && <p className="text-xs text-muted-foreground">已扣 {summary.credits} Credit</p>}
         </div>
       )}
       {/* loading 阶段只保留上方步骤条，不再重复放一句占位文案，避免多余留白。 */}
@@ -359,8 +361,8 @@ export function LibraryView() {
   const [talkStates, setTalkStates] = useState<Record<string, GenState>>({});
   const [ideaSeeds, setIdeaSeeds] = useState<Record<string, string>>({});
   const [talkSeeds, setTalkSeeds] = useState<Record<string, string>>({});
-  const genAbortRef = useRef<AbortController | null>(null);
-  const genKeyRef = useRef<string | null>(null);
+  const { mutate: mutateBilling } = useSWRConfig();
+  const generationRequests = useRef(new Map<string, AbortController>());
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchTimedOutRef = useRef(false);
@@ -603,8 +605,8 @@ export function LibraryView() {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     if (searchTimeoutRef.current) { clearTimeout(searchTimeoutRef.current); searchTimeoutRef.current = null; }
-    genAbortRef.current?.abort();
-    genAbortRef.current = null;
+    for (const request of generationRequests.current.values()) request.abort();
+    generationRequests.current.clear();
     setQuery("");
     setActiveTags([]);
     setSources([...SEARCHABLE_ARTICLE_SOURCES]);
@@ -620,7 +622,6 @@ export function LibraryView() {
     setTalkStates({});
     setIdeaSeeds({});
     setTalkSeeds({});
-    genKeyRef.current = null;
     setError("");
     setState("idle");
   };
@@ -687,10 +688,6 @@ export function LibraryView() {
   const openArticle = (article: LibraryArticle) => {
     const key = articleKey(article);
     if (key === openId) return;
-    // 切换文献时中止上一篇仍在生成的流，避免旧结果晚到写入新文献。
-    genAbortRef.current?.abort();
-    genAbortRef.current = null;
-    genKeyRef.current = null;
     setOpenId(key);
     setTab("abstract");
   };
@@ -732,6 +729,7 @@ export function LibraryView() {
       const done: SummaryState = {
         status: "done",
         text: markKeyPoints(formatSummaryText(data.summary)),
+        credits: typeof data.credits === "number" ? data.credits : undefined,
         basis: data.basis === "full" || data.basis === "abstract" ? data.basis : undefined,
       };
       if (singleKey) patchSingleSummary(singleKey, done); else setMultiSummary(done);
@@ -816,7 +814,9 @@ export function LibraryView() {
     patch((cur) => ({ ...cur, [key]: next }));
   };
 
-  const stopGeneration = () => genAbortRef.current?.abort();
+  const stopGeneration = (kind: "idea" | "talk") => {
+    if (currentKey) generationRequests.current.get(`${kind}:${currentKey}`)?.abort();
+  };
 
   const runGeneration = async (kind: "idea" | "talk") => {
     if (!current || !currentKey) return;
@@ -824,11 +824,15 @@ export function LibraryView() {
     const targetKey = currentKey;
     const article = current;
     const seed = kind === "idea" ? ideaSeed.trim() : talkSeed.trim();
-    const patch = (next: GenState) => patchGen(kind, targetKey, next);
-    patch({ status: "loading", turns: [], source: undefined });
+    const jobKey = `${kind}:${targetKey}`;
+    const requests = generationRequests.current;
+    if (requests.has(jobKey)) return;
     const controller = new AbortController();
-    genAbortRef.current = controller;
-    genKeyRef.current = targetKey;
+    requests.set(jobKey, controller);
+    const patch = (next: GenState) => {
+      if (requests.get(jobKey) === controller) patchGen(kind, targetKey, next);
+    };
+    patch({ status: "loading", turns: [], source: undefined });
     const endpoint = kind === "idea" ? "ideate" : "discuss";
     try {
       const res = await fetch(`/api/paper-study/${endpoint}`, {
@@ -852,6 +856,7 @@ export function LibraryView() {
       let buffer = "";
       let source: "real" | "demo" | undefined;
       const turns: GenTurn[] = [];
+      let credits: number | undefined;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -862,8 +867,16 @@ export function LibraryView() {
           const trimmed = line.trim();
           if (!trimmed) continue;
           try {
-            const parsed = JSON.parse(trimmed) as GenTurn & { type?: string; source?: "real" | "demo" };
+            const parsed = JSON.parse(trimmed) as GenTurn & { type?: string; credits?: number; source?: "real" | "demo" };
             if (parsed.type === "paper_pages") continue;
+            if (parsed.type === "billing_usage") {
+              if (typeof parsed.credits === "number") {
+                credits = parsed.credits;
+                void mutateBilling((key) => Array.isArray(key) &&
+                  typeof key[0] === "string" && key[0].startsWith("/api/billing/")).catch(() => undefined);
+              }
+              continue;
+            }
             if (parsed.type === "source") {
               source = parsed.source;
               patch({ status: "loading", turns: [...turns], source });
@@ -876,7 +889,10 @@ export function LibraryView() {
           }
         }
       }
-      patch({ status: "done", turns, source });
+      const failedStage = turns.find(turn => turn.error);
+      patch(failedStage
+        ? { status: "error", error: failedStage.content, turns, source }
+        : { status: "done", turns, source, credits });
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         patch({ status: "error", turns: [], error: (err as Error).message || "生成失败" });
@@ -884,10 +900,7 @@ export function LibraryView() {
         patch({ status: "idle", turns: [] });
       }
     } finally {
-      if (genAbortRef.current === controller) {
-        genAbortRef.current = null;
-        genKeyRef.current = null;
-      }
+      if (requests.get(jobKey) === controller) requests.delete(jobKey);
     }
   };
 
@@ -1145,7 +1158,7 @@ export function LibraryView() {
                     <div className="ps-gen-progress-steps">
                       <span className="on" /><span className="on" /><span />
                     </div>
-                    <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>
+                    <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("idea")}>停止</button>
                   </div>
                 )}
                 <div className="ps-genwrap">
@@ -1154,12 +1167,15 @@ export function LibraryView() {
                     <div className="ps-gen-card" key={`${turn.stageId ?? "turn"}-${i}`}>
                       <div className="ps-gen-stage">{genStageLabel(turn.stageId)}</div>
                       {renderGenContent(turn.content)}
+                      {i === ideaState.turns.length - 1 && ideaState.credits !== undefined && (
+                        <p className="text-right text-xs text-muted-foreground">已扣 {ideaState.credits} Credit</p>
+                      )}
                     </div>
                   ))}
                 </div>
                 {ideaState.turns.length > 0 && (
                   <div className="ps-gen-actions">
-                    {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("idea")}>停止</button>}
                     <button className="ps-ag-dl" type="button" title="下载研究构思为 Markdown" disabled={!ideaState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("idea", ideaState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={ideaState.status === "loading"} onClick={() => void runGeneration("idea")}>重新分析</button>
                   </div>
@@ -1191,7 +1207,7 @@ export function LibraryView() {
                     <div className="ps-gen-progress-steps">
                       <span className="on" /><span className="on" /><span />
                     </div>
-                    <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>
+                    <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("talk")}>停止</button>
                   </div>
                 )}
                 <div className="ps-genwrap">
@@ -1203,9 +1219,10 @@ export function LibraryView() {
                     </div>
                   ))}
                 </div>
+                {talkState.credits !== undefined && <p className="text-right text-xs text-muted-foreground">已扣 {talkState.credits} Credit</p>}
                 {talkState.turns.length > 0 && (
                   <div className="ps-gen-actions">
-                    {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("talk")}>停止</button>}
                     <button className="ps-ag-dl" type="button" title="下载讨论内容为 Markdown" disabled={!talkState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("talk", talkState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={talkState.status === "loading"} onClick={() => void runGeneration("talk")}>重新讨论</button>
                   </div>

@@ -40,6 +40,12 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const router = useRouter();
   const searchParams = useSearchParams();
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
+  const showingLibrary = surface.view === "library";
+  const [visitedLibraryWorkspace, setVisitedLibraryWorkspace] = useState<string | null>(null);
+  useEffect(() => {
+    if (showingLibrary) setVisitedLibraryWorkspace(workspace.id);
+  }, [showingLibrary, workspace.id]);
+
   // 当前空间名用本地 state 覆盖服务端 prop：重命名成功后即时更新左栏，
   // 不必等 router.refresh() 或手动刷新页面。
   const workspaceContainer = useRef<HTMLDivElement>(null);
@@ -468,8 +474,10 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             />
           )}
           {surface.view === "skills" && <SkillsView workspaceId={workspace.id} />}
-          {surface.view === "library" && (
-            <LibraryView />
+          {(showingLibrary || visitedLibraryWorkspace === workspace.id) && (
+            <div key={workspace.id} style={{ display: showingLibrary ? "contents" : "none" }}>
+              <LibraryView />
+            </div>
           )}
           {surface.view === "research" && (
             <DeepResearchPanel
