@@ -13,7 +13,11 @@ if [[ ! -f "$sealed_file" ]]; then
   echo "Missing $sealed_file. Create SSM secret innoscale-docker-pre first." >&2
   exit 1
 fi
-bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+if [[ "${INNOSCALE_SKIP_SSM_MATERIALIZE:-0}" == "1" && -f "$env_file" ]]; then
+  echo "==> using existing .env.docker.pre (SSM materialize skipped)"
+else
+  bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+fi
 chmod 600 "$env_file"
 
 read_env_value() {
