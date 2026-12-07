@@ -10,19 +10,19 @@ When those sources conflict, use them in this order:
 2. `package.json` scripts
 3. `docs/开发说明.md` for running and deploying
 
-There is no staging environment. The online VM is production. Do not run `./scripts/docker-up-online.sh`, edit the online env file, or try migrations against the online container until the change has been verified in the local container. Do not start the app with `npm run dev`, `npm run dev:no-auth`, `npm start`, or PM2.
+There is a pre environment at `pre.innoscale.cn` on its own VM. It uses the prod Keycloak/MySQL instances but **dedicated schemas and COS prefixes** (`innoscale_pre`, `innoscale_billing_pre`, `agent-pre`). Never point pre at the prod business/billing schemas or the `agent` COS prefix. The online VM is production. Do not run `./scripts/docker-up-online.sh`, edit the online env file, or try migrations against the online container until the change has been verified in the local container. Do not start the app with `npm run dev`, `npm run dev:no-auth`, `npm start`, or PM2.
 
 Node.js `24+` (`package.json` `engines`). Use `npm`. The database is MySQL 8 through Drizzle (`DATABASE_URL=mysql://...`); see `docs/database.md`.
 
 ## Docker And Secrets
 
-- App runs only via Docker. Local entry: `scripts/docker-up-local.ps1` / `scripts/docker-up-local.sh`. Online entry: `scripts/docker-up-online.sh`.
+- App runs only via Docker. Local entry: `scripts/docker-up-local.ps1` / `scripts/docker-up-local.sh`. Online entry: `scripts/docker-up-online.sh`. Pre entry: `scripts/docker-up-pre.sh` (dedicated VM, prod middleware + pre schemas/prefixes).
 - Start scripts set `COMPOSE_PROJECT_NAME=innoscale` so image/container names stay on brand even if the host folder is still named something else.
 - App image builds from `DEPS_IMAGE` (`innoscale-deps`, skips `npm ci`) then `BASE_IMAGE` (`innoscale-base`) for builder/runner. Build deps with `scripts/docker-build-deps.ps1` / `.sh` (builds base if missing). Start scripts build base/deps when missing. Override with `DEPS_IMAGE` / `BASE_IMAGE` (or `INNOSCALE_*`).
 - **Cloud topology:** workstation/online CVM runs the `innoscale` app container plus an Nginx gateway (same-origin `/auth` → Keycloak). Business MySQL and Keycloak (plus Keycloak’s own MySQL) live on Tencent Cloud as separate daily / prod stacks. Architecture diagrams: `docs/开发说明.md`, `docs/用户与部署说明.md`.
 - App env sets `DATABASE_URL` + `AUTH_OIDC_*` + `COS_*` (no `KC_DB_*`). Browser issuer is same-origin `/auth/realms/...`; token/jwks hit Keycloak upstream directly. Local → daily MySQL / daily Keycloak / COS 桶 `innoscale-agent-history-daily-*`. Online → prod MySQL / prod Keycloak / COS 桶 `innoscale-agent-history-prod-*`. Prod still may serve live data from database `innoclaw` until cutover to pre-created `innoscale`. Agent 会话正文在腾讯云 COS，按 `workspace.ownerUserId` 分前缀；桶名与 CAM 密钥经 SSM（`innoscale-docker-local` / `innoscale-docker-online`）物化，daily 与 prod 互不能写对方桶。MySQL 不存对话 blob。
 - `docker-up-local` / `docker-up-online` call `scripts/assert-mysql-url.py` (and check upstream OIDC discovery) before `compose up` with the gateway overlay. They do not start host MySQL or local Keycloak (`keycloak-local.*` is retired).
-- Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` or plaintext cloud API keys.
+- Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`, `innoscale-docker-pre`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` / `.env.docker.pre` or plaintext cloud API keys.
 - CLI plugin path is `plugins/innoscale-cli` (bin `innoscale`). Auth cookies are `INNOSCALE_session*`.
 
 ## Keycloak Daily And Prod

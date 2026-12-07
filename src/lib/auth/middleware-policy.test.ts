@@ -46,4 +46,10 @@ describe("auth middleware policy", () => {
       type: "next",
     });
   });
+
+  it("allows the unauthenticated deployment health check", () => {
+    expect(getAuthMiddlewareAction({ pathname: "/api/health", authDisabled: false, hasSession: false })).toEqual({
+      type: "next",
+    });
+  });
 });

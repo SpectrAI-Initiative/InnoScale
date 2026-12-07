@@ -1,0 +1,9 @@
+# Pre environment on a dedicated VM. Uses prod Keycloak/MySQL instances,
+# but its own schema/prefix and its own app container.
+services:
+  innoscale:
+    container_name: innoscale-pre
+    env_file:
+      - .env.docker.pre
+    ports:
+      - "${PUBLISH_PORT:-3000}:3000"

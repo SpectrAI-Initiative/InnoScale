@@ -68,7 +68,7 @@ Open Deep Research when a remote profile is configured. Review the proposed chan
 
 When the service is running, open it in a browser, register, create a workspace, and click Sync.
 
-Installation and deployment are described in [开发说明](docs/开发说明.md). There is no staging environment. The online service is production. Do not deploy a change there until it has been verified locally.
+Installation and deployment are described in [开发说明](docs/开发说明.md). There is a pre environment at `pre.innoscale.cn` on its own VM (prod middleware instances, dedicated schemas/prefixes); the online service is production. Do not deploy a change there until it has been verified locally or in pre.
 
 <a id="community"></a>
 
