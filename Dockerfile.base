@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # InnoScale runtime/build base: Ubuntu 24.04 + Node + common apt packages.
 # Build once, reuse for every app image build:
 #   .\scripts\docker-build-base.ps1
