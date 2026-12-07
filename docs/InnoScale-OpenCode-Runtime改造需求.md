@@ -1,8 +1,9 @@
 # InnoScale OpenCode Runtime 改造需求
 
-> **地位**：需求 + 架构设计说明（实现前权威）。方案已定，不再并列备选。  
+> **地位**：需求稿（设计意图与波次合同）。**现行实现拓扑以 [架构.md](./架构.md) 为准**（`web` + `api` + gateway，无 Next 业务容器）；出门条以 [Agent-in-Sandbox与OpenCode脱Next总验收.md](./Agent-in-Sandbox与OpenCode脱Next总验收.md) 为准。  
 > **已定方案**：沙箱内跑版本化的 OpenCode Runtime；**控制面**（Xinping-Liu）自建 API/Gateway/L1·L3/Relay；**前端**（suencgo）用 React 写页面并嵌入官方 App；**沙箱分配**（Xiao-Youth）做 Broker/配额/AGS·CVM；**Runtime**（uanu2002）做 OpenCode 镜像与 pin。线协议经 Gateway，浏览器不直连沙箱。  
 > **四人分工**：定义与边界见 §4；一次请求如何串起来见 §5；**工程选型与开干合同（已定）见 §6**；交付波次从 **波次 1** 起（无波次 0）见 §7。  
+
 > **源码**：OpenCode 完整源码留存在 `resource/opencode/`，按 pin 迭代，runtime 镜像从该树构建。业务代码禁止 `import` 该树。  
 > **目录**：改造后 **删除仓库 `plugins/`**。不新建 OpenCode plugin 包，也不把现有自研 tools 硬适配进 plugin。  
 > **会话持久化（硬约束）**：**腾讯云 COS 仍是 Agent 会话列表与消息回显的唯一产品权威（L1）**。沙箱内 OpenCode 的 SQLite 只是执行期投影（L2），**不得**替代 COS，也不得在沙箱销毁后成为「找不到对话」的借口。现有 Agent History / 换浏览器回显能力必须保留。  

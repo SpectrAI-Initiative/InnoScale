@@ -19,6 +19,20 @@ export function ownedWorkspaceFilter(auth: AuthContext) {
   return eq(workspaces.ownerUserId, auth.user.id);
 }
 
+/** Owner written on a new row. Auth-disabled mode keeps the historical null owner. */
+export function getOwnerUserIdForWrite(auth: AuthContext): string | null {
+  return isAuthDisabled() ? null : auth.user.id;
+}
+
+/** Whether `auth` may use a row owned by `ownerUserId` (null owner included). */
+export function canAccessOwner(auth: AuthContext, ownerUserId: string | null): boolean {
+  if (isAuthDisabled() || auth.user.role === "admin") {
+    return true;
+  }
+
+  return ownerUserId === auth.user.id;
+}
+
 /** The workspace row when the user may access it, otherwise null. */
 export async function findOwnedWorkspace(
   auth: AuthContext,

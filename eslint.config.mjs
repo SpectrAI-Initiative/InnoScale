@@ -1,11 +1,11 @@
+import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
-import nextVitals from "eslint-config-next/core-web-vitals";
-import nextTs from "eslint-config-next/typescript";
+import tseslint from "typescript-eslint";
 
 const eslintConfig = defineConfig([
-  ...nextVitals,
-  ...nextTs,
   {
+    files: ["**/*.{ts,tsx,mjs}"],
+    extends: [js.configs.recommended, tseslint.configs.recommended],
     rules: {
       "@typescript-eslint/no-unused-vars": [
         "warn",
@@ -17,32 +17,22 @@ const eslintConfig = defineConfig([
       ],
     },
   },
-  // Override default ignores of eslint-config-next.
   globalIgnores([
-    // Default ignores of eslint-config-next:
     ".next/**",
     "out/**",
     "build/**",
-    "next-env.d.ts",
-    // Third-party vendor libraries in public/ should not be linted
     "public/**",
-    // Sphinx documentation build artifacts
     "docs/_build/**",
-    // Generated administrator CLI output
     ".admin-cli/**",
-    // The SPA lints itself with its own config (apps/web/eslint.config.mjs).
+    // The SPA lints itself with apps/web/eslint.config.mjs.
     // The control plane (apps/api) has none, so it stays under this config.
     "apps/web/**",
-    // Control plane build output
     "apps/*/dist/**",
-    // Local Sphinx virtual environment
     ".venv-docs/**",
-    // Scratch git worktrees (AGENTS.md): each is a whole copy of the repository.
     ".worktrees/**",
-    // Local probes / scratch (not shipped)
     ".runtime/**",
-    // Bundled skill scripts (not app TypeScript)
     "skills/**",
+    "resource/**",
   ]),
 ]);
 

@@ -35,11 +35,9 @@ const OPENCODE: AgentRuntimeConfig = {
   opencodeGatewayBaseUrl: "/api/opencode",
   opencodeAppBaseUrl: "/opencode-app",
   activePin: "v2.4.2",
-  legacyAppUrl: null,
   source: "build",
   warning: null,
 };
-const LEGACY: AgentRuntimeConfig = { ...OPENCODE, agentRuntime: "legacy" };
 
 function ready(patch: Partial<AgentRuntimeInfo> = {}): AgentRuntimeInfo {
   return {
@@ -153,22 +151,6 @@ const throughGateway = (url = "/api/opencode/global/health") =>
   act(async () => {
     await fetch(url).catch(() => undefined);
   });
-
-describe("AgentRuntimeView in legacy mode", () => {
-  it("says the legacy runtime is active and mounts nothing", () => {
-    const api = runtimeApi();
-    renderView({ config: LEGACY, api });
-    expect(screen.getByText("Agent 当前运行在 legacy 模式")).toBeInTheDocument();
-    expect(document.getElementById("opencode-slot")).toBeNull();
-    expect(api.open).not.toHaveBeenCalled();
-    expect(api.get).not.toHaveBeenCalled();
-  });
-
-  it("links to the same workspace in the legacy app when one is configured", () => {
-    renderView({ config: { ...LEGACY, legacyAppUrl: "https://legacy.innoscale.cn/" } });
-    expect(screen.getByRole("link", { name: "打开旧版 Agent" })).toHaveAttribute("href", "https://legacy.innoscale.cn/workspace/ws-1");
-  });
-});
 
 describe("AgentRuntimeView in opencode mode", () => {
   it("mounts the official App of the runtime pin in #opencode-slot", async () => {

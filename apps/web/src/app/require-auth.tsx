@@ -4,7 +4,7 @@ import { useTranslations } from "@/i18n";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 
 /**
- * Client-side stand-in for the Next proxy gate (src/proxy.ts). The HTML is now
+ * Client-side auth gate. The HTML is now
  * static and served to everyone, so the app checks `/api/auth/me` before it
  * shows a page and sends anonymous visitors to the same login entry, carrying
  * `next` so they land back where they started.

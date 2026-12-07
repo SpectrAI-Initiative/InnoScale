@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NextRequest } from "next/server";
 import {
   AUTH_SESSION_COOKIE,
   AUTH_SESSION_EXPIRES_COOKIE,
@@ -175,21 +174,5 @@ describe("cli-handoff", () => {
 
     await expect(completeCliBrowserHandoff(params, fetchMock)).rejects.toThrow("nonce mismatch");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("rejects CLI session creation when auth is disabled", async () => {
-    process.env.AUTH_MODE = "disabled";
-    const { POST } = await import("../../app/api/auth/cli-session/route");
-    const request = new NextRequest("http://localhost/api/auth/cli-session", {
-      method: "POST",
-      body: JSON.stringify({ nonce: "nonce-123" }),
-      headers: { "Content-Type": "application/json" },
-    });
-
-    const response = await POST(request);
-    const body = await response.json();
-
-    expect(response.status).toBe(403);
-    expect(body.error).toBe("Authentication is disabled");
   });
 });

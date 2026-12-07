@@ -17,7 +17,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { ownedWorkspaceFilter, checkWorkspacePathsAccess, findOwnedWorkspace } from "./workspace-access";
-import type { AuthContext } from "./server";
+import type { AuthContext } from "@/types/auth";
 
 const localAuth: AuthContext = {
   user: {

@@ -1,28 +1,22 @@
-# Local debug. Browser entry is the gateway overlay on http://127.0.0.1:3000
-# (docker-compose.gateway.local.yml overrides these ports so Nginx owns 3000).
+# Local debug. Browser entry is the gateway overlay on http://127.0.0.1:3000.
 # Optional Compose MySQL: docker compose --profile compose-mysql ... up mysql
 services:
-  innoscale:
+  web:
     platform: ${INNOSCALE_PLATFORM:-linux/arm64}
-    env_file:
-      - .env.docker.local
-    # DATABASE_URL 由 .env.docker.local 提供（云上业务库）。
-    # 这里不再用 host.docker.internal:3306 兜底：本机没有 3306 时会被它覆盖成不可达地址。
-    # 需要连本机 MySQL 时，在 .env.docker.local 里显式改 DATABASE_URL 即可。
-    # Allows DATABASE_URL to reach a MySQL process on the Windows/macOS/Linux host.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    ports:
-      - "127.0.0.1:${PUBLISH_PORT:-3000}:3000"
 
-  # Control plane ("opencode" profile): same env file as the app. Published on
-  # localhost for a frontend dev server that proxies /api/opencode and
-  # /api/agent-runtime directly; browsers normally go through the Nginx gateway.
+  # Control plane: product APIs + Gateway + Broker. Published on localhost
+  # for a frontend dev server that proxies /api directly; browsers normally
+  # go through the Nginx gateway.
   api:
     env_file:
       - .env.docker.local
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Local docker provider: the control plane creates sibling sandboxes.
+    # Root so it can use the daemon socket. Online does not set this overlay's user.
+    user: "0:0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:8787:8787"
 

@@ -1,13 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import { useTranslations } from "@/i18n";
-import { ChevronDown, Folder, Plus, Sun, MoreHorizontal, Pencil } from "lucide-react";
+import { toast } from "sonner";
+import {
+  ArrowLeftRight, ChevronDown, ChevronRight, ChevronUp, Folder, Plus, Sun,
+  MoreHorizontal, Pencil, Trash2, LogOut, UserRound, UsersRound, Check, Shield,
+  MessagesSquare, FlaskConical, MessageSquareText, FileText,
+} from "lucide-react";
 import type { AgentSession } from "@/lib/hooks/use-agent-sessions";
 import type { DeepResearchSession } from "@/lib/deep-research/types";
 import { isCompletedSessionStatus } from "@/lib/deep-research/session-status";
+import { useAuthUser } from "@/lib/hooks/use-auth";
+import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import type { Workspace } from "@/types";
-
-const BRAND_LOGO =
-  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHJlY3QgeD0iMCIgeT0iMCIgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNi43MiIgcnk9IjYuNzIiIGZpbGw9IiMxNTFDMkYiLz48cmVjdCB4PSI3LjA1IiB5PSI2LjU1IiB3aWR0aD0iMi42MiIgaGVpZ2h0PSIxMC45IiByeD0iMS4zMSIgZmlsbD0iI0ZGRkZGRiIvPjxwYXRoIGQ9Ik0xMC4zIDYuNTVoMy41YTMuMDUgMy4wNSAwIDAgMSAwIDUuOUgxMC4zeiIgZmlsbD0iI0ZGRkZGRiIvPjxwYXRoIGQ9Ik0xMC4zIDEyLjloMy4yYTIuOSAyLjkgMCAwIDEgMCA1LjZIMTAuM3oiIGZpbGw9IiNGRkZGRkYiLz48Y2lyY2xlIGN4PSIxMC42IiBjeT0iMTAuMTUiIHI9IjEuNiIgZmlsbD0iIzRBNUNGNSIvPjwvc3ZnPg==";
+import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
 interface WorkspaceRailProps {
   workspaces: Workspace[];
@@ -19,10 +25,12 @@ interface WorkspaceRailProps {
   researchActive: boolean;
   menuOpen: boolean;
   onToggleMenu: () => void;
+  onCloseMenu: () => void;
   onBrand: () => void;
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: () => void;
   onRenameWorkspace: () => void;
+  onDeleteWorkspace: () => void;
   onSelectSession: (sessionId: string) => void;
   onRenameSession: (session: AgentSession) => void;
   onDeleteSession: (session: AgentSession) => void;
@@ -31,21 +39,54 @@ interface WorkspaceRailProps {
   onCreateResearch: () => void;
   onRenameResearch: (session: DeepResearchSession) => void;
   onDeleteResearch: (session: DeepResearchSession) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
   settingsActive: boolean;
 }
 
 export function WorkspaceRail({
   workspaces, current,
   sessions, activeSessionId, researchSessions, activeResearchId,
-  researchActive, menuOpen, onToggleMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace,
+  researchActive, menuOpen, onToggleMenu, onCloseMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace,
   onSelectSession, onRenameSession, onDeleteSession, onCreateSession, onSelectResearch,
   onCreateResearch, onRenameResearch, onDeleteResearch, onOpenSettings, settingsActive,
 }: WorkspaceRailProps) {
   const t = useTranslations("shell");
+  const { user } = useAuthUser();
   const others = workspaces.filter((workspace) => workspace.id !== current.id);
   type RailMenu = { x: number; y: number; session: AgentSession; kind: "agent" } | { x: number; y: number; session: DeepResearchSession; kind: "research" };
   const [menu, setMenu] = useState<RailMenu | null>(null);
+  const [acctOpen, setAcctOpen] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [switchSubOpen, setSwitchSubOpen] = useState(false);
+  const [scope, setScope] = useState<"personal" | "team">("personal");
+  const [logoutPending, setLogoutPending] = useState(false);
+  const acctRef = useRef<HTMLDivElement | null>(null);
+  const scopeRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      try {
+        if (localStorage.getItem("innoscale:space-scope") === "team") setScope("team");
+      } catch { /* 隐私模式下忽略 */ }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  useEffect(() => {
+    if (!scopeOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!scopeRef.current?.contains(event.target as Node)) setScopeOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setScopeOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [scopeOpen]);
 
   useEffect(() => {
     if (!menu) return;
@@ -55,113 +96,284 @@ export function WorkspaceRail({
     return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", close, true); };
   }, [menu]);
 
+  useEffect(() => {
+    if (!acctOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (!acctRef.current?.contains(event.target as Node)) setAcctOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAcctOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [acctOpen]);
+
+  const displayName = user?.name?.trim() || user?.email?.split("@")[0] || "我的账号";
+  const initial = (displayName[0] ?? "U").toUpperCase();
+
+  const logout = () => {
+    setLogoutPending(true);
+    void logoutThroughIdentityProvider().catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : t("logoutFailed"));
+      setLogoutPending(false);
+    });
+  };
+
   return (
     <aside className="rail">
-      {/* 品牌 —— 与截图一致：Innoscale */}
       <button type="button" onClick={onBrand} className="brand" aria-label="返回对话">
-        <span className="mk" style={{ backgroundImage: `url("${BRAND_LOGO}")`, backgroundSize: "24px 24px", backgroundRepeat: "no-repeat" }} aria-hidden="true" />
-        <span className="nm">Innoscale</span>
+        <span className="mk" aria-hidden="true" />
+        <span className="nm">InnoScale</span>
       </button>
 
-      {/* 工作空间下拉 */}
-      <div className="p21-top">
-        <button className="p21-cur" type="button" aria-expanded={menuOpen} onClick={onToggleMenu} data-tip="切换工作空间">
-          <Folder className="p21-ico" />
-          <span className="p21-nm">{current.name}</span>
-          <ChevronDown className="p21-arw" />
-        </button>
-        {menuOpen && (
-          <div className="p21-drop">
-            <div className="p21-dhd">{t("switchWorkspace")}</div>
-            {others.length === 0 && <div className="p21-di">{t("noOtherWorkspace")}</div>}
-            {others.map((workspace) => (
-              <button key={workspace.id} type="button" className="p21-di" onClick={() => onSelectWorkspace(workspace.id)}>
-                <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
-              </button>
-            ))}
-            <div className="p21-dsep" />
-            <button type="button" className="p21-drename" onClick={onRenameWorkspace}>
-              <Pencil className="h-3.5 w-3.5" />{t("rename")}
+      <div className="pspace">
+        <div className="pspace-headrow">
+          <span className="pspace-caption">项目空间</span>
+          <div className="pspace-scope" ref={scopeRef}>
+            <button
+              type="button"
+              className={`pspace-scope-btn${scopeOpen ? " on" : ""}`}
+              aria-expanded={scopeOpen}
+              onClick={() => setScopeOpen((open) => !open)}
+            >
+              {scope === "personal" ? "个人" : "团队"}
+              <ChevronDown className="pspace-scope-arw" />
             </button>
-            <button type="button" className="p21-dnew" onClick={onCreateWorkspace}>
-              <Plus className="h-3.5 w-3.5" />{t("newWorkspace")}
-            </button>
+            {scopeOpen && (
+              <div className="sp-drop">
+                <div className="sp-drop-hd">空间类型</div>
+                <button
+                  type="button"
+                  className={`sp-drop-item${scope === "personal" ? " on" : ""}`}
+                  onClick={() => {
+                    setScope("personal");
+                    try { localStorage.setItem("innoscale:space-scope", "personal"); } catch { /* ignore */ }
+                    setScopeOpen(false);
+                  }}
+                >
+                  <UserRound />
+                  <span className="flex-1">个人空间<span className="sp-drop-sub">Free · 个人工作区</span></span>
+                  {scope === "personal" && <Check className="h-3.5 w-3.5" />}
+                </button>
+                <div className="sp-drop-item sp-drop-item-disabled" aria-disabled="true">
+                  <UsersRound />
+                  <span className="flex-1">团队空间<span className="sp-drop-sub">即将开放</span></span>
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+
+        <div className="pspace-head">
+          <div
+            className="p21-top"
+            onMouseLeave={() => {
+              setSwitchSubOpen(false);
+              if (menuOpen) onCloseMenu();
+            }}
+          >
+            <button className="pspace-name" type="button" aria-expanded={menuOpen} onClick={onToggleMenu}>
+              <Folder className="pspace-folder" />
+              <span className="pspace-nm">{current.name}</span>
+              <ChevronDown className="pspace-arrow" />
+            </button>
+            {menuOpen && (
+              <div className="p21-drop">
+                {others.length > 0 && (
+                  <button
+                    type="button"
+                    className={`p21-mi-space${switchSubOpen ? " open" : ""}`}
+                    onMouseEnter={() => setSwitchSubOpen(true)}
+                    onClick={() => setSwitchSubOpen((open) => !open)}
+                  >
+                    <ArrowLeftRight className="p21-mi-ico" />
+                    <span className="p21-mi-text">{t("switchWorkspace")}</span>
+                    <ChevronRight className="p21-mi-caret" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="p21-mi-space"
+                  onMouseEnter={() => setSwitchSubOpen(false)}
+                  onClick={onRenameWorkspace}
+                >
+                  <Pencil className="p21-mi-ico" />
+                  <span className="p21-mi-text">{t("rename")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="p21-mi-space"
+                  onMouseEnter={() => setSwitchSubOpen(false)}
+                  onClick={onCreateWorkspace}
+                >
+                  <Plus className="p21-mi-ico" />
+                  <span className="p21-mi-text">{t("newWorkspace")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="p21-mi-space p21-ddel"
+                  onMouseEnter={() => setSwitchSubOpen(false)}
+                  onClick={onDeleteWorkspace}
+                >
+                  <Trash2 className="p21-mi-ico" />
+                  <span className="p21-mi-text">{t("delete")}</span>
+                </button>
+                {switchSubOpen && (
+                  <div className="p21-subdrop" onClick={(event) => event.stopPropagation()}>
+                    {others.length === 0 && <div className="p21-subempty">{t("noOtherWorkspace")}</div>}
+                    {others.map((workspace) => (
+                      <button key={workspace.id} type="button" className="p21-subitem" onClick={() => onSelectWorkspace(workspace.id)}>
+                        <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                        {workspace.id === current.id && <Check className="h-3.5 w-3.5" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rail-group-label">科研任务</div>
+        {scope === "team" ? (
+          <div className="rail-empty-hint">团队空间即将开放</div>
+        ) : (
+          <>
+            <div className="rail-section">
+              <div className="rail-section-hd">
+                <span className="rail-section-title"><MessagesSquare />Agent</span>
+                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" onClick={onCreateSession}>
+                  <Plus />
+                </button>
+              </div>
+              <div className="pspace-list rail-section-list">
+                {sessions.map((session) => {
+                  const selected = !researchActive && session.id === activeSessionId;
+                  return (
+                    <div key={session.id} className={`p21-t${selected ? " cur" : ""}`} role="button" tabIndex={0}
+                      onClick={() => onSelectSession(session.id)}
+                      onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}>
+                      <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
+                      <span className="p21-tn">{session.name}</span>
+                      <button type="button" className="p21-more" data-act="menu" data-tip="更多"
+                        onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
+                        aria-label="任务更多操作">
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rail-section rail-section-dr">
+              <div className="rail-section-hd">
+                <span className="rail-section-title rail-title-long"><FlaskConical />Deep Research</span>
+                <button type="button" className="rail-section-add" title="新建深度研究" aria-label="新建深度研究" onClick={onCreateResearch}>
+                  <Plus />
+                </button>
+              </div>
+              <div className="pspace-list rail-section-list">
+                {researchSessions.map((session) => {
+                  const selected = researchActive && session.id === activeResearchId;
+                  const done = isCompletedSessionStatus(session.status);
+                  return (
+                    <div key={session.id} className={`p21-t dr-item${selected ? " cur" : ""}`} role="button" tabIndex={0}
+                      onClick={() => onSelectResearch(session.id)}
+                      onKeyDown={(event) => { if (event.key === "Enter") onSelectResearch(session.id); }}>
+                      <FileText className={`rail-item-ico research${selected ? " cur" : ""}${done ? " done" : ""}`} />
+                      <span className="p21-tn">{session.title}</span>
+                      <button type="button" className="p21-more" data-act="menu" data-tip="更多"
+                        onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "research" }); }}
+                        aria-label="任务更多操作">
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
         )}
       </div>
 
-      {/* 任务分组 —— 严格对齐参考文件 p21-grp 结构：分组头(标题+新建) + 任务列表 */}
-      <div className="p21-groups">
-        {/* Agent 分组 */}
-        <div className="p21-grp">
-          <div className="p21-ghd">
-            <span className="p21-gt">Agent</span>
-            <button type="button" className="p21-gnew" onClick={onCreateSession} data-tip="新建 Agent">
-              <Plus className="h-3 w-3" />新建
-            </button>
-          </div>
-          <div className="p21-tasks">
-            {sessions.map((session) => {
-              const selected = !researchActive && session.id === activeSessionId;
-              return (
-                <div key={session.id} className={`p21-t${selected ? " cur" : ""}`} role="button" tabIndex={0}
-                  onClick={() => onSelectSession(session.id)}
-                  onKeyDown={(e) => { if (e.key === "Enter") onSelectSession(session.id); }}>
-                  <span className="p21-dot run" />
-                  <span className="p21-tn">{session.name}</span>
-                  <button type="button" className="p21-more" data-act="menu" data-tip="更多"
-                    onClick={(e) => { e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session, kind: "agent" }); }}
-                    aria-label="任务更多操作">
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </button>
+      <div className="railft" ref={acctRef}>
+        {user ? (
+          <>
+            {acctOpen && (
+              <div className="racct-pop" role="menu" aria-label="账号菜单">
+                <div className="racct-hd">
+                  <span className="racct-av" aria-hidden="true">{initial}</span>
+                  <span className="racct-id">
+                    <b>{displayName}</b>
+                    <i>{user.email}</i>
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Deep Research 分组 —— 紧跟 Agent，对齐参考文件 */}
-        <div className="p21-grp dr">
-          <div className="p21-ghd">
-            <span className="p21-gt">Deep research</span>
-            <button type="button" className="p21-gnew" onClick={onCreateResearch} data-tip="新建 Deep research">
-              <Plus className="h-3 w-3" />新建
-            </button>
-          </div>
-          <div className="p21-tasks">
-            {researchSessions.map((session) => {
-              const selected = researchActive && session.id === activeResearchId;
-              const done = isCompletedSessionStatus(session.status);
-              return (
-                <div key={session.id} className={`p21-t dr-item${selected ? " cur" : ""}`} role="button" tabIndex={0}
-                  onClick={() => onSelectResearch(session.id)}
-                  onKeyDown={(e) => { if (e.key === "Enter") onSelectResearch(session.id); }}>
-                  <span className={`p21-dot${done ? " done" : " run"}`} />
-                  <span className="p21-tn">{session.title}</span>
-                  <button type="button" className="p21-more" data-act="menu" data-tip="更多"
-                    onClick={(e) => { e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session, kind: "research" }); }}
-                    aria-label="任务更多操作">
-                    <MoreHorizontal className="h-3.5 w-3.5" />
+                <div className="racct-sep" />
+                {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    className="racct-mi"
+                    onClick={() => {
+                      setAcctOpen(false);
+                      onOpenSettings(id);
+                    }}
+                  >
+                    <Icon aria-hidden="true" />
+                    <span>{label}</span>
                   </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+                ))}
+                {user.role === "admin" && (
+                  <Link to="/admin/users" role="menuitem" className="racct-mi" onClick={() => setAcctOpen(false)}>
+                    <Shield aria-hidden="true" /><span>用户管理</span>
+                  </Link>
+                )}
+                <div className="racct-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="racct-mi racct-out"
+                  onClick={() => {
+                    setAcctOpen(false);
+                    logout();
+                  }}
+                  disabled={logoutPending}
+                >
+                  <LogOut aria-hidden="true" />
+                  <span>{logoutPending ? "正在退出…" : "退出登录"}</span>
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className={`railacct${acctOpen || settingsActive ? " on" : ""}`}
+              onClick={() => setAcctOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={acctOpen}
+              title={user.email}
+            >
+              <span className="railacct-av" aria-hidden="true">{initial}</span>
+              <span className="railacct-nm">{displayName}</span>
+              {acctOpen ? <ChevronUp className="railacct-arw" /> : <ChevronDown className="railacct-arw" />}
+            </button>
+          </>
+        ) : (
+          <button type="button" className={`gear${settingsActive ? " on" : ""}`} onClick={() => onOpenSettings()} data-tip="设置" aria-label="设置">
+            <Sun className="h-4 w-4" />
+            <span className="gearlbl">设置</span>
+          </button>
+        )}
       </div>
 
-      {/* 底部设置 */}
-      <div className="railft">
-        <button type="button" className={`gear${settingsActive ? " on" : ""}`} onClick={onOpenSettings} data-tip="设置" aria-label="设置">
-          <Sun className="h-4 w-4" />
-          <span className="gearlbl">设置</span>
-        </button>
-      </div>
-
-      {/* 任务更多菜单 —— 对齐参考文件 p21-menu */}
       {menu && (
         <div className="p21-menu on" style={{ left: Math.min(menu.x, (typeof window !== "undefined" ? window.innerWidth : 9999) - 140), top: menu.y + 8 }}
-          onClick={(e) => e.stopPropagation()} role="menu">
+          onClick={(event) => event.stopPropagation()} role="menu">
           <button type="button" className="p21-mi" role="menuitem" onClick={() => {
             if (menu.kind === "agent") onRenameSession(menu.session); else onRenameResearch(menu.session);
             setMenu(null);

@@ -4,6 +4,7 @@ import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import { useShellRouter } from "@/lib/shell/router";
 import { useTranslations } from "@/i18n";
+import { pathAfterWorkspaceDelete } from "@/lib/workspaces/landing";
 import { toast } from "sonner";
 import { Zap, FileText, Copy, ExternalLink, Share2, PanelRightClose, Eye, Info, ArrowLeft } from "lucide-react";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
+import type { SettingsSection } from "./settings-nav";
 
 interface WorkspaceScreenProps {
   workspace: Workspace;
@@ -42,6 +44,7 @@ function ViewFallback() {
 
 export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenProps) {
   const t = useTranslations("shell");
+  const tHome = useTranslations("home");
   const router = useShellRouter();
   const [searchParams] = useSearchParams();
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
@@ -60,6 +63,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   } = useAgentSessions(workspace.id);
   const { sessions: researchSessions, mutate: mutateResearchSessions } = useDeepResearchSessions(workspace.id);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
   const [createOpen, setCreateOpen] = useState(false);
 
   // 会话列表只认 COS：拉不到时明说，并提供重试，而不是静默显示本地缓存。
@@ -101,7 +105,8 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const settingsReturnKey = scopeKey(scope ?? "anonymous", `innoscale:settings-return:${workspace.id}`);
 
   // 设置页来源需可跨刷新保留，否则直接打开设置页时只能回默认对话页。
-  const openSettings = () => {
+  const openSettings = (section: SettingsSection = "account") => {
+    setSettingsSection(section);
     settingsReturnRef.current = surface;
     try { sessionStorage.setItem(settingsReturnKey, JSON.stringify(surface)); } catch { /* 隐私模式下忽略 */ }
     router.push(buildWorkspaceHref(workspace.id, { ...surface, view: "settings", previewPath: null }));
@@ -138,8 +143,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         researchActive={surface.view === "research"}
         menuOpen={menuOpen}
         onToggleMenu={() => setMenuOpen((open) => !open)}
-        onBrand={() => router.push("/")}
-        onSelectWorkspace={(workspaceId) => router.push(`/workspace/${workspaceId}`)}
+        onCloseMenu={() => setMenuOpen(false)}
+        onBrand={() => go({ ...surface, view: "agent", previewPath: null })}
+        onSelectWorkspace={(workspaceId) => router.push(`/workspace/${encodeURIComponent(workspaceId)}`)}
         onCreateWorkspace={() => { setMenuOpen(false); setCreateOpen(true); }}
         onRenameWorkspace={() => {
           setMenuOpen(false);
@@ -157,6 +163,25 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               toast.success(t("renamed"));
             } catch {
               toast.error(t("renameFailed"));
+            }
+          })();
+        }}
+        onDeleteWorkspace={() => {
+          setMenuOpen(false);
+          if (!confirm(tHome("deleteConfirm"))) return;
+          void (async () => {
+            try {
+              const res = await fetch(`/api/workspaces/${encodeURIComponent(workspace.id)}`, { method: "DELETE" });
+              if (!res.ok) throw new Error("delete failed");
+              const href = pathAfterWorkspaceDelete(workspaces, workspace.id);
+              const remaining = workspaces.filter((item) => item.id !== workspace.id);
+              try {
+                await mutateWorkspaces(remaining, { revalidate: true });
+              } catch { /* the next page reads the list again */ }
+              toast.success(t("deleted"));
+              router.replace(href);
+            } catch {
+              toast.error(t("deleteFailed"));
             }
           })();
         }}
@@ -262,7 +287,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             {surface.view === "research" && (
               <DeepResearchPanel workspaceId={workspace.id} focus={focus} onFocusChange={(next: ResearchFocus) => go(surfaceFromResearchFocus(surface, next))} />
             )}
-            {surface.view === "settings" && <SettingsView onBack={backFromSettings} />}
+            {surface.view === "settings" && (
+              <SettingsView section={settingsSection} onSectionChange={setSettingsSection} onBack={backFromSettings} />
+            )}
           </Suspense>
         </div>
       </main>

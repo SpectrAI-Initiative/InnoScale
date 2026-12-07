@@ -19,6 +19,11 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>{children}</SWRConfig>
 );
 
+/** Same cache isolation, but leaves retry policy to the hook under test. */
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig value={{ provider: () => new Map() }}>{children}</SWRConfig>
+);
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -74,5 +79,38 @@ describe("useAuthUser", () => {
     unmount();
     await pass(AUTH_REFRESH_MS * 2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a 401 as signed out and does not retry it or flash loading", async () => {
+    vi.useFakeTimers();
+    const unauthorized = () => Promise.resolve(new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }));
+    const fetchMock = vi.fn(unauthorized);
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useAuthUser(), { wrapper: retryWrapper });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    await pass(1_000);
+    expect(result.current.expired).toBe(true);
+    expect(result.current.user).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await pass(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    let finish = (_response: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    let refreshing: Promise<unknown> = Promise.resolve();
+    act(() => { refreshing = result.current.mutate(); });
+    await pass(0);
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.user).toBeNull();
+
+    await act(async () => {
+      finish(new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }));
+      await refreshing;
+    });
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.expired).toBe(true);
   });
 });

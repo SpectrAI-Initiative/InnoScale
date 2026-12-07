@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Online Ubuntu VM. Publishes port 3000 on the VM network interface.
+# Online Ubuntu VM. Stack: gateway → web (SPA) + api (Fastify) + opencode (docs/架构.md).
+# No Next/innoscale app container. PUBLISH_PORT defaults to 80.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,9 +64,8 @@ COS_SECRET_KEY=
 TOKENHUB_SECRET_ID=
 TOKENHUB_SECRET_KEY=
 TOKENHUB_REGION=ap-guangzhou
-# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4。
-# 启用 opencode 前：补齐 OPENCODE_PASSWORD 与 RELAY_KEY（可选 OPENCODE_FORCE_DENY），并以 COMPOSE_PROFILES=opencode 启动（见 docs/开发说明.md）。
-AGENT_RUNTIME=legacy
+# Agent 运行时：I7 后仅 opencode（经控制面 apps/api 的 OpenCode）。需 OPENCODE_PASSWORD 与 RELAY_KEY。
+AGENT_RUNTIME=opencode
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.online — set DATABASE_URL, DEEPSEEK_API_KEY, AUTH_OIDC_CLIENT_SECRET before starting."
@@ -132,15 +132,9 @@ assert_oidc_issuer_ready
 
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
 export BASE_IMAGE="$base_image"
-deps_image="${DEPS_IMAGE:-${INNOSCALE_DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}}"
-export DEPS_IMAGE="$deps_image"
 if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   echo "==> base image missing, building $base_image"
   bash "$root/scripts/docker-build-base.sh"
-fi
-if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
-  echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
-  bash "$root/scripts/docker-build-deps.sh"
 fi
 
 # Once TLS material exists the HTTPS Nginx front has to stay in every start.

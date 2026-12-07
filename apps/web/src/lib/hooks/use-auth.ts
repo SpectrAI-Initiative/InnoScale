@@ -21,8 +21,14 @@ export function useAuthUser() {
   // must not keep looking signed in because of it, so a 401 clears the user.
   const { data, error, isLoading, mutate } = useSWR<AuthMeResponse, ApiError>(AUTH_ME_PATH, authFetcher, {
     refreshInterval: AUTH_REFRESH_MS,
+    // A 401 is the signed-out answer. Retrying it never fills `data`, and SWR
+    // then sets `isLoading` on every attempt, which unmounts the page.
+    shouldRetryOnError: (err) => !(err instanceof ApiError && err.status === 401),
   });
   const expired = error?.status === 401;
+  // The first answer, including 401, is enough to paint the shell. Later
+  // refreshes must not flash the loading screen over an open login dialog.
+  const known = data !== undefined || error !== undefined;
 
   return {
     user: expired ? null : (data?.user ?? null),
@@ -30,7 +36,7 @@ export function useAuthUser() {
     isAuthDisabled: expired ? false : (data?.isAuthDisabled ?? false),
     /** When the app session ends (ISO), as the control plane reports it. */
     sessionExpiresAt: expired ? null : (data?.session.expiresAt ?? null),
-    isLoading,
+    isLoading: isLoading && !known,
     error,
     /** True when the last refresh answered 401: the app session is gone. */
     expired,

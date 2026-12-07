@@ -1,5 +1,6 @@
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
+import type { SandboxBroker } from "./broker/broker";
 import type { Config } from "./config";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 
@@ -23,6 +24,16 @@ export interface RuntimeTarget {
   pin: string;
   /** Tool actions the Gateway refuses in every runtime session, on top of the app's rules. */
   forceDeny: string[];
+  /** Extra headers for this sandbox (AGS access token). Empty for docker. */
+  extraHeaders?: Record<string, string>;
+}
+
+/** Where `continue` placed the session's sandbox, when the Broker is on. */
+export interface SandboxPlacement {
+  sandboxId: string;
+  runtimePin: string;
+  /** In-sandbox directory the Gateway pins, when it is not the product path. */
+  directory?: string;
 }
 
 /**
@@ -62,6 +73,20 @@ export interface AppDeps {
     workspaceId: string;
     productSessionId: string;
   }): Promise<EligibilityRefusal | null>;
+  /**
+   * Billing has already allowed this `continue`. Create or reuse the session's
+   * sandbox. A quota refusal is returned; other broker failures throw.
+   */
+  acquireSandbox?(input: {
+    auth: AuthContext;
+    workspaceId: string;
+    productSessionId: string;
+    directory: string;
+  }): Promise<SandboxPlacement | { refusal: EligibilityRefusal }>;
+  /** The runtime the Gateway and `continue` talk to for this binding. */
+  runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
+  /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
+  sandboxBroker?: SandboxBroker;
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */
@@ -94,6 +119,127 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     import("./runtime-sessions"),
   ]);
   const historyStore = history.getAgentHistoryStore();
+  const billing = await import("./billing/eligibility");
+  const { readBrokerConfig } = await import("./broker/config");
+  const brokerConfig = readBrokerConfig(process.env);
+  const runtime = runtimeTargetFromConfig(config);
+
+  let sandboxBroker: SandboxBroker | undefined;
+  let acquireSandbox: AppDeps["acquireSandbox"];
+  let runtimeFor: AppDeps["runtimeFor"];
+  if (brokerConfig.mode === "remote") {
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxProviderError, SandboxQuotaExceededError }] =
+      await Promise.all([
+        import("./broker"),
+        import("./broker/mysql-store"),
+        import("@/lib/db"),
+        import("./broker/providers/docker"),
+        import("./broker/errors"),
+      ]);
+    const pool = getPool();
+    const store = new MysqlSandboxStore(pool);
+    const { syncSandboxTranscript } = await import("./history/l1-sync");
+    const l1Log = {
+      warn(message: string, detail?: Record<string, unknown>) {
+        console.warn(`[l1-sync] ${message}`, detail ?? "");
+      },
+    };
+    const exportTranscript = async (record: {
+      id: string;
+      sessionId: string;
+      endpoint: string | null;
+      providerRef?: string | null;
+    }) => {
+      let extraHeaders: Record<string, string> = {};
+      let password = config.OPENCODE_PASSWORD ?? "";
+      if (sandboxBroker) {
+        try {
+          extraHeaders = await sandboxBroker.endpointHeaders(record.sessionId);
+        } catch {
+          extraHeaders = {};
+        }
+        password = await passwordForSandbox(sandboxBroker, record.providerRef, password);
+      }
+      await syncSandboxTranscript({
+        record,
+        sessions: sessions.mysqlRuntimeSessions,
+        store: historyStore,
+        password,
+        extraHeaders,
+        log: l1Log,
+      });
+    };
+    sandboxBroker = createBrokerFromEnv(pool, {
+      onBeforeRelease: (record) => exportTranscript(record),
+      onIdle: (record) => exportTranscript(record),
+    });
+    const directory = brokerConfig.provider === "docker" ? DOCKER_CONTAINER_WORKDIR : undefined;
+    acquireSandbox = async (input) => {
+      try {
+        const ensured = await sandboxBroker!.ensure({
+          userId: input.auth.user.id,
+          workspaceId: input.workspaceId,
+          sessionId: input.productSessionId,
+          workspacePath: input.directory,
+          runtimeEnv: sandboxRuntimeEnv(config),
+        });
+        return {
+          sandboxId: ensured.sandboxId,
+          runtimePin: ensured.runtimePin ?? runtime.pin,
+          directory,
+        };
+      } catch (error) {
+        if (error instanceof SandboxQuotaExceededError) {
+          return {
+            refusal: {
+              status: 429,
+              body: {
+                error: error.message,
+                code: "quota_exceeded",
+                quota: {
+                  limit: error.limit,
+                  active: error.activeSessionIds.map((productSessionId) => ({
+                    productSessionId,
+                    name: productSessionId,
+                  })),
+                },
+              },
+            },
+          };
+        }
+        throw error;
+      }
+    };
+    runtimeFor = async (binding) => {
+      let record = await store.get(binding.sandboxId);
+      // Idle reclaim clears the endpoint and stops the container. The binding
+      // still says ready, so the next Gateway request resumes that sandbox
+      // instead of answering 500. wake never creates one.
+      if (!record?.endpoint) {
+        const ensured = await sandboxBroker!.wake(binding.productSessionId);
+        record = await store.get(ensured.sandboxId);
+      }
+      if (!record?.endpoint) {
+        throw new SandboxProviderError(`Sandbox ${binding.sandboxId} has no endpoint`);
+      }
+      await sandboxBroker!.touch(binding.productSessionId);
+      let extraHeaders: Record<string, string> = {};
+      try {
+        extraHeaders = await sandboxBroker!.endpointHeaders(binding.productSessionId);
+      } catch {
+        extraHeaders = {};
+      }
+      return {
+        ...runtime,
+        // The sandbox checks the password it was created with, not a later rotation.
+        password: await passwordForSandbox(sandboxBroker!, record.providerRef, runtime.password),
+        baseUrl: record.endpoint,
+        sandboxId: record.id,
+        pin: record.runtimePin ?? runtime.pin,
+        extraHeaders,
+      };
+    };
+  }
 
   return {
     authenticate: auth.authenticateRequest,
@@ -115,6 +261,42 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         input.productSessionId,
       );
     },
-    runtime: runtimeTargetFromConfig(config),
+    runtime,
+    checkEligibility: (input) => billing.checkBillingEligibility(input),
+    acquireSandbox,
+    runtimeFor,
+    sandboxBroker,
   };
+}
+
+/**
+ * Password the Gateway must send to this sandbox. The instance keeps the one
+ * it was started with; the process password is only the fallback for a
+ * provider that cannot read it back (and for the static sidecar).
+ */
+export async function passwordForSandbox(
+  broker: { runtimePassword(providerRef: string): Promise<string | null> },
+  providerRef: string | null | undefined,
+  fallback: string,
+): Promise<string> {
+  if (!providerRef) return fallback;
+  try {
+    const baked = await broker.runtimePassword(providerRef);
+    if (baked) return baked;
+  } catch {
+    // Reading the container env failed. The process password is the only one left.
+  }
+  return fallback;
+}
+
+/** Relay credentials and the sandbox's own basic-auth password. */
+function sandboxRuntimeEnv(config: Config): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (config.RELAY_KEY) {
+    env.INNOSCALE_RELAY_KEY = config.RELAY_KEY;
+    env.INNOSCALE_RELAY_BASE_URL =
+      process.env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
+  }
+  if (config.OPENCODE_PASSWORD) env.OPENCODE_PASSWORD = config.OPENCODE_PASSWORD;
+  return env;
 }

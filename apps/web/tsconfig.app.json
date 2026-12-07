@@ -18,6 +18,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "vitest.setup.ts"],
-  "exclude": ["src/api/mock"]
+  "include": ["src"],
+  "exclude": ["src/api/mock", "src/**/*.test.ts", "src/**/*.test.tsx", "vitest.setup.ts"]
 }

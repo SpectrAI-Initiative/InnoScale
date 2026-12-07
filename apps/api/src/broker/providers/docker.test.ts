@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
 import { GENERAL_TIER } from "../tiers";
 import type { ProviderCreateInput } from "../types";
-import { DockerSandboxProvider, type DockerRunner } from "./docker";
+import { DockerSandboxProvider, envValueFromContainerEnv, passwordFromContainerEnv, type DockerRunner } from "./docker";
 
 const baseConfig = {
   network: "innoscale-sandbox",
@@ -184,6 +184,33 @@ describe("DockerSandboxProvider", () => {
       { providerRef: "innoscale-sbx_a", running: true, sandboxId: "sbx_a" },
       { providerRef: "innoscale-sbx_b", running: false, sandboxId: null },
     ]);
+  });
+
+  it("reads the password the container was started with, not a later one", async () => {
+    const docker = fakeDocker({
+      inspect: () =>
+        "PATH=/usr/bin\nOPENCODE_SERVER_PASSWORD=legacy\nOPENCODE_PASSWORD=baked=secret\nINNOSCALE_SANDBOX_ID=sbx_a\n",
+    });
+    const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
+
+    await expect(provider.runtimePassword("innoscale-sbx_a")).resolves.toBe("baked=secret");
+    await expect(provider.runtimePassword("innoscale-sbx_a")).resolves.toBe("baked=secret");
+
+    const inspects = docker.calls.filter((c) => c[0] === "inspect");
+    expect(inspects).toHaveLength(1);
+  });
+
+  it("reads one baked env value and ignores a blank one", () => {
+    const text = "INNOSCALE_RELAY_KEY=relay-key\nINNOSCALE_RELAY_BASE_URL=\nPATH=/bin\n";
+    expect(envValueFromContainerEnv(text, "INNOSCALE_RELAY_KEY")).toBe("relay-key");
+    expect(envValueFromContainerEnv(text, "INNOSCALE_RELAY_BASE_URL")).toBeNull();
+    expect(envValueFromContainerEnv(text, "MISSING")).toBeNull();
+  });
+
+  it("falls back to the legacy password name and to nothing", () => {
+    expect(passwordFromContainerEnv("OPENCODE_SERVER_PASSWORD=legacy\n")).toBe("legacy");
+    expect(passwordFromContainerEnv("OPENCODE_PASSWORD=\nPATH=/bin\n")).toBeNull();
+    expect(passwordFromContainerEnv("")).toBeNull();
   });
 
   it("reports a stopped container as not alive", async () => {

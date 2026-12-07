@@ -1,6 +1,6 @@
 import { modelVendorKeys, usageMeter } from "@/lib/runtime/billing-contract/default";
 import { createOpenAI } from "@ai-sdk/openai";
-import { remoteAgentConfigured, shouldUseRemoteAgent } from "@/lib/ai/remote-agent-proxy";
+import { remoteAgentConfigured, shouldUseRemoteAgent } from "@/lib/ai/remote-agent-config";
 import { db } from "@/lib/db";
 import { appSettings } from "@/lib/db/schema";
 import { inArray } from "drizzle-orm";

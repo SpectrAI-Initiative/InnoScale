@@ -51,6 +51,12 @@ export interface RuntimeSessionStore {
     id: string,
     mutate: (ids: string[]) => string[],
   ): Promise<RuntimeSession>;
+  /**
+   * Drops the binding for a deleted product session. Idempotent: a session
+   * that was never bound is a no-op. The sandbox must already be released;
+   * this only removes the control-plane row.
+   */
+  deleteByProductSessionId(productSessionId: string): Promise<void>;
 }
 
 type Row = typeof agentRuntimeSessions.$inferSelect;
@@ -114,6 +120,8 @@ async function findRuntimeSession(productSessionId: string): Promise<RuntimeSess
 
 async function bindRuntimeSession(values: RuntimeSessionValues): Promise<RuntimeSession> {
   const now = new Date().toISOString();
+  const previous = await findRuntimeSession(values.productSessionId);
+  const sandboxMoved = previous !== null && previous.sandboxId !== values.sandboxId;
   await db
     .insert(agentRuntimeSessions)
     .values({
@@ -131,6 +139,8 @@ async function bindRuntimeSession(values: RuntimeSessionValues): Promise<Runtime
         sandboxId: values.sandboxId,
         runtimePin: values.runtimePin,
         updatedAt: now,
+        // The previous runtime's session ids do not exist on a new sandbox.
+        ...(sandboxMoved ? sessionIdsColumns([]) : {}),
       },
     });
   const stored = await findRuntimeSession(values.productSessionId);
@@ -169,8 +179,13 @@ async function updateRuntimeSessionIds(
   throw new Error(`Runtime session ids of binding ${id} kept changing`);
 }
 
+async function deleteRuntimeSession(productSessionId: string): Promise<void> {
+  await db.delete(agentRuntimeSessions).where(eq(agentRuntimeSessions.productSessionId, productSessionId));
+}
+
 export const mysqlRuntimeSessions: RuntimeSessionStore = {
   findByProductSessionId: findRuntimeSession,
   bind: bindRuntimeSession,
   updateSessionIds: updateRuntimeSessionIds,
+  deleteByProductSessionId: deleteRuntimeSession,
 };

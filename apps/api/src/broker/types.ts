@@ -206,6 +206,18 @@ export interface SandboxProvider {
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
   /** Auth headers for the runtime endpoint (AGS tokens); absent means none needed. */
   accessHeaders?(providerRef: string): Promise<Record<string, string>>;
+  /**
+   * Basic-auth password this instance was started with. The process password
+   * can change later; the instance keeps the one it was given. Absent when
+   * the provider cannot read it back.
+   */
+  runtimePassword?(providerRef: string): Promise<string | null>;
+  /**
+   * One env value baked into the instance at create time. Used to notice a
+   * relay key that no longer matches the control plane. Absent when the
+   * provider cannot read env back.
+   */
+  bakedEnv?(providerRef: string, key: string): Promise<string | null>;
   /** Run a command inside the sandbox (checkpoint export / restore checks). */
   exec?(
     providerRef: string,

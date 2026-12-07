@@ -1,5 +1,5 @@
 import { generateText } from "ai";
-import { relayErrorFromText } from "@/lib/ai/remote-agent-proxy";
+import { relayErrorFromText } from "@/lib/ai/relay-error";
 import { buildLeadRolePromptBlock } from "./role-registry";
 import { getModelChainForRole, checkBudget, trackUsage } from "./model-router";
 import * as store from "./event-store";

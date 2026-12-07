@@ -89,7 +89,7 @@ await broker.grep(sessionId, "TODO", "/workspace");          // "path:line:text"
 
 控制面可以传 `describeSession(record)`，提供 `openTasks`、`memoryStoreEtag`（L3 版本）、`cwd`，会写进 manifest。
 
-`onBeforeRelease` 在 checkpoint 成功之后、实例消失之前调用，给控制面做 L3 记忆晋升用；它失败只记日志，不阻止回收。
+`onBeforeRelease` 在 checkpoint 成功之后、实例消失之前调用（`release` 和 `pause` 都会走）。控制面用它把 OpenCode 对话快照写入 COS（L1）。`onIdle` 在回合变为 idle 且沙箱还在时再同步一次。两者失败都只记日志，不阻止回收。
 
 ## 数据
 
@@ -167,7 +167,7 @@ Broker 默认 `SANDBOX_DOCKER_ISOLATION=required`：网络不是这个脚本建�
 
 ```yaml
 services:
-  innoscale:
+  api:
     networks:
       default: {}
       innoscale-sandbox:

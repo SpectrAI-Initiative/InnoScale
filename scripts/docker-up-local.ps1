@@ -1,6 +1,7 @@
 # Local entrypoint on Windows.
-# Uses cloud daily MySQL + cloud daily Keycloak; builds/starts app + Nginx gateway.
-# Browser stays on http://127.0.0.1:3000; /auth is proxied to daily Keycloak.
+# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
+# Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
 $ErrorActionPreference = "Stop"
 if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
@@ -258,8 +259,8 @@ COS_SECRET_KEY=
 TOKENHUB_SECRET_ID=
 TOKENHUB_SECRET_KEY=
 TOKENHUB_REGION=ap-guangzhou
-# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
-AGENT_RUNTIME=legacy
+# Agent 运行时：仅 opencode（经控制面 apps/api）。legacy UIMessage 循环已退役。
+AGENT_RUNTIME=opencode
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
 OPENCODE_PASSWORD=$opencodePassword
 RELAY_KEY=$relayKey
@@ -273,6 +274,76 @@ OPENCODE_FORCE_DENY=
 
 # Materialize overwrites the runtime env file; re-assert cloud OIDC afterwards.
 Ensure-CloudOidc
+
+# I7: only OpenCode remains. SSM materialize can drop AGENT_RUNTIME; force opencode.
+$wantedRuntime = if ($env:INNOSCALE_AGENT_RUNTIME) { $env:INNOSCALE_AGENT_RUNTIME.Trim() } else { "opencode" }
+if ($wantedRuntime -ne "opencode") {
+  throw "INNOSCALE_AGENT_RUNTIME must be opencode (legacy was removed in I7)"
+}
+$runtimeMap = Read-EnvMap $EnvFile
+if ($runtimeMap["AGENT_RUNTIME"] -ne $wantedRuntime) {
+  $runtimeLines = @(Get-Content $EnvFile)
+  $replaced = $false
+  $runtimeLines = $runtimeLines | ForEach-Object {
+    if ($_ -match '^AGENT_RUNTIME=') { $replaced = $true; "AGENT_RUNTIME=$wantedRuntime" } else { $_ }
+  }
+  if (-not $replaced) { $runtimeLines += "AGENT_RUNTIME=$wantedRuntime" }
+  if ($wantedRuntime -eq "opencode") {
+    if (-not $runtimeMap["OPENCODE_PASSWORD"]) {
+      $hex24 = New-Object byte[] 24
+      [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex24)
+      $runtimeLines += "OPENCODE_PASSWORD=" + ([BitConverter]::ToString($hex24).Replace("-", "").ToLowerInvariant())
+    }
+    if (-not $runtimeMap["RELAY_KEY"]) {
+      $hex32 = New-Object byte[] 32
+      [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($hex32)
+      $runtimeLines += "RELAY_KEY=" + ([BitConverter]::ToString($hex32).Replace("-", "").ToLowerInvariant())
+    }
+  }
+  $utf8Runtime = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllLines((Resolve-Path $EnvFile), $runtimeLines, $utf8Runtime)
+  Write-Host "AGENT_RUNTIME set to $wantedRuntime"
+}
+
+# Local acceptance uses the docker sandbox provider. Online must not set these.
+if ($wantedRuntime -eq "opencode") {
+  $sandboxMap = Read-EnvMap $EnvFile
+  $workspaceRoot = "./workspace"
+  if ($sandboxMap["HOST_WORKSPACE_PATH"]) { $workspaceRoot = $sandboxMap["HOST_WORKSPACE_PATH"] }
+  if (-not [System.IO.Path]::IsPathRooted($workspaceRoot)) {
+    $workspaceRoot = Join-Path $Root $workspaceRoot
+  }
+  $workspaceRoot = ((Resolve-Path $workspaceRoot).Path) -replace '\\', '/'
+  $sandboxWanted = [ordered]@{
+    SANDBOX_MODE = "remote"
+    SANDBOX_PROVIDER = "docker"
+    SANDBOX_DOCKER_ALLOWED = "true"
+    SANDBOX_RUNTIME_IMAGE = "innoscale-opencode:latest"
+    SANDBOX_RUNTIME_PIN = "2.1.4"
+    SANDBOX_RUNTIME_COMMAND = "serve --hostname 0.0.0.0 --port 4096"
+    SANDBOX_DOCKER_NETWORK = "innoscale_default"
+    SANDBOX_DOCKER_ENDPOINT = "network"
+    SANDBOX_DOCKER_ISOLATION = "off"
+    SANDBOX_DOCKER_PATH_MAP = "/research=$workspaceRoot"
+    SANDBOX_CHECKPOINTS = "off"
+    SANDBOX_RELAY_BASE_URL = "http://api:8787/relay/v1"
+  }
+  $sandboxLines = @(Get-Content $EnvFile)
+  foreach ($key in @($sandboxWanted.Keys)) {
+    $value = $sandboxWanted[$key]
+    $pattern = "^$([regex]::Escape($key))="
+    $hit = $false
+    $next = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $sandboxLines) {
+      if ($line -match $pattern) { $hit = $true; $next.Add("$key=$value") } else { $next.Add([string]$line) }
+    }
+    if (-not $hit) { $next.Add("$key=$value") }
+    $sandboxLines = @($next)
+  }
+  $utf8Sandbox = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllLines((Resolve-Path $EnvFile), $sandboxLines, $utf8Sandbox)
+  Write-Host "Sandbox provider set to local docker"
+}
 
 $hostPath = "./workspace"
 $map = Read-EnvMap $EnvFile
@@ -305,7 +376,7 @@ if ([string]::IsNullOrWhiteSpace($env:INNOSCALE_PLATFORM)) {
   Write-Host "==> INNOSCALE_PLATFORM=$($env:INNOSCALE_PLATFORM) (engine arch=$engineArch)"
 }
 
-# Short names like innoscale-deps resolve to docker.io/library/... and some
+# Short names like innoscale-base resolve to docker.io/library/... and some
 # registry mirrors reject them. Keep the canonical local tag, then also publish
 # a localhost/ alias so BuildKit uses the local image without a registry lookup.
 function Resolve-LocalBuildImage([string]$Canonical) {
@@ -321,34 +392,23 @@ function Resolve-LocalBuildImage([string]$Canonical) {
 }
 
 $BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BASE_IMAGE) { $env:INNOSCALE_BASE_IMAGE } else { "innoscale-base:24.04-node24.22.3" }
-$DepsImage = if ($env:DEPS_IMAGE) { $env:DEPS_IMAGE } elseif ($env:INNOSCALE_DEPS_IMAGE) { $env:INNOSCALE_DEPS_IMAGE } else { "innoscale-deps:24.04-node24.22.3" }
 $baseRef = Resolve-LocalBuildImage $BaseImage
-$depsRef = Resolve-LocalBuildImage $DepsImage
 $baseExists = docker image inspect $baseRef.Canonical 2>$null
 if (-not $baseExists) {
   Write-Host "==> base image missing, building $($baseRef.Canonical)"
   & (Join-Path $PSScriptRoot "docker-build-base.ps1")
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-$depsExists = docker image inspect $depsRef.Canonical 2>$null
-if (-not $depsExists) {
-  Write-Host "==> deps image missing, building $($depsRef.Canonical) (skips npm ci in app build)"
-  & (Join-Path $PSScriptRoot "docker-build-deps.ps1")
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
 docker tag $baseRef.Canonical $baseRef.Alias | Out-Null
-docker tag $depsRef.Canonical $depsRef.Alias | Out-Null
 $env:BASE_IMAGE = $baseRef.Alias
-$env:DEPS_IMAGE = $depsRef.Alias
-Write-Host "==> using local build images BASE_IMAGE=$($env:BASE_IMAGE) DEPS_IMAGE=$($env:DEPS_IMAGE)"
+Write-Host "==> using local build image BASE_IMAGE=$($env:BASE_IMAGE)"
 
-# AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
 $agentRuntime = Read-EnvMap $EnvFile
-if ($agentRuntime["AGENT_RUNTIME"] -eq "opencode") {
-  $profiles = @($env:COMPOSE_PROFILES -split "," | Where-Object { $_ }) + @("opencode")
-  $env:COMPOSE_PROFILES = ($profiles | Select-Object -Unique) -join ","
-  Write-Host "Agent runtime: opencode (starting api + opencode sidecar)"
+if ($agentRuntime["AGENT_RUNTIME"] -and $agentRuntime["AGENT_RUNTIME"] -ne "opencode") {
+  throw "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $($agentRuntime['AGENT_RUNTIME'])"
 }
+Write-Host "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+Write-Host "Agent runtime: opencode only"
 
 $composeFiles = @(
   "-f", "docker-compose.yml",
@@ -364,9 +424,16 @@ if ($env:INNOSCALE_LOCAL_HTTPS -eq "true") {
   Write-Host "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:$PublishPort via gateway)"
 }
 
-Write-Host "==> building and starting app + gateway (cloud daily MySQL, same-origin /auth)"
+Write-Host "==> building and starting web + api + opencode + gateway (daily MySQL, same-origin /auth)"
 docker compose --env-file $EnvFile @composeFiles up -d --build @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Nginx caches upstream IPs. Reload after compose recreates web/api.
+$gateway = docker ps --format "{{.Names}}" | Select-String -Pattern "gateway" | Select-Object -First 1
+if ($gateway) {
+  docker exec $gateway.Line.Trim() nginx -s reload | Out-Null
+  Write-Host "[ok] reloaded gateway upstreams"
+}
 
 Write-Host "==> verifying services"
 Assert-HttpReady $PublishPort
@@ -378,4 +445,4 @@ try {
 } catch {
   Write-Host "[warn] gateway /auth probe failed; check deploy/nginx/gateway.local.conf and daily Keycloak"
 }
-Write-Host "http://127.0.0.1:$PublishPort"
+Write-Host "Ready: http://127.0.0.1:$PublishPort  (/ → web, /api → api, /auth → Keycloak)"

@@ -24,8 +24,10 @@ Next 侧：`src/lib/agent-runtime.ts`（开关 `AGENT_RUNTIME`）。开关为 `o
 
 ## 命令
 
+根目录 `npm run dev` 会同时起本包和 `apps/web`；`npm run dev:api` 只起控制面。在本目录：
+
 ```bash
-npm ci                      # 在本目录
+npm ci
 npm run typecheck
 npm test
 npm run build               # tsup → dist/

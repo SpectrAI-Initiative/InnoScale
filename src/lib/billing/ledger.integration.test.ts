@@ -130,44 +130,12 @@ describeMysql("billing transactions", () => {
       expect(usage.balanceCredits * usage.tokensPerCredit).toBe(100_000_000);
       expect(usage.entries).toEqual([expect.objectContaining({ userId, kind: "period_free_grant", deltaCredits: 5000 })]);
     }
-    const { NextRequest } = await import("next/server");
-    const {
-      createAuthSession,
-      getAuthContext,
-      signSessionToken,
-    } = await import("@/lib/auth/server");
-    const {
-      AUTH_SESSION_COOKIE,
-      AUTH_SESSION_EXPIRES_COOKIE,
-      AUTH_SESSION_SIGNATURE_COOKIE,
-    } = await import("@/lib/auth/constants");
-    process.env.AUTH_MODE = "local";
-    const session = await createAuthSession("billing-u2");
-    const cookie = [
-      `${AUTH_SESSION_COOKIE}=${session.token}`,
-      `${AUTH_SESSION_EXPIRES_COOKIE}=${session.expiresAt}`,
-      `${AUTH_SESSION_SIGNATURE_COOKIE}=${signSessionToken(session.token)}`,
-    ].join("; ");
-    const auth = await getAuthContext(new NextRequest("http://localhost/api/billing/usage", { headers: { cookie } }));
-    expect(auth?.user.id).toBe("billing-u2");
-    expect(await getAuthContext(new NextRequest("http://localhost/api/billing/usage", {
-      headers: { Authorization: "Bearer isk_not-supported-anymore-xxxxxxxxxxxxxxxxx" },
-    }))).toBeNull();
     await ledger.ensurePeriodFreeGrant("billing-u2", new Date("2027-01-01T00:00:00Z"));
     expect((await ledger.getUsage("billing-u2")).balanceCredits).toBe(5000);
     process.env.BILLING_FREE_GRANT_ENABLED = "false";
     process.env.BILLING_ENFORCEMENT_ENABLED = "true";
     await ledger.reserve("billing-u2", "consume-grant", 5000);
     await ledger.commit("billing-u2", "consume-grant", 100_000_000);
-    const agent = await import("@/app/api/agent/route");
-    const researchSessions = await import("@/app/api/deep-research/sessions/route");
-    const research = await import("@/app/api/deep-research/sessions/[id]/run/route");
-    const request = (path: string) => new NextRequest("http://localhost" + path, { method: "POST", headers: { cookie } });
-    expect((await agent.POST(request("/api/agent"))).status).toBe(402);
-    const createResearch = await researchSessions.POST(request("/api/deep-research/sessions"));
-    expect(createResearch.status).toBe(402);
-    expect(await createResearch.json()).toEqual({ error: "Insufficient credits" });
-    expect((await research.POST(request("/api/deep-research/sessions/r/run"), { params: Promise.resolve({ id: "r" }) })).status).toBe(402);
     delete process.env.BILLING_ENFORCEMENT_ENABLED;
     delete process.env.BILLING_FREE_GRANT_ENABLED;
     delete process.env.BILLING_FREE_GRANT_UNTIL;

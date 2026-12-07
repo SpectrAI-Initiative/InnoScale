@@ -4,14 +4,20 @@ import { loadConfig } from "./config";
 async function main() {
   // Validate before any module that touches the database is imported.
   const config = loadConfig();
-  // Only the opencode runtime reads the database and COS; the relay alone needs neither.
-  let deps: AppDeps | undefined;
-  if (config.AGENT_RUNTIME === "opencode") {
-    const { createProductionDeps } = await import("./deps");
-    deps = await createProductionDeps(config);
-  }
+  const { runMigrations } = await import("@/lib/db/migrate");
+  await runMigrations();
+  const { createProductionDeps } = await import("./deps");
+  const deps: AppDeps = await createProductionDeps(config);
   const { buildApp } = await import("./app");
   const app = await buildApp({ config, deps });
+
+  if (deps.sandboxBroker) {
+    const { startBrokerMaintenance } = await import("./broker/maintenance");
+    const maintenance = startBrokerMaintenance(deps.sandboxBroker, {
+      onError: (error) => app.log.error({ err: error }, "sandbox maintenance failed"),
+    });
+    app.addHook("onClose", () => maintenance.stop());
+  }
 
   app.addHook("onClose", async () => {
     const { closeDb } = await import("@/lib/db");

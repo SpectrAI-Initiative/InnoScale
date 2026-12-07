@@ -974,6 +974,7 @@
     "deleteFailed": "Could not delete",
     "deleted": "Deleted",
     "workspaceMissing": "Workspace not found",
+    "workspaceListLoadFailed": "Could not load workspaces",
     "renamePrompt": "New session name",
     "workspaceRenamePrompt": "New workspace name",
     "keepOneSession": "Keep at least one session",

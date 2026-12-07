@@ -7,7 +7,7 @@ import {
 } from "@/lib/files/canonical-path";
 import { getWorkspaceRoots } from "@/lib/files/filesystem";
 import { isAuthDisabled } from "./mode";
-import type { AuthContext } from "./server";
+import type { AuthContext } from "@/types/auth";
 
 const SAFE_USER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 

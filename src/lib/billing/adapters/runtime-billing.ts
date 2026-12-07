@@ -14,7 +14,6 @@ import {
   settleAgentTurn,
 } from "../ledger";
 import { activeBillingUserId, billingEnforced, meteredModel, withBillingUser } from "../model";
-import { billingRequest } from "../http";
 import { issueContinuation, verifyContinuation } from "@/lib/runtime/billing-contract/continuation";
 import type { ModelVendorKeyPort } from "@/lib/runtime/billing-contract/model-keys";
 import { createAgentReplyMeter, loadAgentReplyUsage } from "../agent-reply-usage";
@@ -37,7 +36,11 @@ export function createRuntimeBilling(): {
       if ((await getUsage(userId)).availableCredits <= 0) throw new InsufficientCreditsError();
     },
     runWithUser: withBillingUser,
-    guardRequest: billingRequest,
+    async guardRequest() {
+      throw new Error(
+        "billingGate.guardRequest is not implemented. Admit the request in the control-plane route.",
+      );
+    },
     requireResearchCredits,
     withResearchBilling,
   };

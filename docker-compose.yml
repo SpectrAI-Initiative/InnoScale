@@ -1,31 +1,16 @@
 services:
-  innoscale:
+  # Vite SPA shell + /opencode-app static builds. Browser page entry.
+  web:
     build:
       context: .
+      dockerfile: apps/web/Dockerfile
       args:
-        # Prebuild with: .\scripts\docker-build-deps.ps1  (builds base if missing)
-        DEPS_IMAGE: ${DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}
         BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
-        # One uid/gid for the app, the control plane and the OpenCode sidecar,
-        # so files written under the shared /research mount stay accessible.
-        APP_UID: ${APP_UID:-999}
-        APP_GID: ${APP_GID:-999}
-    # Ports and env_file live in the profile override:
-    #   docker-compose.local.yml  -> .env.docker.local
-    #   docker-compose.online.yml -> .env.docker.online
-    volumes:
-      # Persistent local files: HF datasets and other runtime data.
-      # Relational data lives in MySQL (DATABASE_URL in the active env file).
-      - innoscale-data:/app/data
-      # Mount your research directories here.
-      # Must match the paths listed in WORKSPACE_ROOTS.
-      # Example: expose ~/research as /research inside the container,
-      #          then set WORKSPACE_ROOTS=/research in the active env file.
-      - ${HOST_WORKSPACE_PATH:-./workspace}:/research
+        NGINX_IMAGE: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:stable-alpine}
     restart: unless-stopped
 
-  # Control plane (apps/api): model relay and session binding for the OpenCode runtime.
-  # Opt-in with the "opencode" profile together with AGENT_RUNTIME=opencode.
+  # Fastify control plane: product /api, Gateway, relay, Broker.
+  # drizzle/ migrations run when this process starts.
   api:
     build:
       context: .
@@ -35,13 +20,13 @@ services:
         APP_UID: ${APP_UID:-999}
         APP_GID: ${APP_GID:-999}
     volumes:
-      # Same workspace mount as the app so path checks resolve identically.
+      # Workspace mount for path checks and local file APIs.
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
-    profiles: ["opencode"]
+      - innoscale-data:/app/data
     restart: unless-stopped
 
-  # OpenCode runtime sidecar. Pinned upstream version, never published to the
-  # host. Shares the workspace mount and keeps its SQLite on a named volume.
+  # OpenCode runtime sidecar. Broker sandboxes replace this when
+  # SANDBOX_MODE=remote; keep it for SANDBOX_MODE=off / smoke paths.
   opencode:
     build:
       context: .
@@ -60,7 +45,6 @@ services:
       - ${HOST_WORKSPACE_PATH:-./workspace}:/research
       - innoscale-opencode-data:/var/lib/opencode
       - ./deploy/opencode/opencode.json:/etc/opencode/opencode.json:ro
-    profiles: ["opencode"]
     restart: unless-stopped
 
 volumes:

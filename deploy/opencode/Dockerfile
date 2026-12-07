@@ -6,14 +6,17 @@
 ARG OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.1.4
 FROM ${OPENCODE_IMAGE}
 
-# Same uid/gid as the app image (see the root Dockerfile). Numeric on purpose:
+# Same uid/gid as apps/api (shared /research mount). Numeric on purpose:
 # the upstream image has no user name that matches the app's.
 ARG APP_UID=999
 ARG APP_GID=999
 
 ENV HOME=/var/lib/opencode
 
-RUN mkdir -p /var/lib/opencode \
+RUN mkdir -p /var/lib/opencode /etc/opencode \
     && chown -R "${APP_UID}:${APP_GID}" /var/lib/opencode
+
+COPY deploy/opencode/opencode.json /etc/opencode/opencode.json
+ENV OPENCODE_CONFIG=/etc/opencode/opencode.json
 
 USER ${APP_UID}:${APP_GID}

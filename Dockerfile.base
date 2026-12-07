@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.7
-# InnoScale runtime/build base: Ubuntu 24.04 + Node + common apt packages.
-# Build once, reuse for every app image build:
+# syntax=docker.1ms.run/docker/dockerfile:1.7
+# InnoScale shared base: Ubuntu 24.04 + Node + common apt packages.
+# Single foundational artifact for Compose image builds (apps/api, apps/web builder).
 #   .\scripts\docker-build-base.ps1
 #   ./scripts/docker-build-base.sh
 ARG UBUNTU_IMAGE=docker.1ms.run/library/ubuntu:24.04

@@ -44,6 +44,7 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
     },
     async bind(values: RuntimeSessionValues) {
       const existing = this.rows.get(values.productSessionId);
+      const sandboxMoved = Boolean(existing && existing.sandboxId !== values.sandboxId);
       const row: RuntimeSession = existing
         ? {
             ...existing,
@@ -51,6 +52,7 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
             directory: values.directory,
             sandboxId: values.sandboxId,
             runtimePin: values.runtimePin,
+            ...(sandboxMoved ? { opencodeSessionIds: [], state: "pending" as const } : {}),
           }
         : {
             ...values,
@@ -75,6 +77,9 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
         return { ...next, opencodeSessionIds: [...opencodeSessionIds] };
       }
       throw new Error(`Runtime session binding ${id} does not exist`);
+    },
+    async deleteByProductSessionId(productSessionId) {
+      this.rows.delete(productSessionId);
     },
   };
 

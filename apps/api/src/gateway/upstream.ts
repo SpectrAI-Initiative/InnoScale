@@ -174,6 +174,7 @@ export function targetFor(runtime: RuntimeTarget, path: string, directory: strin
 export function ownHeaders(runtime: RuntimeTarget, directory: string): Headers {
   const headers: Headers = { accept: "application/json", "accept-encoding": "identity" };
   headers["x-opencode-directory"] = encodeURIComponent(directory);
+  for (const [name, value] of Object.entries(runtime.extraHeaders ?? {})) headers[name] = value;
   if (runtime.password) headers["authorization"] = basicAuth(runtime.password);
   return headers;
 }

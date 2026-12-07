@@ -3,7 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ANONYMOUS_AUTH_CONTEXT } from "./mode";
-import type { AuthContext } from "./server";
+import type { AuthContext } from "@/types/auth";
 import {
   ensureEffectiveWorkspaceRoots,
   getEffectiveWorkspaceRoots,

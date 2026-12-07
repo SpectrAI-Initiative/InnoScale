@@ -1,9 +1,10 @@
+# syntax=docker.1ms.run/docker/dockerfile:1.7
 # Control plane image (apps/api). Built from the repository root so it can
-# share src/lib with the Next app:
+# compile shared modules under src/lib. drizzle/ is copied for startup migrations:
 #   docker build -f apps/api/Dockerfile -t innoscale-api .
-# Reuses the app base image (Ubuntu 24.04 + Node 24 + tini).
+# Builder and runner both start from the shared base (Ubuntu 24.04 + Node 24 + tini).
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
-# Same uid/gid as the app image (see the root Dockerfile).
+# Same uid/gid as the OpenCode sidecar (shared /research mount).
 ARG APP_UID=999
 ARG APP_GID=999
 
@@ -13,7 +14,8 @@ FROM ${BASE_IMAGE} AS builder
 WORKDIR /app
 
 COPY apps/api/package.json apps/api/package-lock.json ./apps/api/
-RUN npm --prefix apps/api ci --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm \
+    npm --prefix apps/api ci --no-audit --no-fund
 
 COPY apps/api ./apps/api
 COPY src ./src
@@ -29,10 +31,17 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY apps/api/package.json apps/api/package-lock.json ./apps/api/
-RUN npm --prefix apps/api ci --omit=dev --no-audit --no-fund \
-    && npm cache clean --force
+RUN --mount=type=cache,target=/root/.npm \
+    npm --prefix apps/api ci --omit=dev --no-audit --no-fund
 
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
+# Drizzle migrations run at control-plane startup (no Next instrumentation).
+COPY drizzle ./drizzle
+
+# The docker sandbox provider shells out to the docker CLI and the host socket.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends docker.io \
+    && rm -rf /var/lib/apt/lists/*
 
 ARG APP_UID
 ARG APP_GID

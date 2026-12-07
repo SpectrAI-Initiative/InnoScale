@@ -7,8 +7,8 @@ const schema = z
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace"])
       .default("info"),
-    /** Mirrors the switch the Next app reads to refuse the legacy /api/agent route. */
-    AGENT_RUNTIME: z.enum(["legacy", "opencode"]).default("legacy"),
+    /** Only OpenCode remains after I7. Unset defaults to opencode. */
+    AGENT_RUNTIME: z.enum(["opencode"]).default("opencode"),
     // Model relay: the only place that holds the provider key.
     RELAY_KEY: z.string().min(1).optional(),
     RELAY_UPSTREAM_API_KEY: z.string().min(1).optional(),
@@ -27,7 +27,6 @@ const schema = z
     OPENCODE_FORCE_DENY: z.string().optional(),
   })
   .superRefine((value, ctx) => {
-    if (value.AGENT_RUNTIME !== "opencode") return;
     for (const name of [
       "OPENCODE_PASSWORD",
       "RELAY_KEY",

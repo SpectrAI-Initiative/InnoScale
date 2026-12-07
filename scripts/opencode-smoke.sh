@@ -594,7 +594,7 @@ say "Gate 0 — preflight"
 if run_gate 0; then
   check "Docker daemon is running" docker info --format '{{.ServerVersion}}'
   check "Docker Compose v2 is available" docker compose version
-  if [[ -f "$env_smoke" ]] && grep -q '^DEEPSEEK_API_KEY=.\+' "$env_smoke"; then ok ".env.smoke has DEEPSEEK_API_KEY"
+  if [[ -f "$env_smoke" ]] && grep -Eq '^DEEPSEEK_API_KEY=.+' "$env_smoke"; then ok ".env.smoke has DEEPSEEK_API_KEY"
   else bad ".env.smoke is missing or has no DEEPSEEK_API_KEY (create it in the repo root: DEEPSEEK_API_KEY=...)"; fi
   check "apps/api is built (dist/index.js)" test -f apps/api/dist/index.js
   check "the control plane's dependencies are installed (tsup for the smoke bundle)" test -f apps/api/node_modules/tsup/package.json

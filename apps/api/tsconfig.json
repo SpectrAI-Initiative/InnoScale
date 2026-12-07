@@ -18,7 +18,14 @@
       "drizzle-orm/*": ["../../node_modules/drizzle-orm/*"],
       // And one mysql2: drizzle's types name the copy it was installed beside.
       "mysql2": ["../../node_modules/mysql2"],
-      "mysql2/*": ["../../node_modules/mysql2/*"]
+      "mysql2/*": ["../../node_modules/mysql2/*"],
+      // One `ai` / SDK copy so product plugins and src/lib share UIMessage types.
+      "ai": ["../../node_modules/ai"],
+      "ai/*": ["../../node_modules/ai/*"],
+      "@ai-sdk/openai": ["../../node_modules/@ai-sdk/openai"],
+      "@ai-sdk/openai/*": ["../../node_modules/@ai-sdk/openai/*"],
+      "@ai-sdk/provider": ["../../node_modules/@ai-sdk/provider"],
+      "@ai-sdk/provider/*": ["../../node_modules/@ai-sdk/provider/*"]
     }
   },
   "include": ["src"]

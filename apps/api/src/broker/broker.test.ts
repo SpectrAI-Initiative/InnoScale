@@ -191,6 +191,21 @@ describe("SandboxBroker.ensure", () => {
     await expect(broker.ensure(req("u9", "s9"))).resolves.toMatchObject({ status: "bound" });
   });
 
+  it("replaces a live sandbox whose relay key no longer matches", async () => {
+    const { broker, provider, store } = setup();
+    const first = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "old-key" } }));
+    const again = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "old-key" } }));
+    expect(again.sandboxId).toBe(first.sandboxId);
+    expect(provider.created).toHaveLength(1);
+
+    const rotated = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "new-key" } }));
+    expect(rotated.sandboxId).not.toBe(first.sandboxId);
+    expect((await store.get(first.sandboxId))!.status).toBe("failed");
+    expect((await store.get(first.sandboxId))!.statusDetail).toBe("relay key rotated");
+    expect(provider.created.at(-1)?.env.INNOSCALE_RELAY_KEY).toBe("new-key");
+    expect(provider.destroyed).toContain((await store.get(first.sandboxId))!.providerRef);
+  });
+
   it("replaces a sandbox whose runtime died instead of returning a dead endpoint", async () => {
     const { broker, provider, store } = setup();
     const first = await broker.ensure(req("u1", "s1"));
@@ -272,6 +287,41 @@ describe("SandboxBroker.release and pause", () => {
     expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user");
   });
 
+  it("runs the before-release hook before pause and still pauses when the hook fails", async () => {
+    const order: string[] = [];
+    const provider = new FakeSandboxProvider();
+    const pause = provider.pause!.bind(provider);
+    provider.pause = async (providerRef) => {
+      order.push("pause");
+      await pause(providerRef);
+    };
+    const onBeforeRelease = vi.fn(async () => {
+      order.push("hook");
+      throw new Error("cos down");
+    });
+    const { broker } = setup({}, { onBeforeRelease }, provider);
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.pause({ sessionId: "s1", reason: "idle_ttl" })).resolves.toMatchObject({ status: "paused" });
+    expect(order).toEqual(["hook", "pause"]);
+    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ id: sandboxId }), "idle_ttl");
+    expect([...provider.instances.values()][0]?.running).toBe(false);
+  });
+
+  it("runs the idle hook when a turn finishes and does not let it block", async () => {
+    const onIdle = vi.fn(async () => { throw new Error("cos down"); });
+    const { broker } = setup({}, { onIdle });
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+
+    await broker.markIdle("s1");
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(onIdle).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }));
+
+    await broker.markIdle("s1");
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
   it("does not let a user release another user's sandbox", async () => {
     const { broker } = setup();
     await broker.ensure(req("u1", "s1"));
@@ -291,6 +341,33 @@ describe("SandboxBroker.release and pause", () => {
     const resumed = await broker.ensure(req("u1", "s1"));
     expect(resumed).toMatchObject({ sandboxId: first.sandboxId, runtimeStatus: "resumed" });
     expect(provider.created.filter((c) => c.sessionId === "s1")).toHaveLength(1);
+  });
+
+  it("wakes a paused sandbox without creating another, and refuses when nothing is left to resume", async () => {
+    const { broker, provider, store } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+    expect((await store.get(first.sandboxId))!.endpoint).toBeNull();
+
+    const woken = await broker.wake("s1");
+    expect(woken).toMatchObject({ sandboxId: first.sandboxId, runtimeStatus: "resumed", reused: false });
+    expect(woken.endpoint).toMatch(/^http:\/\//);
+    expect((await store.get(first.sandboxId))!).toMatchObject({ status: "bound" });
+    expect(provider.created.filter((c) => c.sessionId === "s1")).toHaveLength(1);
+
+    await broker.release({ sessionId: "s1", reason: "user" });
+    await expect(broker.wake("s1")).rejects.toBeInstanceOf(SandboxNotFoundError);
+    expect(provider.created).toHaveLength(1);
+  });
+
+  it("does not wake a paused sandbox when the user is already at the active cap", async () => {
+    const { broker } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+    await broker.ensure(req("u1", "s2"));
+    await broker.ensure(req("u1", "s3"));
+
+    await expect(broker.wake("s1")).rejects.toBeInstanceOf(SandboxQuotaExceededError);
   });
 
   it("hands the latest checkpoint's state to the new sandbox and reports restored", async () => {

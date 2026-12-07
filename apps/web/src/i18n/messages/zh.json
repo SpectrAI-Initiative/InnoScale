@@ -974,6 +974,7 @@
     "deleteFailed": "删除失败",
     "deleted": "已删除",
     "workspaceMissing": "找不到这个工作空间",
+    "workspaceListLoadFailed": "工作空间列表暂时打不开",
     "renamePrompt": "新的会话名称",
     "workspaceRenamePrompt": "新的空间名称",
     "keepOneSession": "至少保留一个会话",

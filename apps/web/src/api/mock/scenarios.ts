@@ -13,7 +13,6 @@ export type MockScenario =
   | "unavailable"
   | "pin-mismatch"
   | "app-missing"
-  | "legacy"
   | "billing-midway"
   | "session-expiry"
   | "sandbox-recycled"
@@ -29,7 +28,6 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "unavailable",
   "pin-mismatch",
   "app-missing",
-  "legacy",
   "billing-midway",
   "session-expiry",
   "sandbox-recycled",

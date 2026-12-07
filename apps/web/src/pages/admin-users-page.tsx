@@ -6,7 +6,7 @@ import { useAuthUser } from "@/lib/hooks/use-auth";
 /**
  * `/admin/users`: business roles and access, for administrators only. Accounts
  * themselves live in Keycloak. Same gate as the Next page had: no admin role, or
- * authentication disabled, means back to the workspace list.
+ * authentication disabled, means back to `/`, which opens the latest workspace.
  */
 export function AdminUsersPage() {
   const { user, isAuthDisabled, isLoading } = useAuthUser();

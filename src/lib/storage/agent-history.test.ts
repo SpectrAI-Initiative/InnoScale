@@ -173,6 +173,38 @@ describe("createAgentHistoryStore", () => {
     expect((saved.messages[0].parts[0] as { text: string }).text).toBe("one plus more text");
   });
 
+  it("keeps an OpenCode snapshot on the session object and across a later message put", async () => {
+    const created = await store.createSession("user-a", "ws-1", "Lab notes");
+    const sessionId = created.session.id;
+    await store.putSessionMessages("user-a", "ws-1", sessionId, [textMessage("m1", "one")]);
+    await store.putOpenCodeSnapshot("user-a", "ws-1", sessionId, {
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-06T00:00:00.000Z",
+      messages: [{ id: "msg_1", type: "user", opencodeSessionId: "ses_oc" }],
+    });
+
+    const loaded = await store.getSession("user-a", "ws-1", sessionId);
+    expect(loaded.messages).toEqual([textMessage("m1", "one")]);
+    expect(loaded.opencode).toEqual({
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-06T00:00:00.000Z",
+      messages: [{ id: "msg_1", type: "user", opencodeSessionId: "ses_oc" }],
+    });
+    const raw = JSON.parse(cos.objects.get(store.sessionKey("user-a", "ws-1", sessionId))!.body);
+    expect(raw.opencode.format).toBe("opencode");
+    expect(raw.messages).toHaveLength(1);
+
+    await store.putSessionMessages("user-a", "ws-1", sessionId, [
+      textMessage("m1", "one"),
+      textMessage("m2", "two"),
+    ]);
+    const again = await store.getSession("user-a", "ws-1", sessionId);
+    expect(again.messages.map((message) => message.id)).toEqual(["m1", "m2"]);
+    expect(again.opencode?.format).toBe("opencode");
+  });
+
   it("rejects ids that would escape the owner prefix", async () => {
     await expect(store.listSessions("../other", "ws-1")).rejects.toThrow(/Invalid owner/);
     await expect(store.getSession("user-a", "ws-1", "sess/../x")).rejects.toThrow(/Invalid session/);

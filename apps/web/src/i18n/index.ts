@@ -22,7 +22,7 @@ export const LOCALES = ["zh", "en"] as const;
 
 export type Locale = (typeof LOCALES)[number];
 
-/** Same default the server used in src/i18n/request.ts. */
+/** Default locale for the SPA. */
 export const DEFAULT_LOCALE: Locale = "zh";
 
 /** Cookie the Next server read the locale from; kept so both apps agree. */

@@ -70,7 +70,8 @@ export const defaultHealthProbe: HealthProbe = async (url, signal) => {
 };
 
 const LABEL = "innoscale.sandbox";
-const CONTAINER_WORKDIR = "/workspace";
+/** Where the workspace folder is mounted inside a docker sandbox. */
+export const DOCKER_CONTAINER_WORKDIR = "/workspace";
 
 export interface DockerProviderOptions {
   config: DockerProviderConfig;
@@ -92,6 +93,10 @@ export class DockerSandboxProvider implements SandboxProvider {
   private readonly probe: HealthProbe;
   private readonly healthIntervalMs: number;
   private networkReady = false;
+  /** Password baked into a container at create time. Empty string means the container has none. */
+  private readonly passwords = new Map<string, string | null>();
+  /** Raw `docker inspect` env text, shared by password and relay-key reads. */
+  private readonly envText = new Map<string, string>();
 
   constructor(options: DockerProviderOptions) {
     this.config = options.config;
@@ -147,10 +152,10 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--cap-drop", "ALL",
       "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
       "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL",
-      "--mount", `type=bind,source=${hostPath},target=${CONTAINER_WORKDIR}`,
-      "--workdir", CONTAINER_WORKDIR,
+      "--mount", `type=bind,source=${hostPath},target=${DOCKER_CONTAINER_WORKDIR}`,
+      "--workdir", DOCKER_CONTAINER_WORKDIR,
       "--env", `INNOSCALE_SANDBOX_ID=${input.sandboxId}`,
-      "--env", `INNOSCALE_WORKSPACE_DIR=${CONTAINER_WORKDIR}`,
+      "--env", `INNOSCALE_WORKSPACE_DIR=${DOCKER_CONTAINER_WORKDIR}`,
     ];
     if (this.config.enforceDiskQuota) args.push("--storage-opt", `size=${input.tier.diskGiB}G`);
     if (this.config.endpointMode === "published") {
@@ -220,6 +225,36 @@ export class DockerSandboxProvider implements SandboxProvider {
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
     const args = ["exec", ...(options.input ? ["--interactive"] : []), providerRef, ...command];
     return this.runBinary(args, { input: options.input, timeoutMs: options.timeoutMs ?? 120_000 });
+  }
+
+  /**
+   * The password this container was started with. A later change to the
+   * control plane's OPENCODE_PASSWORD does not change a running sandbox, so
+   * the Gateway has to present the one the process is checking.
+   */
+  async runtimePassword(providerRef: string): Promise<string | null> {
+    const cached = this.passwords.get(providerRef);
+    if (cached !== undefined) return cached;
+    const password = passwordFromContainerEnv(await this.containerEnvText(providerRef));
+    this.passwords.set(providerRef, password);
+    return password;
+  }
+
+  async bakedEnv(providerRef: string, key: string): Promise<string | null> {
+    return envValueFromContainerEnv(await this.containerEnvText(providerRef), key);
+  }
+
+  private async containerEnvText(providerRef: string): Promise<string> {
+    const cached = this.envText.get(providerRef);
+    if (cached !== undefined) return cached;
+    const out = await this.run([
+      "inspect",
+      "--format",
+      "{{range .Config.Env}}{{println .}}{{end}}",
+      providerRef,
+    ]);
+    this.envText.set(providerRef, out);
+    return out;
   }
 
   async pause(providerRef: string): Promise<void> {
@@ -298,4 +333,34 @@ export class DockerSandboxProvider implements SandboxProvider {
       await new Promise((r) => setTimeout(r, this.healthIntervalMs));
     }
   }
+}
+
+/** One `KEY=value` from `docker inspect` env lines. Values may contain `=`. */
+export function envValueFromContainerEnv(text: string, key: string): string | null {
+  for (const line of text.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    if (line.slice(0, eq) !== key) continue;
+    const value = line.slice(eq + 1);
+    return value || null;
+  }
+  return null;
+}
+
+/**
+ * The runtime password from `docker inspect` env lines. `OPENCODE_PASSWORD`
+ * wins over the legacy name. Values may themselves contain `=`.
+ */
+export function passwordFromContainerEnv(text: string): string | null {
+  let legacy: string | null = null;
+  for (const line of text.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq);
+    const value = line.slice(eq + 1);
+    if (!value) continue;
+    if (key === "OPENCODE_PASSWORD") return value;
+    if (key === "OPENCODE_SERVER_PASSWORD") legacy = value;
+  }
+  return legacy;
 }

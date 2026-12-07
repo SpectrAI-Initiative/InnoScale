@@ -54,8 +54,6 @@ export type { MockAppFormat, MockRequest, MockResponse, MockScenario };
 const MISMATCH_PIN = "mock-v2";
 /** Pin that has no App build, for the app-missing scenario (the state before the Runtime owner publishes one). */
 const MISSING_PIN = "unpublished-pin";
-/** Where the legacy Next app runs locally, for the legacy scenario. */
-const LEGACY_APP_URL = "http://127.0.0.1:3000";
 /** How long ago the account fell into arrears in the mock, so the card has a duration to show. */
 const ARREARS_MS = (2 * 24 + 7) * 60 * 60 * 1000;
 
@@ -548,11 +546,10 @@ export function createMockApi(options: MockOptions = {}) {
     // Reserved Agent runtime endpoints (contract with the control plane).
     compile("GET", "/api/agent-runtime/config", () =>
       json(200, {
-        agentRuntime: scenarioOf() === "legacy" ? "legacy" : "opencode",
+        agentRuntime: "opencode",
         opencodeGatewayBaseUrl: "/api/opencode",
         opencodeAppBaseUrl: "/opencode-app",
         activePin: MOCK_RUNTIME_PIN,
-        legacyAppUrl: scenarioOf() === "legacy" ? LEGACY_APP_URL : null,
       })),
     compile("GET", `${collection}/:sessionId/runtime`, (params) => runtimeGet(params.sessionId)),
     compile("POST", `${collection}/:sessionId/runtime`, (params, request) => {

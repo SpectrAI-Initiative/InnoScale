@@ -63,6 +63,11 @@ export class FakeSandboxProvider implements SandboxProvider {
     return this.instances.get(providerRef)?.running === true;
   }
 
+  async bakedEnv(providerRef: string, key: string): Promise<string | null> {
+    const value = this.instances.get(providerRef)?.input.env[key];
+    return value ? value : null;
+  }
+
   pause? = async (providerRef: string): Promise<void> => {
     const instance = this.instances.get(providerRef);
     if (!instance) throw new Error("no such instance");

@@ -1,3 +1,6 @@
+/** Set after app logout so /login|/register can finish Keycloak SSO logout once. */
+export const KEYCLOAK_LOGOUT_COOKIE = "INNOSCALE_keycloak_logout";
+
 export interface OidcConfig {
   issuer: string;
   clientId: string;

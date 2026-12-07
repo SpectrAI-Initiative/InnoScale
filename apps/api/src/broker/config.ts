@@ -102,16 +102,23 @@ const envSchema = z.object({
   SANDBOX_AGS_DATA_STORAGE: z.string().trim().optional(),
 });
 
+function isMappedPath(value: string | undefined): boolean {
+  if (!value) return false;
+  // Stored paths are POSIX. The docker host side may be a Windows path.
+  return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
+}
+
 function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ from: string; to: string }> {
   if (!raw) return [];
   return raw.split(",").map((pair) => {
     const [from, to] = pair.split("=").map((s) => s?.trim());
-    if (!from?.startsWith("/") || !to?.startsWith("/")) {
+    if (!from?.startsWith("/") || !isMappedPath(to)) {
       throw new SandboxConfigError(
         `${name} entry "${pair}" must look like /stored/path=/target/path`,
       );
     }
-    return { from: from.replace(/\/+$/, ""), to: to.replace(/\/+$/, "") };
+    const host = to!.replace(/\\/g, "/").replace(/\/+$/, "");
+    return { from: from.replace(/\/+$/, ""), to: host };
   });
 }
 
@@ -242,7 +249,10 @@ export function assertRuntimeEnvAllowed(env: Record<string, string> | undefined)
       throw new SandboxConfigError(`Invalid runtime env name "${key}"`);
     }
     const secretLike = /(API_KEY|SECRET|PASSWORD|TOKEN|PRIVATE_KEY)$/.test(key) || /^(TENCENTCLOUD_|COS_|AUTH_|DATABASE_)/.test(key);
-    if (secretLike && !key.startsWith("INNOSCALE_RELAY_")) {
+    // The sandbox's own basic-auth password. The control plane generates it and
+    // the Gateway presents it; it is not a platform credential.
+    const sandboxOwnPassword = key === "OPENCODE_PASSWORD" || key === "OPENCODE_SERVER_PASSWORD";
+    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword) {
       throw new SandboxConfigError(
         `Runtime env "${key}" looks like a platform secret; only short-lived INNOSCALE_RELAY_* credentials may enter a sandbox`,
       );

@@ -24,6 +24,8 @@ InnoScale 的前端 SPA：登录态、工作区、会话 rail、设置，以及�
 
 ## 怎么跑
 
+根目录 `npm run dev` 会同时起本包和 `apps/api`。下面的命令只起前端。
+
 ```bash
 npm --prefix apps/web ci
 
@@ -33,7 +35,7 @@ VITE_API_MOCK=1 npm --prefix apps/web run dev        # http://127.0.0.1:5173
 # 2) 连控制面（apps/api，默认 8787）
 npm --prefix apps/web run dev
 
-# 3) 控制面还没部署时，先连现有的 Next 应用（3000）
+# 3) 经本机 gateway（与线上同形：/api → api）
 WEB_API_PROXY_TARGET=http://127.0.0.1:3000 npm --prefix apps/web run dev
 ```
 
@@ -41,7 +43,7 @@ PowerShell 写环境变量：`$env:VITE_API_MOCK = "1"; npm --prefix apps/web ru
 
 真实的 Keycloak 登录只在 Nginx gateway 后面能走通（回调地址是正式域名），本地单独起 `vite` 时请用 mock 模式。`WEB_AUTH_PROXY_TARGET` 可以把 `/auth` 代理到 Keycloak，但解决不了回调域名的问题。
 
-生产形态是 `vite build` 出来的静态目录，由 Nginx 托管：`/` 走静态文件（深链接要回退到 `index.html`），`/api` 反代控制面，`/opencode-app` 托管官方 App 构建物。**这部分 Nginx / Compose 配置还没做**，见文末。
+生产形态：Compose 服务 `web` 托管 `vite build` 产物；gateway 把 `/` → web、全部 `/api` → `api`、`/opencode-app` → web。分层见 `docs/架构.md`。
 
 ## 校验
 
@@ -59,13 +61,12 @@ npm --prefix apps/web run build:mock-app   # 手工重建仿真界面；平时�
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `VITE_AGENT_RUNTIME` | `legacy` | `AGENT_RUNTIME` 的构建期兜底：`legacy` 或 `opencode`。控制面的 `/api/agent-runtime/config` 存在时以它为准，不用重新构建就能切 |
+| `VITE_AGENT_RUNTIME` | `opencode` | `AGENT_RUNTIME` 的构建期兜底；I7 后仅 `opencode`。控制面的 `/api/agent-runtime/config` 存在时以它为准 |
 | `VITE_API_MOCK` | 关 | `1` 时启用本地 mock。生产构建里设置它会直接报错 |
 | `VITE_MOCK_RUNTIME_SCENARIO` | `ok` | mock 的默认场景，见下表 |
 | `VITE_MOCK_APP_FORMAT` | `iframe` | 仿真界面用哪种构建挂进页面：`iframe`（整页，放进同源 iframe）或 `module`（同页挂载）。地址里加 `?app=module` 可临时切换 |
 | `VITE_OPENCODE_GATEWAY_URL` | `/api/opencode` | Agent Gateway，必须同源 |
 | `VITE_OPENCODE_APP_BASE_URL` | `/opencode-app` | 官方 App 构建物的根路径，必须同源 |
-| `VITE_LEGACY_APP_URL` | 无 | 过渡期旧版 Next 应用的地址；legacy 模式的提示里会给出链接 |
 | `VITE_SUPPORT_EMAIL`、`VITE_APP_VERSION` | — | 设置页显示的联系邮箱和版本号 |
 | `WEB_API_PROXY_TARGET` | `http://127.0.0.1:8787` | 开发服务器把 `/api` 代理到哪里 |
 | `WEB_AUTH_PROXY_TARGET` | 不代理 | 设置后把 `/auth` 代理到 Keycloak |
@@ -91,7 +92,6 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 | `unavailable` | 控制面接口还没上线（HTTP 404） |
 | `app-missing` | 运行时在跑，但官方 App 构建物还没发布 |
 | `pin-mismatch` | 官方 App 与运行时不是同一个 pin（仿真界面另有一个别名 pin `mock-v2`） |
-| `legacy` | `AGENT_RUNTIME=legacy` 的提示和旧版入口链接 |
 
 另外两个不在场景表里的状态：浏览器断网时对话区上方出现「网络已断开」横幅，界面保持不动，恢复后自动消失；在另一个标签页退出登录，本页会立刻回到登录入口并带上回跳地址。重新登录后的那条提示只在「登录在用户使用期间失效」时出现：未登录时新打开的页面登录后不提示，在别的标签页退出登录后本页重新登录也不提示。
 
@@ -175,9 +175,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 ## 还没做的
 
 - **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway。和真实运行时之间的链路：对运行时这一侧已经用冒烟脚本第 5 关验证过；浏览器一级用另一个探针页面（`apps/api/src/smoke/probe-app/`，按 2.1.4 的协议说话）把这套页面接到真实控制面上走通了（第 6 关）；真实构建物到了再做原生渲染的验收。都在 `docs/开发说明.md`。
-- **Nginx / Compose 接入**（切流时做）：静态托管、深链接回退、`/api` 反代控制面、`/opencode-app` 托管。
-- **删除旧路径**（波次 4，I7）：`src/app/api/agent/**`、`src/components/agent/**`、`src/lib/agent/agent-stream-manager.ts`、`plugins/`、`bin.innoscale`、`AGENT_RUNTIME=legacy` 分支。现在生产仍走 Next，等真链路验收通过后再删。
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。
 - **旧面板里官方 App 没有对应物的功能**没有迁移，需要产品决定去留：Buddy 陪伴、记忆面板、费用显示、上下文压缩对话框、四种 agent 模式、技能斜杠补全。
 - 右侧文件预览（`?file=`）保留可用，但原先由旧聊天面板的「打开文件」触发，现在只能通过地址打开。
-- Deep Research、技能库、文献库的数据接口仍由现有 Next 后端提供。
+- 产品 API（auth / workspaces / DR / 技能 / 文献等）已在 `apps/api`；Compose 无 Next 业务容器。细节见 `docs/架构.md`。

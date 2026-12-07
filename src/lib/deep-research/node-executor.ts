@@ -1,4 +1,4 @@
-import { relayErrorFromText } from "@/lib/ai/remote-agent-proxy";
+import { relayErrorFromText } from "@/lib/ai/relay-error";
 import { buildLeadRolePromptBlock } from "./role-registry";
 import { usageMeter } from "@/lib/runtime/billing-contract/default";
 import type { ReplyUsage } from "@/lib/runtime/billing-contract/types";

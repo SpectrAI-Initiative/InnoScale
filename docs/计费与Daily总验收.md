@@ -30,7 +30,7 @@
 本文是计费子系统与 Daily 人工验收的**唯一权威文档**：含产品原则、架构边界、数据与 API 契约、环境门禁、完整用户体验验收步骤、出门条与签收。不依赖其它产品需求附录。
 
 - 分支基线：`jinglin/billing-fullstack`（起点 `0e95d2f`）。
-- 验收环境：本机 Daily `http://127.0.0.1:3000`（应用容器 + 同域 Nginx gateway → daily Keycloak / daily 业务 MySQL / daily 计费 MySQL）。**无预发。未签收前不对生产切流。**
+- 验收环境：本机 Daily `http://127.0.0.1:3000`（`web` + `api` + 同域 Nginx gateway → daily Keycloak / daily 业务 MySQL / daily 计费 MySQL）。**无预发。未签收前不对生产切流。** 分层见 [架构.md](./架构.md)。
 - 状态：2026-12-05 机器验收收口（§11）；2026-12-06 将 OneID 通过标准改回**同源弹窗**（与 `jinglin/oneid-billing-vibeui-fullstack` 一致），并补齐 §11.13 P1 回滚检查单 / §11.14 生产邮件门禁。**Daily §7.2 / §8 主路径已绿**；生产计费冒烟见 §11.11。**§10 人签与 §11.14 真实邮件实测仍待完成后方可切流**。
 - 原则：每一步以**用户能感知的结果**为准，不只看接口 200。
 - 范围边界：本分支**不含** `apps/`（OpenCode 控制面属 `local/opencode-runtime-billing-accept`）。上线包与工作树不得夹带未跟踪的 `apps/`。
@@ -408,10 +408,10 @@ PR 建议标题：`feat(billing): credit ledger with 5k period grant`。
 | #11 | 隔离库测窗口前后 | 截止后无新赠送；旧额度留存 |
 | #12 | PR/审查 | 无明文密钥；不计费写云配置 |
 
-关首赠测 U3：在 `.env.docker.local` 设 `BILLING_FREE_GRANT_ENABLED=false`，保持 `BILLING_ENFORCEMENT_ENABLED=true`，重建应用容器：
+关首赠测 U3：在 `.env.docker.local` 设 `BILLING_FREE_GRANT_ENABLED=false`，保持 `BILLING_ENFORCEMENT_ENABLED=true`，重建 `api`（及依赖它的 gateway 流量）：
 
 ```text
-docker compose --env-file .env.docker.local -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml up -d --no-build --no-deps innoscale
+docker compose --env-file .env.docker.local -f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml up -d --no-build --no-deps web api
 ```
 
 首页可访问后再注册 U3。
@@ -794,7 +794,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 | R1 | 业务库 / 计费库分离 | prod 业务与计费不同 MySQL 实例；迁移脚本用 `@@server_uuid` 防同机误迁 | `biz=172.17.16.11` ≠ `bill=172.17.16.10` | ✅ |
 | R2 | 备份可用 | 业务库与计费库均可按腾讯云自动备份或各自 `mysqldump` 恢复；密钥不进 git | 控制台自动备份策略已核对（见运维笔记，勿贴连接串） | ✅ |
 | R3 | 镜像保留 | `docker-up-online` 升级前记下并保留上一版 `innoscale` 镜像 tag / image id，直到登录、工作区、模型回复均正常 | 2026-12-05 演练：升级前保留旧镜像；冒烟失败可 `up` 回旧 tag | ✅ |
-| R4 | Compose 回滚 | `docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml stop` 后，用上一版代码/镜像 `up -d --no-build innoscale`；gateway 一并恢复 | 演练步骤写入本表；证书场景另见 R5 | ✅ |
+| R4 | Compose 回滚 | `docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml stop` 后，用上一版代码/镜像 `up -d --no-build web api`；gateway 一并恢复 | 演练步骤写入本表；证书场景另见 R5 | ✅ |
 | R5 | HTTPS 回滚 | 有 TLS 时：三文件（含 https overlay）`stop` → 仅基础+online `up`；或撤 `deploy/tls/` 后重启。回滚后清 Secure Cookie 再登 | `docs/开发说明.md` HTTPS 回滚段 | ✅ |
 | R6 | 配置回滚 | 线上 env 仅经 SSM `innoscale-docker-online` 物化；回滚密封字段后 `ssm-env publish`（仅密封）再 `docker-up-online`；勿手改容器内明文后当正式态 | 2026-12-05 materialize OK | ✅ |
 | R7 | 数据面 | Agent 会话在 COS prod 桶；回滚应用不自动清 COS。切库到 `innoscale` 前勿删旧库 `innoclaw` | 桶与库边界已在架构图核对 | ✅ |

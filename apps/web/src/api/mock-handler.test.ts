@@ -149,13 +149,10 @@ describe("mock control plane: Agent runtime scenarios", () => {
     await expect(mock.handle(request("GET", "/opencode-app/unpublished-pin/manifest.json"))).resolves.toMatchObject({ status: 404 });
   });
 
-  it("legacy: the switch still points at the legacy runtime and names the legacy app", async () => {
-    await expect(api("legacy").handle(request("GET", "/api/agent-runtime/config"))).resolves.toMatchObject({
-      status: 200,
-      body: { agentRuntime: "legacy", legacyAppUrl: "http://127.0.0.1:3000" },
-    });
+  it("runtime config always reports opencode after I7", async () => {
     await expect(api("ok").handle(request("GET", "/api/agent-runtime/config"))).resolves.toMatchObject({
-      body: { agentRuntime: "opencode", legacyAppUrl: null },
+      status: 200,
+      body: { agentRuntime: "opencode", activePin: MOCK_RUNTIME_PIN },
     });
   });
 

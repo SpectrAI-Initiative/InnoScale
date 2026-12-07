@@ -100,7 +100,15 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       productSessions: ["alice/ws-alice/ses_example", "alice/ws-alice/ses_chat1"],
       runtime: { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: PIN, forceDeny: ["webfetch"] },
     });
-    options = { config: loadConfig({}), logger: false, deps: memory.deps };
+    options = {
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    };
     app = await buildApp(options);
   });
 
@@ -301,7 +309,15 @@ describe("the runtime of a session, as the frontend asks for it", () => {
         productSessions: ["alice/ws-alice/ses_example"],
         runtime: { baseUrl: "http://127.0.0.1:1", password: PASSWORD, sandboxId: "static-sidecar", pin: PIN, forceDeny: [] },
       });
-      const offlineApp = await buildApp({ config: loadConfig({}), logger: false, deps: offline.deps });
+      const offlineApp = await buildApp({
+        config: loadConfig({
+          OPENCODE_PASSWORD: "runtime-password",
+          RELAY_KEY: "relay-key",
+          DEEPSEEK_API_KEY: "sk-test",
+        }),
+        logger: false,
+        deps: offline.deps,
+      });
       try {
         const response = await post(offlineApp, { intent: "continue" });
 

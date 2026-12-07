@@ -3,14 +3,13 @@ import { useTheme } from "next-themes";
 import { useLocaleSwitch } from "@/i18n/locale-context";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
-import { UserRound, SlidersHorizontal, LifeBuoy, ChevronRight, LogOut, RefreshCw, PenLine, CreditCard, BarChart3 } from "lucide-react";
+import { ChevronRight, LogOut, RefreshCw } from "lucide-react";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useFontSize } from "@/lib/hooks/use-font-size";
 import { FONT_OPTIONS, useFontFamily } from "@/lib/hooks/use-font-family";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import { ConversationStyleSettings, SubscriptionSettings, UsageSettings } from "./settings-extras";
-
-const SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL || "support@innoscale.ai";
+import { SETTINGS_SECTIONS, SUPPORT_EMAIL, type SettingsSection } from "./settings-nav";
 
 /** account rows read a timestamp; a missing one stays a quiet dash */
 function formatTime(iso?: string | null) {
@@ -27,10 +26,24 @@ function formatTime(iso?: string | null) {
   });
 }
 
-export function SettingsView({ onBack }: { onBack: () => void }) {
+export function SettingsView({
+  onBack,
+  section: sectionProp,
+  onSectionChange,
+}: {
+  onBack: () => void;
+  section?: SettingsSection;
+  onSectionChange?: (section: SettingsSection) => void;
+}) {
   const t = useTranslations("shell");
   const { user } = useAuthUser();
-  const [section, setSection] = useState<"account" | "general" | "style" | "subscription" | "usage" | "support">("account");  const [pending, setPending] = useState(false);
+  const [localSection, setLocalSection] = useState<SettingsSection>(sectionProp ?? "account");
+  const section = sectionProp ?? localSection;
+  const setSection = (next: SettingsSection) => {
+    setLocalSection(next);
+    onSectionChange?.(next);
+  };
+  const [pending, setPending] = useState(false);
 
   const logout = async () => {
     setPending(true);
@@ -42,15 +55,6 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
     }
   };
 
-  const items: { id: "account" | "general" | "style" | "subscription" | "usage" | "support"; label: string; icon: typeof UserRound }[] = [
-    { id: "account", label: "账号与安全", icon: UserRound },
-    { id: "general", label: "通用", icon: SlidersHorizontal },
-    { id: "style", label: "对话风格", icon: PenLine },
-    { id: "subscription", label: "订阅", icon: CreditCard },
-    { id: "usage", label: "用量", icon: BarChart3 },
-    ...(SUPPORT_EMAIL ? [{ id: "support" as const, label: "联系支持", icon: LifeBuoy }] : []),
-  ];
-
   return (
     <div className="st-view">
       <nav className="st-nav">
@@ -60,7 +64,7 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
           </button>
           <span className="st-navttl">设置</span>
         </div>
-        {items.map((item) => {
+        {SETTINGS_SECTIONS.map((item) => {
           const Icon = item.icon;
           return (
             <button key={item.id} type="button" className={`st-navitem${section === item.id ? " on" : ""}`} onClick={() => setSection(item.id)}>

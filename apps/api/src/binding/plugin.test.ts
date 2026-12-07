@@ -65,7 +65,15 @@ describe("session binding", () => {
       productSessions: ["alice/ws-alice/ses_chat1", "alice/ws-alice/ses_chat2"],
       runtime,
     });
-    options = { config: loadConfig({}), logger: false, deps: memory.deps };
+    options = {
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    };
   });
 
   async function bind(body: object | undefined, as: AuthContext | null = alice) {
@@ -252,7 +260,14 @@ describe("session binding", () => {
   });
 
   it("does not expose the binding routes without runtime dependencies", async () => {
-    const app = await buildApp({ config: loadConfig({}), logger: false });
+    const app = await buildApp({
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+    });
     try {
       const health = await app.inject({ method: "GET", url: "/health" });
       expect(health.statusCode).toBe(200);

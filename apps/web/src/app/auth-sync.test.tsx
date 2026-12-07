@@ -138,10 +138,14 @@ describe("AuthSync", () => {
   it("does not start a sign-in trip from a public page", () => {
     auth.expired = true;
     auth.user = null;
-    renderSync("/login");
-
-    expect(FakeChannel.instances[0].postMessage).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem(REAUTH_FLAG)).toBeNull();
+    for (const path of ["/", "/login"]) {
+      cleanup();
+      vi.mocked(FakeChannel.instances[0].postMessage).mockClear();
+      sessionStorage.clear();
+      renderSync(path);
+      expect(FakeChannel.instances[0].postMessage).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(REAUTH_FLAG)).toBeNull();
+    }
   });
 
   it("does nothing while authentication is disabled", () => {

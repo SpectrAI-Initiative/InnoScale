@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { mayAccessBinding } from "../binding/access";
+import { SandboxError } from "../broker/errors";
 import { GATEWAY } from "../contract";
 import type { AppDeps, RuntimeTarget } from "../deps";
 import type { RuntimeSession } from "../runtime-sessions";
@@ -32,6 +33,8 @@ export interface GatewayPluginOptions {
   authenticate: AppDeps["authenticate"];
   runtimeSessions: AppDeps["runtimeSessions"];
   runtime: RuntimeTarget;
+  /** Per-sandbox address. Absent means every binding uses `runtime`. */
+  runtimeFor?: AppDeps["runtimeFor"];
 }
 
 type Log = FastifyRequest["log"];
@@ -62,11 +65,16 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
   app.addContentTypeParser("*", keepRaw);
 
   /** The browser's headers without anything that identifies the browser, plus the runtime's directory and credentials. */
-  function headersFor(incoming: IncomingHttpHeaders, directory: string): Headers {
+  function headersFor(incoming: IncomingHttpHeaders, directory: string, runtime: RuntimeTarget): Headers {
     const headers = carryOver(incoming, CLIENT_ONLY);
     headers["x-opencode-directory"] = encodeURIComponent(directory);
-    if (options.runtime.password) headers["authorization"] = basicAuth(options.runtime.password);
+    for (const [name, value] of Object.entries(runtime.extraHeaders ?? {})) headers[name] = value;
+    if (runtime.password) headers["authorization"] = basicAuth(runtime.password);
     return headers;
+  }
+
+  function runtimeOf(binding: RuntimeSession): Promise<RuntimeTarget> {
+    return options.runtimeFor ? options.runtimeFor(binding) : Promise.resolve(options.runtime);
   }
 
   /** Headers for a request whose response the Gateway reads itself: never compressed. */
@@ -96,6 +104,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
   async function admitsSession(
     sessionId: string,
     binding: RuntimeSession,
+    runtime: RuntimeTarget,
     headers: Headers,
     log: Log,
   ): Promise<boolean> {
@@ -103,7 +112,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
 
     // Not being able to ask the runtime at all is not a decision about the session.
     const response = await ask(
-      targetFor(options.runtime, `/api/session/${encodeURIComponent(sessionId)}`, binding.directory),
+      targetFor(runtime, `/api/session/${encodeURIComponent(sessionId)}`, binding.directory),
       "GET",
       readableHeaders(headers),
     );
@@ -153,14 +162,25 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       return reply.code(403).send({ error: "This route is not available through the gateway" });
     }
 
-    const headers = headersFor(request.headers, binding.directory);
+    let runtime: RuntimeTarget;
+    try {
+      runtime = await runtimeOf(binding);
+    } catch (error) {
+      if (reply.raw.destroyed) return reply;
+      request.log.error({ err: error, productSessionId }, "runtime is not reachable");
+      if (error instanceof SandboxError) {
+        return reply.code(error.httpStatus).send({ error: error.message, code: error.code });
+      }
+      return reply.code(502).send({ error: "Agent runtime is unavailable" });
+    }
+    const headers = headersFor(request.headers, binding.directory, runtime);
     if ("sessionId" in decision) {
       // An unrecorded session needs a lookup. Not being able to ask the runtime
       // is not "this session is not yours": the browser is told the runtime is
       // down, so a retry makes sense once it is back.
       let admitted: boolean;
       try {
-        admitted = await admitsSession(decision.sessionId, binding, headers, request.log);
+        admitted = await admitsSession(decision.sessionId, binding, runtime, headers, request.log);
       } catch (error) {
         if (reply.raw.destroyed) return reply;
         request.log.error({ err: error, path }, "runtime lookup failed");
@@ -227,7 +247,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     if (json) outgoing = Buffer.from(JSON.stringify(json));
 
     const upstreamRequest = send(
-      targetFor(options.runtime, forwardedPath, binding.directory, incoming.search),
+      targetFor(runtime, forwardedPath, binding.directory, incoming.search),
       method,
       intercept ? readableHeaders(headers) : headers,
       outgoing,

@@ -1,9 +1,6 @@
-# Requires Docker Compose >= 2.24.4. Apply after the online override.
+# Apply after the online override. Nginx owns 80/443; api gets Secure cookies.
 services:
-  innoscale:
-    ports: !override
-      # Keep the port the environment file chose, but stop publishing it.
-      - "127.0.0.1:${PUBLISH_PORT:-3000}:3000"
+  api:
     environment:
       AUTH_COOKIE_SECURE: "true"
   https:
@@ -16,5 +13,6 @@ services:
       - ./deploy/nginx/upgrade.conf:/etc/nginx/conf.d/upgrade.conf:ro
       - ./deploy/tls:/etc/nginx/tls:ro
     depends_on:
-      - innoscale
+      - web
+      - api
     restart: unless-stopped

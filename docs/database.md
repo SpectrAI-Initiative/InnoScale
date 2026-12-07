@@ -62,7 +62,7 @@
 
 本地默认连 **云上 daily 业务库**，不启本机 mysqld，也不启 Compose MySQL 镜像。首次联调或公网 IP 变更后，须先把本机公网 IP 以 `A.B.C.D/32` 写入 daily 实例安全组入站规则（仅 `cdb-8at3x0p6` / `innoscale-biz-daily`；协议端口 `TCP:3306`）。完整步骤见 [开发说明](./开发说明.md) §3.1。
 
-`docker-up-local`：materialize SSM → 校验 `DATABASE_URL` → 校验 Keycloak → 只启动 `innoscale` 容器。
+`docker-up-local`：materialize SSM → 校验 `DATABASE_URL` → 校验 Keycloak → 启动 `web`、`api` 与 gateway（可选 `opencode`）。
 
 `docker-compose.local.yml` 里的 `mysql` 服务挂在 profile `compose-mysql` 下，仅在明确需要容器库时才启用。
 
@@ -80,7 +80,7 @@ TEST_DATABASE_URL=mysql://user:password@host:port/innoscale_test npm test
 
 - 表结构以 `src/lib/db/schema.ts` 为准。改完后执行 `npx drizzle-kit generate`，提交 `drizzle/` 下新生成的文件。
 - 应用启动时会自动执行未执行过的迁移。多个实例同时启动时，用 MySQL 的 `GET_LOCK` 保证只有一个在跑迁移。
-- 基线：`drizzle/0000_init_mysql.sql`；OIDC：`drizzle/0018_oidc_identity.sql`；沙箱管家（Broker）：`drizzle/0002_sandbox_broker.sql`；Agent 运行时会话映射：`drizzle/0003_agent_runtime_sessions.sql`。daily / prod 的 `innoscale` 库已按前两个建好 schema，`0002` 和 `0003` 由应用容器启动时自动执行。
+- 基线：`drizzle/0000_init_mysql.sql`；OIDC：`drizzle/0018_oidc_identity.sql`；沙箱管家（Broker）：`drizzle/0002_sandbox_broker.sql`；Agent 运行时会话映射：`drizzle/0003_agent_runtime_sessions.sql`。daily / prod 的 `innoscale` 库已按前两个建好 schema，`0002` 和 `0003` 由 **`api` 控制面启动时**自动执行（Compose 服务 `api`，见 [架构.md](./架构.md)）。
 - `0018` 是手写迁移，之前没有快照，`drizzle-kit generate` 会把 OIDC 两张表当成新表重复生成。`drizzle/meta/0002_snapshot.json` 起已与 `schema.ts` 对齐，之后再生成就是增量。
 - `agent_runtime_sessions` 的迁移在 2026-12-05 从 `0002` 改成了 `0003`：Broker 的 `0002_sandbox_broker` 先提交，两者撞号。迁移器只按时间戳判断“执行过没有”，所以一个在改名前执行过旧 `0002_agent_runtime_sessions` 的库（只可能是用 `feature/opencode-runtime` 或个人分支启动过的本地库；daily / prod 没有执行过），启动时会报 `Table 'agent_runtime_sessions' already exists`，并且不会建 Broker 的两张表。处理：本地库删库重建最省事；要保留数据，就手工执行 `drizzle/0002_sandbox_broker.sql`，再往 `__drizzle_migrations` 补两行，`hash` 和 `created_at` 取 `drizzle/meta/_journal.json` 里对应条目的 `hash` 和 `when`。
 - `agent_runtime_sessions` 只由控制面 `apps/api` 读写，一个产品会话一行，`product_session_id`（Agent History 里的 `AgentSessionMeta.id`）唯一。它记这个产品会话运行在哪：`workspace_id`、`owner_user_id`（工作区所有者）、`directory`（规范化后的工作区目录）、`sandbox_id`、`runtime_pin`，以及 `opencode_session_ids`（JSON 数组，这个产品会话下创建的全部 OpenCode 会话；`opencode_session_id` 是其中第一个，可为空）。`state` 是 `pending` 或 `ready`，`l2_checkpoint_key` 留给检查点。它不是对话正文的存储，正文仍在 COS。

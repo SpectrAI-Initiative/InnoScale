@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
+import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
@@ -77,7 +78,15 @@ describe("gateway", () => {
       workspaces,
       runtime: { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: "2.1.4", forceDeny: ["shell"] },
     });
-    options = { config: loadConfig({}), logger: false, deps: memory.deps };
+    options = {
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    };
     await memory.runtimeSessions.bind({
       productSessionId: PRODUCT,
       workspaceId: "ws-alice",
@@ -194,6 +203,23 @@ describe("gateway", () => {
       expect((await via("PUT", "/api/experimental/mcp/github", { body: "{}" })).statusCode).toBe(403);
       expect((await via("POST", "/api/shell", { body: '{"command":"id"}' })).statusCode).toBe(403);
       expect(fake.requests).toHaveLength(0);
+    });
+
+    it("returns the sandbox error when the runtime cannot be reached, instead of an internal 500", async () => {
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxProviderError("Sandbox sbx_paused has no endpoint");
+      };
+      const down = await via("GET", "/api/session/ses_live");
+      expect(down.statusCode).toBe(502);
+      expect(down.json()).toMatchObject({ code: "sandbox_provider_error" });
+      expect(fake.requests).toHaveLength(0);
+
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxQuotaExceededError(2, ["other"]);
+      };
+      const capped = await via("GET", "/api/session/ses_live");
+      expect(capped.statusCode).toBe(429);
+      expect(capped.json()).toMatchObject({ code: "sandbox_quota_exceeded" });
     });
 
     it("keeps the runtime session of the path to the binding", async () => {

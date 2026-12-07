@@ -1,8 +1,6 @@
-# Online VM. Reachable at http://<vm-ip>:${PUBLISH_PORT:-3000}
+# Online VM. Reachable at http://<vm-ip>:${PUBLISH_PORT:-3000} via gateway.
 services:
-  innoscale:
-    container_name: innoscale
+  api:
+    container_name: innoscale-api
     env_file:
       - .env.docker.online
-    ports:
-      - "${PUBLISH_PORT:-3000}:3000"

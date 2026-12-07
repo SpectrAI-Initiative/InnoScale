@@ -2,7 +2,7 @@
 # https://localhost:8443 while plain http://127.0.0.1:3000 stays reachable.
 # Apply after docker-compose.yml and docker-compose.local.yml.
 services:
-  innoscale:
+  api:
     environment:
       # Secure cookies require the browser to reach the app over HTTPS.
       AUTH_COOKIE_SECURE: "true"
@@ -16,5 +16,6 @@ services:
       - ./deploy/nginx/upgrade.conf:/etc/nginx/conf.d/upgrade.conf:ro
       - ./deploy/tls-local:/etc/nginx/tls:ro
     depends_on:
-      - innoscale
+      - web
+      - api
     restart: unless-stopped

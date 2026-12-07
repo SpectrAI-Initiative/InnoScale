@@ -1,8 +1,9 @@
 # InnoScale Sandbox / Agent in Sandbox 弹性扩容需求
 
-> **地位**：需求 + 架构设计说明（实现前权威）。  
+> **地位**：需求稿（设计意图）。**现行运行拓扑与代码分层以 [架构.md](./架构.md) 为准**；出门条以 [Agent-in-Sandbox与OpenCode脱Next总验收.md](./Agent-in-Sandbox与OpenCode脱Next总验收.md) 为准。  
 > **产品核心**：**Agent in Sandbox**——Agent 的执行生命在隔离沙箱里；沙箱可回收，但**上下文必须可离线持久化并可恢复**；稳定认知进入 **Agent Memory（可注入提示词的一等能力）**，而不是只靠 COS 对话 transcript，也不是现网几乎未闭环的 `notes`。  
-> **相关现状**：工具在应用容器 `execInWorkspace`；工作区在 `/research`；**对话**在 COS；**运行时上下文无离线权威**；`notes` / `MemoryPanel` / `/api/agent/memory` 有写入但**未注入 Agent 主循环**（`buildMemorySystemSection` 未接线），壳层也未挂载 `NotesPanel`——**不能当 L3 权威**。  
+> **相关现状（需求起草时）**：工具曾在应用容器 `execInWorkspace`；工作区在 `/research`；**对话**在 COS。现行执行面已是控制面 Broker + OpenCode 沙箱（见架构.md）。  
+
 > **协作边界**：Billing 只输出余额/资格；本子系统属执行面 + Agent 上下文面，不得与 Billing 表/配置袋混用。  
 > **与 K8s 无关**：不依赖自建 Kubernetes / `K8S_*`。  
 > **选型结论（默认）**：腾讯云 **Agent 沙箱（AGS）** 优先；独享保障缺口时回退 **CVM**。详见 §4.2。  

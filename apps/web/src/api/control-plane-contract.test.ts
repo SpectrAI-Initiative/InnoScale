@@ -46,7 +46,6 @@ describe("the control plane's answers, from the file both sides share", () => {
       opencodeGatewayBaseUrl: "/api/opencode",
       opencodeAppBaseUrl: "/opencode-app",
       activePin: "2.1.4",
-      legacyAppUrl: null,
       source: "control-plane",
       warning: null,
     });

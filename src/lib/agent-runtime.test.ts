@@ -13,29 +13,27 @@ afterEach(() => {
 });
 
 describe("getAgentRuntime", () => {
-  it("runs the legacy loop when the switch is unset or blank", () => {
-    expect(getAgentRuntime()).toBe("legacy");
-    expect(getAgentRuntime(undefined)).toBe("legacy");
-    expect(getAgentRuntime("   ")).toBe("legacy");
+  it("defaults to opencode when the switch is unset or blank", () => {
+    expect(getAgentRuntime()).toBe("opencode");
+    expect(getAgentRuntime(undefined)).toBe("opencode");
+    expect(getAgentRuntime("   ")).toBe("opencode");
   });
 
-  it("allows each engine by name, ignoring case and surrounding space", () => {
-    expect(getAgentRuntime("legacy")).toBe("legacy");
+  it("allows opencode by name, ignoring case and surrounding space", () => {
     expect(getAgentRuntime("opencode")).toBe("opencode");
     expect(getAgentRuntime(" OpenCode ")).toBe("opencode");
   });
 
-  it("rejects anything else instead of guessing an engine", () => {
+  it("rejects legacy and anything else instead of guessing an engine", () => {
+    expect(() => getAgentRuntime("legacy")).toThrow(/AGENT_RUNTIME/);
     expect(() => getAgentRuntime("opencode-latest")).toThrow(/AGENT_RUNTIME/);
     expect(() => getAgentRuntime("1")).toThrow(/AGENT_RUNTIME/);
   });
 });
 
 describe("isOpencodeRuntime", () => {
-  it("hands /api/agent over only for the opencode engine", () => {
-    expect(isOpencodeRuntime()).toBe(false);
-    process.env.AGENT_RUNTIME = "legacy";
-    expect(isOpencodeRuntime()).toBe(false);
+  it("is true for the only remaining engine", () => {
+    expect(isOpencodeRuntime()).toBe(true);
     process.env.AGENT_RUNTIME = "opencode";
     expect(isOpencodeRuntime()).toBe(true);
   });

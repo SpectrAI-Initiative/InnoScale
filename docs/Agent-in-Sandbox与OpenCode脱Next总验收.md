@@ -104,7 +104,7 @@ Nginx
 | Agent UI | `useChat` / `agent-panel` / 自研工具卡 | 官方 `@opencode/app` 嵌进 `#opencode-slot` |
 | 工具 | `createAgentTools` + `execInWorkspace` | 只用 OpenCode 内置工具；仓库无 `plugins/` |
 | 部署入口 | `next start` / standalone Next | 生产 Compose：**无** Next 业务入口 |
-| 开关 | （无或默认 legacy） | 过渡期 `AGENT_RUNTIME=opencode`；**I7 后删除 legacy** |
+| 开关 | （无或默认 legacy） | **现行仅** `AGENT_RUNTIME=opencode`（legacy 已删） |
 | 配额 | 与编排抢应用机 | 第 3 个活跃 ensure → **429** + 可读文案 |
 | 欠费 | 进程内门闩 | 控制面 402 + `code: billing_rejected` + `billing` 块；**Broker 调用次数为 0** |
 
@@ -114,13 +114,13 @@ Nginx
 
 ### 4.1 命令（全部退出码 0）
 
-根仓（过渡期仍含 Next 构建物时）：
+根仓（`src/app` 可残留对照；Compose 不启动 Next）：
 
 ```bash
 npm run lint
 npm test
 npx tsc --noEmit
-NEXT_TELEMETRY_DISABLED=1 npm run build   # 含 verify:standalone；I7 后以无 Next 生产入口为准改门禁
+npm run build   # apps/web（Vite）+ apps/api（tsup）；不再跑 Next / verify:standalone
 ```
 
 控制面与前端（**本架构必跑**）：

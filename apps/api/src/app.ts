@@ -1,9 +1,12 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import { bindingPlugin } from "./binding/plugin";
 import { runtimeRoutesPlugin } from "./binding/runtime-routes";
+import { sandboxRoutesPlugin } from "./broker/routes";
 import type { Config } from "./config";
 import type { AppDeps } from "./deps";
 import { gatewayPlugin } from "./gateway/plugin";
+import { closeProductSession } from "./product/close-session";
+import { productPlugin } from "./product/plugin";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 
 export interface AppOptions {
@@ -41,13 +44,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
     await app.register(bindingPlugin, { prefix: "/api/agent-runtime", ...sessionRoutes });
     // No prefix: the frontend's paths sit beside the Next app's workspace routes.
-    await app.register(runtimeRoutesPlugin, { ...sessionRoutes, checkEligibility: deps.checkEligibility });
+    await app.register(runtimeRoutesPlugin, {
+      ...sessionRoutes,
+      checkEligibility: deps.checkEligibility,
+      acquireSandbox: deps.acquireSandbox,
+      runtimeFor: deps.runtimeFor,
+    });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
       authenticate: deps.authenticate,
       runtimeSessions: deps.runtimeSessions,
       runtime: deps.runtime,
+      runtimeFor: deps.runtimeFor,
     });
+    await app.register(productPlugin, {
+      authenticate: deps.authenticate,
+      closeProductSession: (input) =>
+        closeProductSession({
+          userId: input.userId,
+          sessionId: input.sessionId,
+          broker: deps.sandboxBroker ?? null,
+          runtimeSessions: deps.runtimeSessions,
+        }),
+    });
+    if (deps.sandboxBroker) {
+      await app.register(sandboxRoutesPlugin, {
+        authenticate: deps.authenticate,
+        broker: deps.sandboxBroker,
+      });
+    }
   }
 
   app.setErrorHandler((error: FastifyError, request, reply) => {

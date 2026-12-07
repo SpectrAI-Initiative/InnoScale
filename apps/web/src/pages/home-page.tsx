@@ -1,7 +1,48 @@
+import { Navigate } from "react-router";
+import { GuestHome } from "@/components/shell/guest-home";
 import { WelcomeScreen } from "@/components/shell/welcome-screen";
+import { useTranslations } from "@/i18n";
+import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useWorkspaceRoots } from "@/lib/hooks/use-workspace-roots";
+import { useWorkspaces } from "@/lib/hooks/use-workspaces";
+import { latestWorkspacePath } from "@/lib/workspaces/landing";
 
+/**
+ * `/` stays a real route. Signed-out visitors see the conversation shell and
+ * only leave for login when they choose to. A signed-in user who already has
+ * a workspace goes into the latest one. The create-workspace form is only for
+ * an account that has none. A failed list must not look like an empty account.
+ */
 export function HomePage() {
+  const t = useTranslations("shell");
+  const { user, isAuthDisabled, isLoading: authLoading } = useAuthUser();
+
+  if (authLoading) {
+    return <main className="grid h-screen place-items-center text-sm text-muted-foreground">{t("loading")}</main>;
+  }
+  if (!isAuthDisabled && !user) return <GuestHome />;
+  return <SignedInHome />;
+}
+
+function SignedInHome() {
+  const t = useTranslations("shell");
   const roots = useWorkspaceRoots();
+  const { workspaces, isLoading, error, mutate } = useWorkspaces();
+
+  if (isLoading) {
+    return <main className="grid h-screen place-items-center text-sm text-muted-foreground">{t("loading")}</main>;
+  }
+
+  if (error) {
+    return (
+      <main className="flex h-screen flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <p>{t("workspaceListLoadFailed")}</p>
+        <button type="button" className="underline underline-offset-4" onClick={() => void mutate()}>{t("retry")}</button>
+      </main>
+    );
+  }
+
+  const destination = latestWorkspacePath(workspaces);
+  if (destination) return <Navigate to={destination} replace />;
   return <WelcomeScreen workspaceRoots={roots} />;
 }

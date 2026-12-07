@@ -2,7 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AuthContext } from "@/types/auth";
 import { APP_BASE_PATH, GATEWAY } from "../contract";
-import type { AppDeps, WorkspaceBinding } from "../deps";
+import type { AppDeps, SandboxPlacement, WorkspaceBinding } from "../deps";
 import type { RuntimeSession, RuntimeState } from "../runtime-sessions";
 import { mayAccessBinding } from "./access";
 
@@ -137,6 +137,7 @@ export async function ensureBinding(
   request: FastifyRequest,
   auth: AuthContext,
   input: { workspaceId: string; productSessionId: string },
+  placement?: SandboxPlacement,
 ): Promise<BindingResult> {
   const access = await resolveAccess(options, request, auth, input);
   if ("refusal" in access) return access;
@@ -145,9 +146,9 @@ export async function ensureBinding(
     ...input,
     ownerUserId: access.workspace.ownerUserId,
     runtime: RUNTIME,
-    directory: access.workspace.directory,
-    sandboxId: options.runtime.sandboxId,
-    runtimePin: options.runtime.pin,
+    directory: placement?.directory ?? access.workspace.directory,
+    sandboxId: placement?.sandboxId ?? options.runtime.sandboxId,
+    runtimePin: placement?.runtimePin ?? options.runtime.pin,
   });
   return { session, created: !access.existing };
 }

@@ -1,0 +1,169 @@
+import path from "node:path";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { checkWorkspacePathsAccess } from "@/lib/auth/workspace-access";
+import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
+import {
+  createDirectory,
+  listDirectory,
+  readFile,
+  readFileBuffer,
+  writeFile,
+} from "@/lib/files/filesystem";
+import type { AuthContext } from "@/types/auth";
+import {
+  exceptionStatus,
+  objectBody,
+  requireUser,
+  sendError,
+  type ProductRouteOptions,
+} from "./http";
+
+const MIME_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  stl: "model/stl",
+  obj: "text/plain",
+  ply: "application/x-ply",
+  vtk: "application/x-vtk",
+  vtp: "application/x-vtk",
+  gltf: "model/gltf+json",
+  glb: "model/gltf-binary",
+  fbx: "application/octet-stream",
+  dae: "model/vnd.collada+xml",
+  "3ds": "application/x-3ds",
+  "3mf": "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+  pcd: "application/octet-stream",
+};
+
+function queryPath(request: FastifyRequest): string | null {
+  const raw = (request.query as { path?: unknown }).path;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+async function provisioningPath(auth: AuthContext, target: string): Promise<string | null> {
+  try {
+    return resolveProvisioningPath(auth, target);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * File browse/read/raw/write/mkdir.
+ * Browse and mkdir use provisioning roots; read, raw, and write require the
+ * path to sit inside a workspace the caller already owns.
+ */
+export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, options) => {
+  app.get("/api/files/browse", async (request, reply) => {
+    try {
+      const dirPath = queryPath(request);
+      if (!dirPath) return sendError(reply, 400, "Missing path parameter");
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const canonical = await provisioningPath(auth, dirPath);
+      if (!canonical) return sendError(reply, 403, "Path access denied");
+
+      const entries = await listDirectory(canonical);
+      return reply.send(entries);
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to browse directory");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  app.get("/api/files/read", async (request, reply) => {
+    try {
+      const filePath = queryPath(request);
+      if (!filePath) return sendError(reply, 400, "Missing path parameter");
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const check = await checkWorkspacePathsAccess(auth, [filePath]);
+      if (!check.ok) return sendError(reply, 403, "Path access denied");
+
+      const content = await readFile(filePath);
+      return reply.send({ content });
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to read file");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  app.get("/api/files/raw", async (request, reply) => {
+    try {
+      const filePath = queryPath(request);
+      if (!filePath) return sendError(reply, 400, "Missing path parameter");
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const check = await checkWorkspacePathsAccess(auth, [filePath]);
+      if (!check.ok) return sendError(reply, 403, "Path access denied");
+
+      const buffer = await readFileBuffer(filePath);
+      const ext = path.extname(filePath).slice(1).toLowerCase();
+      const contentType = MIME_TYPES[ext] || "application/octet-stream";
+      return reply
+        .code(200)
+        .header("Content-Type", contentType)
+        .header("Content-Disposition", "inline")
+        .header("Content-Length", buffer.length.toString())
+        .send(buffer);
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to read file");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  app.post("/api/files/write", async (request, reply) => {
+    try {
+      const body = objectBody(request);
+      const filePath = body.path;
+      const content = body.content;
+      if (typeof filePath !== "string" || !filePath || content === undefined) {
+        return sendError(reply, 400, "Missing path or content");
+      }
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const check = await checkWorkspacePathsAccess(auth, [filePath]);
+      if (!check.ok) return sendError(reply, 403, "Path access denied");
+
+      await writeFile(filePath, String(content));
+      return reply.send({ success: true });
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to write file");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  app.post("/api/files/mkdir", async (request, reply) => {
+    try {
+      const body = objectBody(request);
+      const dirPath = body.path;
+      if (typeof dirPath !== "string" || !dirPath) {
+        return sendError(reply, 400, "Missing path");
+      }
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const canonical = await provisioningPath(auth, dirPath);
+      if (!canonical) return sendError(reply, 403, "Path access denied");
+
+      await createDirectory(canonical);
+      return reply.send({ success: true });
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to create directory");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+};

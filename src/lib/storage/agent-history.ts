@@ -30,10 +30,26 @@ export type AgentHistoryIndex = {
   activeSessionId: string;
 };
 
+/**
+ * OpenCode message list copied into COS before the sandbox disappears.
+ * `messages` are the runtime's own objects (each tagged with `opencodeSessionId`
+ * when the payload is an object). Old UIMessage history stays on `messages`
+ * of the session record and is not rewritten into this shape.
+ */
+export type OpenCodeTranscriptSnapshot = {
+  version: 1;
+  format: "opencode";
+  syncedAt: string;
+  messages: unknown[];
+  /** Set when a later page or runtime session was not fetched. */
+  truncated?: boolean;
+};
+
 export type AgentSessionRecord = {
   version: 1;
   session: AgentSessionMeta;
   messages: UIMessage[];
+  opencode?: OpenCodeTranscriptSnapshot;
 };
 
 export type CosOps = {
@@ -127,6 +143,22 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
   }
 }
 
+export function parseOpenCodeSnapshot(value: unknown): OpenCodeTranscriptSnapshot | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const snapshot = value as Partial<OpenCodeTranscriptSnapshot>;
+  if (snapshot.version !== 1 || snapshot.format !== "opencode" || !Array.isArray(snapshot.messages)) {
+    return undefined;
+  }
+  if (typeof snapshot.syncedAt !== "string" || snapshot.syncedAt.length === 0) return undefined;
+  return {
+    version: 1,
+    format: "opencode",
+    syncedAt: snapshot.syncedAt,
+    messages: snapshot.messages,
+    ...(snapshot.truncated === true ? { truncated: true } : {}),
+  };
+}
+
 function parseRecord(body: string | null): AgentSessionRecord | null {
   if (!body) return null;
   try {
@@ -134,6 +166,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
     if (!parsed || parsed.version !== 1 || !parsed.session || !HISTORY_ID_RE.test(parsed.session.id)) {
       return null;
     }
+    const opencode = parseOpenCodeSnapshot(parsed.opencode);
     return {
       version: 1,
       session: {
@@ -146,6 +179,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
           : 0,
       },
       messages: sanitizeStoredMessages(parsed.messages),
+      ...(opencode ? { opencode } : {}),
     };
   } catch {
     return null;
@@ -266,6 +300,7 @@ export function createAgentHistoryStore(options: {
         updatedAt: nowIso(),
       },
       messages: stripFilePartsForStorage(sanitizeStoredMessages(record.messages)),
+      ...(record.opencode ? { opencode: record.opencode } : {}),
     };
     sanitized.session.messageCount = sanitized.messages.length;
     const body = JSON.stringify(sanitized);
@@ -286,6 +321,7 @@ export function createAgentHistoryStore(options: {
       const mergedMessages = options?.replace
         ? sanitized.messages
         : mergeMessageLists(existing?.messages ?? [], sanitized.messages);
+      const opencode = sanitized.opencode ?? existing?.opencode;
       const merged: AgentSessionRecord = {
         version: 1,
         session: {
@@ -295,6 +331,7 @@ export function createAgentHistoryStore(options: {
           updatedAt: nowIso(),
         },
         messages: mergedMessages,
+        ...(opencode ? { opencode } : {}),
       };
       const nextEtag = await writeObject(key, JSON.stringify(merged), {
         ifMatch: current.etag,
@@ -406,7 +443,12 @@ export function createAgentHistoryStore(options: {
       const { record, etag } = await readSessionRecord(ownerUserId, workspaceId, id);
       const session = record?.session ?? meta;
       const messages = record?.messages ?? [];
-      return { session, messages, etag };
+      return {
+        session,
+        messages,
+        etag,
+        ...(record?.opencode ? { opencode: record.opencode } : {}),
+      };
     },
     /**
      * Read-only: unlike the other reads it neither creates the default session
@@ -442,6 +484,7 @@ export function createAgentHistoryStore(options: {
           version: 1,
           session: current?.session ?? meta,
           messages: sanitized,
+          ...(current?.opencode ? { opencode: current.opencode } : {}),
         },
         options?.etag ?? currentEtag,
         { replace: options?.replace },
@@ -455,6 +498,70 @@ export function createAgentHistoryStore(options: {
         }
       });
       return { session: record.session, messages: record.messages, etag };
+    },
+    /**
+     * Writes an OpenCode transcript onto the product session object in COS.
+     * UIMessage `messages` already stored for that session are left in place.
+     * The session must already be in the workspace index (the rail created it).
+     */
+    async putOpenCodeSnapshot(
+      ownerUserId: string,
+      workspaceId: string,
+      sessionId: string,
+      snapshot: OpenCodeTranscriptSnapshot,
+    ) {
+      const id = assertHistoryId(sessionId, "session");
+      const parsed = parseOpenCodeSnapshot(snapshot);
+      if (!parsed) throw new AgentHistoryRequestError("Invalid OpenCode snapshot");
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      const meta = index?.sessions.find((session) => session.id === id);
+      if (!meta) throw new AgentHistoryRequestError("Session not found");
+
+      const key = sessionKey(ownerUserId, workspaceId, id);
+      let written = false;
+      for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
+        const current = await readObject(key);
+        let messages: unknown[] = [];
+        let sessionMeta: AgentSessionMeta = meta;
+        if (current) {
+          try {
+            const existing = JSON.parse(current.body) as Partial<AgentSessionRecord>;
+            if (Array.isArray(existing.messages)) messages = existing.messages;
+            if (existing.session && existing.session.id === id) {
+              sessionMeta = { ...meta, ...existing.session, id };
+            }
+          } catch {
+            messages = [];
+          }
+        }
+        const body = JSON.stringify({
+          version: 1,
+          session: {
+            ...sessionMeta,
+            messageCount: Math.max(messages.length, parsed.messages.length),
+            updatedAt: parsed.syncedAt,
+          },
+          messages,
+          opencode: parsed,
+        });
+        try {
+          if (current?.etag) await writeObject(key, body, { ifMatch: current.etag });
+          else await writeObject(key, body, { ifNoneMatch: "*" });
+          written = true;
+          break;
+        } catch (error) {
+          if (error instanceof CosPreconditionError) continue;
+          throw error;
+        }
+      }
+      if (!written) throw new Error("Failed to write OpenCode transcript snapshot");
+
+      await mutateIndex(ownerUserId, workspaceId, (latest) => {
+        const session = latest.sessions.find((item) => item.id === id);
+        if (!session) return;
+        session.messageCount = Math.max(session.messageCount, parsed.messages.length);
+        session.updatedAt = parsed.syncedAt;
+      });
     },
     async migrateIfEmpty(
       ownerUserId: string,

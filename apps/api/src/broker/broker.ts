@@ -50,10 +50,15 @@ export interface BrokerDeps {
   checkpoints?: CheckpointHooks;
   /**
    * Runs after a successful checkpoint and before the instance goes away
-   * (e.g. the control plane's L3 memory promotion). Failures are logged and
-   * never block the release.
+   * (release or pause). The control plane copies the OpenCode transcript into
+   * COS here. Failures are logged and never block reclaim.
    */
   onBeforeRelease?: (record: SandboxRecord, reason: ReleaseReason) => Promise<void>;
+  /**
+   * Runs when a turn goes idle (`markIdle`) while the sandbox is still up.
+   * Same best-effort rule as `onBeforeRelease`.
+   */
+  onIdle?: (record: SandboxRecord) => Promise<void>;
   now?: () => Date;
   newId?: (kind: "sandbox" | "event") => string;
   logger?: BrokerLogger;
@@ -97,6 +102,7 @@ export class SandboxBroker {
   private readonly provider: SandboxProvider;
   private readonly checkpoints?: CheckpointHooks;
   private readonly onBeforeRelease?: BrokerDeps["onBeforeRelease"];
+  private readonly onIdle?: BrokerDeps["onIdle"];
   private readonly now: () => Date;
   private readonly newId: (kind: "sandbox" | "event") => string;
   private readonly log: BrokerLogger;
@@ -110,6 +116,7 @@ export class SandboxBroker {
     this.provider = deps.provider;
     this.checkpoints = deps.checkpoints;
     this.onBeforeRelease = deps.onBeforeRelease;
+    this.onIdle = deps.onIdle;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? defaultId;
     this.log = deps.logger ?? consoleLogger;
@@ -143,6 +150,94 @@ export class SandboxBroker {
     } finally {
       this.inflight.delete(input.sessionId);
     }
+  }
+
+  /**
+   * Make a session's existing sandbox reachable again. A paused sandbox is
+   * resumed; one that is already running is reused. This never creates a
+   * sandbox, so opening a conversation cannot skip `continue` and its billing
+   * check. The Gateway calls it when the stored endpoint is gone.
+   */
+  async wake(sessionId: string): Promise<EnsureResult> {
+    if (this.config.mode === "off") throw new SandboxDisabledError();
+    const existing = this.inflight.get(sessionId);
+    if (existing) {
+      const result = await existing.promise;
+      return { ...result, reused: true };
+    }
+
+    const live = await this.store.findLiveBySession(sessionId);
+    if (!live) throw new SandboxNotFoundError();
+
+    const raced = this.inflight.get(sessionId);
+    if (raced) {
+      if (raced.userId !== live.userId) throw new SandboxOwnershipError();
+      const result = await raced.promise;
+      return { ...result, reused: true };
+    }
+
+    const promise = this.wakeOnce(live);
+    this.inflight.set(sessionId, { userId: live.userId, promise });
+    try {
+      return await promise;
+    } finally {
+      this.inflight.delete(sessionId);
+    }
+  }
+
+  private async wakeOnce(live: SandboxRecord): Promise<EnsureResult> {
+    const input: EnsureInput = {
+      userId: live.userId,
+      workspaceId: live.workspaceId,
+      sessionId: live.sessionId,
+      workspacePath: "/",
+    };
+    if (live.status === "bound" || live.status === "busy") return this.reuse(live, input, false);
+    if (live.status === "creating") return this.waitForCreate(live, input, false);
+    if (live.status !== "paused") throw new SandboxNotFoundError();
+
+    const decision = await this.store.withUserLock(live.userId, async () => {
+      const current = await this.store.get(live.id);
+      if (!current || current.status !== "paused") return { kind: "stale" as const };
+      const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES);
+      if (active.length >= this.config.maxPerUser) {
+        await this.event("quota_rejected", null, live.userId, live.sessionId, {
+          limit: this.config.maxPerUser,
+          activeSessionIds: active.map((r) => r.sessionId),
+        });
+        throw new SandboxQuotaExceededError(
+          this.config.maxPerUser,
+          active.map((r) => r.sessionId),
+        );
+      }
+      const platformActive = await this.store.countByStatus(ACTIVE_STATUSES);
+      if (platformActive >= this.config.maxInstances) {
+        await this.event("capacity_rejected", null, live.userId, live.sessionId, {
+          active: platformActive,
+          maxInstances: this.config.maxInstances,
+        });
+        throw new SandboxCapacityError();
+      }
+      if (this.breaker.isOpen()) {
+        const retryAfterSec = this.breaker.retryAfterSec();
+        await this.event("circuit_open", null, live.userId, live.sessionId, { retryAfterSec });
+        throw new SandboxCircuitOpenError(retryAfterSec);
+      }
+      const nowIso = this.now().toISOString();
+      const reserved = await this.store.update(current.id, {
+        status: "creating",
+        statusDetail: "resuming",
+        updatedAt: nowIso,
+      });
+      return { kind: "resume" as const, record: reserved ?? current };
+    });
+
+    if (decision.kind === "stale") {
+      const current = await this.store.findLiveBySession(live.sessionId);
+      if (!current) throw new SandboxNotFoundError();
+      return this.wakeOnce(current);
+    }
+    return this.resume(decision.record);
   }
 
   private async ensureOnce(input: EnsureInput, allowRetry: boolean): Promise<EnsureResult> {
@@ -232,7 +327,7 @@ export class SandboxBroker {
 
     switch (decision.kind) {
       case "reuse":
-        return this.reuse(decision.record, input, allowRetry);
+        return this.reuse(decision.record, input, allowRetry, env);
       case "wait":
         return this.waitForCreate(decision.record, input, allowRetry);
       case "resume":
@@ -242,12 +337,28 @@ export class SandboxBroker {
     }
   }
 
-  private async reuse(record: SandboxRecord, input: EnsureInput, allowRetry: boolean): Promise<EnsureResult> {
+  private async reuse(
+    record: SandboxRecord,
+    input: EnsureInput,
+    allowRetry: boolean,
+    env: Record<string, string> = {},
+  ): Promise<EnsureResult> {
     if (record.providerRef && !(await this.provider.isAlive(record.providerRef, record.endpoint))) {
       // Never hand out a dead endpoint (OpenCode 需求 §7.2 释放路径).
       await this.markFailed(record, "runtime not answering on reuse");
       if (allowRetry) return this.ensureOnce(input, false);
       throw new SandboxProviderError("The sandbox stopped responding. Try again.");
+    }
+    const wantedRelayKey = env.INNOSCALE_RELAY_KEY;
+    if (wantedRelayKey && record.providerRef && this.provider.bakedEnv) {
+      const baked = await this.provider.bakedEnv(record.providerRef, "INNOSCALE_RELAY_KEY");
+      if (baked && baked !== wantedRelayKey) {
+        // The model calls the control plane with the key baked at create time.
+        // A later rotation makes every reply 401 until this instance is replaced.
+        await this.markFailed(record, "relay key rotated");
+        if (allowRetry) return this.ensureOnce(input, false);
+        throw new SandboxProviderError("The sandbox relay key is stale. Try again.");
+      }
     }
     const updated = await this.store.update(record.id, {
       lastActiveAt: this.now().toISOString(),
@@ -480,6 +591,16 @@ export class SandboxBroker {
     return this.provider.accessHeaders(record.providerRef);
   }
 
+  /**
+   * Basic-auth password the instance was started with, or null when this
+   * provider cannot read one back. The Gateway uses it instead of the
+   * process password, which may have been rotated since the instance was created.
+   */
+  async runtimePassword(providerRef: string): Promise<string | null> {
+    if (!this.provider.runtimePassword) return null;
+    return this.provider.runtimePassword(providerRef);
+  }
+
   /** Gateway: a turn started. Busy sandboxes are never reaped as idle. */
   async markBusy(sessionId: string): Promise<void> {
     await this.setActivity(sessionId, "busy");
@@ -507,6 +628,7 @@ export class SandboxBroker {
     const nowIso = this.now().toISOString();
     await this.store.update(record.id, { status, lastActiveAt: nowIso, updatedAt: nowIso });
     await this.event(status === "busy" ? "busy" : "idle", record.id, record.userId, record.sessionId, null);
+    if (status === "bound") await this.runIdle(record);
   }
 
   /* ------------------------------------------------------- release */
@@ -557,6 +679,7 @@ export class SandboxBroker {
       return { sandboxId: record.id, status: "paused", checkpointId: record.lastCheckpointId };
     }
     const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
+    await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
     await this.provider.pause(record.providerRef);
     const nowIso = this.now().toISOString();
@@ -780,6 +903,18 @@ export class SandboxBroker {
       await this.onBeforeRelease(record, reason);
     } catch (error) {
       this.log.warn("before-release hook failed", {
+        sandboxId: record.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async runIdle(record: SandboxRecord): Promise<void> {
+    if (!this.onIdle) return;
+    try {
+      await this.onIdle(record);
+    } catch (error) {
+      this.log.warn("idle hook failed", {
         sandboxId: record.id,
         message: error instanceof Error ? error.message : String(error),
       });

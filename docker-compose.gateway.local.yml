@@ -1,11 +1,6 @@
 # Local same-origin gateway: browser stays on http://127.0.0.1:3000
-# / → app, /auth/ → cloud daily Keycloak, /api/opencode, /api/agent-runtime and a
-# session's /api/workspaces/<id>/agent-sessions/<id>/runtime → control plane
-# (api, resolved per request: optional until the "opencode" profile is on).
-# Requires Docker Compose >= 2.24.4 (!override).
+# / + /opencode-app → web (SPA), /auth/ → cloud daily Keycloak, /api/ → api.
 services:
-  innoscale:
-    ports: !override []
   gateway:
     image: nginx:stable-alpine
     ports:
@@ -14,5 +9,6 @@ services:
       - ./deploy/nginx/gateway.local.conf:/etc/nginx/conf.d/default.conf:ro
       - ./deploy/nginx/upgrade.conf:/etc/nginx/conf.d/upgrade.conf:ro
     depends_on:
-      - innoscale
+      - web
+      - api
     restart: unless-stopped

@@ -2,7 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AuthContext } from "@/types/auth";
 import { GATEWAY } from "../contract";
-import type { AppDeps, RuntimeTarget } from "../deps";
+import type { AppDeps, RuntimeTarget, SandboxPlacement } from "../deps";
 import { forcedDenyRules, withForcedRules } from "../gateway/policy";
 import {
   ask,
@@ -19,8 +19,12 @@ import { ensureBinding, resolveAccess, type BindingPluginOptions, type BindingRe
 
 /** The runtime switch and addresses the frontend starts from. */
 export interface RuntimeRoutesOptions extends BindingPluginOptions {
-  /** Billing eligibility and the sandbox limit, asked before a runtime is started. */
+  /** Billing eligibility, asked before a runtime is started. */
   checkEligibility?: AppDeps["checkEligibility"];
+  /** Broker ensure, after Billing and before the mapping is written. */
+  acquireSandbox?: AppDeps["acquireSandbox"];
+  /** Per-sandbox runtime address. Absent means the static sidecar. */
+  runtimeFor?: AppDeps["runtimeFor"];
 }
 
 /**
@@ -136,7 +140,8 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     let pending = starting.get(binding.id);
     if (!pending) {
       pending = (async () => {
-        const sessionId = await createRuntimeSession(options.runtime, binding, log);
+        const runtime = options.runtimeFor ? await options.runtimeFor(binding) : options.runtime;
+        const sessionId = await createRuntimeSession(runtime, binding, log);
         return options.runtimeSessions.updateSessionIds(binding.id, (ids) =>
           ids.includes(sessionId) ? ids : [...ids, sessionId],
         );
@@ -191,11 +196,21 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     const auth = await options.authenticate(request);
     if (!auth) return send(reply, UNAUTHORIZED);
 
-    // Billing's decision and the sandbox limit come before anything is started.
+    // Billing's decision comes before a sandbox is created.
     const refusal = await options.checkEligibility?.({ auth, ...input });
     if (refusal) return reply.code(refusal.status).send(refusal.body);
 
-    const result = await ensureBinding(options, request, auth, input);
+    const access = await resolveAccess(options, request, auth, input);
+    if ("refusal" in access) return send(reply, REFUSALS[access.refusal]);
+
+    let placement: SandboxPlacement | undefined;
+    if (options.acquireSandbox) {
+      const acquired = await options.acquireSandbox({ auth, ...input, directory: access.workspace.directory });
+      if ("refusal" in acquired) return reply.code(acquired.refusal.status).send(acquired.refusal.body);
+      placement = acquired;
+    }
+
+    const result = await ensureBinding(options, request, auth, input, placement);
     if ("refusal" in result) return send(reply, REFUSALS[result.refusal]);
 
     try {

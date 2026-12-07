@@ -2,12 +2,12 @@ import { ApiError, apiRequest } from "./http";
 
 /**
  * AGENT_RUNTIME: which engine handles Agent conversations.
- * "legacy" is the default until gate I4 and is removed after I7.
+ * After I7 only "opencode" remains.
  */
-export type AgentRuntimeMode = "legacy" | "opencode";
+export type AgentRuntimeMode = "opencode";
 
 export function parseAgentRuntimeMode(value: unknown): AgentRuntimeMode | null {
-  return value === "legacy" || value === "opencode" ? value : null;
+  return value === "opencode" ? value : null;
 }
 
 export interface AgentRuntimeConfig {
@@ -18,8 +18,6 @@ export interface AgentRuntimeConfig {
   opencodeAppBaseUrl: string;
   /** Pin in resource/opencode/pins/active.json, as reported by the control plane. */
   activePin: string | null;
-  /** Legacy Next app, linked from the legacy-mode notice while both frontends coexist. */
-  legacyAppUrl: string | null;
   /** Whether the control plane supplied the values or they are build-time fallbacks. */
   source: "control-plane" | "build";
   /** Why the control plane config was not used, when it was reachable but unusable. */
@@ -33,7 +31,6 @@ interface BuildEnv {
   VITE_AGENT_RUNTIME?: string;
   VITE_OPENCODE_GATEWAY_URL?: string;
   VITE_OPENCODE_APP_BASE_URL?: string;
-  VITE_LEGACY_APP_URL?: string;
 }
 
 function trimToNull(value: unknown): string | null {
@@ -49,32 +46,13 @@ function sameOriginPathOrNull(value: unknown, fallback: string): string {
   return trimmed.replace(/\/+$/, "") || fallback;
 }
 
-// eslint-disable-next-line no-control-regex -- detecting control characters is the purpose of this pattern
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-
-/**
- * A link the shell writes into an `href`: a same-origin path or an absolute
- * http(s) URL, and nothing that could be read as script or as another origin.
- */
-function linkOrNull(value: unknown): string | null {
-  const trimmed = trimToNull(value);
-  if (!trimmed || CONTROL_CHARS.test(trimmed)) return null;
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.includes("\\")) return trimmed;
-  try {
-    return /^https?:$/.test(new URL(trimmed).protocol) ? trimmed : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Values compiled into the bundle. The control plane config overrides them when present. */
 export function buildRuntimeConfig(env: BuildEnv = import.meta.env): AgentRuntimeConfig {
   return {
-    agentRuntime: parseAgentRuntimeMode(env.VITE_AGENT_RUNTIME) ?? "legacy",
+    agentRuntime: parseAgentRuntimeMode(env.VITE_AGENT_RUNTIME) ?? "opencode",
     opencodeGatewayBaseUrl: sameOriginPathOrNull(env.VITE_OPENCODE_GATEWAY_URL, DEFAULT_GATEWAY_URL),
     opencodeAppBaseUrl: sameOriginPathOrNull(env.VITE_OPENCODE_APP_BASE_URL, DEFAULT_APP_BASE_URL),
     activePin: null,
-    legacyAppUrl: linkOrNull(env.VITE_LEGACY_APP_URL),
     source: "build",
     warning: null,
   };
@@ -89,7 +67,6 @@ export function mergeRuntimeConfig(build: AgentRuntimeConfig, remote: unknown): 
     opencodeGatewayBaseUrl: sameOriginPathOrNull(value.opencodeGatewayBaseUrl, build.opencodeGatewayBaseUrl),
     opencodeAppBaseUrl: sameOriginPathOrNull(value.opencodeAppBaseUrl, build.opencodeAppBaseUrl),
     activePin: trimToNull(value.activePin),
-    legacyAppUrl: linkOrNull(value.legacyAppUrl) ?? build.legacyAppUrl,
     source: "control-plane",
     warning: null,
   };
@@ -100,8 +77,7 @@ export const RUNTIME_CONFIG_PATH = "/api/agent-runtime/config";
 /**
  * contract(xinping-liu): optional control-plane endpoint.
  *   GET /api/agent-runtime/config
- *   → { agentRuntime, opencodeGatewayBaseUrl, opencodeAppBaseUrl, activePin, legacyAppUrl? }
- * It lets AGENT_RUNTIME flip in one place without rebuilding the frontend.
+ *   → { agentRuntime, opencodeGatewayBaseUrl, opencodeAppBaseUrl, activePin }
  * Until it exists (404) the build-time values are used.
  */
 export async function loadRuntimeConfig(

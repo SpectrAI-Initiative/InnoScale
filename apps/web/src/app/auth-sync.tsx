@@ -6,8 +6,8 @@ import { subscribeAuthBroadcast, broadcastAuth } from "@/lib/auth/auth-broadcast
 import { markReauthentication, takeReauthenticationMark } from "@/lib/auth/reauth";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 
-/** Pages that make sense without a session; the others are gated by `RequireAuth`. */
-const PUBLIC_PATHS = new Set(["/login", "/register"]);
+/** Pages that make sense without a session. `/` is the signed-out conversation shell. */
+const PUBLIC_PATHS = new Set(["/", "/login", "/register"]);
 
 /**
  * Keeps the login state of this tab in step with the session and with the other

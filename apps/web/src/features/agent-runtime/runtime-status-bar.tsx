@@ -40,14 +40,11 @@ export function RuntimeStatusBar({
   warning,
 }: RuntimeStatusBarProps) {
   const t = useTranslations("agentRuntime");
-  const label =
-    mode === "legacy"
-      ? t("modeLegacy")
-      : !runtimePin
-        ? t("modeOpenCode")
-        : appPin && appPin !== runtimePin
-          ? t("modePinMismatch", { runtimePin, appPin })
-          : t("modeBadge", { pin: runtimePin });
+  const label = !runtimePin
+    ? t("modeOpenCode")
+    : appPin && appPin !== runtimePin
+      ? t("modePinMismatch", { runtimePin, appPin })
+      : t("modeBadge", { pin: runtimePin });
   const debug = t("debugTitle", {
     runtimePin: runtimePin ?? "—",
     appPin: appPin ?? "—",

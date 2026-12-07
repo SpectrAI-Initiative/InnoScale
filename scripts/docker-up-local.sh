@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local entrypoint on Ubuntu.
-# Uses cloud daily MySQL + cloud daily Keycloak; builds/starts app + Nginx gateway.
-# Browser stays on http://127.0.0.1:3000; /auth is proxied to daily Keycloak.
+# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
+# Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
 set -euo pipefail
 
@@ -244,8 +245,8 @@ COS_SECRET_KEY=
 TOKENHUB_SECRET_ID=
 TOKENHUB_SECRET_KEY=
 TOKENHUB_REGION=ap-guangzhou
-# Agent 运行时：legacy = Next 进程内的 AI SDK 循环；opencode = 经控制面 apps/api 的 OpenCode 2.1.4（见 docs/开发说明.md）。
-AGENT_RUNTIME=legacy
+# Agent 运行时：仅 opencode（经控制面 apps/api）。legacy UIMessage 循环已退役。
+AGENT_RUNTIME=opencode
 # 仅 opencode 需要：sidecar 密码与模型中转密钥。两处都要有值才能启动 opencode 运行时。
 OPENCODE_PASSWORD=${opencode_password}
 RELAY_KEY=${relay_key}
@@ -289,31 +290,23 @@ fi
 # Short names resolve to docker.io/library/...; some mirrors reject those lookups.
 # Prefer a localhost/ alias so BuildKit uses the local image without registry I/O.
 base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
-deps_image="${DEPS_IMAGE:-${INNOSCALE_DEPS_IMAGE:-innoscale-deps:24.04-node24.22.3}}"
 base_alias="${base_image#localhost/}"
 base_alias="localhost/${base_alias}"
-deps_alias="${deps_image#localhost/}"
-deps_alias="localhost/${deps_alias}"
 if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   echo "==> base image missing, building $base_image"
   bash "$root/scripts/docker-build-base.sh"
 fi
-if ! docker image inspect "$deps_image" >/dev/null 2>&1; then
-  echo "==> deps image missing, building $deps_image (skips npm ci in app build)"
-  bash "$root/scripts/docker-build-deps.sh"
-fi
 docker tag "$base_image" "$base_alias" >/dev/null
-docker tag "$deps_image" "$deps_alias" >/dev/null
 export BASE_IMAGE="$base_alias"
-export DEPS_IMAGE="$deps_alias"
-echo "==> using local build images BASE_IMAGE=$BASE_IMAGE DEPS_IMAGE=$DEPS_IMAGE"
+echo "==> using local build image BASE_IMAGE=$BASE_IMAGE"
 
-# AGENT_RUNTIME=opencode needs the "opencode" Compose profile (api + opencode services).
 agent_runtime="$(read_env_value AGENT_RUNTIME || true)"
-if [[ "${agent_runtime,,}" == "opencode" ]]; then
-  export COMPOSE_PROFILES="${COMPOSE_PROFILES:+${COMPOSE_PROFILES},}opencode"
-  echo "Agent runtime: opencode (starting api + opencode sidecar)"
+if [[ -n "$agent_runtime" && "${agent_runtime,,}" != "opencode" ]]; then
+  echo "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $agent_runtime" >&2
+  exit 1
 fi
+echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+echo "Agent runtime: opencode only"
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
 if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
@@ -325,7 +318,7 @@ if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
   echo "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:${publish_port} via gateway)"
 fi
 
-echo "==> building and starting app + gateway (cloud daily MySQL, same-origin /auth)"
+echo "==> building and starting web + api + opencode + gateway (daily MySQL, same-origin /auth)"
 docker compose \
   --env-file "$env_file" \
   "${compose_files[@]}" \
@@ -341,4 +334,4 @@ if command -v curl >/dev/null 2>&1; then
     echo "[warn] gateway /auth probe failed; check deploy/nginx/gateway.local.conf and daily Keycloak" >&2
   fi
 fi
-echo "http://127.0.0.1:${publish_port}"
+echo "Ready: http://127.0.0.1:${publish_port}  (/ → web, /api → api, /auth → Keycloak)"

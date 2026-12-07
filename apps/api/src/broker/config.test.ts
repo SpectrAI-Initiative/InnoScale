@@ -46,6 +46,9 @@ describe("readBrokerConfig", () => {
       readBrokerConfig({ ...remoteDocker, SANDBOX_DOCKER_PATH_MAP: "/research=/data/innoscale/research/" }).docker.pathMap,
     ).toEqual([{ from: "/research", to: "/data/innoscale/research" }]);
     expect(() => readBrokerConfig({ ...remoteDocker, SANDBOX_DOCKER_PATH_MAP: "research=/x" })).toThrow(SandboxConfigError);
+    expect(
+      readBrokerConfig({ ...remoteDocker, SANDBOX_DOCKER_PATH_MAP: "/research=D:\\InnoScale\\workspace" }).docker.pathMap,
+    ).toEqual([{ from: "/research", to: "D:/InnoScale/workspace" }]);
   });
 
   it("rejects malformed numbers", () => {
@@ -72,6 +75,10 @@ describe("assertRuntimeEnvAllowed", () => {
 
   it("allows relay credentials and ordinary settings", () => {
     expect(assertRuntimeEnvAllowed({ INNOSCALE_RELAY_TOKEN: "t", TZ: "UTC" })).toEqual({ INNOSCALE_RELAY_TOKEN: "t", TZ: "UTC" });
+  });
+
+  it("allows the sandbox's own OpenCode password", () => {
+    expect(assertRuntimeEnvAllowed({ OPENCODE_PASSWORD: "pw" })).toEqual({ OPENCODE_PASSWORD: "pw" });
   });
 
   it("rejects invalid names", () => {

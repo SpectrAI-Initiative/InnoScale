@@ -1,17 +1,15 @@
-export type AgentRuntime = "legacy" | "opencode";
+export type AgentRuntime = "opencode";
 
 /**
  * Which engine executes agent turns.
- * - `legacy`: the in-process AI SDK loop in `src/app/api/agent`.
- * - `opencode`: OpenCode through the control plane (`apps/api`).
- * Unset means `legacy`. Any other value is a configuration error and is
- * reported instead of being silently treated as one of the engines.
+ * After I7 only OpenCode through the control plane (`apps/api`) remains.
+ * Unset means `opencode`. Any other value (including retired `legacy`) is a
+ * configuration error and fails closed.
  */
 export function getAgentRuntime(value: string | undefined = process.env.AGENT_RUNTIME): AgentRuntime {
   const normalized = value?.trim().toLowerCase();
-  if (!normalized || normalized === "legacy") return "legacy";
-  if (normalized === "opencode") return "opencode";
-  throw new Error(`AGENT_RUNTIME must be "legacy" or "opencode", got "${value}"`);
+  if (!normalized || normalized === "opencode") return "opencode";
+  throw new Error(`AGENT_RUNTIME must be "opencode", got "${value}"`);
 }
 
 export function isOpencodeRuntime(): boolean {
