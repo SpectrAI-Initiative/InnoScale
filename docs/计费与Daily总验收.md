@@ -270,14 +270,14 @@ UI / OneID / 权限 / 合并包（模型、DR 角色、论文 PMC、PPTX、技�
 npm run lint
 npm test
 npx tsc --noEmit
-NEXT_TELEMETRY_DISABLED=1 npm run build
+npm run build
 ```
 
 启动与连通：
 
 1. 本机公网 IP 已加入 daily 业务库安全组（`innoscale-biz-mysql-daily`，入站 TCP 3306，来源 `A.B.C.D/32`）；`assert-mysql-url` 对 `DATABASE_URL` 与 `BILLING_DATABASE_URL` 均 OK。
 2. `scripts/docker-up-local.ps1`（或 `.sh`）成功；`127.0.0.1:3000`；OIDC discovery 200。
-3. 宿主机 `HOST_WORKSPACE_PATH`（默认 `./workspace`）存在且 **`users/` 可写**；容器 `nextjs` 能创建 `/research/users/<userId>`（否则 settings 曾 500 → 前端误报「AI 暂未就绪」）。
+3. 宿主机 `HOST_WORKSPACE_PATH`（默认 `./workspace`）存在且 **`users/` 可写**；`api` 容器能在挂载的 `/research/users/<userId>` 下建目录（否则 settings 曾 500 → 前端误报「AI 暂未就绪」）。
 4. 物化 env 含 `TOKENHUB_*`、`AUTH_SECRET`（≥32）、`DEEPSEEK_API_KEY`、`BILLING_*`；密钥未进 git。
 5. 迁移：`user_model_api_keys`（及 billing 侧对应）已在 Daily 目标库应用。
 6. Nginx `gateway.local.conf` / `gateway.online.conf` / `innoscale.conf`：对 `location = /auth/realms/innoscale/login-actions/action-token`，当 `Sec-Fetch-Dest: document` 时 **302** 到 `/?oneid=continue&$args`；iframe / XHR 仍直打 Keycloak。邮件验证不得死循环。
