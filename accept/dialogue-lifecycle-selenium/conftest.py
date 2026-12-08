@@ -1,0 +1,101 @@
+"""Pytest fixtures for dialogue-lifecycle Selenium acceptance (local Daily stack)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from selenium.webdriver.remote.webdriver import WebDriver
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from config import AcceptConfig, load_config  # noqa: E402
+from lib.api_client import BrowserApi  # noqa: E402
+from lib.auth import ensure_logged_in, workspace_id_from_url  # noqa: E402
+from lib.browser import create_driver  # noqa: E402
+from lib.pages.rail import RailPage  # noqa: E402
+from lib.pages.runtime import RuntimePage  # noqa: E402
+
+log = logging.getLogger("accept")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    reports = ROOT / "reports"
+    reports.mkdir(exist_ok=True)
+
+
+@pytest.fixture(scope="session")
+def cfg() -> AcceptConfig:
+    return load_config()
+
+
+@pytest.fixture(scope="session")
+def require_auth(cfg: AcceptConfig) -> AcceptConfig:
+    if not cfg.can_auth:
+        pytest.skip(
+            "未执行：缺少登录环境（"
+            + " / ".join(cfg.missing_auth)
+            + "）。对照 docs/对话生命周期验收.md §3：缺环境记未执行，不算功能失败。"
+        )
+    return cfg
+
+
+@pytest.fixture
+def driver(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
+    drv = create_driver(cfg)
+    drv.set_page_load_timeout(60)
+    drv.implicitly_wait(0)
+    try:
+        ensure_logged_in(drv, cfg)
+        yield drv
+    finally:
+        try:
+            drv.quit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@pytest.fixture
+def api(driver: WebDriver) -> BrowserApi:
+    return BrowserApi(driver)
+
+
+@pytest.fixture
+def workspace_id(driver: WebDriver, cfg: AcceptConfig) -> str:
+    if cfg.workspace_id:
+        driver.get(f"{cfg.base_url}/workspace/{cfg.workspace_id}")
+        return cfg.workspace_id
+    return workspace_id_from_url(driver)
+
+
+@pytest.fixture
+def rail(driver: WebDriver, workspace_id: str) -> RailPage:
+    page = RailPage(driver)
+    page.wait_ready()
+    return page
+
+
+@pytest.fixture
+def runtime(driver: WebDriver) -> RuntimePage:
+    return RuntimePage(driver)
+
+
+@pytest.fixture
+def evidence(request: pytest.FixtureRequest) -> dict:
+    """Collect per-test evidence written to reports/ on teardown."""
+    bag: dict = {"test": request.node.nodeid, "startedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "steps": []}
+    yield bag
+    bag["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    out = ROOT / "reports" / f"{request.node.name}-{int(time.time())}.json"
+    out.write_text(json.dumps(bag, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("wrote evidence %s", out)
+
+
+def record(evidence: dict, title: str, **payload) -> None:
+    evidence.setdefault("steps", []).append({"title": title, **payload})
