@@ -37,7 +37,7 @@
 
 ## 5. 完整输入、输出与成功 DeepSeek 轨迹文件
 
-- **完整输入与原图**：[input/prompt.txt](./input/prompt.txt) · [input/figure.png](./input/figure.png)（`2.80 MB`）
+- **完整输入与原图**：[input/prompt.txt](./input/prompt.txt) · [input/figure.png](./input/figure.png)（`2.80 MB`，已去除原文件名随机哈希，对应轨迹中读取的 `images/01-*.png` 原图）
 - **优化前后完整输出**：[output/v65_answer.md](./output/v65_answer.md)（正确） · [output/v0_baseline_answer.md](./output/v0_baseline_answer.md)（基线失败）
 - **结构化完整多轮轨迹**（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
 - **可读版多轮轨迹复盘**：[trajectory.md](./trajectory.md)

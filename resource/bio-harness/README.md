@@ -80,15 +80,20 @@ resource/bio-harness/
 |---|---|---|
 | `EVAL_MODEL` | 是 | 模型名称，如 `DeepSeek-V4.1-Flash` 或 `qwen4-35b-a3b` |
 | `EVAL_BASE_URL` | 是 | OpenAI-compatible 推理/中继服务地址（如 `http://127.0.0.1:8000/v1`） |
-| `EVAL_API_KEY` | 是 | 上游服务 API Key |
+| `EVAL_API_KEY` | 是 | 上游模型服务 API Key |
+| `DSH_SEARCH_BASE_URL` | 是（启用检索时） | `deepseek_search_mcp.py` 对接的检索服务地址 |
+| `DSH_SEARCH_API_KEY` | 是（启用检索时） | `deepseek_search_mcp.py` 检索服务 API Key |
+| `BIOAGENT_SEARCH_CONTENT_CHARS` | 否 | 检索正文截断上限字符数（默认 `6000`） |
 | `NCBI_API_KEY` | 否 | NCBI Entrez API Key（由 `sitecustomize.py` 自动注入以提升限流配额） |
 | `BIOAGENT_MAX_REQUESTS` | 否 | 单任务最大模型调用次数（默认 `64`） |
 | `BIOAGENT_TIME_LIMIT_S` | 否 | 单任务墙钟上限秒数（默认 `3600`） |
+| `BIOAGENT_DEADLINE_UNIX` | 否 | 单任务截止时间戳（Unix 秒，供 `budget-guard`/`seq-options` 精确计算剩余时间） |
 | `BIOAGENT_SEQ_OPTIONS` | 否 | 设为 `1` 时对多命题选择题启用 `seq-options` 逐项盲审锁定 |
+| `BUDGET_GUARD_DEBUG_LOG` / `BENCH_GUARD_DEBUG_LOG` | 否 | 插件调试事件输出路径（默认 `.budget-guard.jsonl` / `.bench-guard.jsonl`） |
 
 ### ⚠️ vLLM / OpenAI-Compatible 中继兼容说明（重要）
 
-当 `budget-guard` 触发最终步数/时间硬锁（`lockMode: "remove"`）时，OpenCode 可能会发送包含空列表 `"tools": []` 的 chat completions 请求。部分推理引擎（如 `vllm` / `vllm-metax`）在收到 `"tools": []` 时会返回 **HTTP 400**。
+当 `budget-guard` 触发最终步数/时间硬锁（`lockMode: "remove"`）时，OpenCode 可能会发送包含空列表 `"tools": []` 的 chat completions 请求。部分 OpenAI-compatible 推理引擎（如部分版本的 `vLLM`）在收到 `"tools": []` 时会返回 **HTTP 400**。
 
 建议在中继转发层做如下兼容清洗（实测消除 `100%` 的预算锁尾轮 HTTP 400）：
 ```python
