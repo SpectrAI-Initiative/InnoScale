@@ -2,8 +2,8 @@
 <#import "field.ftl" as field>
 <#import "social-providers.ftl" as identityProviders>
 <#import "passkeys.ftl" as passkeys>
-<#-- 统一入口：仅邮箱 + 继续。首屏不出现密码框，也不出现「创建账号」。 -->
-<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username') displayInfo=false; section>
+<#-- 统一入口：仅邮箱 + 继续。首屏不出现密码框。 -->
+<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username') displayInfo=realm.registrationAllowed && !registrationDisabled??; section>
 <!-- template: login-username.ftl -->
 
     <#if section = "header">
@@ -44,15 +44,18 @@
 
         <@passkeys.conditionalUIData />
 
-        <#-- 注册入口不展示，账号不存在时由脚本读取后自动跳转 -->
+        <#-- 保留当前登录流地址供脚本跳转或兜底返回 -->
         <a id="is-login-url" href="${url.loginUrl}" hidden aria-hidden="true" tabindex="-1"></a>
-        <#if realm.registrationAllowed && !registrationDisabled??>
-            <a id="is-register-url" href="${url.registrationUrl}" hidden aria-hidden="true" tabindex="-1">${msg("doRegister")}</a>
-        </#if>
     <#elseif section = "socialProviders" >
         <#-- 已在表单区渲染 -->
     <#elseif section = "info" >
-        <#-- 设计稿不展示注册链接 -->
+        <#if realm.registrationAllowed && !registrationDisabled??>
+            <div id="kc-registration-container">
+                <div id="kc-registration">
+                    <span>${msg("innoscaleEntryRegisterHint")} <a id="is-register-url" href="${url.registrationUrl}">${msg("doRegister")}</a></span>
+                </div>
+            </div>
+        </#if>
     </#if>
 
 </@layout.registrationLayout>

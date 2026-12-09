@@ -861,3 +861,44 @@ body#keycloak-bg .pf-v5-c-login__main-body.is-mock-open > .is-terms { display: n
   color: var(--is-danger);
   font-size: 12px;
 }
+
+/* ----------------------------------------------------- credential recovery -- */
+
+.is-recovery-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.is-recovery-note {
+  margin: 0;
+  color: var(--is-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+body#keycloak-bg a.is-recovery-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+body#keycloak-bg a.is-recovery-primary:hover {
+  color: #fff;
+  text-decoration: none;
+}
+
+body#keycloak-bg a.is-recovery-secondary {
+  align-self: center;
+  margin-top: 2px;
+  color: var(--is-accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+}

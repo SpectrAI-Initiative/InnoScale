@@ -17,7 +17,7 @@
 <#else>
 <#-- identifier-first：第一步只问「手机号或邮箱」，第二步（usernameHidden 有值）才出密码框 -->
 <#assign identifierStep = !usernameHidden??>
-<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username','password') displayInfo=false; section>
+<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username','password') displayInfo=identifierStep && realm.registrationAllowed && !registrationDisabled??; section>
 <!-- template: login.ftl -->
 
     <#if section = "header">
@@ -64,15 +64,18 @@
 
         <@passkeys.conditionalUIData />
 
-        <#-- 注册入口不展示，账号不存在时由脚本读取后自动跳转 -->
+        <#-- 保留当前登录流地址供脚本跳转或兜底返回 -->
         <a id="is-login-url" href="${url.loginUrl}" hidden aria-hidden="true" tabindex="-1"></a>
-        <#if realm.registrationAllowed && !registrationDisabled??>
-            <a id="is-register-url" href="${url.registrationUrl}" hidden aria-hidden="true" tabindex="-1">${msg("doRegister")}</a>
-        </#if>
     <#elseif section = "socialProviders" >
         <#-- 社交登录已在表单区渲染，这里留空避免重复 -->
     <#elseif section = "info" >
-        <#-- 注册链接按设计稿隐藏，由脚本在识别到新账号时接管 -->
+        <#if identifierStep && realm.registrationAllowed && !registrationDisabled??>
+            <div id="kc-registration-container">
+                <div id="kc-registration">
+                    <span>${msg("innoscaleEntryRegisterHint")} <a id="is-register-url" href="${url.registrationUrl}">${msg("doRegister")}</a></span>
+                </div>
+            </div>
+        </#if>
     </#if>
 
 </@layout.registrationLayout>

@@ -20,6 +20,28 @@ if (window.self !== window.top) {
 
 document.addEventListener("DOMContentLoaded", () => {
   const EYEBROW = { entry: "登录", password: "邮箱", register: "创建账号", reset: "重置密码" };
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const CREDENTIAL_SETUP_RE = /需要设置凭证|credential\s+setup/i;
+
+  const safeSameOriginUrl = (raw) => {
+    if (!raw) return "";
+    try {
+      const parsed = new URL(raw, location.origin);
+      if (parsed.origin !== location.origin) return "";
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return "";
+    }
+  };
+
+  const buildRegisterUrl = (rawUrl, email) => {
+    const safeUrl = safeSameOriginUrl(rawUrl);
+    if (!safeUrl) return "";
+    const trimmed = (email || "").trim();
+    const url = new URL(safeUrl, location.origin);
+    if (EMAIL_RE.test(trimmed)) url.searchParams.set("is_email", trimmed);
+    return url.toString();
+  };
 
   // ------------------------------------------------------------ 左栏 --
   const header = document.getElementById("kc-header");
@@ -95,7 +117,7 @@ document.addEventListener("DOMContentLoaded", () => {
     pageTitle.before(eyebrow);
 
     const copy = {
-      entry: "首次使用会自动创建账号，不必单独注册。",
+      entry: "首次使用会自动引导注册；未完成注册也可点击下方「创建账号」。",
       password: "输入密码继续。",
       register: "输入邮箱，我们会发一封验证邮件；点开链接后设置密码。",
       reset: "",
@@ -127,11 +149,29 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // 账号不存在时自动进入注册：用户视角就是"继续 → 收到验证邮件"
+  // 账号不存在或未设置凭证时自动进入注册：用户视角就是"继续 → 收到验证邮件"
   if (isEntry) {
+    const registerLink = document.getElementById("is-register-url");
+    const loginLink = document.getElementById("is-login-url");
+    const registerUrl = safeSameOriginUrl(registerLink?.getAttribute("href") || "");
+    const loginUrl = safeSameOriginUrl(loginLink?.getAttribute("href") || "");
+
     if (loginForm && usernameField) {
       loginForm.addEventListener("submit", () => {
-        try { sessionStorage.setItem("is:identifier", usernameField.value.trim()); } catch { /* ignore */ }
+        try {
+          sessionStorage.setItem("is:identifier", usernameField.value.trim());
+          sessionStorage.setItem("is:entry-submit-at", String(Date.now()));
+          if (registerUrl) sessionStorage.setItem("is:register-url", registerUrl);
+          if (loginUrl) sessionStorage.setItem("is:login-url", loginUrl);
+        } catch { /* ignore */ }
+      });
+    }
+
+    if (registerLink instanceof HTMLAnchorElement && registerUrl) {
+      registerLink.addEventListener("click", () => {
+        const currentEmail = (usernameField?.value || "").trim();
+        if (!EMAIL_RE.test(currentEmail)) return;
+        registerLink.href = buildRegisterUrl(registerUrl, currentEmail);
       });
     }
 
@@ -287,13 +327,60 @@ document.addEventListener("DOMContentLoaded", () => {
       .map((node) => node.textContent || "")
       .join(" ");
     const looksUnknown = /不正确|无效|不存在|Invalid|incorrect/i.test(alertText);
+    const looksCredentialSetup = CREDENTIAL_SETUP_RE.test(alertText);
     const value = (usernameField?.value || "").trim();
-    const registerUrl = document.getElementById("is-register-url")?.getAttribute("href");
-    if (looksUnknown && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && registerUrl) {
-      const url = new URL(registerUrl, location.origin);
-      url.searchParams.set("is_email", value);
-      location.replace(url.toString());
+    if ((looksUnknown || looksCredentialSetup) && EMAIL_RE.test(value) && registerUrl) {
+      location.replace(buildRegisterUrl(registerUrl, value));
       return;
+    }
+  }
+
+  // error.ftl 兜底：半注册/未设凭证账号触发 CREDENTIAL_SETUP_REQUIRED 时 Keycloak 会直接进入错误页
+  if (!loginForm && !registerForm && !resetForm) {
+    const errorText = Array.from(document.querySelectorAll("#kc-error-message, .pf-v5-c-alert, #kc-page-title"))
+      .map((node) => node.textContent || "")
+      .join(" ");
+    if (CREDENTIAL_SETUP_RE.test(errorText)) {
+      let savedEmail = "";
+      let savedRegisterUrl = "";
+      let savedLoginUrl = "";
+      let submitAt = 0;
+      try {
+        savedEmail = (sessionStorage.getItem("is:identifier") || "").trim();
+        savedRegisterUrl = safeSameOriginUrl(sessionStorage.getItem("is:register-url") || "");
+        savedLoginUrl = safeSameOriginUrl(sessionStorage.getItem("is:login-url") || "");
+        submitAt = Number(sessionStorage.getItem("is:entry-submit-at") || "0");
+      } catch { /* ignore */ }
+
+      const freshSubmit = submitAt > 0 && Date.now() - submitAt >= 0 && Date.now() - submitAt < 60_000;
+      if (freshSubmit && EMAIL_RE.test(savedEmail) && savedRegisterUrl) {
+        try { sessionStorage.removeItem("is:entry-submit-at"); } catch { /* ignore */ }
+        location.replace(buildRegisterUrl(savedRegisterUrl, savedEmail));
+        return;
+      }
+
+      const host = document.getElementById("kc-error-message") || document.querySelector(".pf-v5-c-login__main-body");
+      if (host && !host.querySelector(".is-recovery-actions")) {
+        const actions = document.createElement("div");
+        actions.className = "is-recovery-actions";
+
+        const note = document.createElement("p");
+        note.className = "is-recovery-note";
+        note.textContent = "该邮箱尚未完成注册或未设置登录密码，请前往注册页重新发送验证邮件并设置密码。";
+
+        const primary = document.createElement("a");
+        primary.className = "innoscale-auth-submit is-recovery-primary";
+        primary.textContent = "前往注册 / 设置密码";
+        primary.href = buildRegisterUrl(savedRegisterUrl, savedEmail) || "/register";
+
+        const secondary = document.createElement("a");
+        secondary.className = "is-recovery-secondary";
+        secondary.textContent = "返回登录";
+        secondary.href = savedLoginUrl || "/login";
+
+        actions.append(note, primary, secondary);
+        host.append(actions);
+      }
     }
   }
 
