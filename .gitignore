@@ -48,7 +48,7 @@ yarn-error.log*
 .claude/
 
 # research history
-history/
+/history/
 
 # runtime state
 /.runtime/
