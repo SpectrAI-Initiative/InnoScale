@@ -6,6 +6,7 @@
 |------|------|------|
 | 人 | [架构.md](架构.md) | **现行**运行分层、请求路径、Sandbox Broker、代码模块、Compose 服务 |
 | 人 | [开发说明.md](开发说明.md) | 从零起本地/线上栈、环境、OpenCode、L1/I5/§7 脚本 |
+| 人 | [HTTPS部署.md](HTTPS部署.md) | innoscale.cn HTTPS：证书、切换清单、身份迁移、故障对照 |
 | 人 | [用户与部署说明.md](用户与部署说明.md) | 注册、数据隔离、对话回显、部署拓扑 |
 | 人 | [database.md](database.md) | MySQL / Drizzle 约定 |
 | 人 | [keycloak-local.md](keycloak-local.md) | 云上 daily/prod Keycloak，同域 `/auth` |

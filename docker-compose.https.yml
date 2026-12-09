@@ -1,4 +1,5 @@
 # Apply after the online override. Nginx owns 80/443; api gets Secure cookies.
+# api does not publish host :80 here (gateway/https does); no PUBLISH_PORT remap needed.
 services:
   api:
     environment:

@@ -39,7 +39,8 @@ function oidcCookie(value: string, secure: boolean, maxAge: number): OutboundCoo
     value,
     options: {
       httpOnly: true,
-      sameSite: "lax",
+      // HTTPS iframe OIDC needs SameSite=None; Secure is required with None.
+      sameSite: secure ? "none" : "lax",
       path: "/api/auth/oidc",
       secure,
       maxAge,
@@ -49,6 +50,20 @@ function oidcCookie(value: string, secure: boolean, maxAge: number): OutboundCoo
 
 function unavailable(): OidcResult {
   return { kind: "redirect", location: "/login?oidc_unavailable=1", cookies: [] };
+}
+
+/** Nested login iframe must break out to the top window on failure. */
+function oidcErrorResult(iframe: boolean): OidcResult {
+  const location = "/login?oidc_error=1";
+  if (!iframe) return { kind: "redirect", location, cookies: [] };
+  const nonce = randomValue();
+  return {
+    kind: "html",
+    body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try{if(window.top&&window.top!==window){window.top.location.replace(${JSON.stringify(location)});}else{location.replace(${JSON.stringify(location)});}}catch(e){location.replace(${JSON.stringify(location)});}</script>`,
+    contentType: "text/html; charset=utf-8",
+    contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'`,
+    cookies: [],
+  };
 }
 
 /**
@@ -177,7 +192,7 @@ export async function callbackOidcExchange(input: {
     result = { ...completion, cookies: [...sessionCookies, ...completion.cookies] };
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    result = { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+    result = oidcErrorResult(input.iframe);
   }
   return { ...result, cookies: [...result.cookies, oidcCookie("", secure, 0)] };
 }
