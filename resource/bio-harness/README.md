@@ -1,0 +1,123 @@
+# Bio-Research OpenCode Harness (`v65-oc-qw4`)
+
+面向长程生命科学、生物信息与多模态科研任务的 **OpenCode Agent Harness** 定稿版本（`v65-oc-qw4`），已完成多模型对齐验证（支持 `DeepSeek-V4.1-Flash`、`qwen4-35b-a3b`、`qwen3.6-35b-a3b`），并附带 **4 个跨任务长程前后对比展示案例及完整 DeepSeek 成功轨迹**。
+
+---
+
+## 1. 核心优化演进与对齐评测效果
+
+在严格同口径预算（`MAX_REQUESTS = 64`、`QUESTION_SECONDS = 3600`、`0` 基准泄露词）下：
+
+### 1.1 DeepSeek-V4.1-Flash 全量 1,004 题（`796` LAB + `208` SEE）
+
+| Harness 版本 | 全量 (`1,004`) | LAB (`796`) | SEE (`208`) | 作答率 | 核心演进 |
+|---|---:|---:|---:|---:|---|
+| `v0-baseline-oc`（4次满测区间） | `63.80%–68.92%` | `70.19%–74.59%` | `39.02%–46.50%` | `87.3%–95.0%` | 原始基线（无插件护航、无专有工具、无盲审子代理） |
+| **`v65-oc`** | `80.88%` (`812/1004`) | `88.19%` | `52.88%` | **`100.0%` (`0`超时)** | 单盲审 `verifier` + 7 插件护航 + `bio_tools.py`（200 题子集达 `158/200 = 79.0%`） |
+| `v66-oc` | `81.57%` (`819/1004`) | `88.44%` | `55.29%` | `99.3%` | 在 `v65` 上引入条件 `tiebreaker` 子代理 |
+| `v67-oc` | `80.68%` (`810/1004`) | `87.06%` | `56.25%` | `98.8%` | 修复子代理返回后误触发 stall-lock（`sawSubagentSinceLastPrimary`）并移除无效提醒 |
+| **`v65-oc-qw4`（本目录定稿）** | — | — | — | — | **统一干净定稿**：`v65-oc` 100% 作答核心 + `v67-oc` 防误锁修复 + 关闭 `inactiveRemindAtCall=0` + 多模型配置 |
+
+### 1.2 Qwen4-35B-A3B 同口径 200 题子集（`140` LAB + `60` SEE，`v65-oc-qw4`）
+
+| 模型 | 全量 (`200`) | LAB (`140`) | SEE (`60`) | 作答率 | 零工具 / HTTP-400 / 泄露 |
+|---|---:|---:|---:|---:|---|
+| `Qwen4 Base` (`v65-oc-qw4`) | `138 (69.00%)` | `117 (83.57%)` | `21 (35.00%)` | `90.5%` | `2 / 0 / 0` |
+| `Qwen4 SFT-v1` (`v65-oc-qw4`) | `146 (73.00%)` | `117 (83.57%)` | `29 (48.33%)` | `97.0%` | `1 / 0 / 0` |
+| `Qwen4 SFT-v2` (`v65-oc-qw4`) | `145 (72.50%)` | **`119 (85.00%)`** | `26 (43.33%)` | `96.5%` | **`0 / 0 / 0`** |
+
+---
+
+## 2. 目录结构与核心组件
+
+```text
+resource/bio-harness/
+├── README.md                    # 本说明文档
+├── AGENTS.md                    # 领域中立科研协议与研究方法论（0 基准泄露词）
+├── opencode.json                # 多模型 OpenCode 配置（DeepSeek / Qwen4 / Qwen3.6 + bioeval/verifier + 7 插件）
+├── variant.json                 # Harness 文件映射与环境变量元数据
+├── requirements.txt             # Python 依赖清单（替代原 30MB 预编译轮子）
+├── bio_tools.py                 # 科研工具集（克隆仿真/引物核验/PDF渲染/图像放大/条带增强/OA文献/专利/数据库）
+├── deepseek_search_mcp.py       # 文献与网页检索 MCP 服务
+├── sitecustomize.py             # Python 运行时护栏与 NCBI_API_KEY 自动注入
+├── pylib/
+│   └── imgfit.py                # 自研高分辨率图像自适应缩放工具
+├── plugins/                     # 7 个 OpenCode Server 插件
+│   ├── bench-guard/index.js     # 防基准检索与安全隔离
+│   ├── budget-guard/index.js    # 两阶段动态预算护航（finalize/lock/subagent 门控 + sawSubagentSinceLastPrimary 防误锁）
+│   ├── flatten-alpha/index.js   # RGBA 透明通道扁平化（防止视觉模型误读透明图）
+│   ├── img-fit/index.js         # 大图分辨率自动适配
+│   ├── pdf-guard/index.js       # 禁止盲读 PDF，强制 300-DPI 渲染与结构化提取
+│   ├── search-guard/index.js    # 检索结果清洗与长度截断保护
+│   └── seq-options/index.js     # 复杂多选逐项锁定 + 三层盲审隔离（防主代理结论串味 verifier）
+├── tests/
+│   ├── test_plugins.mjs         # Node.js 插件行为单测（6 套测试，含防误锁与零泄露审计）
+│   └── smoke_check.py           # Python 语法、JSON Schema、轨迹完整性与脱敏自检
+└── cases/                       # 4 个不同科研领域的长程前后对比展示案例 + 完整 DeepSeek 成功轨迹
+    ├── README.md
+    ├── case-01-cloning/         # 分子克隆与慢病毒质粒端到端设计（0/4 -> 50步 3轮 clonesim + 盲审 verifier）
+    ├── case-02-protocol/        # 实验方案排错与长 PDF 核验（0/4 -> 42步 params/oa/pdffig/zoom + 盲审 verifier）
+    ├── case-03-multimodal-see/  # 多模态科研相图解析与逐项盲审（0/4 -> 40步 seq-options + 12× zoom + 像素核验）
+    └── case-04-patent/          # 跨专利家族长程检索与预算收尾（0/4 撞64步上限 -> 62步 33× patent + budget-guard）
+```
+
+---
+
+## 3. 快速部署与环境变量
+
+1. **安装 Python 依赖**（推荐 Python 3.10+）：
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. **工作区文件映射**（参考 `variant.json`）：
+   - 将 `opencode.json`、`bio_tools.py`、`deepseek_search_mcp.py` 置于任务工作区根目录；
+   - 将 `AGENTS.md` 映射至 `.config/opencode/AGENTS.md`；
+   - 将 `plugins/*` 映射至 `.oc-plugins/*`；
+   - 将 `sitecustomize.py` 映射至 `.bio-python/sitecustomize.py`，`pylib/` 映射至 `.bio-python/site/`，并设置 `PYTHONPATH=.bio-python:.bio-python/site`。
+3. **关键环境变量**：
+
+| 变量名 | 必填 | 说明 |
+|---|---|---|
+| `EVAL_MODEL` | 是 | 模型名称，如 `DeepSeek-V4.1-Flash` 或 `qwen4-35b-a3b` |
+| `EVAL_BASE_URL` | 是 | OpenAI-compatible 推理/中继服务地址（如 `http://127.0.0.1:8000/v1`） |
+| `EVAL_API_KEY` | 是 | 上游服务 API Key |
+| `NCBI_API_KEY` | 否 | NCBI Entrez API Key（由 `sitecustomize.py` 自动注入以提升限流配额） |
+| `BIOAGENT_MAX_REQUESTS` | 否 | 单任务最大模型调用次数（默认 `64`） |
+| `BIOAGENT_TIME_LIMIT_S` | 否 | 单任务墙钟上限秒数（默认 `3600`） |
+| `BIOAGENT_SEQ_OPTIONS` | 否 | 设为 `1` 时对多命题选择题启用 `seq-options` 逐项盲审锁定 |
+
+### ⚠️ vLLM / OpenAI-Compatible 中继兼容说明（重要）
+
+当 `budget-guard` 触发最终步数/时间硬锁（`lockMode: "remove"`）时，OpenCode 可能会发送包含空列表 `"tools": []` 的 chat completions 请求。部分推理引擎（如 `vllm` / `vllm-metax`）在收到 `"tools": []` 时会返回 **HTTP 400**。
+
+建议在中继转发层做如下兼容清洗（实测消除 `100%` 的预算锁尾轮 HTTP 400）：
+```python
+if isinstance(payload.get("tools"), list) and len(payload["tools"]) == 0:
+    payload.pop("tools", None)
+    payload.pop("tool_choice", None)
+```
+
+---
+
+## 4. 本地自检与单测
+
+```bash
+# 1. JS 插件语法检查
+for f in plugins/*/index.js; do node --check "$f"; done
+
+# 2. 插件行为与零泄露单测（Node 20+）
+node tests/test_plugins.mjs
+
+# 3. Python 语法、JSON Schema、轨迹完整性与脱敏审计
+python3 tests/smoke_check.py
+```
+
+---
+
+## 5. 长程展示案例（含完整 DeepSeek `v65-oc` 成功轨迹）
+
+详见 [`cases/README.md`](./cases/README.md)：
+- [Case 1: 分子克隆与慢病毒质粒端到端设计](./cases/case-01-cloning/README.md)（[完整轨迹 MD](./cases/case-01-cloning/trajectory.md) · [JSON](./cases/case-01-cloning/trajectory.json)）
+- [Case 2: 实验方案排错与长 PDF 高清图文核验](./cases/case-02-protocol/README.md)（[完整轨迹 MD](./cases/case-02-protocol/trajectory.md) · [JSON](./cases/case-02-protocol/trajectory.json)）
+- [Case 3: 多模态科研相图解析与逐项盲审](./cases/case-03-multimodal-see/README.md)（[完整轨迹 MD](./cases/case-03-multimodal-see/trajectory.md) · [JSON](./cases/case-03-multimodal-see/trajectory.json)）
+- [Case 4: 跨专利家族长程检索与动态预算护航](./cases/case-04-patent/README.md)（[完整轨迹 MD](./cases/case-04-patent/trajectory.md) · [JSON](./cases/case-04-patent/trajectory.json)）

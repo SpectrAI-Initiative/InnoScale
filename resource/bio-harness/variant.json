@@ -1,0 +1,47 @@
+{
+  "name": "v65-oc-qw4",
+  "harness": "opencode",
+  "description": "Finalized multi-model OpenCode scientific research harness (strict maxRequests=64 & timeLimitSeconds=3600 parity, zero benchmark leak terms): unified v65-oc 100%-answered core (primary bioeval + blind verifier subagent, steps=14, 7 plugins, bio_tools.py) with disabled inactiveRemindAtCall (0), ported budget-guard sawSubagentSinceLastPrimary false-positive stall-lock fix, and multi-model provider definitions (DeepSeek-V4.1-Flash, qwen4-35b-a3b, qwen3.6-35b-a3b).",
+  "parent": "v65-oc",
+  "files": {
+    "common": {
+      "opencode.json": "opencode.json",
+      "bio_tools.py": "bio_tools.py",
+      "sitecustomize.py": ".bio-python/sitecustomize.py",
+      "deepseek_search_mcp.py": "deepseek_search_mcp.py",
+      "AGENTS.md": ".config/opencode/AGENTS.md",
+      "plugins/budget-guard/index.js": ".oc-plugins/budget-guard/index.js",
+      "pylib": ".bio-python/site",
+      "plugins/seq-options/index.js": ".oc-plugins/seq-options/index.js",
+      "plugins/bench-guard/index.js": ".oc-plugins/bench-guard/index.js",
+      "plugins/flatten-alpha/index.js": ".oc-plugins/flatten-alpha/index.js",
+      "plugins/img-fit/index.js": ".oc-plugins/img-fit/index.js",
+      "plugins/pdf-guard/index.js": ".oc-plugins/pdf-guard/index.js",
+      "plugins/search-guard/index.js": ".oc-plugins/search-guard/index.js"
+    },
+    "labbench2": {},
+    "see": {}
+  },
+  "env": {
+    "common": {
+      "BIOAGENT_MAX_REQUESTS": "{max_requests}",
+      "BIOAGENT_TIME_LIMIT_S": "{time_limit_s}",
+      "BIOAGENT_DEADLINE_UNIX": "{deadline_unix}",
+      "BIOAGENT_SEARCH_CONTENT_CHARS": "6000",
+      "BENCH_GUARD_DEBUG_LOG": ".bench-guard.jsonl",
+      "BUDGET_GUARD_DEBUG_LOG": ".budget-guard.jsonl"
+    },
+    "labbench2": {},
+    "see": {
+      "BIOAGENT_SEQ_OPTIONS": "1"
+    }
+  },
+  "notes": [
+    "Run `node tests/test_plugins.mjs` and `python tests/smoke_check.py` to verify all 7 plugins, sawSubagentSinceLastPrimary stall-lock guard, inactiveRemindAtCall=0, zero leak terms, and Python syntax/sanitization."
+  ],
+  "relay": {
+    "allow_search_content": true,
+    "inline_tool_images": false,
+    "drop_false_strict": false
+  }
+}
