@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
 import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
@@ -328,12 +328,26 @@ describe("gateway", () => {
 
     it("answers 502, not a refusal, when the runtime cannot be asked about an unrecorded session", async () => {
       memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onRuntimeUnreachable = unreachable;
 
       const response = await via("GET", "/api/session/ses_never_recorded");
 
       // "Not yours" (404) would tell the browser a session it may own does not exist.
       expect(response.statusCode).toBe(502);
       expect(response.json()).toEqual({ error: "Agent runtime is unavailable" });
+      expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
+    });
+
+    it("notifies onRuntimeUnreachable when a forwarded runtime request fails at network level", async () => {
+      memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const response = await via("GET", "/api/info");
+
+      expect(response.statusCode).toBe(502);
+      expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
     });
   });
 

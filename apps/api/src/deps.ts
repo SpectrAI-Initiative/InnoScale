@@ -1,6 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
 import type { SandboxBroker } from "./broker/broker";
+import type { EnsureResult } from "./broker/types";
 import type { Config } from "./config";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 
@@ -34,6 +35,8 @@ export interface SandboxPlacement {
   runtimePin: string;
   /** In-sandbox directory the Gateway pins, when it is not the product path. */
   directory?: string;
+  /** Outcome reported by `broker.ensure` (used to detect replacement without restore). */
+  runtimeStatus?: EnsureResult["runtimeStatus"];
 }
 
 /**
@@ -85,6 +88,10 @@ export interface AppDeps {
   }): Promise<SandboxPlacement | { refusal: EligibilityRefusal }>;
   /** The runtime the Gateway and `continue` talk to for this binding. */
   runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
+  /** Whether a bound session still has a live/resumable sandbox (Broker on). */
+  isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
+  /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
+  onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
 }
@@ -187,6 +194,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
           sandboxId: ensured.sandboxId,
           runtimePin: ensured.runtimePin ?? runtime.pin,
           directory,
+          runtimeStatus: ensured.runtimeStatus,
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {
@@ -265,6 +273,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     checkEligibility: (input) => billing.checkBillingEligibility(input),
     acquireSandbox,
     runtimeFor,
+    isSandboxUsable: sandboxBroker
+      ? ({ productSessionId, verifyAlive }) =>
+          sandboxBroker!.hasUsableSandbox(productSessionId, { verifyAlive })
+      : undefined,
+    onRuntimeUnreachable: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
+        }
+      : undefined,
     sandboxBroker,
   };
 }

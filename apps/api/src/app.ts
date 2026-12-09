@@ -49,6 +49,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       checkEligibility: deps.checkEligibility,
       acquireSandbox: deps.acquireSandbox,
       runtimeFor: deps.runtimeFor,
+      isSandboxUsable: deps.isSandboxUsable,
     });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
@@ -56,6 +57,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtimeSessions: deps.runtimeSessions,
       runtime: deps.runtime,
       runtimeFor: deps.runtimeFor,
+      onRuntimeUnreachable: deps.onRuntimeUnreachable,
     });
     await app.register(productPlugin, {
       authenticate: deps.authenticate,

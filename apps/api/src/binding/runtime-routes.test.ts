@@ -340,5 +340,52 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       const read = await get(app);
       expect(read.json()).toEqual(fixture.cold);
     });
+
+    it("returns cold on open when sandbox is dead, and clears stale OpenCode ids when continue swaps to a fresh sandbox", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_dead",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_stale_oc"]);
+      let alive = false;
+      memory.deps.isSandboxUsable = vi.fn(async ({ verifyAlive }) => {
+        if (verifyAlive) return alive;
+        return alive;
+      });
+      memory.deps.acquireSandbox = vi.fn(async () => {
+        alive = true;
+        return {
+          sandboxId: "sbx_fresh",
+          runtimePin: PIN,
+          runtimeStatus: "fresh" as const,
+        };
+      });
+      await restart();
+
+      const opened = await post(app, { intent: "open" });
+      expect(opened.statusCode).toBe(200);
+      expect(opened.json()).toEqual(fixture.cold);
+      expect(memory.deps.isSandboxUsable).toHaveBeenCalledWith({
+        productSessionId: "ses_example",
+        verifyAlive: true,
+      });
+
+      const continued = await post(app, { intent: "continue" });
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({
+        state: "ready",
+        opencodeSessionId: "ses_runtime_example",
+      });
+      expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
+        sandboxId: "sbx_fresh",
+        opencodeSessionIds: ["ses_runtime_example"],
+      });
+      expect(sessionsCreated()).toHaveLength(1);
+    });
   });
 });

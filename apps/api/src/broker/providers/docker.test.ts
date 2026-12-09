@@ -218,4 +218,42 @@ describe("DockerSandboxProvider", () => {
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run, probe: async () => true });
     await expect(provider.isAlive("innoscale-sbx_a", "http://x:4096")).resolves.toBe(false);
   });
+
+  it("runs as root only for Windows host bind mounts when isolation is off", async () => {
+    const winDocker = fakeDocker();
+    const winProvider = new DockerSandboxProvider({
+      config: {
+        ...baseConfig,
+        isolation: "off",
+        pathMap: [{ from: "/research", to: "C:/Users/demo/workspace" }],
+      },
+      run: winDocker.run,
+      probe: async () => true,
+    });
+    await winProvider.create(input());
+    const winArgs = winDocker.calls.find((c) => c[0] === "create")!;
+    expect(winArgs[winArgs.indexOf("--user") + 1]).toBe("0:0");
+
+    const posixDocker = fakeDocker();
+    const posixProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, isolation: "off" },
+      run: posixDocker.run,
+      probe: async () => true,
+    });
+    await posixProvider.create(input());
+    expect(posixDocker.calls.find((c) => c[0] === "create")!).not.toContain("--user");
+
+    const strictDocker = fakeDocker();
+    const strictProvider = new DockerSandboxProvider({
+      config: {
+        ...baseConfig,
+        isolation: "required",
+        pathMap: [{ from: "/research", to: "C:/Users/demo/workspace" }],
+      },
+      run: strictDocker.run,
+      probe: async () => true,
+    });
+    await strictProvider.create(input());
+    expect(strictDocker.calls.find((c) => c[0] === "create")!).not.toContain("--user");
+  });
 });

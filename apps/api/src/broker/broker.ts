@@ -618,6 +618,36 @@ export class SandboxBroker {
     await this.store.update(record.id, { lastActiveAt: this.now().toISOString() });
   }
 
+  /**
+   * Whether the session currently has a usable sandbox (`creating`, `bound`,
+   * `busy`, or `paused`). When `verifyAlive` is set on a running sandbox, probes
+   * the provider and marks dead instances `failed` so callers see `cold`.
+   */
+  async hasUsableSandbox(
+    sessionId: string,
+    options: { verifyAlive?: boolean } = {},
+  ): Promise<boolean> {
+    const record = await this.store.findLiveBySession(sessionId);
+    if (!record) return false;
+    if (
+      options.verifyAlive &&
+      (record.status === "bound" || record.status === "busy") &&
+      record.providerRef
+    ) {
+      const alive = await this.provider.isAlive(record.providerRef, record.endpoint);
+      if (!alive) {
+        await this.markFailed(record, "runtime not answering on check");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Gateway: mark the session's sandbox `failed` if a live probe confirms it is dead. */
+  async reportUnreachable(sessionId: string): Promise<boolean> {
+    return !(await this.hasUsableSandbox(sessionId, { verifyAlive: true }));
+  }
+
   private async setActivity(sessionId: string, status: "busy" | "bound"): Promise<void> {
     const record = await this.store.findLiveBySession(sessionId);
     if (!record || (record.status !== "bound" && record.status !== "busy")) return;

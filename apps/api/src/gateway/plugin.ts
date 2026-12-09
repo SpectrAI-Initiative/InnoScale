@@ -35,6 +35,8 @@ export interface GatewayPluginOptions {
   runtime: RuntimeTarget;
   /** Per-sandbox address. Absent means every binding uses `runtime`. */
   runtimeFor?: AppDeps["runtimeFor"];
+  /** Triggered when forwarding to the runtime fails at the network layer. */
+  onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
 }
 
 type Log = FastifyRequest["log"];
@@ -174,6 +176,13 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
     }
     const headers = headersFor(request.headers, binding.directory, runtime);
+    async function unavailable(pathForLog: string, error: unknown, label: string, bindingForNotify: RuntimeSession, reply: import("fastify").FastifyReply) {
+      if (reply.raw.destroyed) return reply;
+      request.log.error({ err: error, path: pathForLog }, label);
+      await options.onRuntimeUnreachable?.(bindingForNotify);
+      return reply.code(502).send({ error: "Agent runtime is unavailable" });
+    }
+
     if ("sessionId" in decision) {
       // An unrecorded session needs a lookup. Not being able to ask the runtime
       // is not "this session is not yours": the browser is told the runtime is
@@ -182,9 +191,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       try {
         admitted = await admitsSession(decision.sessionId, binding, runtime, headers, request.log);
       } catch (error) {
-        if (reply.raw.destroyed) return reply;
-        request.log.error({ err: error, path }, "runtime lookup failed");
-        return reply.code(502).send({ error: "Agent runtime is unavailable" });
+        return unavailable(path, error, "runtime lookup failed", binding, reply);
       }
       if (!admitted) {
         return reply.code(404).send({ error: "Runtime session is not part of this agent session" });
@@ -261,9 +268,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     try {
       response = await arrived(upstreamRequest);
     } catch (error) {
-      if (reply.raw.destroyed) return reply;
-      request.log.error({ err: error, path }, "runtime request failed");
-      return reply.code(502).send({ error: "Agent runtime is unavailable" });
+      return unavailable(path, error, "runtime request failed", binding, reply);
     }
 
     const status = response.statusCode ?? 502;

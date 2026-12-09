@@ -157,6 +157,11 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--env", `INNOSCALE_SANDBOX_ID=${input.sandboxId}`,
       "--env", `INNOSCALE_WORKSPACE_DIR=${DOCKER_CONTAINER_WORKDIR}`,
     ];
+    // Windows Docker Desktop VirtioFS mounts NTFS folders as root:root 0755,
+    // blocking the image's default uid=999 from writing under /workspace.
+    if (this.config.isolation === "off" && /^[A-Za-z]:[\\/]/.test(hostPath)) {
+      args.push("--user", "0:0");
+    }
     if (this.config.enforceDiskQuota) args.push("--storage-opt", `size=${input.tier.diskGiB}G`);
     if (this.config.endpointMode === "published") {
       args.push("--publish", `127.0.0.1::${input.runtime.port}`);

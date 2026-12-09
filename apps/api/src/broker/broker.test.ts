@@ -555,3 +555,27 @@ describe("SandboxBroker tools API", () => {
     await expect(broker.exec("s1", ["true"])).rejects.toBeInstanceOf(SandboxNotFoundError);
   });
 });
+
+describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
+  it("keeps live and paused sandboxes usable, and marks dead containers failed on verifyAlive/reportUnreachable", async () => {
+    const { broker, provider, store } = setup();
+    const ensured = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
+
+    // Paused sandboxes stay usable so Gateway runtimeFor can wake() them.
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
+
+    // Wake it back to bound, then kill the underlying container without telling the broker.
+    await broker.wake("s1");
+    await provider.destroy("fake-1");
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
+    await expect(broker.reportUnreachable("s1")).resolves.toBe(true);
+
+    await expect(store.get(ensured.sandboxId)).resolves.toMatchObject({ status: "failed" });
+    await expect(store.listByUser("u1")).resolves.toEqual([]);
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(false);
+  });
+});

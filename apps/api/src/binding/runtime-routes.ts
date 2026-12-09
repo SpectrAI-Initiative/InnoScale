@@ -25,6 +25,8 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   acquireSandbox?: AppDeps["acquireSandbox"];
   /** Per-sandbox runtime address. Absent means the static sidecar. */
   runtimeFor?: AppDeps["runtimeFor"];
+  /** Checks whether a bound session still has a live/resumable sandbox. */
+  isSandboxUsable?: AppDeps["isSandboxUsable"];
 }
 
 /**
@@ -161,18 +163,32 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     request: FastifyRequest,
     reply: FastifyReply,
     input: { workspaceId: string; productSessionId: string },
+    verifyAlive = false,
   ) {
     const auth = await options.authenticate(request);
     if (!auth) return send(reply, UNAUTHORIZED);
 
-    // The frontend polls this route every few seconds, so a session that is
-    // already bound is answered from the mapping, which was proven when it was bound.
+    async function presentLive(session: RuntimeSession | null): Promise<RuntimeInfoView> {
+      if (session && session.opencodeSessionIds.length > 0 && options.isSandboxUsable) {
+        const usable = await options.isSandboxUsable({
+          productSessionId: input.productSessionId,
+          verifyAlive,
+        });
+        if (!usable) {
+          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin });
+        }
+      }
+      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin });
+    }
+
+    // The frontend polls GET every few seconds (DB state check), while open
+    // probes container liveness when requested so dead sandboxes become cold.
     const binding = await bound(auth, input.workspaceId, input.productSessionId);
-    if (binding) return reply.code(200).send(presentRuntimeInfo(binding, { ...input, runtimePin: options.runtime.pin }));
+    if (binding) return reply.code(200).send(await presentLive(binding));
 
     const access = await resolveAccess(options, request, auth, input);
     if ("refusal" in access) return send(reply, REFUSALS[access.refusal]);
-    return reply.code(200).send(presentRuntimeInfo(access.existing, { ...input, runtimePin: options.runtime.pin }));
+    return reply.code(200).send(await presentLive(access.existing));
   }
 
   const route = "/api/workspaces/:workspaceId/agent-sessions/:sessionId/runtime";
@@ -181,7 +197,7 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
 
   app.get(route, async (request, reply) => {
     const { workspaceId, sessionId } = inputOf(request);
-    return look(request, reply, { workspaceId, productSessionId: sessionId });
+    return look(request, reply, { workspaceId, productSessionId: sessionId }, false);
   });
 
   app.post(route, async (request, reply) => {
@@ -191,7 +207,7 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     }
     const { workspaceId, sessionId: productSessionId } = inputOf(request);
     const input = { workspaceId, productSessionId };
-    if (parsed.data.intent === "open") return look(request, reply, input);
+    if (parsed.data.intent === "open") return look(request, reply, input, true);
 
     const auth = await options.authenticate(request);
     if (!auth) return send(reply, UNAUTHORIZED);
@@ -203,6 +219,7 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     const access = await resolveAccess(options, request, auth, input);
     if ("refusal" in access) return send(reply, REFUSALS[access.refusal]);
 
+    const previousSandboxId = access.existing?.sandboxId ?? null;
     let placement: SandboxPlacement | undefined;
     if (options.acquireSandbox) {
       const acquired = await options.acquireSandbox({ auth, ...input, directory: access.workspace.directory });
@@ -213,8 +230,20 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     const result = await ensureBinding(options, request, auth, input, placement);
     if ("refusal" in result) return send(reply, REFUSALS[result.refusal]);
 
+    let bindingSession = result.session;
+    // A dead sandbox replaced without L2 checkpoint restore no longer owns its old OpenCode SQLite rows.
+    if (
+      placement &&
+      previousSandboxId &&
+      previousSandboxId !== placement.sandboxId &&
+      placement.runtimeStatus !== "restored" &&
+      bindingSession.opencodeSessionIds.length > 0
+    ) {
+      bindingSession = await options.runtimeSessions.updateSessionIds(bindingSession.id, () => []);
+    }
+
     try {
-      const session = await start(result.session, request.log);
+      const session = await start(bindingSession, request.log);
       return reply.code(200).send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin }));
     } catch (error) {
       request.log.error({ err: error, ...input }, "runtime session could not be started");
