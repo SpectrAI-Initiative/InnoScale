@@ -47,7 +47,10 @@ Maximum steps for this agent have been reached, so I cannot run further validati
 - 执行 **3 轮迭代 Gibson 组装仿真**（`clonesim --verify-product`: `assembled.fa -> assembled_v2.fa -> assembled_v3.fa`），并配合 `8× primercheck`、`3× pcr`、`db uniprot` 逐项校对突变位点、读码框与引物特异性。
 - 派发独立盲审 **`verifier` 子代理（14 步）** 重新独立仿真 `protocol2.txt -> verify_out.fa` 进行对抗核验，主代理吸收反馈完成终版 `assembled_v3.fa` 后精准交付。
 
-## 5. 完整成功 DeepSeek 轨迹文件
+## 5. 完整输入、输出与成功 DeepSeek 轨迹文件
 
-- 结构化完整多轮轨迹（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
-- 可读版多轮轨迹复盘：[trajectory.md](./trajectory.md)
+- **完整无截断输入**：[input/prompt.txt](./input/prompt.txt)（`76.5 KB`，含完整序列）
+  - 拆分输入序列：[Homo_sapiens_ENST00000612748_1_sequence.fa](./input/Homo_sapiens_ENST00000612748_1_sequence.fa) · [addgene-plasmid-128652-sequence-320737.gbk](./input/addgene-plasmid-128652-sequence-320737.gbk) · [plvx-egfp-ires-puro.gb](./input/plvx-egfp-ires-puro.gb)
+- **优化前后完整输出**：[output/v65_answer.md](./output/v65_answer.md)（正确） · [output/v0_baseline_answer.md](./output/v0_baseline_answer.md)（基线失败）
+- **结构化完整多轮轨迹**（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
+- **可读版多轮轨迹复盘**：[trajectory.md](./trajectory.md)

@@ -35,7 +35,9 @@
 - 通过 **`12× bio_tools.py zoom`** 与 `img-fit` 对子图 b/c/d 精细裁切放大，同时用 `findpaper`/`paper`/`oa` 定位对应原文献（*Nat Commun* 2025, `PMC11897134`）交叉核对热力学定论。
 - 派发独立盲审 **`verifier` 子代理（14 步）** 执行 6× 放大及 RGB/HSV 像素级密度采样复核，确认 `A = true, B/C/D = false`，最终精准锁定唯一正确项 `A`。
 
-## 5. 完整成功 DeepSeek 轨迹文件
+## 5. 完整输入、输出与成功 DeepSeek 轨迹文件
 
-- 结构化完整多轮轨迹（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
-- 可读版多轮轨迹复盘：[trajectory.md](./trajectory.md)
+- **完整输入与原图**：[input/prompt.txt](./input/prompt.txt) · [input/figure.png](./input/figure.png)（`2.80 MB`）
+- **优化前后完整输出**：[output/v65_answer.md](./output/v65_answer.md)（正确） · [output/v0_baseline_answer.md](./output/v0_baseline_answer.md)（基线失败）
+- **结构化完整多轮轨迹**（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
+- **可读版多轮轨迹复盘**：[trajectory.md](./trajectory.md)

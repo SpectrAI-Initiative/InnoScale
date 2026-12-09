@@ -34,7 +34,9 @@ The clumping is not a mixing problem: dead/dying PBMCs release genomic DNA that 
 - 触发 `pdf-guard` 视觉核验规程：使用 `bio_tools.py pdffig render --page 18 --dpi 300` + `zoom` 对第 18 页高分辨率局部放大核读。
 - 派发独立盲审 **`verifier` 子代理（14 步）** 复核原始文献与 PDF 关键步骤，共同锁定 **Step 21a.i 温度错误**：将 Zombie NIR 热致死对照写成了 **`5 °C` 水浴 2 分钟**（应为 **`95 °C` 2 分钟**）。
 
-## 5. 完整成功 DeepSeek 轨迹文件
+## 5. 完整输入、输出与成功 DeepSeek 轨迹文件
 
-- 结构化完整多轮轨迹（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
-- 可读版多轮轨迹复盘：[trajectory.md](./trajectory.md)
+- **完整输入与附件**：[input/prompt.txt](./input/prompt.txt) · [input/protocol.pdf](./input/protocol.pdf)（`1.71 MB`）
+- **优化前后完整输出**：[output/v65_answer.md](./output/v65_answer.md)（正确） · [output/v0_baseline_answer.md](./output/v0_baseline_answer.md)（基线失败）
+- **结构化完整多轮轨迹**（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
+- **可读版多轮轨迹复盘**：[trajectory.md](./trajectory.md)

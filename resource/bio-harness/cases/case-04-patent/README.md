@@ -52,7 +52,9 @@
 - 将专利附图渲染为高分辨率网格（`grid44_53.png`）与重点页放大图（`p43_hi.png`）进行视觉数据读数。
 - 触发 **`budget-guard` 两阶段动态护航**：第 `55` 步自动注入 `finalize` 提醒，第 `62` 步触发 `call_budget` 精准锁工具（移除 9 个工具），确保在 `64` 步硬上限前零超时高质量输出正确答案（`ACG` 上游错配设计）。
 
-## 5. 完整成功 DeepSeek 轨迹文件
+## 5. 完整输入、输出与成功 DeepSeek 轨迹文件
 
-- 结构化完整多轮轨迹（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
-- 可读版多轮轨迹复盘：[trajectory.md](./trajectory.md)
+- **完整输入**：[input/prompt.txt](./input/prompt.txt)
+- **优化前后完整输出**：[output/v65_answer.md](./output/v65_answer.md)（正确） · [output/v0_baseline_answer.md](./output/v0_baseline_answer.md)（基线失败）
+- **结构化完整多轮轨迹**（含每轮推理、工具参数与返回、子代理与预算护航记录）：[trajectory.json](./trajectory.json)
+- **可读版多轮轨迹复盘**：[trajectory.md](./trajectory.md)
