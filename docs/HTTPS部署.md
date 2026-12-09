@@ -4,6 +4,8 @@
 
 相关代码：`docker-compose.https.yml`、`deploy/nginx/innoscale.conf`、`scripts/docker-up-online.sh`、`src/lib/auth/oidc/`。背景见 [开发说明.md](./开发说明.md)「Innoscale 域名与 HTTPS」。
 
+**本地联调不要跟这份手册混用。** 本机用自签证书目录 `deploy/tls-local/` + `scripts/local-tls.sh` + `INNOSCALE_LOCAL_HTTPS=true`，入口是 `https://localhost:8443`；步骤见 [开发说明.md §6.1](./开发说明.md)。
+
 ## 当前状态（2026-12-09）
 
 | 项 | 值 |
