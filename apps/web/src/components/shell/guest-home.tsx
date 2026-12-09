@@ -33,17 +33,27 @@ export const OPEN_LOGIN_EVENT = "innoscale:open-login";
 
 /** Identity start loaded inside the account dialog. `embedded` tells the
  *  return hop to keep the card, instead of replacing the whole page. */
-export function guestAccountHref(): string {
+function guestAccountHref(): string {
   const finish = new URLSearchParams({ embedded: "1", next: "/enter" });
   const start = new URLSearchParams({ next: `/login?${finish}` });
   return `/api/auth/oidc/start?${start}`;
 }
 
-export function GuestHome() {
-  const [href, setHref] = useState<string | null>(null);
+export function GuestHome({ authHref, onDismissAuth }: { authHref?: string; onDismissAuth?: () => void } = {}) {
+  const [manualHref, setManualHref] = useState<string | null>(null);
+  const [dismissedAuthHref, setDismissedAuthHref] = useState<string | null>(null);
+  const href = manualHref ?? (authHref && authHref !== dismissedAuthHref ? authHref : null);
+
   const goLogin = useCallback(() => {
-    setHref(guestAccountHref());
+    setManualHref(guestAccountHref());
   }, []);
+  const closeAuth = useCallback(() => {
+    setManualHref(null);
+    if (authHref) {
+      setDismissedAuthHref(authHref);
+      onDismissAuth?.();
+    }
+  }, [authHref, onDismissAuth]);
 
   useEffect(() => {
     window.addEventListener(OPEN_LOGIN_EVENT, goLogin);
@@ -151,7 +161,7 @@ export function GuestHome() {
         </div>
       </section>
 
-      <QuickAuthDialog href={href} onClose={() => setHref(null)} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
+      <QuickAuthDialog href={href} onClose={closeAuth} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
     </main>
   );
 }

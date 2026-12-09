@@ -17,26 +17,35 @@ export function LoginPage() {
   const redirectingRef = useRef(false);
   const oidcError = searchParams.get("oidc_error");
   const oidcUnavailable = searchParams.get("oidc_unavailable");
+  const embedded = searchParams.get("embedded") === "1";
 
   useEffect(() => {
     if (redirectingRef.current) return;
+    const replaceLocation = (destination: string) => {
+      if (embedded && window.top && window.top !== window) {
+        window.top.location.replace(destination);
+      } else {
+        window.location.replace(destination);
+      }
+    };
     if (isAuthDisabled) {
-      window.location.replace("/");
+      replaceLocation("/");
       return;
     }
     if (isLoading) return;
     if (user) {
       redirectingRef.current = true;
-      window.location.replace(resolvePostLoginPath(searchParams.get("next"), user.role));
+      replaceLocation(resolvePostLoginPath(searchParams.get("next"), user.role));
       return;
     }
     if (!oidcError && !oidcUnavailable) {
       redirectingRef.current = true;
       window.location.replace(identityStartHref(searchParams));
     }
-  }, [isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, user]);
+  }, [embedded, isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, user]);
 
   if (isAuthDisabled || (user && !isLoading)) {
+    if (embedded) return null;
     return <main className="ib-auth"><p className="ib-auth-redirect">正在跳转…</p></main>;
   }
 

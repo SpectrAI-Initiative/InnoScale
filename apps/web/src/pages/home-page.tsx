@@ -1,4 +1,4 @@
-import { Navigate } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import { GuestHome } from "@/components/shell/guest-home";
 import { WelcomeScreen } from "@/components/shell/welcome-screen";
 import { useTranslations } from "@/i18n";
@@ -6,6 +6,18 @@ import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useWorkspaceRoots } from "@/lib/hooks/use-workspace-roots";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { latestWorkspacePath } from "@/lib/workspaces/landing";
+
+/** Rewrites gateway `/?oneid=continue&key=...` into the same-origin action-token frame URL. */
+function resolveOneIdActionHref(searchParams: URLSearchParams): string | undefined {
+  if (searchParams.get("oneid") !== "continue" || !searchParams.get("key")) {
+    return undefined;
+  }
+  const query = new URLSearchParams();
+  for (const [key, value] of searchParams.entries()) {
+    if (key !== "oneid") query.set(key, value);
+  }
+  return `/auth/realms/innoscale/login-actions/action-token?${query}`;
+}
 
 /**
  * `/` stays a real route. Signed-out visitors see the conversation shell and
@@ -15,7 +27,13 @@ import { latestWorkspacePath } from "@/lib/workspaces/landing";
  */
 export function HomePage() {
   const t = useTranslations("shell");
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, isAuthDisabled, isLoading: authLoading } = useAuthUser();
+  const oneIdActionHref = resolveOneIdActionHref(searchParams);
+
+  if (oneIdActionHref) {
+    return <GuestHome authHref={oneIdActionHref} onDismissAuth={() => setSearchParams({}, { replace: true })} />;
+  }
 
   if (authLoading) {
     return <main className="grid h-screen place-items-center text-sm text-muted-foreground">{t("loading")}</main>;

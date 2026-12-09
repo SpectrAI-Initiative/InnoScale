@@ -46,9 +46,9 @@ function LocationProbe() {
   return <output data-testid="location">{location.pathname}{location.search}</output>;
 }
 
-function renderHome() {
+function renderHome(initialEntry = "/") {
   return render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <LocaleProvider>
         <Routes>
           <Route path="/" element={<HomePage />} />
@@ -142,6 +142,26 @@ describe("HomePage", () => {
     expect(screen.getByRole("dialog", { name: "InnoScale 账号" })).toBeInTheDocument();
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
+  });
+
+  it("opens the account dialog for gateway oneid=continue email action links and dismisses cleanly", () => {
+    auth.user = null;
+    renderHome("/?oneid=continue&key=tok-1&client_id=innoscale-daily&tab_id=t1");
+    expect(screen.getByRole("dialog", { name: "InnoScale 账号" })).toBeInTheDocument();
+    expect(screen.getByTitle("InnoScale 账号")).toHaveAttribute(
+      "src",
+      "/auth/realms/innoscale/login-actions/action-token?key=tok-1&client_id=innoscale-daily&tab_id=t1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭账号弹窗" }));
+    expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
+    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+  });
+
+  it("ignores oneid=continue when key is missing", () => {
+    auth.user = null;
+    renderHome("/?oneid=continue");
+    expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
+    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
   });
 
   it("opens the most recently used workspace", () => {
