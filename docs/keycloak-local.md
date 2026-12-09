@@ -9,7 +9,7 @@
 | | daily（本地联调） | prod（线上） |
 |------|------------------|--------------|
 | Keycloak 上游 | `http://<Daily 地址>:8280` | `http://<Daily 地址>:8280` |
-| 浏览器 issuer | `http://127.0.0.1:3000/auth/realms/innoscale` | `http://innoscale.cn/auth/realms/innoscale`（HTTPS 就绪后改为 `https://innoscale.cn/auth/...`） |
+| 浏览器 issuer | `http://127.0.0.1:3000/auth/realms/innoscale` | `https://innoscale.cn/auth/realms/innoscale` |
 | OIDC client | `innoscale-daily` | `innoscale-prod` |
 | 应用 env | `config/secrets/docker.local.env` | `config/secrets/docker.online.env` |
 | 身份 MySQL | 独立云实例 `<Daily 实例 ID>` | 独立云实例 `<Daily 实例 ID>` |
@@ -30,7 +30,7 @@ daily redirect 仍为 `http://127.0.0.1:3000/api/auth/oidc/callback`。Daily 开
 
 ## 线上应用怎么接
 
-`docker.online.env`：issuer/authorize 为 `http://innoscale.cn/auth/...`（gateway 发布 80，转发头用请求自己的 Host 与端口）；token/jwks 直连 prod Keycloak。无 TLS 时挂 `docker-compose.gateway.online.yml`；有 `deploy/tls/` 时改用 HTTPS overlay（`innoscale.conf` 同样反代 `/auth`）。证书签发后，把 Keycloak `KC_HOSTNAME` 与 `AUTH_OIDC_*` 一并换成 `https://innoscale.cn/auth`，并设 `AUTH_OIDC_ALLOW_HTTP=false`、`AUTH_COOKIE_SECURE=true`。
+`docker.online.env`：浏览器侧 issuer/authorize/redirect 为 `https://innoscale.cn/auth/...`（有 TLS 时）；token/jwks/userinfo 仍直连 prod Keycloak 上游 HTTP。有 `deploy/tls/` 时挂 HTTPS overlay。`AUTH_COOKIE_SECURE=true`；因上游 token URL 仍是 HTTP，`AUTH_OIDC_ALLOW_HTTP` 须为 `true`。Keycloak `KC_HOSTNAME=https://innoscale.cn/auth`。
 
 ### prod 真实发信（腾讯云 SES）
 

@@ -45,8 +45,17 @@ export async function startOidc(request: NextRequest) {
       target.pathname = target.pathname.replace(/\/auth$/, "/registrations");
     }
     const response = NextResponse.redirect(target);
-    response.cookies.set(OIDC_COOKIE, binding, { httpOnly: true, sameSite: "lax", path: "/api/auth/oidc",
-      secure: config.redirectUri.startsWith("https:"), maxAge: TRANSACTION_SECONDS });
+    // Homepage login runs inside a same-origin iframe. After HTTPS, Lax binding
+    // cookies can be dropped across the Keycloak redirect chain; None+Secure
+    // keeps the callback able to consume the transaction. Local HTTP stays Lax.
+    const secure = config.redirectUri.startsWith("https:");
+    response.cookies.set(OIDC_COOKIE, binding, {
+      httpOnly: true,
+      sameSite: secure ? "none" : "lax",
+      path: "/api/auth/oidc",
+      secure,
+      maxAge: TRANSACTION_SECONDS,
+    });
     return noCache(response);
   } catch {
     return unavailable();
@@ -99,8 +108,29 @@ export async function callbackOidc(request: NextRequest) {
       request.headers.get("sec-fetch-dest") === "iframe", keycloak && user.needsNickname), session);
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    response = redirectTo("/login?oidc_error=1");
+    // Failures inside the homepage dialog must break out; otherwise AuthShell
+    // renders a second login card nested in the iframe.
+    if (request.headers.get("sec-fetch-dest") === "iframe") {
+      const nonce = randomValue();
+      response = new NextResponse(
+        `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
+        {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+          },
+        },
+      );
+    } else {
+      response = redirectTo("/login?oidc_error=1");
+    }
   }
-  response.cookies.set(OIDC_COOKIE, "", { httpOnly: true, sameSite: "lax", path: "/api/auth/oidc", secure, maxAge: 0 });
+  response.cookies.set(OIDC_COOKIE, "", {
+    httpOnly: true,
+    sameSite: secure ? "none" : "lax",
+    path: "/api/auth/oidc",
+    secure,
+    maxAge: 0,
+  });
   return noCache(response);
 }
