@@ -1,4 +1,4 @@
-# Local entrypoint on Windows.
+﻿# Local entrypoint on Windows.
 # Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
 # Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
 # Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
@@ -282,7 +282,7 @@ if ($wantedRuntime -ne "opencode") {
 }
 $runtimeMap = Read-EnvMap $EnvFile
 if ($runtimeMap["AGENT_RUNTIME"] -ne $wantedRuntime) {
-  $runtimeLines = @(Get-Content $EnvFile)
+  $runtimeLines = @([System.IO.File]::ReadAllLines($EnvFile))
   $replaced = $false
   $runtimeLines = $runtimeLines | ForEach-Object {
     if ($_ -match '^AGENT_RUNTIME=') { $replaced = $true; "AGENT_RUNTIME=$wantedRuntime" } else { $_ }
@@ -328,7 +328,7 @@ if ($wantedRuntime -eq "opencode") {
     SANDBOX_CHECKPOINTS = "off"
     SANDBOX_RELAY_BASE_URL = "http://api:8787/relay/v1"
   }
-  $sandboxLines = @(Get-Content $EnvFile)
+  $sandboxLines = @([System.IO.File]::ReadAllLines($EnvFile))
   foreach ($key in @($sandboxWanted.Keys)) {
     $value = $sandboxWanted[$key]
     $pattern = "^$([regex]::Escape($key))="
