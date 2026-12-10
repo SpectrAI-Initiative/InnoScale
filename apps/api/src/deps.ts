@@ -1,3 +1,4 @@
+import type { ProviderName } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
 import type { SandboxBroker } from "./broker/broker";
@@ -180,7 +181,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       onBeforeRelease: (record) => exportTranscript(record),
       onIdle: (record) => exportTranscript(record),
     });
-    const directory = brokerConfig.provider === "docker" ? DOCKER_CONTAINER_WORKDIR : undefined;
+    const directory = sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR);
     acquireSandbox = async (input) => {
       try {
         const ensured = await sandboxBroker!.ensure({
@@ -304,6 +305,16 @@ export async function passwordForSandbox(
     // Reading the container env failed. The process password is the only one left.
   }
   return fallback;
+}
+
+/**
+ * The directory OpenCode must be asked for inside a sandbox. Docker and AGS
+ * both mount the session's workspace at `/workspace`; the binding's host
+ * path (`/research/users/...`) does not exist there and OpenCode answers it
+ * with 404 LocationNotFoundError. `undefined` keeps the binding's directory.
+ */
+export function sandboxWorkdir(provider: ProviderName, workdir = "/workspace"): string | undefined {
+  return provider === "docker" || provider === "ags" ? workdir : undefined;
 }
 
 /**

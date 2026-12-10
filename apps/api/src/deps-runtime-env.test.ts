@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
-import { sandboxRuntimeEnv } from "./deps";
+import { sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -26,5 +26,16 @@ describe("sandboxRuntimeEnv", () => {
   it("sends no Relay variables without a Relay key, and no model when none is configured", () => {
     expect(sandboxRuntimeEnv({ PORT: 8787 } as Config, {})).toEqual({});
     expect(sandboxRuntimeEnv({ ...config, OPENCODE_PASSWORD: undefined } as Config, {})).not.toHaveProperty("INNOSCALE_RELAY_MODEL");
+  });
+});
+
+describe("sandboxWorkdir", () => {
+  it("asks OpenCode for the mounted workspace in docker and AGS sandboxes", () => {
+    expect(sandboxWorkdir("docker")).toBe("/workspace");
+    expect(sandboxWorkdir("ags")).toBe("/workspace");
+  });
+
+  it("keeps the binding's directory for providers that do not mount it", () => {
+    expect(sandboxWorkdir("cvm")).toBeUndefined();
   });
 });
