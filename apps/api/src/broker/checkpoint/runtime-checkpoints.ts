@@ -161,6 +161,9 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       createdAt: createdAt.toISOString(),
     };
 
+    // The checkpoint this one replaces: its provider state (an AGS snapshot) is freed once latest.json moves on.
+    const superseded = this.options.provider.dropState ? await this.latestProviderState(record) : null;
+
     if (state) await this.options.blobs.put(`${base}/state.tar.gz`, await gzip(state.tar), "application/gzip");
     await this.options.blobs.put(`${base}/manifest.json`, Buffer.from(JSON.stringify(manifest)), "application/json");
     await this.options.blobs.put(
@@ -168,7 +171,30 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       Buffer.from(JSON.stringify({ checkpointId, createdAt: manifest.createdAt })),
       "application/json",
     );
+    if (superseded && this.options.provider.dropState) {
+      await this.options.provider.dropState(superseded).catch((error: unknown) => {
+        console.warn("[sandbox-broker] could not free a superseded checkpoint's provider state", {
+          sessionId: record.sessionId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     return { checkpointId };
+  }
+
+  /** Provider state of the session's current latest checkpoint; null when there is none or it cannot be read. */
+  private async latestProviderState(target: CheckpointTarget): Promise<unknown> {
+    try {
+      const prefix = this.sessionPrefix(target);
+      const latestRaw = await this.options.blobs.get(`${prefix}/latest.json`);
+      if (!latestRaw) return null;
+      const { checkpointId } = JSON.parse(latestRaw.toString()) as { checkpointId: string };
+      const manifestRaw = await this.options.blobs.get(`${prefix}/checkpoints/${segment("checkpointId", checkpointId)}/manifest.json`);
+      if (!manifestRaw) return null;
+      return (JSON.parse(manifestRaw.toString()) as CheckpointManifest).providerState ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async load(target: CheckpointTarget): Promise<LoadedCheckpoint | null> {

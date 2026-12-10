@@ -232,6 +232,11 @@ export interface SandboxProvider {
   supportsRestore?: boolean;
   /** Snapshot the provider state for restore (AGS); absent means no provider-native state. */
   snapshotState?(providerRef: string): Promise<unknown>;
+  /**
+   * Free a provider state that a newer checkpoint replaced. AGS snapshots
+   * count against a small per-account quota (10), so a superseded one must go.
+   */
+  dropState?(state: unknown): Promise<void>;
 }
 
 /* ---------- checkpoint (L2) ---------- */

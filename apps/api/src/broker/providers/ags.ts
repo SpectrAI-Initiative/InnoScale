@@ -330,6 +330,13 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
+  /** Delete the AGS snapshot of a checkpoint that a newer one replaced. */
+  async dropState(state: unknown): Promise<void> {
+    const snapshot = state as { kind?: string; snapshotId?: string } | null;
+    if (snapshot?.kind !== "ags-snapshot" || !snapshot.snapshotId) return;
+    await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshot.snapshotId });
+  }
+
   /** Create an AGS snapshot of the running instance for restore. */
   async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
     const created = await this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {

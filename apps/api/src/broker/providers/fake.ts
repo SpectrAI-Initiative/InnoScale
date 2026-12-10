@@ -18,6 +18,8 @@ export class FakeSandboxProvider implements SandboxProvider {
   readonly destroyed: string[] = [];
   /** Set in tests that need commands inside the sandbox (checkpoints). */
   exec?: SandboxProvider["exec"];
+  snapshotState?: SandboxProvider["snapshotState"];
+  dropState?: SandboxProvider["dropState"];
   failNext = 0;
   hang = false;
   createDelayMs = 0;

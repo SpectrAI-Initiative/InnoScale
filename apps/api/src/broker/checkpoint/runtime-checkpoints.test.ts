@@ -59,6 +59,36 @@ describe("RuntimeCheckpoints", () => {
     expect(zlib.gunzipSync(blobs.objects.get(`${base}/state.tar.gz`)!.body).toString()).toBe("TAR");
   });
 
+  it("frees the provider state of the checkpoint a new one replaces", async () => {
+    const { provider } = sandboxShell();
+    let n = 0;
+    provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: `snap-${++n}` }));
+    const dropState = vi.fn(async () => {});
+    provider.dropState = dropState;
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    expect(dropState).not.toHaveBeenCalled();
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    expect(dropState).toHaveBeenCalledExactlyOnceWith({ kind: "ags-snapshot", snapshotId: "snap-1" });
+    expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-2" });
+  });
+
+  it("keeps the new checkpoint when freeing the old provider state fails", async () => {
+    const { provider } = sandboxShell();
+    let n = 0;
+    provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: `snap-${++n}` }));
+    provider.dropState = vi.fn(async () => { throw new Error("ResourceNotFound"); });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    const { checkpointId } = await cps.checkpoint({ record, reason: "pre_reclaim" });
+    expect((await cps.load(record))?.checkpointId).toBe(checkpointId);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("loads the latest checkpoint with its state unpacked", async () => {
     const { provider } = sandboxShell({ stateTar: Buffer.from("TAR") });
     const blobs = new MemoryBlobStore();

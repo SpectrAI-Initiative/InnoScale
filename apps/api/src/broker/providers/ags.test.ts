@@ -175,6 +175,15 @@ describe("AgsSandboxProvider", () => {
     expect(await provider.accessHeaders("ins-9")).toEqual({ "X-Access-Token": "traffic-only" });
   });
 
+  it("deletes a superseded AGS snapshot and ignores other provider states", async () => {
+    const call = vi.fn(async () => ({}));
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true });
+    await provider.dropState({ kind: "ags-snapshot", snapshotId: "snapshot-1" });
+    await provider.dropState(null);
+    await provider.dropState({ kind: "docker" });
+    expect(call.mock.calls).toEqual([["DeleteSandboxSnapshot", { SnapshotId: "snapshot-1" }]]);
+  });
+
   it("stops the instance when it never becomes healthy", async () => {
     const { call } = fakeAgs({ statuses: ["RUNNING"] });
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => false, healthIntervalMs: 1 });
