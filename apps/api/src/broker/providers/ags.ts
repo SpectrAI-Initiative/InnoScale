@@ -286,7 +286,8 @@ export class AgsSandboxProvider implements SandboxProvider {
       const started = await this.api<{ Instance?: AgsInstance }>("StartSandboxInstance", {
         SnapshotId: snapshotId,
         Timeout: this.config.instanceTimeout,
-        ClientToken: input.sandboxId.slice(0, 64),
+        // Its own token: a fresh create that follows a failed restore must not be deduplicated into this one.
+        ClientToken: `${input.sandboxId}-r`.slice(0, 64),
         AuthMode: "TOKEN",
         ...(this.config.workspaceStorage
           ? {

@@ -143,7 +143,7 @@ describe("AgsSandboxProvider", () => {
     const start = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as Record<string, unknown>;
     expect(start).toMatchObject({
       SnapshotId: "snapshot-123",
-      ClientToken: "sbx_abc",
+      ClientToken: "sbx_abc-r",
       MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
     });

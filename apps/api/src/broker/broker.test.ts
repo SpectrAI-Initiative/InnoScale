@@ -408,6 +408,28 @@ describe("SandboxBroker.release and pause", () => {
     expect((await store.get(b.sandboxId))!.statusDetail).toMatch(/restore_degraded/);
   });
 
+  it("starts a fresh, degraded sandbox when the checkpoint's provider state cannot be restored", async () => {
+    const hooks: CheckpointHooks = {
+      checkpoint: async () => ({ checkpointId: "cp-gone" }),
+      load: async () => ({ checkpointId: "cp-gone", state: null, manifest: {}, providerState: { kind: "ags-snapshot", snapshotId: "snap-deleted" } }),
+    };
+    const provider = new FakeSandboxProvider("docker", false);
+    const create = provider.create.bind(provider);
+    provider.create = vi.fn(async (input, signal) => {
+      if (input.restoreState) throw new Error("ResourceUnavailable.SandboxSnapshot: Snapshot snap-deleted is not ACTIVE");
+      return create(input, signal);
+    });
+    const { broker, store } = setup({}, { checkpoints: hooks }, provider);
+
+    const ensured = await broker.ensure(req("u1", "s1"));
+
+    expect(ensured).toMatchObject({ status: "bound", runtimeStatus: "degraded" });
+    expect(ensured.restoreNotes[0]).toMatch(/Restoring the checkpoint failed: .*not ACTIVE/);
+    expect(provider.create).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(provider.create).mock.calls[1][0].restoreState).toBeUndefined();
+    expect((await store.get(ensured.sandboxId))!.statusDetail).toMatch(/restore_degraded/);
+  });
+
   it("starts fresh when the session has no checkpoint", async () => {
     const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "x" }), load: async () => null };
     const { broker } = setup({}, { checkpoints: hooks });

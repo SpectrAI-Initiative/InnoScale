@@ -21,6 +21,7 @@ import {
   type EnsureInput,
   type EnsureResult,
   type LoadedCheckpoint,
+  type ProviderInstance,
   type ReleaseInput,
   type ReleaseReason,
   type ReleaseResult,
@@ -402,25 +403,44 @@ export class SandboxBroker {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // L2: fetch the session's latest checkpoint first, so its runtime state is
     // in place before the runtime starts.
-    const loaded = await this.loadCheckpoint(record);
-
-    try {
-      const instance = await Promise.race([
-        this.provider.create(
+    let loaded = await this.loadCheckpoint(record);
+    const base = {
+      sandboxId: record.id,
+      userId: record.userId,
+      sessionId: record.sessionId,
+      workspaceId: record.workspaceId,
+      workspacePath: input.workspacePath,
+      tier,
+      runtime: this.config.runtime,
+      env,
+    };
+    const restoring = !!(loaded.checkpoint?.state || loaded.checkpoint?.providerState);
+    const create = async (): Promise<ProviderInstance> => {
+      if (!restoring) return this.provider.create(base, controller.signal);
+      try {
+        return await this.provider.create(
           {
-            sandboxId: record.id,
-            userId: record.userId,
-            sessionId: record.sessionId,
-            workspaceId: record.workspaceId,
-            workspacePath: input.workspacePath,
-            tier,
-            runtime: this.config.runtime,
-            env,
+            ...base,
             initialState: loaded.checkpoint?.state ?? undefined,
             restoreState: loaded.checkpoint?.providerState ?? undefined,
           },
           controller.signal,
-        ),
+        );
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        // §5.3.3: a checkpoint that cannot be put back (its AGS snapshot was
+        // deleted or is not ACTIVE, the provider cannot load runtime state)
+        // must not lock the session out. Start fresh and report degraded.
+        const message = error instanceof Error ? error.message : String(error);
+        this.log.warn("restoring the checkpoint failed; starting a fresh sandbox", { sandboxId: record.id, message });
+        loaded = { checkpoint: null, error: `Restoring the checkpoint failed: ${message.slice(0, 300)}` };
+        return this.provider.create(base, controller.signal);
+      }
+    };
+
+    try {
+      const instance = await Promise.race([
+        create(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();
