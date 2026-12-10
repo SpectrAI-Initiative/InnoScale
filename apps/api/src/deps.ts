@@ -176,6 +176,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         password,
         extraHeaders,
         log: l1Log,
+        ...l1SyncLimits(process.env),
       });
     };
     sandboxBroker = createBrokerFromEnv(pool, {
@@ -308,6 +309,24 @@ export async function passwordForSandbox(
     // Reading the container env failed. The process password is the only one left.
   }
   return fallback;
+}
+
+/**
+ * Optional limits for the L1 transcript export (defaults live in l1-sync.ts:
+ * 200 messages a page, 50 pages a runtime session, a 20s budget). Unset or
+ * invalid values keep the defaults.
+ */
+export function l1SyncLimits(env: NodeJS.ProcessEnv): { pageLimit?: number; maxPagesPerSession?: number; budgetMs?: number } {
+  const positive = (name: string) => {
+    const value = Number(env[name]);
+    return Number.isInteger(value) && value > 0 ? value : undefined;
+  };
+  const limits = {
+    pageLimit: positive("L1_SYNC_PAGE_LIMIT"),
+    maxPagesPerSession: positive("L1_SYNC_MAX_PAGES"),
+    budgetMs: positive("L1_SYNC_BUDGET_MS"),
+  };
+  return Object.fromEntries(Object.entries(limits).filter(([, v]) => v !== undefined));
 }
 
 /**

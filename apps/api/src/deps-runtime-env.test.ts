@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
 import { SandboxCapacityError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
-import { retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
+import { l1SyncLimits, retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -55,5 +55,13 @@ describe("retryLaterRefusal", () => {
     expect(retryLaterRefusal(new SandboxProviderError("boom"))).toBeNull();
     expect(retryLaterRefusal(new SandboxQuotaExceededError(2, []))).toBeNull();
     expect(retryLaterRefusal(new Error("plain"))).toBeNull();
+  });
+});
+
+describe("l1SyncLimits", () => {
+  it("keeps the export defaults unless a positive integer is configured", () => {
+    expect(l1SyncLimits({})).toEqual({});
+    expect(l1SyncLimits({ L1_SYNC_PAGE_LIMIT: "1", L1_SYNC_MAX_PAGES: "3", L1_SYNC_BUDGET_MS: "abc" })).toEqual({ pageLimit: 1, maxPagesPerSession: 3 });
+    expect(l1SyncLimits({ L1_SYNC_PAGE_LIMIT: "0", L1_SYNC_MAX_PAGES: "-2" })).toEqual({});
   });
 });
