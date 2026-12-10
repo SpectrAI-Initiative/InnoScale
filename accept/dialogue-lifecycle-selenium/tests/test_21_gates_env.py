@@ -13,6 +13,11 @@ Run with the api restarted accordingly and ACCEPT_GATE_ENV set to the same name
   d6-prep     no restart: binds a session        → D6 (then mode-off deletes it)
   n2-docker   SANDBOX_PROVIDER=docker, not allowed → N2 (api refuses to start)
   n2-local    SANDBOX_MODE=local_exec            → N2 (api refuses to start)
+  n2-default  docker provider, SANDBOX_DOCKER_ALLOWED unset → N2 (the default is false)
+  l1-budget   one message a page, 0.8s export budget → L3 (budget exceeded marks truncated)
+  force-deny  OPENCODE_FORCE_DENY=webfetch        → G3 (forced deny rules are merged in)
+  relay-prep  no restart: binds a session         → S6 (then relay-rotate rotates RELAY_KEY)
+  relay-rotate RELAY_KEY replaced                 → S6 (a sandbox with stale relay credentials is replaced)
 
 Without ACCEPT_GATE_ENV these tests are skipped (未执行), never failed.
 """
@@ -142,6 +147,12 @@ def test_S11_mode_off_refuses_and_never_runs_on_the_app_host(api, workspace_id, 
     assert refused.status in (503, 502), clip(refused.text)
     assert listed.status in (200, 404), clip(listed.text)
     assert [b for b in sandboxes if b.get("sessionId") == sid and b.get("status") in ("creating", "bound", "busy")] == []
+    from lib.cloud import sandbox_rows_for_session
+
+    host = _host_sandboxes()
+    record(evidence, "S11 app host", rows=sandbox_rows_for_session(sid), hostSandboxes=host)
+    assert sandbox_rows_for_session(sid) == [], "mode=off must not even reserve a sandbox"
+    assert host == [], "mode=off must not run anything on the app host"
 
 
 @needs("ckpt-off")
@@ -149,9 +160,14 @@ def test_L5_without_checkpoints_release_still_reclaims(api, workspace_id, clean,
     sid = new_session(api, workspace_id, "L5")
     continue_ready(api, workspace_id, sid)
     released = api.release(sid)
-    record(evidence, "L5", release=released.body, after=active_for(api, sid))
+    from lib.cloud import sandbox_events, sandbox_rows_for_session
+
+    [row] = sandbox_rows_for_session(sid)
+    events = [e["type"] for e in sandbox_events(row["id"])]
+    record(evidence, "L5", release=released.body, after=active_for(api, sid), events=events)
     assert released.ok and (released.body or {}).get("checkpointId") in (None, "")
     assert active_for(api, sid) == []
+    assert "checkpoint_skipped" in events and events.index("checkpoint_skipped") < events.index("released"), events
 
 
 # ------------------------------------------------------------------ S5 breaker / create timeout
@@ -173,6 +189,9 @@ def test_S5_failing_creates_open_the_breaker_then_503_without_calling_the_provid
     # Open breaker answers without asking AGS: far faster than a failed create round trip.
     assert refused.ms < min(t["ms"] for t in tries), "an open breaker must not call the provider"
     assert [b for b in my_sandboxes(api) if b.get("status") == "creating"] == []
+    from lib.cloud import sandbox_rows_for_session
+
+    assert sandbox_rows_for_session(sid) == [], "an open breaker refuses before reserving anything"
 
 
 @needs("ctimeout")
@@ -324,3 +343,193 @@ def test_N2_online_shaped_config_refuses_docker_sandboxes_on_the_app_host(guest_
 @needs("n2-local")
 def test_N2_local_exec_is_refused(guest_driver, cfg, evidence):
     _n2(guest_driver, cfg, evidence, "SANDBOX_MODE=local_exec is not supported")
+
+
+@needs("n2-default")
+def test_N2_docker_is_refused_when_SANDBOX_DOCKER_ALLOWED_is_left_unset(guest_driver, cfg, evidence):
+    _n2(guest_driver, cfg, evidence, "SANDBOX_PROVIDER=docker needs SANDBOX_DOCKER_ALLOWED=true")
+
+
+# ------------------------------------------------------------------ idle TTL: export, checkpoint, resume (ttl60)
+
+
+def _wait_row(sandbox_id: str, statuses: tuple[str, ...], timeout: float) -> dict:
+    from lib.cloud import sandbox_row
+
+    deadline = time.monotonic() + timeout
+    row = sandbox_row(sandbox_id)
+    while time.monotonic() < deadline and row["status"] not in statuses:
+        time.sleep(10)
+        row = sandbox_row(sandbox_id)
+    return row
+
+
+@needs("ttl60")
+def test_L1_L4_1_13_3_2_idle_pause_exports_checkpoints_and_continue_resumes_the_same_sandbox(api, workspace_id, clean, evidence):
+    import secrets
+
+    from lib.cloud import sandbox_events, sandbox_row
+    from tests.test_22_checklist import sandbox_shell, stored_messages
+
+    sid = new_session(api, workspace_id, "ttl-resume")
+    ready = continue_ready(api, workspace_id, sid)
+    oc = ready["opencodeSessionId"]
+    [box] = active_for(api, sid)
+    marker = f"ttl-{secrets.token_hex(4)}"
+    sandbox_shell(api, sid, oc, f"echo {marker} > /workspace/ttl-marker.txt && cat /workspace/ttl-marker.txt")
+    before = sandbox_row(box["sandboxId"])
+    cos_before = stored_messages(api, workspace_id, sid)
+
+    paused = _wait_row(box["sandboxId"], ("paused", "terminated", "failed"), 420)
+    events = [e["type"] for e in sandbox_events(box["sandboxId"])]
+    cos_after_idle = stored_messages(api, workspace_id, sid) or []
+    record(evidence, "ttl idle", status=paused["status"], checkpoint=[before["last_checkpoint_id"], paused["last_checkpoint_id"]],
+           events=events, cosBefore=None if cos_before is None else len(cos_before), cosAfterIdle=len(cos_after_idle),
+           markerInCos=marker in json.dumps(cos_after_idle))
+    assert paused["status"] == "paused"
+    assert paused["last_checkpoint_id"] and paused["last_checkpoint_id"] != before["last_checkpoint_id"], "pause must checkpoint first (L4)"
+    assert "checkpoint_ok" in events and "paused" in events and events.index("checkpoint_ok") < events.index("paused"), events
+    assert len(cos_after_idle) >= 2 and marker in json.dumps(cos_after_idle), "idle reclaim must export the conversation to COS (L1)"
+
+    # 1.13 / §3.2: continue (not the Gateway) resumes the same sandbox, with the file and the conversation.
+    resumed = api.runtime_continue(workspace_id, sid)
+    final = continue_ready(api, workspace_id, sid)
+    after = sandbox_row(box["sandboxId"])
+    cat = sandbox_shell(api, sid, final["opencodeSessionId"], "cat /workspace/ttl-marker.txt")
+    record(evidence, "ttl resume", cont=[resumed.status, clip(resumed.body)], sameSandbox=after["status"], oc=[oc, final["opencodeSessionId"]], cat=cat)
+    assert resumed.status == 200 and after["status"] in ("bound", "busy"), "continue must wake the paused sandbox"
+    assert [b["sandboxId"] for b in active_for(api, sid)] == [box["sandboxId"]]
+    assert final["opencodeSessionId"] == oc and marker in cat
+
+    # L2: releasing a paused sandbox has no endpoint to export from; COS keeps what the idle export wrote.
+    paused_again = _wait_row(box["sandboxId"], ("paused", "terminated", "failed"), 420)
+    kept = stored_messages(api, workspace_id, sid)
+    released = api.release(sid)
+    after_release = stored_messages(api, workspace_id, sid)
+    record(evidence, "ttl release paused", status=paused_again["status"], release=[released.status, released.body],
+           kept=len(kept or []), afterRelease=len(after_release or []))
+    assert paused_again["status"] == "paused"
+    assert released.ok and after_release == kept, "a release with no endpoint must not overwrite COS"
+
+
+@needs("ttl60")
+def test_L4_failed_checkpoint_before_pause_keeps_the_instance(api, workspace_id, clean, evidence):
+    from lib.cloud import ags_stop, sandbox_events, sandbox_row
+
+    sid = new_session(api, workspace_id, "ttl-ckpt-fail")
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    before = sandbox_row(box["sandboxId"])
+    for instance in ags_instances_for_sandbox(box["sandboxId"]):
+        ags_stop(instance["InstanceId"])  # the checkpoint cannot read a stopped runtime
+    deadline = time.monotonic() + 300
+    failed = []
+    while time.monotonic() < deadline and not failed:
+        time.sleep(10)
+        failed = [e for e in sandbox_events(box["sandboxId"]) if e["type"] == "checkpoint_failed" and "idle_ttl" in str(e["detail"])]
+    kept = sandbox_row(box["sandboxId"])
+    record(evidence, "L4 pause refused", event=[clip(e["detail"], 300) for e in failed], before=before["status"], after=kept["status"],
+           providerRef=[before["provider_ref"], kept["provider_ref"]])
+    assert failed, "the idle pass must have tried and failed to checkpoint"
+    assert kept["status"] in ("bound", "busy"), "a failed checkpoint must not pause or tear down the sandbox"
+    assert kept["provider_ref"] == before["provider_ref"] and not kept["released_at"]
+
+
+# ------------------------------------------------------------------ L3 budget (l1-budget)
+
+
+@needs("l1-budget")
+def test_L3_export_over_budget_is_truncated_and_keeps_what_it_read(api, workspace_id, clean, evidence):
+    sid = new_session(api, workspace_id, "L3-budget")
+    ready = continue_ready(api, workspace_id, sid)
+    for k in range(10):
+        api.gateway_prompt(sid, ready["opencodeSessionId"], f"Reply with exactly: L3-budget-{k}")
+        time.sleep(12)
+    history = gateway(api, "GET", f"/api/opencode/api/session/{ready['opencodeSessionId']}/message?limit=200", sid)
+    total = len((history["body"] or {}).get("data") or [])
+    assert api.release(sid).ok
+    written = _transcript(api, workspace_id, sid)
+    count = len(written.get("messages") or [])
+    record(evidence, "L3 budget", runtimeMessages=total, written=count, truncated=written.get("truncated"))
+    assert written.get("truncated") is True, "running out of the export budget must mark truncated"
+    assert 1 <= count < total, "what was read before the budget ran out is still written"
+
+
+# ------------------------------------------------------------------ G3 forced deny (force-deny)
+
+
+def _rules(result) -> list:
+    data = (result.get("body") or {}).get("data") or result.get("body") or {}
+    return data.get("permission") or data.get("permissions") or []
+
+
+@needs("force-deny")
+def test_G3_forced_deny_rules_are_merged_into_new_and_updated_sessions(api, workspace_id, clean, evidence):
+    sid = new_session(api, workspace_id, "G3-deny")
+    continue_ready(api, workspace_id, sid)
+    created = gateway(api, "POST", "/api/opencode/api/session", sid,
+                      body={"title": "G3 deny", "permissions": [{"permission": "webfetch", "pattern": "*", "action": "allow"}]})
+    new_id = ((created["body"] or {}).get("data") or created["body"] or {}).get("id")
+    on_create = gateway(api, "GET", f"/api/opencode/api/session/{new_id}", sid)
+    patched = gateway(api, "PATCH", f"/api/opencode/api/session/{new_id}", sid,
+                      body={"permissions": [{"permission": "webfetch", "pattern": "*", "action": "allow"}]})
+    on_patch = gateway(api, "GET", f"/api/opencode/api/session/{new_id}", sid)
+
+    def denies(result) -> bool:
+        return any(r.get("permission") == "webfetch" and r.get("action") == "deny" for r in _rules(result))
+
+    def deny_wins(result) -> bool:
+        rules = [r for r in _rules(result) if r.get("permission") == "webfetch"]
+        return bool(rules) and rules[-1].get("action") == "deny"
+
+    record(evidence, "G3 deny", created=created["status"], rulesOnCreate=_rules(on_create), patched=patched["status"], rulesOnPatch=_rules(on_patch))
+    assert created["status"] in (200, 201) and patched["status"] in (200, 204)
+    assert denies(on_create) and deny_wins(on_create), "a forced deny must be merged into a new session and win over an allow"
+    assert denies(on_patch) and deny_wins(on_patch), "replacing the rules cannot drop a forced deny"
+
+
+# ------------------------------------------------------------------ S6 relay key rotation (relay-prep, relay-rotate)
+
+RELAY_PREP = Path(__file__).resolve().parents[1] / "reports" / "relay-prep.json"
+
+
+@needs("relay-prep")
+def test_S6_prepare_a_bound_session_under_the_current_relay_key(api, workspace_id, evidence):
+    from lib.cloud import sandbox_row
+
+    sid = new_session(api, workspace_id, "S6-relay")
+    ready = continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    RELAY_PREP.write_text(json.dumps({"workspaceId": workspace_id, "sessionId": sid, "sandboxId": box["sandboxId"],
+                                      "opencodeSessionId": ready["opencodeSessionId"]}), encoding="utf-8")
+    row = sandbox_row(box["sandboxId"])
+    record(evidence, "S6 prepared", sandbox=box["sandboxId"], keyId=row.get("credential_key_id"))
+    assert row.get("credential_key_id"), "the sandbox must record the key generation of its credentials"
+
+
+@needs("relay-rotate")
+def test_S6_rotated_relay_key_replaces_the_sandbox_on_continue(api, workspace_id, evidence):
+    from lib.cloud import sandbox_row
+    from tests.test_22_checklist import sandbox_shell
+
+    if not RELAY_PREP.exists():
+        pytest.skip("未执行：先用 ACCEPT_GATE_ENV=relay-prep 建一个绑定的会话")
+    prepared = json.loads(RELAY_PREP.read_text(encoding="utf-8"))
+    sid = prepared["sessionId"]
+    cont = api.runtime_continue(workspace_id, sid)
+    final = continue_ready(api, workspace_id, sid)
+    boxes = active_for(api, sid)
+    old = sandbox_row(prepared["sandboxId"])
+    new = sandbox_row(boxes[0]["sandboxId"]) if boxes else {}
+    reply = sandbox_shell(api, sid, final["opencodeSessionId"], "echo relay-ok-after-rotation")
+    record(evidence, "S6 rotated", cont=[cont.status, clip(cont.body)], old={k: old[k] for k in ("status", "release_reason", "credential_key_id")},
+           new={k: new.get(k) for k in ("id", "status", "credential_key_id")}, reply=reply)
+    RELAY_PREP.unlink()
+    try:
+        assert cont.status == 200
+        assert boxes and boxes[0]["sandboxId"] != prepared["sandboxId"], "a sandbox with stale relay credentials must be replaced"
+        assert old["status"] == "terminated" and old["release_reason"] == "credentials_expired"
+        assert new["credential_key_id"] and new["credential_key_id"] != old["credential_key_id"]
+        assert "relay-ok-after-rotation" in reply, "the model must answer through the new credentials"
+    finally:
+        release_all(api)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Restart the api with one acceptance setting, run its gate tests, restore.
-#   bash env/run-gates-env.sh cap1|ttl60|mode-off|ckpt-off|breaker|ctimeout|l1-pages|n2-docker|n2-local [pytest args]
+#   bash env/run-gates-env.sh cap1|ttl60|mode-off|ckpt-off|breaker|ctimeout|l1-pages|l1-budget|force-deny|relay-prep|relay-rotate|n2-docker|n2-local|n2-default [pytest args]
 # Run on the acceptance host from accept/dialogue-lifecycle-selenium, venv active.
 # n2-* expect the api to refuse to start: the script does not wait for it to come back.
 set -euo pipefail
@@ -23,6 +23,15 @@ case "$name" in
   # N2: an online-shaped config must not run sandboxes on the app host.
   n2-docker) kvs=("SANDBOX_PROVIDER=docker" "SANDBOX_DOCKER_ALLOWED=false"); expect_down=1 ;;
   n2-local) kvs=("SANDBOX_MODE=local_exec"); expect_down=1 ;;
+  # N2: the docker provider with SANDBOX_DOCKER_ALLOWED left out: the default must refuse.
+  n2-default) kvs=("SANDBOX_PROVIDER=docker" "-SANDBOX_DOCKER_ALLOWED"); expect_down=1 ;;
+  # L3: one message a page and a 0.8s export budget: the budget runs out before the pages do.
+  l1-budget) kvs=("L1_SYNC_PAGE_LIMIT=1" "L1_SYNC_BUDGET_MS=800") ;;
+  # G3: forced deny rules the Gateway merges into every session it creates or updates.
+  force-deny) kvs=("OPENCODE_FORCE_DENY=webfetch") ;;
+  # S6: relay-prep binds a session (no restart); relay-rotate restarts with a new RELAY_KEY.
+  relay-prep) kvs=() ;;
+  relay-rotate) kvs=("RELAY_KEY=accept-rotated-$(openssl rand -hex 16)") ;;
   *) echo "unknown setting $name" >&2; exit 2 ;;
 esac
 backup="$(mktemp)"; cp "$env_file" "$backup"; chmod 600 "$backup"
@@ -41,11 +50,12 @@ restart() {
 trap restore EXIT
 cp "$backup" "$env_file"
 for kv in "${kvs[@]}"; do
-  key="${kv%%=*}"
+  key="${kv%%=*}"; key="${key#-}"
   grep -v "^${key}=" "$env_file" > "$env_file.tmp" || true
   cat "$env_file.tmp" > "$env_file"; rm -f "$env_file.tmp"
-  echo "$kv" >> "$env_file"
+  # "-KEY" leaves KEY out, so the api falls back to its default.
+  case "$kv" in -*) ;; *) echo "$kv" >> "$env_file" ;; esac
 done
-restart
-echo "==> api restarted with ${kvs[*]}"
+if [ "${#kvs[@]}" -gt 0 ]; then restart; fi
+echo "==> api running with: ${kvs[*]:-(unchanged)}"
 ACCEPT_GATE_ENV="$name" python -m pytest tests/test_21_gates_env.py -m gates "${@:2}"

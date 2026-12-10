@@ -280,3 +280,72 @@ def restart_control_plane(timeout: float = 180) -> float:
             return time.monotonic() - started
         time.sleep(2)
     raise RuntimeError("the control plane did not come back")
+
+
+def db_rows(sql: str, args: tuple = ()) -> list[dict]:
+    conn = _db_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return list(cur.fetchall())
+    finally:
+        conn.close()
+
+
+def db_write_own(sql: str, args: tuple = (), expect_rows: int | None = 1) -> int:
+    """Acceptance only: stand a test account's own row in for a state the product cannot be driven into from outside."""
+    conn = _db_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            if expect_rows is not None:
+                assert cur.rowcount == expect_rows, f"expected {expect_rows} row(s), touched {cur.rowcount}"
+            return cur.rowcount
+    finally:
+        conn.close()
+
+
+def sandbox_events(sandbox_id: str) -> list[dict]:
+    return db_rows("SELECT type, detail, created_at FROM sandbox_events WHERE instance_id = %s ORDER BY created_at", (sandbox_id,))
+
+
+def binding_row(product_session_id: str) -> dict | None:
+    rows = db_rows("SELECT * FROM agent_runtime_sessions WHERE product_session_id = %s", (product_session_id,))
+    return rows[0] if rows else None
+
+
+def app_host_sandbox_containers() -> int:
+    """Sandbox containers on this (app) host: the docker provider labels each one innoscale.sandbox=1."""
+    import subprocess
+
+    out = subprocess.run(["docker", "ps", "-aq", "--filter", "label=innoscale.sandbox=1"], capture_output=True, text=True, timeout=30)
+    return len([line for line in out.stdout.split() if line.strip()])
+
+
+def relay_call(token: str, model: str, timeout: float = 60) -> int:
+    """One minimal chat completion against the control plane's Relay, as a sandbox would; returns the HTTP status."""
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps({"model": model, "messages": [{"role": "user", "content": "Reply with: ok"}], "max_tokens": 4, "stream": False}).encode()
+    request = urllib.request.Request("http://127.0.0.1:8787/relay/v1/chat/completions", data=body, method="POST",
+                                     headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def direct_status(url: str, timeout: float = 20) -> int:
+    """Status of a request straight to a sandbox endpoint with no control-plane headers."""
+    import urllib.error
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except Exception:  # noqa: BLE001 - unreachable counts as refused
+        return 0
