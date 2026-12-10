@@ -110,12 +110,18 @@ async function createRuntimeSession(
       permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
     }),
   );
-  const response = await ask(targetFor(runtime, "/api/session", binding.directory), "POST", ownHeaders(runtime, binding.directory), body);
+  // AGS's data plane refuses a request with a body and no Content-Type
+  // (400 DATA_PLANE_INVALID_REQUEST) before it reaches OpenCode.
+  const headers = { ...ownHeaders(runtime, binding.directory), "content-type": "application/json" };
+  const response = await ask(targetFor(runtime, "/api/session", binding.directory), "POST", headers, body);
   const payload = await readBody(response, READ_LIMIT);
   const status = response.statusCode ?? 502;
   const sessionId = payload === null ? null : createdSessionId(payload);
   if (!isSuccess(status) || !sessionId) {
-    log.error({ status, productSessionId: binding.productSessionId }, "runtime did not create a session");
+    log.error(
+      { status, productSessionId: binding.productSessionId, answer: payload === null ? null : payload.toString("utf8").slice(0, 300) },
+      "runtime did not create a session",
+    );
     throw new RuntimeSessionNotCreated();
   }
   return sessionId;

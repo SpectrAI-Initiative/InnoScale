@@ -254,6 +254,8 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       expect(created.headers.authorization).toBe(`Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`);
       expect(created.headers.cookie).toBeUndefined();
       expect(created.headers["x-opencode-directory"]).toBe(encodeURIComponent(aliceWorkspace.folderPath));
+      // AGS rejects a body without Content-Type before OpenCode sees it.
+      expect(created.headers["content-type"]).toBe("application/json");
     });
 
     it("continues a session that already runs without asking the runtime again", async () => {
