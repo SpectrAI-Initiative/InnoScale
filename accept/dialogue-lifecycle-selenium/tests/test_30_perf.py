@@ -161,18 +161,29 @@ def test_P7_sandbox_cpu_saturation_does_not_load_the_app_host(driver, api: Brows
     app.wait_mounted()
     baseline = _host_busy_pct(30)
     during: list[float] = []
-    sampler = threading.Thread(target=lambda: [during.append(_host_busy_pct(10)) for _ in range(6)])
+    sampler = threading.Thread(target=lambda: [during.append(_host_busy_pct(10)) for _ in range(4)])
     sampler.start()
     turn = app.run(
-        "Use your shell tool to run exactly this command, then reply with its output: "
-        "timeout 55 sh -c 'for i in $(seq $(nproc)); do (while :; do :; done) & done; wait'; nproc; cat /proc/loadavg",
+        "Use your shell tool to run exactly this command, then reply done: "
+        "head -1 /proc/stat; for i in $(seq $(nproc)); do timeout 30 sh -c 'while :; do :; done' & done; wait; head -1 /proc/stat; nproc",
         timeout=150,
     )
     sampler.join()
-    record(evidence, "P7", baselineHostBusyPct=baseline, duringHostBusyPct=during, tools=turn.tools,
-           permission=turn.permission, reply=turn.assistant[-400:], lastEnd=turn.last_end)
-    log.info("P7 host busy %% baseline %s during %s", baseline, during)
+    from lib.pages.probe_app import shell_outputs
+
+    oc = api.runtime_get(workspace_id, sid).body["opencodeSessionId"]
+    out = (shell_outputs(api, sid, oc) or [("", "")])[-1][1]
+    stats = [[int(x) for x in line.split()[1:]] for line in out.splitlines() if line.startswith("cpu ")]
+    sandbox_busy = None
+    if len(stats) == 2:
+        total = sum(stats[1]) - sum(stats[0])
+        idle = (stats[1][3] + stats[1][4]) - (stats[0][3] + stats[0][4])
+        sandbox_busy = round(100.0 * (1 - idle / max(1, total)), 1)
+    record(evidence, "P7", sandboxBusyPct=sandbox_busy, sandboxCpus=out.strip().splitlines()[-1:] if out else None,
+           baselineHostBusyPct=baseline, duringHostBusyPct=during, tools=turn.tools, lastEnd=turn.last_end)
+    log.info("P7 sandbox busy %% %s; host busy %% baseline %s during %s", sandbox_busy, baseline, during)
     assert turn.tools, "the shell tool must have run in the sandbox"
+    assert sandbox_busy is not None and sandbox_busy >= 80, f"the sandbox CPU must really be saturated ({sandbox_busy}%)"
     api.release(sid, force=True)
 
 

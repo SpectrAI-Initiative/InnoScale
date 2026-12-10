@@ -301,9 +301,12 @@ def _host_sandboxes() -> list[str]:
 
 def _n2(guest_driver, cfg, evidence, expected: str):
     guest_driver.get(cfg.base_url + "/")
+    guest_driver.set_script_timeout(40)
+    # Status 0: no answer within 20s (the gateway is still waiting on an api that never came up).
     me = guest_driver.execute_async_script(
-        "const cb = arguments[arguments.length - 1];"
-        "fetch('/api/auth/me', {credentials: 'same-origin'}).then(r => cb(r.status)).catch(e => cb(0));"
+        "const cb = arguments[arguments.length - 1]; const ctrl = new AbortController();"
+        "setTimeout(() => ctrl.abort(), 20000);"
+        "fetch('/api/auth/me', {credentials: 'same-origin', signal: ctrl.signal}).then(r => cb(r.status)).catch(e => cb(0));"
     )
     state, logs = _api_container_state()
     sandboxes = _host_sandboxes()
