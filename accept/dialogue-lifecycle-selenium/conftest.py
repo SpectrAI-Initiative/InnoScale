@@ -35,6 +35,28 @@ def cfg() -> AcceptConfig:
     return load_config()
 
 
+@pytest.fixture(autouse=True)
+def _free_case_snapshots():
+    """AGS keeps one snapshot per released session and the account allows 10 in all.
+    Delete the snapshots this case created so the next case is not refused with
+    LimitExceeded.SandboxSnapshot (reported as a production blocker, not hidden)."""
+    started = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
+    yield
+    try:
+        from lib.cloud import ags_call, stack_env
+
+        if stack_env().get("SANDBOX_PROVIDER") != "ags":
+            return
+        items = ags_call("DescribeSandboxSnapshotList", {"Limit": 100}).get("SnapshotSet") or []
+        mine = [i for i in items if (i.get("SnapshotName") or "").startswith("innoscale-") and (i.get("CreateTime") or "") >= started]
+        for item in mine:
+            ags_call("DeleteSandboxSnapshot", {"SnapshotId": item["SnapshotId"]})
+        if mine:
+            logging.getLogger("accept").info("freed %d AGS snapshot(s) this case created", len(mine))
+    except Exception as exc:  # noqa: BLE001 — cleanup must not mask the case's own result
+        logging.getLogger("accept").warning("snapshot cleanup failed: %s", exc)
+
+
 @pytest.fixture(scope="session")
 def require_auth(cfg: AcceptConfig) -> AcceptConfig:
     if not cfg.can_auth:
