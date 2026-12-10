@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-10",
+  "region": "ap-shanghai",
+  "image": "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3",
+  "imageDigest": "sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec",
+  "tool": "innoscale-opencode-2-4-3-accept (VPC mode, isolated VPC, COS workspace mount, no data mount)",
+  "spec": "general 4C/8Gi/10Gi",
+  "codePath": "apps/api/src/broker/providers/ags.ts AgsSandboxProvider.create (repo code, incl. per-session COS workspace prefix)",
+  "client": "dev VM outside Tencent Cloud: COS write (prepareMs) and API round trips are slower than from a CVM in the region",
+  "fields": "totalMs = prepareMs (COS workspace prefix) + startApiMs (StartSandboxInstance) + toRunningMs + toHealthyMs (OpenCode /api/info through the AGS domain)"
+}
