@@ -13,7 +13,7 @@ function makeBinding(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
     directory: "/research/users/user_1/ws_1",
     sandboxId: "sbx_1",
     opencodeSessionIds: ["ses_oc_1"],
-    runtimePin: "2.1.4",
+    runtimePin: "2.4.3",
     l2CheckpointKey: null,
     state: "ready",
     ...overrides,

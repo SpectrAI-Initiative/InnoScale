@@ -267,6 +267,28 @@ mkdir -p "$host_path"
 # prefix so the container app user can mkdir without EACCES on /api/settings.
 mkdir -p "$host_path/users"
 
+# Local acceptance runs agent sessions in Broker sandboxes on this Docker
+# engine, like docker-up-local.ps1. Online must not set these.
+# INNOSCALE_SANDBOX_IMAGE   runtime image (default: the compose-built sidecar image)
+# INNOSCALE_SANDBOX_CHECKPOINTS  off (default) | auto | cos
+if [[ "$(read_env_value AGENT_RUNTIME || echo opencode)" == "opencode" ]]; then
+  workspace_abs="$(cd "$host_path" && pwd)"
+  set_env_value SANDBOX_MODE remote
+  set_env_value SANDBOX_PROVIDER docker
+  set_env_value SANDBOX_DOCKER_ALLOWED true
+  set_env_value SANDBOX_RUNTIME_IMAGE "${INNOSCALE_SANDBOX_IMAGE:-innoscale-opencode:latest}"
+  set_env_value SANDBOX_RUNTIME_PIN 2.4.3
+  set_env_value SANDBOX_RUNTIME_COMMAND "serve --hostname 0.0.0.0 --port 4096"
+  set_env_value SANDBOX_DOCKER_NETWORK innoscale_default
+  set_env_value SANDBOX_DOCKER_ENDPOINT network
+  set_env_value SANDBOX_DOCKER_ISOLATION off
+  set_env_value SANDBOX_DOCKER_PATH_MAP "/research=${workspace_abs}"
+  set_env_value SANDBOX_CHECKPOINTS "${INNOSCALE_SANDBOX_CHECKPOINTS:-off}"
+  set_env_value SANDBOX_RELAY_BASE_URL "http://api:8787/relay/v1"
+  set_env_value OPENCODE_RUNTIME_PIN 2.4.3
+  echo "==> sandbox provider: local docker ($(read_env_value SANDBOX_RUNTIME_IMAGE), pin 2.4.3)"
+fi
+
 echo "==> checking dependencies"
 assert_database_ready
 echo "==> checking cloud daily Keycloak"

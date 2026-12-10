@@ -43,7 +43,7 @@ describe("sandbox HTTP routes", () => {
         baseUrl: "http://127.0.0.1:4096",
         password: "test",
         sandboxId: "static-sidecar",
-        pin: "2.1.4",
+        pin: "2.4.3",
         forceDeny: [],
       },
     });
@@ -75,7 +75,7 @@ describe("sandbox HTTP routes", () => {
         sessionId: "ses_1",
         workspaceId: "ws-1",
         status: "ready",
-        runtimePin: "2.1.4",
+        runtimePin: "2.4.3",
         lastCheckpointId: null,
         createdAt: "2026-12-06T00:00:00.000Z",
         readyAt: "2026-12-06T00:00:01.000Z",
@@ -186,7 +186,7 @@ describe("sandbox HTTP routes without a broker", () => {
         baseUrl: "http://127.0.0.1:4096",
         password: "test",
         sandboxId: "static-sidecar",
-        pin: "2.1.4",
+        pin: "2.4.3",
         forceDeny: [],
       },
     });

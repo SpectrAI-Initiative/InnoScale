@@ -20,7 +20,7 @@
 ## 1. 交付物
 
 ```
-resource/opencode/dist-app/2.1.4/
+resource/opencode/dist-app/2.4.3/
   manifest.json
   app.js            ES 模块
   app.css
@@ -30,7 +30,7 @@ resource/opencode/dist-app/2.1.4/
 `manifest.json`：
 
 ```json
-{ "pinId": "2.1.4", "version": "<上游版本或构建号>", "entry": { "format": "module", "url": "app.js" }, "css": ["app.css"] }
+{ "pinId": "2.4.3", "version": "<上游版本或构建号>", "entry": { "format": "module", "url": "app.js" }, "css": ["app.css"] }
 ```
 
 - `pinId` 必须等于目录名。前端会核对三处：manifest 的 `pinId`、模块导出的 `pinId`、控制面报告的运行时版本；任何一处不同都不挂载（需求文档的联调点 I3）。【源码】解析在 `apps/web/src/features/agent-runtime/opencode/manifest.ts`、`load-opencode-app.ts`。
@@ -132,7 +132,7 @@ mount(slot: HTMLElement, props: {
 - **Gateway 拒绝的路由**（`apps/api/src/gateway/policy.ts`，回 403）：凭证、配置、调试、配对、插件更新、MCP 写入、改配置，以及不经权限系统就执行命令或写文件的路由（`/api/shell*`、终端 `/api/pty*`、`/api/experimental/fs/write`、`/api/rpc*`），还有连接第三方账号。官方界面碰到它们的地方只有：上传附件到远端服务器、查看或停止后台 shell、设置页里的若干项（终端选择、服务商账号、MCP 开关）、终端。**启动、普通对话不经过任何被屏蔽的路由**。上游对这些调用大多自带失败处理（吞掉或弹提示）。
 - **会话列表不是按工作区隔离的。** 官方界面的会话列表读 `GET /api/session`，上游不按 `location[directory]` 过滤，Gateway 目前也没有过滤。【冒烟】结果是列表里会出现不属于当前会话的标题（内容仍然读不到）。多用户上线前控制面要处理，构建物不用管。
 - **App 自己的"新会话"。** 用户在官方界面里点"新会话"，会经 Gateway 创建一个新的运行时会话，而 InnoScale 这边没有对应的产品会话记录。【待定】嵌入构建里要不要去掉这个入口，需要前端和 uanu2002 一起定。
-- **运行时版本。** 控制面、Gateway 的屏蔽清单和冒烟脚本现在都是按 **2.1.4** 写和验证的；Broker 那边的示例配置写的是 v2.4.3。【待定】团队要先统一运行时的 pin，构建物跟着它走。换版本时 Gateway 的屏蔽清单要对照新版本的路由表重新检查。
+- **运行时版本。** 已统一为 **2.4.3**（2026-12-10）：控制面默认值、Gateway 屏蔽清单、冒烟脚本、本地 sidecar 都按 2.4.3 改过，冒烟脚本 0–5 关在真实 OpenCode 2.4.3 上全部通过。构建物目录与 `pinId` 用 `2.4.3`（OpenCode 自己在 `/api/info` 里报的版本，不带 `v`）；线上镜像标签 `v2.4.3-bio3` 只决定拉哪个镜像，pin 由 `SANDBOX_RUNTIME_PIN=2.4.3` 显式给出。
 
 ## 7. 验收方式
 

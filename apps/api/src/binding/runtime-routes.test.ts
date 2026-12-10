@@ -26,7 +26,7 @@ const fixture = JSON.parse(
 };
 
 const PASSWORD = "runtime-password";
-const PIN = "2.1.4";
+const PIN = "2.4.3";
 const originalAuthMode = process.env.AUTH_MODE;
 
 function user(id: string, role: "user" | "admin"): AuthContext {

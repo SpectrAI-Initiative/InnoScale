@@ -124,7 +124,7 @@ npm run build
 
 `AGENT_RUNTIME` must be `opencode` (or unset, which defaults to `opencode`). The retired `legacy` value and the in-process AI SDK loop are gone after I7 (`src/lib/agent-runtime.ts`). `POST /api/agent` answers **410**.
 
-- `opencode`: agent sessions run on OpenCode 2.1.4 through the control plane (`apps/api`).
+- `opencode`: agent sessions run on OpenCode 2.4.3 through the control plane (`apps/api`).
 - `apps/api` must not import `next`. Reuse transport-free modules under `src/lib` (`auth/session-context.ts`, `auth/session-token.ts`, `auth/session-signature.ts`, `auth/workspace-access.ts`, `db`, `storage/agent-history.ts`).
 - Authenticate with `apps/api/src/auth.ts`, which checks the signature cookie too; never read the session cookie directly.
 - Runtime sessions live in MySQL (`agent_runtime_sessions`), keyed by the product session. Resolve session ids and directories from the authenticated mapping, never from the client.

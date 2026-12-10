@@ -68,7 +68,7 @@ describe("product workspace routes", () => {
         baseUrl: "http://opencode:4096",
         password: "runtime-password",
         sandboxId: "static-sidecar",
-        pin: "2.1.4",
+        pin: "2.4.3",
         forceDeny: [],
       },
     });

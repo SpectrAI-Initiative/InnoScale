@@ -45,7 +45,7 @@ describe("the control plane's answers, from the file both sides share", () => {
       agentRuntime: "opencode",
       opencodeGatewayBaseUrl: "/api/opencode",
       opencodeAppBaseUrl: "/opencode-app",
-      activePin: "2.1.4",
+      activePin: "2.4.3",
       source: "control-plane",
       warning: null,
     });
@@ -65,7 +65,7 @@ describe("the control plane's answers, from the file both sides share", () => {
     expect(info.state).toBe("ready");
     expect(info.opencodeSessionId).toBe("ses_runtime_example");
     expect(info.runtimePin).toBe(fixture.config.activePin);
-    // Upstream 2.1.4 reads the Gateway's base as an absolute URL.
+    // Upstream 2.4.3 reads the Gateway's base as an absolute URL.
     expect(absoluteServerUrl(info.gatewayBaseUrl)).toBe(new URL("/api/opencode", document.baseURI).href);
   });
 

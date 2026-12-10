@@ -319,7 +319,7 @@ if ($wantedRuntime -eq "opencode") {
     SANDBOX_PROVIDER = "docker"
     SANDBOX_DOCKER_ALLOWED = "true"
     SANDBOX_RUNTIME_IMAGE = "innoscale-opencode:latest"
-    SANDBOX_RUNTIME_PIN = "2.1.4"
+    SANDBOX_RUNTIME_PIN = "2.4.3"
     SANDBOX_RUNTIME_COMMAND = "serve --hostname 0.0.0.0 --port 4096"
     SANDBOX_DOCKER_NETWORK = "innoscale_default"
     SANDBOX_DOCKER_ENDPOINT = "network"

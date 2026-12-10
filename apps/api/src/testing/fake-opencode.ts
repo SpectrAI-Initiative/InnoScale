@@ -52,7 +52,7 @@ function json(response: http.ServerResponse, status: number, body: unknown) {
 const FILE = Buffer.from(Array.from({ length: 1024 }, (_, index) => index % 251));
 
 /**
- * The few OpenCode 2.1.4 routes the Gateway tests need, on a real TCP server:
+ * The few OpenCode 2.4.3 routes the Gateway tests need, on a real TCP server:
  * Basic auth, session create/read/fork/move/import/delete, the event stream,
  * a byte range download, and an echo route that shows what arrived. Every
  * request is recorded. Never bundled into the image.
@@ -114,7 +114,7 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       return;
     }
     if (method === "GET" && path === "/api/info") {
-      json(response, 200, { data: { id: "fake-opencode", version: "2.1.4" } });
+      json(response, 200, { data: { id: "fake-opencode", version: "2.4.3" } });
       return;
     }
     if (method === "GET" && path === "/api/config") {

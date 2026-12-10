@@ -1,6 +1,6 @@
 # @innoscale/api
 
-InnoScale 的控制面：Agent 会话运行在 OpenCode 2.1.4 上时，由这里提供模型中转、会话绑定和 Gateway。独立进程，不依赖 Next.js，复用仓库 `src/lib` 里不依赖 Next 的模块。
+InnoScale 的控制面：Agent 会话运行在 OpenCode 2.4.3 上时，由这里提供模型中转、会话绑定和 Gateway。独立进程，不依赖 Next.js，复用仓库 `src/lib` 里不依赖 Next 的模块。
 
 OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在的翻译桥接已删除，原因见 `docs/开发说明.md` 的「Agent 运行时：OpenCode」一节。
 
@@ -47,7 +47,7 @@ npm run dev                 # tsx watch，开发用
 | `RELAY_KEY` | opencode 时 | sidecar 访问中转时出示的密钥 |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | opencode 时 | 中转的上游，沿用应用已有的变量名；留空等于未设置，默认打 TokenHub |
 | `RELAY_MODEL_MAP` | 否 | 转发前改写模型名，格式 `原名=上游名,原名=上游名`。中转打 DeepSeek 官方接口时写 `deepseek-v4.1-flash=deepseek-flash` |
-| `OPENCODE_SANDBOX_ID` / `OPENCODE_RUNTIME_PIN` | 否 | 写进映射表，默认 `static-sidecar` / `2.1.4` |
+| `OPENCODE_SANDBOX_ID` / `OPENCODE_RUNTIME_PIN` | 否 | 写进映射表，默认 `static-sidecar` / `2.4.3` |
 | `OPENCODE_FORCE_DENY` | 否 | 逗号分隔的工具动作名，Gateway 把它们追加为每个 OpenCode 会话的拒绝规则，控制面自己建的第一个会话也带；默认不拒绝任何动作 |
 | `PORT` / `HOST` / `LOG_LEVEL` | 否 | 默认 `8787` / `0.0.0.0` / `info` |
 

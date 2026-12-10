@@ -6,12 +6,12 @@
     "agentRuntime": "opencode",
     "opencodeGatewayBaseUrl": "/api/opencode",
     "opencodeAppBaseUrl": "/opencode-app",
-    "activePin": "2.1.4"
+    "activePin": "2.4.3"
   },
   "cold": {
     "productSessionId": "ses_example",
     "opencodeSessionId": null,
-    "runtimePin": "2.1.4",
+    "runtimePin": "2.4.3",
     "gatewayBaseUrl": "/api/opencode",
     "state": "cold",
     "progress": null,
@@ -21,7 +21,7 @@
   "ready": {
     "productSessionId": "ses_example",
     "opencodeSessionId": "ses_runtime_example",
-    "runtimePin": "2.1.4",
+    "runtimePin": "2.4.3",
     "gatewayBaseUrl": "/api/opencode",
     "state": "ready",
     "progress": null,

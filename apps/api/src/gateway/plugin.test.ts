@@ -76,7 +76,7 @@ describe("gateway", () => {
     memory = createMemoryDeps({
       users: [alice, bob, admin],
       workspaces,
-      runtime: { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: "2.1.4", forceDeny: ["shell"] },
+      runtime: { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: "2.4.3", forceDeny: ["shell"] },
     });
     options = {
       config: loadConfig({
@@ -94,7 +94,7 @@ describe("gateway", () => {
       runtime: "opencode",
       directory: DIRECTORY,
       sandboxId: "static-sidecar",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
     });
     await memory.runtimeSessions.updateSessionIds(memory.runtimeSessions.rows.get(PRODUCT)!.id, () => ["ses_live"]);
   });
@@ -302,7 +302,7 @@ describe("gateway", () => {
 
       expect(response.statusCode).toBe(200);
       expect(response.headers["content-type"]).toBe("application/json");
-      expect(response.body).toBe('{"data":{"id":"fake-opencode","version":"2.1.4"}}');
+      expect(response.body).toBe('{"data":{"id":"fake-opencode","version":"2.4.3"}}');
       expect(response.body).not.toContain(PASSWORD);
     });
 

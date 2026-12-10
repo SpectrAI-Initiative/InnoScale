@@ -21,7 +21,7 @@ const schema = z
     OPENCODE_PASSWORD: z.string().min(1).optional(),
     // Recorded in the mapping table.
     OPENCODE_SANDBOX_ID: z.string().min(1).default("static-sidecar"),
-    OPENCODE_RUNTIME_PIN: z.string().min(1).default("2.1.4"),
+    OPENCODE_RUNTIME_PIN: z.string().min(1).default("2.4.3"),
     // Comma-separated tool actions the Gateway refuses in every runtime session,
     // appended as session rules after whatever the app sends.
     OPENCODE_FORCE_DENY: z.string().optional(),

@@ -49,7 +49,7 @@ describe("loadConfig", () => {
       AGENT_RUNTIME: "opencode",
       OPENCODE_BASE_URL: "http://opencode:4096",
       OPENCODE_SANDBOX_ID: "static-sidecar",
-      OPENCODE_RUNTIME_PIN: "2.1.4",
+      OPENCODE_RUNTIME_PIN: "2.4.3",
       RELAY_KEY: "relay-key",
     });
   });

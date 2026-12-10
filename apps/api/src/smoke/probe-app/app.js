@@ -1,7 +1,7 @@
 // Probe page for the browser run of the smoke test (scripts/opencode-smoke.sh browser).
 //
 // It stands in for the official OpenCode App until that build exists, and does
-// what the App has to do, against OpenCode 2.1.4 through the Gateway:
+// what the App has to do, against OpenCode 2.4.3 through the Gateway:
 //   - takes the Gateway's base as an absolute URL and the product session id,
 //     and names the product session on every request with `x-innoscale-session`;
 //   - reads the page's `fetch` when a request is made, so the shell's watch
@@ -11,7 +11,7 @@
 //     prompts, answers one permission request, and interrupts.
 // It is the reference implementation of docs/OpenCode-App构建物交接.md,
 // sections 2 and 4. No framework and no build: the smoke script copies this
-// file and the manifest into apps/web/public/opencode-app/2.1.4/.
+// file and the manifest into apps/web/public/opencode-app/2.4.3/.
 //
 // Everything the browser test reads is an element with a data-probe attribute.
 
@@ -45,7 +45,7 @@ const STRINGS = {
   },
 };
 
-export const pinId = "2.1.4";
+export const pinId = "2.4.3";
 export const version = "probe";
 
 const STYLE = {

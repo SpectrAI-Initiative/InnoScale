@@ -31,7 +31,7 @@ describeMysql("runtime session store (MySQL)", () => {
     runtime: "opencode",
     directory: "/research/users/user-a/workspace",
     sandboxId: "static-sidecar",
-    runtimePin: "2.1.4",
+    runtimePin: "2.4.3",
   };
 
   it("keeps one binding per product session and refreshes the workspace fields on rebind", async () => {

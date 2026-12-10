@@ -45,7 +45,7 @@ const runtime = {
   baseUrl: "http://opencode:4096",
   password: "runtime-password",
   sandboxId: "static-sidecar",
-  pin: "2.1.4",
+  pin: "2.4.3",
   forceDeny: [] as string[],
 };
 
@@ -139,7 +139,7 @@ describe("session binding", () => {
       productSessionId: "ses_chat1",
       workspaceId: "ws-alice",
       state: "pending",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       sandboxId: "static-sidecar",
       opencodeSessionIds: [],
       gateway,
@@ -152,7 +152,7 @@ describe("session binding", () => {
       runtime: "opencode",
       directory: "/research/users/alice/workspace",
       sandboxId: "static-sidecar",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       state: "pending",
       l2CheckpointKey: null,
     });
@@ -220,7 +220,7 @@ describe("session binding", () => {
       directory: "/research/users/bob/workspace",
       sandboxId: "static-sidecar",
       opencodeSessionIds: [],
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       l2CheckpointKey: null,
       state: "pending",
     });
