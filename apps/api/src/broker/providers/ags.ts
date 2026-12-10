@@ -564,6 +564,10 @@ export function buildAgsToolSpec(options: {
   network: { mode: "PUBLIC" } | { mode: "VPC"; subnetIds: string[]; securityGroupIds: string[] };
   defaultTimeout?: string;
 }): Record<string, unknown> {
+  if (options.dataStorage && "cos" in options.dataStorage) {
+    // See dataStorageOrNone in ../config.ts: SQLite under /data/opencode cannot chmod on COS.
+    throw new SandboxConfigError("The data directory (/data/opencode) cannot be a COS mount: OpenCode's SQLite fails with EPERM; use CFS or none");
+  }
   const storageSource = (storage: typeof options.workspaceStorage) =>
     "cos" in storage
       ? { Cos: { BucketName: storage.cos.bucketName, BucketPath: storage.cos.bucketPath, Endpoint: storage.cos.endpoint } }
@@ -602,10 +606,14 @@ export function buildAgsToolSpec(options: {
       Probe: {
         HttpGet: { Path: options.probePath ?? options.healthPath, Port: probePort, Scheme: "HTTP" },
         // AGS limits: ReadyTimeoutMs <= 30000, ProbeTimeoutMs >= 100, SuccessThreshold must be 1.
+        // AGS fails the start after FailureThreshold consecutive failed probes, whatever
+        // ReadyTimeoutMs says: 3 x 1s gave up after ~4s, before OpenCode 2.4.3 (VPC, COS
+        // workspace mount) answered at ~9s, and envd only starts once it has. So the
+        // threshold covers the whole ready window.
         ReadyTimeoutMs: 30_000,
         ProbeTimeoutMs: 1_000,
         ProbePeriodMs: 1_000,
-        FailureThreshold: 3,
+        FailureThreshold: 30,
         SuccessThreshold: 1,
       },
       // Sandbox 需求 §7 / §10.6: never privileged unless the operator explicitly opts in.

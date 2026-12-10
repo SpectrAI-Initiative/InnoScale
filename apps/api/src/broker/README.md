@@ -141,7 +141,13 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 创建自定义工具时踩过的坑（已在 `buildAgsToolSpec()` 修正）：
 - `Metadata` 的键名是 `Name`，不是 `Key`；写成 `Key` 会 `UnknownParameter`，对账也永远匹配不到。
 - `Probe.ReadyTimeoutMs` 最大 30000；`ProbeTimeoutMs` 至少 100；`SuccessThreshold` 必须为 1。
-- 从 CCR/TCR 拉镜像必须带 CAM `RoleArn`；`Command` 必填。
+- 从 CCR/TCR 拉镜像必须带 CAM `RoleArn`；`Command` 必填。个人版镜像仓库走 **TCR** 的鉴权（`tcr:DescribeImagePersonal`），角色要有 `QcloudTCRReadOnlyAccess`，只给 CCR 只读时工具状态为 `FAILED`、原因 `AuthFailure.Registry`。
+
+2026-12-10 在隔离 VPC 里起真实 v2.4.3 实例时又踩到的（均已修）：
+- **VPC 网络模式要先有服务相关角色 `AGS_QCSLinkedRoleInSandboxTool`**（载体 `sandboxtool.ags.cloud.tencent.com`）。没有时 `CreateSandboxTool` 只返回 `InternalError.Unknown`，换子网、换安全组都没用。用 CAM `CreateServiceLinkedRole` 建一次即可。
+- **探针失败门限**：AGS 连续 `FailureThreshold` 次探测失败就判启动失败，不看 `ReadyTimeoutMs`。原来 3 次 × 1s，约 4 秒就放弃；OpenCode 2.4.3 在 VPC + COS 工作区挂载下约 9 秒才应答（envd 在它应答之后才起），报 `port binding failed`。`buildAgsToolSpec()` 现在用 30 次，覆盖整个 30 秒就绪窗口。
+- **数据目录不能放 COS**：`/data/opencode` 里的 SQLite 启动时要 `chmod` 数据库文件，COS 挂载（virtiofs）返回 `EPERM`，运行时直接退出。配置解析和 `buildAgsToolSpec()` 现在拒绝 COS 数据目录。
+- **环境变量名**：镜像入口脚本要的是 `INNOSCALE_RELAY_API_KEY`、`OPENCODE_SERVER_PASSWORD`、`INNOSCALE_SANDBOX_ID`、`INNOSCALE_RELAY_BASE_URL`，模型名读 `INNOSCALE_RELAY_MODEL`（默认 `innoscale-relay`，中转不认识）。控制面原来只发 `INNOSCALE_RELAY_KEY` / `OPENCODE_PASSWORD`，入口脚本直接拒绝启动。`deps.ts` 的 `sandboxRuntimeEnv()` 现在两套名字都发，并带上 `INNOSCALE_RELAY_MODEL`（`SANDBOX_RELAY_MODEL`，缺省取 `LLM_MODEL`）。
 
 ## 网络隔离（docker provider）
 

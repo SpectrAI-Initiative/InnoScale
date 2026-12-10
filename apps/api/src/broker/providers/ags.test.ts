@@ -256,10 +256,29 @@ describe("buildAgsToolSpec", () => {
         SecurityContext: { Privileged: false },
       },
     });
+    // AGS fails a start after FailureThreshold failed probes regardless of ReadyTimeoutMs;
+    // the threshold must cover the whole ready window (OpenCode needs ~9s on AGS).
+    const probe = (spec as { CustomConfiguration: { Probe: { FailureThreshold: number; ProbePeriodMs: number; ReadyTimeoutMs: number } } }).CustomConfiguration.Probe;
+    expect(probe.FailureThreshold * probe.ProbePeriodMs).toBeGreaterThanOrEqual(probe.ReadyTimeoutMs);
     expect(spec.StorageMounts).toEqual([
       { Name: "workspace", MountPath: "/workspace", ReadOnly: false, StorageSource: { Cfs: { FileSystemId: "cfs-1", Path: "/workspaces" } } },
       { Name: "data", MountPath: "/data/opencode", ReadOnly: false, StorageSource: { Cfs: { FileSystemId: "cfs-1", Path: "/data" } } },
     ]);
+  });
+});
+
+describe("data directory storage", () => {
+  const base = {
+    toolName: "t", image: "i", imageRegistryType: "personal" as const, port: 4096, healthPath: "/health", command: ["/usr/bin/tini"],
+    workspaceStorage: { cos: { bucketName: "b", bucketPath: "/w" } }, network: { mode: "PUBLIC" as const },
+  };
+  it("refuses COS for /data/opencode (SQLite cannot chmod there) and keeps CFS", () => {
+    expect(() => buildAgsToolSpec({ ...base, dataStorage: { cos: { bucketName: "b", bucketPath: "/d" } } })).toThrow(/cannot be a COS mount/);
+    expect(() => buildAgsToolSpec({ ...base, dataStorage: { cfs: { fileSystemId: "cfs-1", path: "/d" } } })).not.toThrow();
+    expect(() => readBrokerConfig({
+      SANDBOX_MODE: "remote", SANDBOX_PROVIDER: "ags", SANDBOX_RUNTIME_IMAGE: "x", SANDBOX_AGS_TOOL_NAME: "t", SANDBOX_AGS_PATH_MAP: "/research=/",
+      SANDBOX_AGS_DATA_STORAGE: JSON.stringify({ cos: { bucketName: "b", bucketPath: "/d" } }),
+    })).toThrow(/cannot be COS/);
   });
 });
 

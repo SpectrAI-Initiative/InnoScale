@@ -122,6 +122,22 @@ function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ fr
   });
 }
 
+/**
+ * /data/opencode holds OpenCode's SQLite database, which chmods its file at
+ * start. A COS mount (virtiofs) refuses chmod (EPERM) and the runtime never
+ * answers; SQLite on object storage cannot lock reliably either. Measured on
+ * AGS with v2.4.3, 2026-12-10. Keep the data directory on the sandbox disk
+ * (checkpoints carry it) or put it on CFS.
+ */
+function dataStorageOrNone(storage: AgsStorageConfig | undefined): AgsStorageConfig | undefined {
+  if (storage && "cos" in storage) {
+    throw new SandboxConfigError(
+      "SANDBOX_AGS_DATA_STORAGE cannot be COS: OpenCode's SQLite under /data/opencode cannot chmod on a COS mount and the runtime never starts. Leave it unset (checkpoints carry the data directory) or use CFS",
+    );
+  }
+  return storage;
+}
+
 function parseAgsStorage(raw: string | undefined, name: string): AgsStorageConfig | undefined {
   if (!raw) return undefined;
   let parsed: unknown;
@@ -226,7 +242,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
       pathMap: parsePathMap(e.SANDBOX_AGS_PATH_MAP, "SANDBOX_AGS_PATH_MAP"),
       workspaceStorage: parseAgsStorage(e.SANDBOX_AGS_WORKSPACE_STORAGE, "SANDBOX_AGS_WORKSPACE_STORAGE"),
-      dataStorage: parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE"),
+      dataStorage: dataStorageOrNone(parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE")),
     },
   };
 }
