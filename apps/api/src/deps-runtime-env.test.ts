@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
-import { sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
+import { SandboxCapacityError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
+import { retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -37,5 +38,22 @@ describe("sandboxWorkdir", () => {
 
   it("keeps the binding's directory for providers that do not mount it", () => {
     expect(sandboxWorkdir("cvm")).toBeUndefined();
+  });
+});
+
+describe("retryLaterRefusal", () => {
+  it("answers platform capacity, an open circuit and disabled sandboxes with a readable 503", () => {
+    expect(retryLaterRefusal(new SandboxCapacityError())).toEqual({
+      status: 503,
+      body: { error: "No sandbox capacity is available right now. Try again shortly.", code: "sandbox_capacity" },
+    });
+    expect(retryLaterRefusal(new SandboxCircuitOpenError(30))?.body.code).toBe("sandbox_circuit_open");
+    expect(retryLaterRefusal(new SandboxDisabledError())?.body.code).toBe("sandbox_disabled");
+  });
+
+  it("leaves other failures to fail loudly", () => {
+    expect(retryLaterRefusal(new SandboxProviderError("boom"))).toBeNull();
+    expect(retryLaterRefusal(new SandboxQuotaExceededError(2, []))).toBeNull();
+    expect(retryLaterRefusal(new Error("plain"))).toBeNull();
   });
 });

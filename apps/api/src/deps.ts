@@ -46,7 +46,7 @@ export interface SandboxPlacement {
  * receives; the frontend classifies by its `code` field first.
  */
 export interface EligibilityRefusal {
-  status: 402 | 429;
+  status: 402 | 429 | 503;
   body: Record<string, unknown>;
 }
 
@@ -79,7 +79,8 @@ export interface AppDeps {
   }): Promise<EligibilityRefusal | null>;
   /**
    * Billing has already allowed this `continue`. Create or reuse the session's
-   * sandbox. A quota refusal is returned; other broker failures throw.
+   * sandbox. A quota refusal (429) and a retry-later refusal (503: platform
+   * capacity, open circuit, sandboxes off) are returned; other broker failures throw.
    */
   acquireSandbox?(input: {
     auth: AuthContext;
@@ -216,6 +217,8 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
             },
           };
         }
+        const retryLater = retryLaterRefusal(error);
+        if (retryLater) return { refusal: retryLater };
         throw error;
       }
     };
@@ -305,6 +308,19 @@ export async function passwordForSandbox(
     // Reading the container env failed. The process password is the only one left.
   }
   return fallback;
+}
+
+/**
+ * Broker refusals that are not the user's fault and pass with time (platform
+ * capacity, the create circuit breaker, sandboxes turned off) carry 503 and a
+ * code. Without this they reached Fastify's default handler as a bare 500
+ * (gate S5: "平台上限 503 可读"). Other broker errors keep failing loudly.
+ */
+export function retryLaterRefusal(error: unknown): { status: 503; body: { error: string; code: string } } | null {
+  if (!(error instanceof Error)) return null;
+  const { httpStatus, code } = error as Error & { httpStatus?: unknown; code?: unknown };
+  if (httpStatus !== 503 || typeof code !== "string") return null;
+  return { status: 503, body: { error: error.message, code } };
 }
 
 /**
