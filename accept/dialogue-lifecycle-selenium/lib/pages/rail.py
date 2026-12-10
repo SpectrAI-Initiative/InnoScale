@@ -47,6 +47,11 @@ class RailPage:
     def agent_session_count(self) -> int:
         return len(self.agent_session_items())
 
+    def wait_agent_sessions(self, at_least: int = 1, timeout: float = 20) -> int:
+        """The rail lists sessions only after the workspace's list request returns (hydration)."""
+        WebDriverWait(self.driver, timeout).until(lambda d: self.agent_session_count() >= at_least)
+        return self.agent_session_count()
+
     def create_agent_session(self) -> None:
         before = self.agent_session_count()
         btn = self.wait.until(

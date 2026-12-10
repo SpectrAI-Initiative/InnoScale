@@ -99,7 +99,7 @@ def test_happy_path_cold_open_continue_refresh_release(
     # 刷新：会话仍在 rail；绑定应仍可 GET
     driver.refresh()
     rail.wait_ready()
-    assert rail.agent_session_count() >= 1
+    assert rail.wait_agent_sessions(1) >= 1
     listed_ids = [s.get("id") for s in (api.sessions(workspace_id).body or {}).get("sessions") or []]
     assert active_id in listed_ids
     # Re-select by staying on workspace; active should restore
@@ -116,7 +116,7 @@ def test_happy_path_cold_open_continue_refresh_release(
 
     # rail 仍在（删的是沙箱，不是产品会话）
     rail.wait_ready()
-    assert rail.agent_session_count() >= 1
+    assert rail.wait_agent_sessions(1) >= 1
     names_after = rail.agent_session_names()
     record(evidence, "rail after release", sessions=names_after)
 

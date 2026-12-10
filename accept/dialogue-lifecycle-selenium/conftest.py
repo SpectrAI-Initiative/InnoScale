@@ -46,6 +46,16 @@ def require_auth(cfg: AcceptConfig) -> AcceptConfig:
     return cfg
 
 
+def _start_clean(drv: WebDriver, who: str) -> None:
+    """Each case owns its sandboxes: a failed case must not leave the 2-per-user cap full for the next."""
+    try:
+        released = BrowserApi(drv).release_all_sandboxes()
+        if released:
+            logging.getLogger("accept").info("%s: force-released %d leftover sandbox(es)", who, released)
+    except Exception as exc:  # noqa: BLE001 — cleanup must not mask the case's own result
+        logging.getLogger("accept").warning("%s: sandbox cleanup failed: %s", who, exc)
+
+
 @pytest.fixture
 def driver(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
     drv = create_driver(cfg)
@@ -53,7 +63,9 @@ def driver(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
     drv.implicitly_wait(0)
     try:
         ensure_logged_in(drv, cfg)
+        _start_clean(drv, "account 1")
         yield drv
+        _start_clean(drv, "account 1 teardown")
     finally:
         try:
             drv.quit()
@@ -73,7 +85,9 @@ def driver2(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
     drv.set_page_load_timeout(60)
     try:
         ensure_logged_in(drv, second)
+        _start_clean(drv, "account 2")
         yield drv
+        _start_clean(drv, "account 2 teardown")
     finally:
         try:
             drv.quit()

@@ -7,6 +7,7 @@ import time
 
 import pytest
 from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
 
 from conftest import record
 from lib.api_client import BrowserApi, clip
@@ -91,14 +92,15 @@ def test_third_session_hits_quota_card_then_release_frees_slot(
     time.sleep(0.8)
     runtime.wait_present()
     if runtime.status() in {"cold", "quota_exceeded"}:
-        # quota card has retry; cold has continue
-        buttons = driver.find_elements(
-            By.XPATH,
-            "//button[contains(.,'启动沙箱并继续对话') or contains(.,'重试') or contains(.,'Retry') or contains(.,'继续')]",
-        )
-        if buttons:
+        # The quota card's 重试 only looks again (use-agent-runtime.ts retry → open): with a slot
+        # free it lands on the cold card, and starting stays the user's explicit 继续 click.
+        if runtime.status() == "quota_exceeded":
+            buttons = driver.find_elements(By.XPATH, "//button[contains(.,'重试') or contains(.,'Retry')]")
+            assert buttons, "quota card has no retry button"
             buttons[0].click()
-        else:
+            WebDriverWait(driver, 30).until(lambda d: runtime.status() != "quota_exceeded")
+            record(evidence, "quota retry after free slot", uiStatus=runtime.status())
+        if runtime.status() == "cold":
             runtime.click_continue()
         settled = runtime.wait_ready(timeout=cfg.cold_ready_timeout_s)
         record(evidence, "third after free slot", uiStatus=settled)

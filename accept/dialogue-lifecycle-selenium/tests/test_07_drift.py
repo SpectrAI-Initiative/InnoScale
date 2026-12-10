@@ -12,6 +12,7 @@ from lib.api_client import BrowserApi, clip
 from lib.pages.rail import RailPage
 from lib.pages.runtime import RuntimePage
 from config import AcceptConfig
+from lib.cloud import ags_instances_for_sandbox, ags_stop, stack_env
 
 log = logging.getLogger("accept.drift")
 
@@ -53,7 +54,7 @@ def test_kill_sandbox_then_continue_does_not_return_dead_endpoint(
             "未执行：未设置 ACCEPT_ENABLE_DRIFT=1。"
             "本地 docker-up-local 已是 SANDBOX_PROVIDER=docker；"
             "continue 出沙箱后 docker ps --filter label=innoscale.sandbox=1 可见，"
-            "用例会 docker rm -f 再 continue。见 env/README.md。"
+            "用例会 docker rm -f 再 continue；AGS 栈则直接停掉该会话的 AGS 实例。见 env/README.md。"
         )
 
     containers = _docker_sandbox_containers()
@@ -76,13 +77,23 @@ def test_kill_sandbox_then_continue_does_not_return_dead_endpoint(
 
     containers = _docker_sandbox_containers()
     record(evidence, "containers after ready", containers=containers)
-    if not containers:
-        pytest.skip("未执行漂移：ready 后仍看不到 innoscale.sandbox=1 容器（可能是 remote/AGS）")
-
-    # Kill the first sandbox container hard
-    cid = containers[0].split()[0]
-    subprocess.check_call(["docker", "rm", "-f", cid], timeout=60)
-    record(evidence, "killed", container=cid)
+    if containers:
+        # Kill the first sandbox container hard
+        cid = containers[0].split()[0]
+        subprocess.check_call(["docker", "rm", "-f", cid], timeout=60)
+        record(evidence, "killed", provider="docker", container=cid)
+    elif stack_env().get("SANDBOX_PROVIDER") == "ags":
+        # Remote: stop this session's AGS instance behind the broker's back (cloud-side death).
+        mine = (api.get("/api/sandbox/me").body or {}).get("sandboxes") or []
+        box = next((b for b in mine if b.get("sessionId") == session_id and b.get("status") in ("bound", "busy")), None)
+        assert box, f"no live sandbox for {session_id}: {clip(mine)}"
+        instances = ags_instances_for_sandbox(box["sandboxId"])
+        assert instances, f"no AGS instance tagged with {box['sandboxId']}"
+        for instance in instances:
+            ags_stop(instance["InstanceId"])
+        record(evidence, "killed", provider="ags", sandboxId=box["sandboxId"], instances=[i["InstanceId"] for i in instances])
+    else:
+        pytest.skip("未执行漂移：ready 后看不到 docker 沙箱容器，栈也不是 AGS")
 
     # Continue again — must not 500; may restore/degraded/new sandbox
     cont = api.runtime_continue(workspace_id, session_id)
