@@ -32,6 +32,7 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
 
     _dismiss_onboarding(driver)
     _complete_nickname_if_needed(driver, timeout=30)
+    _create_first_workspace_if_needed(driver, timeout=60)
     _wait_workspace(driver, cfg, timeout=timeout)
 
     api = BrowserApi(driver)
@@ -115,7 +116,30 @@ def _complete_nickname_if_needed(driver: WebDriver, timeout: float = 20) -> None
     name_input.clear()
     name_input.send_keys(f"accept-{int(time.time()) % 100000}")
     form.submit()
-    WebDriverWait(driver, timeout).until(lambda d: "/workspace/" in d.current_url or _has_signed_in_rail(d))
+    WebDriverWait(driver, timeout).until(
+        lambda d: "/workspace/" in d.current_url or _has_signed_in_rail(d) or _first_workspace_form(d)
+    )
+
+
+def _first_workspace_form(driver: WebDriver):
+    found = driver.find_elements(By.CSS_SELECTOR, "main.ib-onboard form")
+    return found[0] if found else None
+
+
+def _create_first_workspace_if_needed(driver: WebDriver, timeout: float = 60) -> None:
+    """A brand-new account lands on 「创建你的工作空间」 (welcome-screen.tsx) before any workspace exists."""
+    try:
+        form = WebDriverWait(driver, 3).until(lambda d: _first_workspace_form(d))
+    except TimeoutException:
+        return
+    name = form.find_element(By.CSS_SELECTOR, "input[name='name']")
+    name.clear()
+    name.send_keys(f"accept-{int(time.time()) % 100000}")
+    button = form.find_element(By.CSS_SELECTOR, "button[type='submit']")
+    WebDriverWait(driver, 15).until(lambda d: button.is_enabled())
+    button.click()
+    WebDriverWait(driver, timeout).until(lambda d: "/workspace/" in d.current_url)
+    log.info("created the account's first workspace through the welcome screen")
 
 
 def _mark_onboarding_skipped_for_user(driver: WebDriver, user_id: str) -> None:

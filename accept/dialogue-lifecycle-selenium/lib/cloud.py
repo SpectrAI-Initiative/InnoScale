@@ -15,6 +15,7 @@ import json
 import os
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -35,11 +36,12 @@ def stack_env() -> dict[str, str]:
 # ------------------------------------------------------------------ AGS (TC3)
 
 
-def ags_call(action: str, params: dict, env: dict[str, str] | None = None) -> dict:
+def tc3_call(service: str, version: str, action: str, params: dict, env: dict[str, str] | None = None, region: str | None = None) -> dict:
+    """Tencent Cloud API 3.0 call (TC3-HMAC-SHA256)."""
     env = env or stack_env()
     secret_id, secret_key = env["TENCENTCLOUD_SECRET_ID"], env["TENCENTCLOUD_SECRET_KEY"]
-    service, host, version = "ags", "ags.tencentcloudapi.com", "2025-09-20"
-    region = env.get("SANDBOX_AGS_REGION", "ap-shanghai")
+    host = f"{service}.tencentcloudapi.com"
+    region = region or env.get("SANDBOX_AGS_REGION", "ap-shanghai")
     payload = json.dumps(params)
     ts = int(time.time())
     date = _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%d")
@@ -71,11 +73,41 @@ def ags_call(action: str, params: dict, env: dict[str, str] | None = None) -> di
             "X-TC-Region": region,
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        body = json.loads(response.read())["Response"]
+    for attempt in range(5):  # flaky client networks: retry transport errors, never API errors
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = json.loads(response.read())["Response"]
+            break
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            if attempt == 4:
+                raise
+            time.sleep(2 * (attempt + 1))
     if "Error" in body:
         raise RuntimeError(f"{action}: {body['Error']['Code']}: {body['Error']['Message']}")
     return body
+
+
+def ags_call(action: str, params: dict, env: dict[str, str] | None = None) -> dict:
+    return tc3_call("ags", "2025-09-20", action, params, env)
+
+
+def tat_run(instance_id: str, script: str, timeout: int = 60, env: dict[str, str] | None = None) -> str:
+    """Run a shell script on a CVM through the TAT agent and return its output."""
+    import base64
+
+    run = tc3_call("tat", "2020-10-28", "RunCommand", {
+        "Content": base64.b64encode(script.encode()).decode(), "CommandType": "SHELL",
+        "InstanceIds": [instance_id], "Timeout": timeout, "SaveCommand": False,
+    }, env)
+    invocation = run["InvocationId"]
+    for _ in range(timeout + 10):
+        time.sleep(2)
+        task = tc3_call("tat", "2020-10-28", "DescribeInvocationTasks", {
+            "Filters": [{"Name": "invocation-id", "Values": [invocation]}], "HideOutput": False,
+        }, env)["InvocationTaskSet"][0]
+        if task["TaskStatus"] not in ("PENDING", "DELIVERING", "DELIVER_DELAYED", "START", "RUNNING"):
+            return base64.b64decode((task.get("TaskResult") or {}).get("Output") or "").decode(errors="replace")
+    raise RuntimeError("TAT command did not finish")
 
 
 def ags_instances_for_sandbox(sandbox_id: str) -> list[dict]:
