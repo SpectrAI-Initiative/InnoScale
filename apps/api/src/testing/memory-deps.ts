@@ -8,6 +8,7 @@ import type {
   RuntimeSession,
   RuntimeSessionStore,
   RuntimeSessionValues,
+  BindOptions,
 } from "../runtime-sessions";
 
 export interface MemoryWorkspace {
@@ -42,9 +43,9 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
       const row = this.rows.get(productSessionId);
       return row ? { ...row, opencodeSessionIds: [...row.opencodeSessionIds] } : null;
     },
-    async bind(values: RuntimeSessionValues) {
+    async bind(values: RuntimeSessionValues, options: BindOptions = {}) {
       const existing = this.rows.get(values.productSessionId);
-      const sandboxMoved = Boolean(existing && existing.sandboxId !== values.sandboxId);
+      const sandboxMoved = Boolean(existing && existing.sandboxId !== values.sandboxId && !options.keepSessionIds);
       const row: RuntimeSession = existing
         ? {
             ...existing,

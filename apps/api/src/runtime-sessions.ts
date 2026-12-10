@@ -33,6 +33,15 @@ export type RuntimeSessionValues = Omit<
  * Read/write access to the mapping table. The Gateway consults it on every
  * request, so lookups go through the unique index on the product session.
  */
+export interface BindOptions {
+  /**
+   * The sandbox changed but was restored from the previous one's checkpoint
+   * (L2), so the runtime still holds the previous OpenCode sessions: keep
+   * their ids instead of starting the conversation over.
+   */
+  keepSessionIds?: boolean;
+}
+
 export interface RuntimeSessionStore {
   findByProductSessionId(productSessionId: string): Promise<RuntimeSession | null>;
   /**
@@ -41,7 +50,7 @@ export interface RuntimeSessionStore {
    * a folder that moved or a workspace that changed hands takes effect at the
    * next bind. Two requests racing for one product session produce one row.
    */
-  bind(values: RuntimeSessionValues): Promise<RuntimeSession>;
+  bind(values: RuntimeSessionValues, options?: BindOptions): Promise<RuntimeSession>;
   /**
    * Applies `mutate` to the session id list. Requests can change the same
    * binding at once, so a lost race is retried on the fresh list; `mutate`
@@ -118,10 +127,10 @@ async function findRuntimeSession(productSessionId: string): Promise<RuntimeSess
   return row ? toRuntimeSession(row) : null;
 }
 
-async function bindRuntimeSession(values: RuntimeSessionValues): Promise<RuntimeSession> {
+async function bindRuntimeSession(values: RuntimeSessionValues, options: BindOptions = {}): Promise<RuntimeSession> {
   const now = new Date().toISOString();
   const previous = await findRuntimeSession(values.productSessionId);
-  const sandboxMoved = previous !== null && previous.sandboxId !== values.sandboxId;
+  const sandboxMoved = previous !== null && previous.sandboxId !== values.sandboxId && !options.keepSessionIds;
   await db
     .insert(agentRuntimeSessions)
     .values({
@@ -139,7 +148,8 @@ async function bindRuntimeSession(values: RuntimeSessionValues): Promise<Runtime
         sandboxId: values.sandboxId,
         runtimePin: values.runtimePin,
         updatedAt: now,
-        // The previous runtime's session ids do not exist on a new sandbox.
+        // The previous runtime's session ids do not exist on a new sandbox,
+        // unless the new one was restored from the old one's checkpoint.
         ...(sandboxMoved ? sessionIdsColumns([]) : {}),
       },
     });

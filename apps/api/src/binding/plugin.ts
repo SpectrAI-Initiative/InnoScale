@@ -149,7 +149,7 @@ export async function ensureBinding(
     directory: placement?.directory ?? access.workspace.directory,
     sandboxId: placement?.sandboxId ?? options.runtime.sandboxId,
     runtimePin: placement?.runtimePin ?? options.runtime.pin,
-  });
+  }, { keepSessionIds: placement?.runtimeStatus === "restored" });
   return { session, created: !access.existing };
 }
 

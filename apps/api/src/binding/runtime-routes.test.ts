@@ -343,6 +343,36 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       expect(read.json()).toEqual(fixture.cold);
     });
 
+    it("keeps the OpenCode session when continue lands on a sandbox restored from the checkpoint", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_released",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_with_history"]);
+      memory.deps.isSandboxUsable = vi.fn(async () => true);
+      memory.deps.acquireSandbox = vi.fn(async () => ({
+        sandboxId: "sbx_restored",
+        runtimePin: PIN,
+        runtimeStatus: "restored" as const,
+      }));
+      await restart();
+
+      const continued = await post(app, { intent: "continue" });
+
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_with_history" });
+      expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
+        sandboxId: "sbx_restored",
+        opencodeSessionIds: ["ses_with_history"],
+      });
+      expect(sessionsCreated()).toHaveLength(0);
+    });
+
     it("returns cold on open when sandbox is dead, and clears stale OpenCode ids when continue swaps to a fresh sandbox", async () => {
       const bound = await memory.runtimeSessions.bind({
         productSessionId: "ses_example",
