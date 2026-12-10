@@ -47,7 +47,12 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
 
   beforeAll(async () => {
     expect(sandboxContainers()).toEqual([]); // do not run next to someone else's sandboxes
-    docker("pull", "-q", IMAGE);
+    // Pull only when missing: a registry hiccup should not fail a run whose image is cached.
+    try {
+      docker("image", "inspect", IMAGE);
+    } catch {
+      docker("pull", "-q", IMAGE);
+    }
 
     root = fs.mkdtempSync(path.join(os.tmpdir(), "innoscale-sbx-e2e-"));
     for (const dir of ["u1/projA", "u1/projB", "u2/projC"]) fs.mkdirSync(path.join(root, "research", dir), { recursive: true });
