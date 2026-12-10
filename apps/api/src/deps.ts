@@ -306,14 +306,28 @@ export async function passwordForSandbox(
   return fallback;
 }
 
-/** Relay credentials and the sandbox's own basic-auth password. */
-function sandboxRuntimeEnv(config: Config): Record<string, string> {
-  const env: Record<string, string> = {};
+/**
+ * Relay credentials and the sandbox's own basic-auth password, under both
+ * names in use: the local sidecar (deploy/opencode/opencode.json) reads
+ * INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD, while the delivered runtime image's
+ * entrypoint (innoscale-opencode-runtime:v2.4.3) requires INNOSCALE_RELAY_API_KEY /
+ * OPENCODE_SERVER_PASSWORD and refuses to start without them. It also asks the
+ * Relay for INNOSCALE_RELAY_MODEL (default "innoscale-relay", which the Relay
+ * would not know), so the configured model is passed explicitly.
+ */
+export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
   if (config.RELAY_KEY) {
-    env.INNOSCALE_RELAY_KEY = config.RELAY_KEY;
-    env.INNOSCALE_RELAY_BASE_URL =
-      process.env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
+    out.INNOSCALE_RELAY_KEY = config.RELAY_KEY;
+    out.INNOSCALE_RELAY_API_KEY = config.RELAY_KEY;
+    out.INNOSCALE_RELAY_BASE_URL =
+      env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
+    const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
+    if (model) out.INNOSCALE_RELAY_MODEL = model;
   }
-  if (config.OPENCODE_PASSWORD) env.OPENCODE_PASSWORD = config.OPENCODE_PASSWORD;
-  return env;
+  if (config.OPENCODE_PASSWORD) {
+    out.OPENCODE_PASSWORD = config.OPENCODE_PASSWORD;
+    out.OPENCODE_SERVER_PASSWORD = config.OPENCODE_PASSWORD;
+  }
+  return out;
 }
