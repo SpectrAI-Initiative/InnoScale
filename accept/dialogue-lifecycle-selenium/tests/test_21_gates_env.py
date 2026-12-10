@@ -143,23 +143,31 @@ def test_S5_failing_creates_open_the_breaker_then_503_without_calling_the_provid
 
 @needs("ctimeout")
 def test_S5_timed_out_create_frees_its_creating_slot(api, workspace_id, clean, evidence):
-    attempts = []
-    for name in ("S5t-1", "S5t-2", "S5t-3"):
-        sid = new_session(api, workspace_id, name)
+    # A cold AGS start takes 4–15s, so with a 5s budget most creates time out; one that
+    # makes it is released at once so it does not hold a slot either.
+    attempts, timed_out = [], []
+    for k in range(8):
+        sid = new_session(api, workspace_id, f"S5t-{k}")
         result = api.runtime_continue(workspace_id, sid)
         attempts.append({"session": sid, "status": result.status, "ms": result.ms, "body": clip(result.body or result.text)})
+        assert result.status != 429, "a timed-out create must not keep its slot"
+        if result.status >= 500:
+            timed_out.append(sid)
+        else:
+            api.release(sid, force=True)
+        if len(timed_out) >= 3:
+            break
     boxes = my_sandboxes(api)
     record(evidence, "S5 timeout", attempts=attempts, sandboxes=boxes)
-    assert all(a["status"] >= 500 for a in attempts), "every create should time out at 5s"
-    # Three timed-out creates in a row: none was refused with 429, so no slot stayed taken.
-    assert all(a["status"] != 429 for a in attempts)
+    assert len(timed_out) >= 3, "the 5s create budget should have run out at least three times"
     assert [b for b in boxes if b.get("status") in ("creating", "bound", "busy")] == []
     # …and AGS does not keep the instances the timed-out creates started.
+    dead = [b for b in boxes if b.get("sessionId") in timed_out]
     deadline = time.monotonic() + 180
     leftover = []
     while time.monotonic() < deadline:
         leftover = [
-            i["InstanceId"] for b in boxes for i in ags_instances_for_sandbox(b["sandboxId"])
+            i["InstanceId"] for b in dead for i in ags_instances_for_sandbox(b["sandboxId"])
             if i.get("Status") not in ("STOPPED", "STOPPING", "FAILED")
         ]
         if not leftover:
@@ -208,31 +216,37 @@ def test_L3_pages_are_merged_and_a_page_cap_marks_truncated(api, workspace_id, c
 
 @needs("d6-prep")
 def test_D6_prepare_a_bound_session(api, workspace_id, evidence):
+    from lib.cloud import binding_count
+
     new_session(api, workspace_id, "D6-keep")
     sid = new_session(api, workspace_id, "D6")
     continue_ready(api, workspace_id, sid)
-    assert api.release(sid, force=True).ok  # the binding stays; only the sandbox goes
-    after = api.runtime_get(workspace_id, sid)
+    api.release(sid, force=True)  # the sandbox goes; the MySQL binding stays
+    bound = binding_count(sid)
     D6_PREP.write_text(json.dumps({"workspaceId": workspace_id, "sessionId": sid}), encoding="utf-8")
-    record(evidence, "D6 prepared", session=sid, runtime=[after.status, after.body])
-    assert after.status == 200 and (after.body or {}).get("opencodeSessionId"), "the binding must exist"
+    record(evidence, "D6 prepared", session=sid, bindings=bound)
+    assert bound == 1, "the session must have its agent_runtime_sessions row"
 
 
 @needs("mode-off")
 def test_D6_without_a_broker_delete_still_drops_the_binding(api, workspace_id, evidence):
+    from lib.cloud import binding_count
+
     if not D6_PREP.exists():
         pytest.skip("未执行：先用 ACCEPT_GATE_ENV=d6-prep 建一个有绑定的会话")
     prepared = json.loads(D6_PREP.read_text(encoding="utf-8"))
     assert prepared["workspaceId"] == workspace_id
     sid = prepared["sessionId"]
+    before = binding_count(sid)
     deleted = api.delete_session(workspace_id, sid)
-    after = api.runtime_get(workspace_id, sid)
+    after = binding_count(sid)
     listed = [s.get("id") for s in (api.sessions(workspace_id).body or {}).get("sessions", [])]
-    record(evidence, "D6", deleted=[deleted.status, deleted.body], runtimeAfter=[after.status, after.body])
+    record(evidence, "D6", deleted=[deleted.status, deleted.body], bindingsBefore=before, bindingsAfter=after)
     D6_PREP.unlink()
+    assert before == 1, "the prepared binding must still be there"
     assert deleted.status in (200, 204), clip(deleted.text)
     assert sid not in listed
-    assert after.status != 200 or not (after.body or {}).get("opencodeSessionId"), "the binding must be gone"
+    assert after == 0, "without a broker the delete must still drop the binding"
 
 
 # ------------------------------------------------------------------ N2 (the api must refuse to start)

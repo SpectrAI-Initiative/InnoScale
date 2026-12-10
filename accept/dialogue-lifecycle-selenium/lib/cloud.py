@@ -181,3 +181,31 @@ def checkpoint_prefix(user_id: str, workspace_id: str, session_id: str, env: dic
     env = env or stack_env()
     prefix = env.get("COS_KEY_PREFIX", "agent").strip("/")
     return f"{prefix}/{user_id}/{workspace_id}/runtime/{session_id}"
+
+
+# ------------------------------------------------------------------ MySQL (read-only checks)
+
+
+def db_scalar(sql: str, args: tuple = (), env: dict[str, str] | None = None):
+    """First column of the first row, from the stack's DATABASE_URL. Read-only checks only."""
+    import re
+    from urllib.parse import unquote
+
+    import pymysql
+
+    url = (env or stack_env())["DATABASE_URL"]
+    m = re.match(r"mysql://([^:]+):([^@]+)@([^:/]+)(?::(\d+))?/([^?]+)", url)
+    if not m:
+        raise RuntimeError("DATABASE_URL is not a mysql:// URL")
+    conn = pymysql.connect(host=m[3], port=int(m[4] or 3306), user=unquote(m[1]), password=unquote(m[2]), database=m[5])
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def binding_count(product_session_id: str) -> int:
+    return int(db_scalar("SELECT COUNT(*) FROM agent_runtime_sessions WHERE product_session_id = %s", (product_session_id,)) or 0)

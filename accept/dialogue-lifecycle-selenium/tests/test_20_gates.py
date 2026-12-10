@@ -549,9 +549,14 @@ def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, wor
     stamp = str(int(time.time()))
 
     def start(meta: list[dict]) -> str:
+        # The runtime image refuses to start without its relay and password variables.
+        dummy = [{"Name": n, "Value": f"accept-l7-{stamp}"} for n in (
+            "INNOSCALE_RELAY_KEY", "INNOSCALE_RELAY_API_KEY", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD")]
+        dummy += [{"Name": "INNOSCALE_RELAY_BASE_URL", "Value": "http://127.0.0.1:9/relay/v1"},
+                  {"Name": "INNOSCALE_RELAY_MODEL", "Value": "accept-l7"}]
         started = ags_call("StartSandboxInstance", {
             "ToolName": tool, "Timeout": "15m", "AuthMode": "TOKEN", "ClientToken": f"accept-l7-{meta[0]['Value']}",
-            "Metadata": meta,
+            "Metadata": meta, "CustomConfiguration": {"Env": dummy},
         })
         return started["Instance"]["InstanceId"]
 
