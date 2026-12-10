@@ -1,8 +1,15 @@
 """§4 性能采样：在真实栈上按回合记录，只记录不判红（文档 §4「不设硬门槛」）。
 
-每回合：新建会话 → 冷 continue 到 ready（P2）→ 经 Gateway 发一条 prompt（热受理）
+每回合：新建会话 → 冷 continue 到 ready（P2）→ 已绑定时再 continue + 首条轻量 Gateway 读（P1）
+→ 已绑定轻量读 10 次（P3）→ 经 Gateway 发一条 prompt（热受理）
 → 普通 release（含 checkpoint，P4）→ 再 continue（含 restore 的冷 ensure，P5）
 → 强制 release。最后测一次「两台占满后第三台 429」（P6）。
+
+另两条单独的用例：P7 在沙箱里用 shell 工具打满 CPU，同时采应用机（本机）CPU；
+P8 全部回收后等一个回收窗口，测试账号的活跃沙箱和 AGS 运行实例都应为 0。
+
+「轻量命令」：浏览器经 Gateway 的读请求（`GET /api/opencode/api/session/:id`）。
+Gateway 拒绝 `/api/shell`，产品里没有绕过模型直接 exec 的路径。
 
   python -m pytest tests/test_30_perf.py -m perf          # ACCEPT_PERF_ROUNDS，默认 5
 """
@@ -20,7 +27,7 @@ import pytest
 
 from conftest import record
 from lib.api_client import BrowserApi
-from tests.test_20_gates import continue_ready, new_session
+from tests.test_20_gates import active_for, continue_ready, my_sandboxes, new_session
 
 log = logging.getLogger("accept.perf")
 
@@ -44,6 +51,18 @@ def _summary(samples: list[float]) -> dict:
     }
 
 
+def timed_gateway_get(api: BrowserApi, path: str, product_session_id: str) -> tuple[int, float]:
+    js = """
+    const [path, sid] = arguments; const callback = arguments[arguments.length - 1];
+    const t0 = performance.now();
+    fetch(path, { credentials: "same-origin", headers: { accept: "application/json", "x-innoscale-session": sid } })
+      .then(async (r) => { await r.text(); callback([r.status, performance.now() - t0]); })
+      .catch(() => callback([0, performance.now() - t0]));
+    """
+    status, ms = api.driver.execute_async_script(js, path, product_session_id)
+    return int(status), float(ms)
+
+
 def test_perf_lifecycle_samples(api: BrowserApi, workspace_id: str, evidence: dict):
     api.release_all_sandboxes()
     rows: list[dict] = []
@@ -53,6 +72,17 @@ def test_perf_lifecycle_samples(api: BrowserApi, workspace_id: str, evidence: di
             sid = new_session(api, workspace_id, f"perf-{i}")
             ready = continue_ready(api, workspace_id, sid)
             row["coldContinueMs"] = ready["_ms"]
+            # P1: the session is bound; continue again, then the first light command.
+            hot = api.runtime_continue(workspace_id, sid)
+            status, first_ms = timed_gateway_get(api, f"/api/opencode/api/session/{ready['opencodeSessionId']}", sid)
+            row["hotContinueStatus"], row["firstCommandStatus"] = hot.status, status
+            row["P1Ms"] = round(hot.ms + first_ms)
+            # P3: light reads on the bound sandbox.
+            row["P3Ms"] = []
+            for _ in range(10):
+                status, ms = timed_gateway_get(api, f"/api/opencode/api/session/{ready['opencodeSessionId']}", sid)
+                if status == 200:
+                    row["P3Ms"].append(round(ms))
             prompt = api.gateway_prompt(sid, ready["opencodeSessionId"], "Reply with exactly: perf-ok")
             row["promptStatus"], row["promptAcceptMs"] = prompt.status, prompt.ms
             time.sleep(20)  # let the turn finish so release exports a real transcript
@@ -83,8 +113,11 @@ def test_perf_lifecycle_samples(api: BrowserApi, workspace_id: str, evidence: di
         api.release_all_sandboxes()
 
     ok = lambda key: [r[key] for r in rows if isinstance(r.get(key), (int, float))]  # noqa: E731
+    p3 = [ms for r in rows for ms in r.get("P3Ms", [])]
     summary = {
         "rounds": ROUNDS,
+        "P1_hotBindingToFirstCommand": _summary(ok("P1Ms")),
+        "P3_boundLightCommand": _summary(p3),
         "P2_coldContinueToReady": _summary(ok("coldContinueMs")),
         "hotPromptAccept": _summary(ok("promptAcceptMs")),
         "P4_releaseWithCheckpoint": _summary(ok("releaseMs")),
@@ -97,3 +130,67 @@ def test_perf_lifecycle_samples(api: BrowserApi, workspace_id: str, evidence: di
     out = Path(__file__).resolve().parents[1] / "reports" / f"perf-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps({"summary": summary, "rows": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("perf summary: %s", json.dumps(summary, ensure_ascii=False))
+
+
+def _host_cpu() -> tuple[int, int]:
+    fields = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+    idle = fields[3] + fields[4]
+    return sum(fields), idle
+
+
+def _host_busy_pct(seconds: float) -> float:
+    total0, idle0 = _host_cpu()
+    time.sleep(seconds)
+    total1, idle1 = _host_cpu()
+    return round(100.0 * (1 - (idle1 - idle0) / max(1, total1 - total0)), 1)
+
+
+def test_P7_sandbox_cpu_saturation_does_not_load_the_app_host(driver, api: BrowserApi, workspace_id: str, rail, runtime, evidence: dict):
+    """The app host is this machine: the control plane, gateway and browser all run here."""
+    import threading
+
+    from lib.pages.probe_app import ProbeApp
+
+    api.release_all_sandboxes()
+    rail.create_agent_session()
+    runtime.wait_cold()
+    sid = api.sessions(workspace_id).body["activeSessionId"]
+    runtime.click_continue()
+    assert runtime.wait_ready(timeout=150) in ("ready", "app_loading")
+    app = ProbeApp(driver)
+    app.wait_mounted()
+    baseline = _host_busy_pct(30)
+    during: list[float] = []
+    sampler = threading.Thread(target=lambda: [during.append(_host_busy_pct(10)) for _ in range(6)])
+    sampler.start()
+    turn = app.run(
+        "Use your shell tool to run exactly this command, then reply with its output: "
+        "timeout 55 sh -c 'for i in $(seq $(nproc)); do (while :; do :; done) & done; wait'; nproc; cat /proc/loadavg",
+        timeout=150,
+    )
+    sampler.join()
+    record(evidence, "P7", baselineHostBusyPct=baseline, duringHostBusyPct=during, tools=turn.tools,
+           permission=turn.permission, reply=turn.assistant[-400:], lastEnd=turn.last_end)
+    log.info("P7 host busy %% baseline %s during %s", baseline, during)
+    assert turn.tools, "the shell tool must have run in the sandbox"
+    api.release(sid, force=True)
+
+
+def test_P8_after_the_recycle_window_nothing_stays_active(api: BrowserApi, workspace_id: str, evidence: dict):
+    from lib.cloud import ags_all_instances, stack_env
+
+    tool = stack_env().get("SANDBOX_AGS_TOOL_NAME")
+    api.release_all_sandboxes()
+    started = time.monotonic()
+    deadline = started + 120
+    live, running = [], []
+    while time.monotonic() < deadline:
+        live = [b for b in my_sandboxes(api) if b.get("status") in ("creating", "bound", "busy")]
+        running = [i["InstanceId"] for i in ags_all_instances()
+                   if i.get("Status") in ("RUNNING", "STARTING") and (i.get("ToolName") in (None, tool))]
+        if not live and not running:
+            break
+        time.sleep(10)
+    seconds = round(time.monotonic() - started, 1)
+    record(evidence, "P8", secondsToZero=seconds, liveSandboxes=live, runningInstances=running)
+    log.info("P8 zero after %ss (live %s, running %s)", seconds, len(live), len(running))

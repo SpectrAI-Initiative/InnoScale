@@ -97,6 +97,40 @@ def test_L6_S10_idle_sandbox_is_paused_frees_quota_and_wakes_the_same_one(api, w
     assert after and after[0]["sandboxId"] == box["sandboxId"], "wake must resume the same sandbox"
 
 
+@needs("ttl60")
+def test_L6_busy_is_spared_until_four_ttls_of_silence(api, workspace_id, clean, evidence):
+    """markBusy has no caller on the hot path yet (§5), so the row is set busy the way markBusy would."""
+    import datetime as dt
+
+    from lib.cloud import sandbox_row, set_sandbox_activity
+
+    def iso(seconds_ago: float) -> str:
+        t = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds_ago)
+        return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+    sid = new_session(api, workspace_id, "L6-busy")
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    # A turn that started 90s ago: past the 60s idle TTL, well inside 4 x TTL.
+    set_sandbox_activity(box["sandboxId"], "busy", iso(90))
+    time.sleep(130)  # two maintenance passes
+    spared = sandbox_row(box["sandboxId"])
+    record(evidence, "L6 busy spared", status=spared["status"], lastActive=spared["last_active_at"])
+    assert spared["status"] == "busy", f"a busy sandbox inside 4 x TTL must not be reclaimed (is {spared['status']})"
+
+    # Silent for 5 x TTL: treated as idle and reclaimed.
+    set_sandbox_activity(box["sandboxId"], "busy", iso(300))
+    deadline = time.monotonic() + 240
+    row = spared
+    while time.monotonic() < deadline:
+        row = sandbox_row(box["sandboxId"])
+        if row["status"] not in ("busy", "bound"):
+            break
+        time.sleep(15)
+    record(evidence, "L6 busy reclaimed", status=row["status"], reason=row.get("release_reason"), detail=row.get("status_detail"))
+    assert row["status"] in ("paused", "terminated"), f"busy past 4 x TTL must be reclaimed (is {row['status']})"
+
+
 @needs("mode-off")
 def test_S11_mode_off_refuses_and_never_runs_on_the_app_host(api, workspace_id, evidence):
     sid = new_session(api, workspace_id, "S11")

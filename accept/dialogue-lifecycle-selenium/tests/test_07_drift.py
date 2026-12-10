@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import subprocess
 
 import pytest
@@ -111,3 +112,25 @@ def test_kill_sandbox_then_continue_does_not_return_dead_endpoint(
     ui = runtime.status()
     record(evidence, "ui after kill+continue", status=ui)
     assert ui != "failed" or body.get("state") in {"ready", "cold"}
+
+    # §3 漂移, second half: restart the api. The binding lives in MySQL, not in the process.
+    from lib.cloud import binding_count, restart_control_plane
+
+    bound = api.runtime_get(workspace_id, session_id).body or {}
+    oc = bound.get("opencodeSessionId")
+    assert oc, "the session must be bound after the kill + continue"
+    downtime = restart_control_plane()
+    after = api.runtime_get(workspace_id, session_id)
+    again = api.runtime_continue(workspace_id, session_id)
+    record(evidence, "after api restart", restartSeconds=round(downtime, 1), runtime=[after.status, after.body],
+           continue_=[again.status, clip(again.body or again.text)], bindings=binding_count(session_id))
+    assert after.status == 200 and (after.body or {}).get("opencodeSessionId") == oc, "the binding must survive an api restart"
+    assert binding_count(session_id) == 1
+    assert again.status == 200 and (again.body or {}).get("opencodeSessionId") == oc
+    assert "endpoint" not in json.dumps(again.body or {}).lower()
+    driver.refresh()
+    rail.wait_ready()
+    runtime.wait_present()
+    settled = runtime.wait_ready(timeout=cfg.cold_ready_timeout_s)
+    record(evidence, "ui after api restart", status=settled)
+    assert settled in {"ready", "app_loading"}, settled

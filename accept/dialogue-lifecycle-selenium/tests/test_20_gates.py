@@ -421,18 +421,19 @@ def test_G5_events_pass_through_in_opencode_shape(api, ready_session, evidence):
 
 
 def test_G6_gateway_traffic_touches_the_sandbox(api, workspace_id, ready_session, evidence):
+    from lib.cloud import sandbox_row
+
     sid, oc = ready_session
-    from lib.cloud import stack_env  # noqa: F401  (host must be the acceptance stack)
-
-    def last_active():
-        return [b for b in my_sandboxes(api) if b["sessionId"] == sid]
-
-    before = last_active()
+    [box] = active_for(api, sid)
+    before = sandbox_row(box["sandboxId"])["last_active_at"]
     time.sleep(3)
-    gateway(api, "GET", f"/api/opencode/api/session/{oc}", sid)
-    after = last_active()
-    record(evidence, "G6", before=before, after=after)
-    assert after and after[0]["status"] in ("bound", "busy")
+    answered = gateway(api, "GET", f"/api/opencode/api/session/{oc}", sid)
+    after = sandbox_row(box["sandboxId"])
+    record(evidence, "G6", before=before, after=after["last_active_at"], status=after["status"], gateway=answered["status"])
+    assert answered["status"] == 200
+    assert after["status"] in ("bound", "busy")
+    # ISO-8601 UTC strings: later sorts after earlier.
+    assert after["last_active_at"] > before, "a Gateway request must push the idle clock forward"
 
 
 def test_G7_browser_never_sees_sandbox_address_or_password(driver, api, workspace_id, rail: RailPage, runtime: RuntimePage, fresh, evidence):
@@ -496,6 +497,29 @@ def test_L4_release_checkpoints_first(api, workspace_id, fresh, evidence):
     record(evidence, "L4", release=released.body, latest=[status, raw[:200].decode(errors="replace")])
     assert released.ok and str((released.body or {}).get("checkpointId") or "").startswith("cp_")
     assert status == 200 and (released.body or {}).get("checkpointId") in raw.decode()
+
+
+def test_L4_failed_checkpoint_refuses_release_and_keeps_the_instance(api, workspace_id, fresh, evidence):
+    from lib.cloud import ags_instances_for_sandbox, ags_stop, sandbox_row
+
+    sid = new_session(api, workspace_id, "L4-fail")
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    before = sandbox_row(box["sandboxId"])
+    for instance in ags_instances_for_sandbox(box["sandboxId"]):
+        ags_stop(instance["InstanceId"])  # the checkpoint cannot read a stopped runtime
+    time.sleep(5)
+    refused = api.release(sid)
+    kept = sandbox_row(box["sandboxId"])
+    record(evidence, "L4 refused", release=[refused.status, refused.body], before=before["status"], after=kept["status"],
+           providerRef=[before["provider_ref"], kept["provider_ref"]])
+    assert refused.status == 409 and (refused.body or {}).get("code") == "sandbox_checkpoint_failed", clip(refused.body or refused.text)
+    assert kept["status"] in ("bound", "busy"), "a refused release must not tear the sandbox down"
+    assert kept["provider_ref"] == before["provider_ref"] and not kept["released_at"]
+    forced = api.release(sid, force=True)
+    gone = sandbox_row(box["sandboxId"])
+    record(evidence, "L4 forced", release=[forced.status, forced.body], after=gone["status"])
+    assert forced.ok and gone["status"] == "terminated", "force: true skips the checkpoint"
 
 
 def test_L8_release_only_own_sandbox(api, driver2, workspace_id, fresh, evidence):
@@ -677,6 +701,69 @@ def test_N1_second_user_cannot_see_first_users_sessions(api, driver2, workspace_
     record(evidence, "N1", listing=[listing.status, clip(listing.body)], otherSandboxes=sandboxes)
     assert listing.status in (403, 404) or sid not in json.dumps(listing.body)
     assert sid not in json.dumps(sandboxes)
+
+
+def test_N1_files_and_checkpoints_do_not_cross_users(driver, api, driver2, workspace_id, fresh, evidence):
+    from lib.auth import workspace_id_from_url
+    from lib.cloud import checkpoint_prefix, cos_request
+    from lib.pages.probe_app import ProbeApp, shell_outputs
+
+    # A: a file in A's workspace and a checkpoint of A's session.
+    marker = f"accept-n1-{int(time.time())}"
+    rail, runtime = RailPage(driver), RuntimePage(driver)
+    rail.create_agent_session()
+    runtime.wait_cold()
+    a_sid = api.sessions(workspace_id).body["activeSessionId"]
+    runtime.click_continue()
+    assert runtime.wait_ready(timeout=READY_TIMEOUT_S) in ("ready", "app_loading")
+    a_oc = api.runtime_get(workspace_id, a_sid).body["opencodeSessionId"]
+    ProbeApp(driver).wait_mounted()
+    ProbeApp(driver).run(f"Use your shell tool to run exactly: echo {marker} > {marker}.txt && cat {marker}.txt -- then reply done.")
+    assert any(marker in out for _, out in shell_outputs(api, a_sid, a_oc))
+    released = api.release(a_sid)
+    assert released.ok and released.body.get("checkpointId")
+    a_user = api.me().body["user"]["id"]
+    a_latest = cos_request("GET", checkpoint_prefix(a_user, workspace_id, a_sid) + "/latest.json")[1]
+
+    # B: its own workspace and sandbox, from its own browser.
+    other = BrowserApi(driver2)
+    b_ws = workspace_id_from_url(driver2)
+    b_rail, b_runtime = RailPage(driver2), RuntimePage(driver2)
+    b_rail.wait_ready()
+    b_rail.create_agent_session()
+    b_runtime.wait_cold()
+    b_sid = other.sessions(b_ws).body["activeSessionId"]
+    b_runtime.click_continue()
+    assert b_runtime.wait_ready(timeout=READY_TIMEOUT_S) in ("ready", "app_loading")
+    b_oc = other.runtime_get(b_ws, b_sid).body["opencodeSessionId"]
+    ProbeApp(driver2).wait_mounted()
+    ProbeApp(driver2).run(
+        f"Use your shell tool to run exactly: find / -name '{marker}*' -not -path '/proc/*' 2>/dev/null | head; echo find-done; ls -a; "
+        "-- then reply done."
+    )
+    b_out = shell_outputs(other, b_sid, b_oc)
+
+    # B reaching for A's session, runtime and checkpoint through every door it has.
+    tries = {
+        "runtimeGet": other.runtime_get(workspace_id, a_sid).status,
+        "continue": other.runtime_continue(workspace_id, a_sid).status,
+        "release": other.release(a_sid).status,
+        "historyWithAHeader": gateway(other, "GET", f"/api/opencode/api/session/{a_oc}/message", a_sid)["status"],
+        "historyWithOwnHeader": gateway(other, "GET", f"/api/opencode/api/session/{a_oc}/message", b_sid)["status"],
+    }
+    b_runtime_sessions = [x.get("id") for x in (gateway(other, "GET", "/api/opencode/api/session", b_sid)["body"] or {}).get("data") or []]
+    other.release(b_sid)  # B's own checkpoint goes under B's prefix
+    b_user = other.me().body["user"]["id"]
+    b_latest = cos_request("GET", checkpoint_prefix(b_user, b_ws, b_sid) + "/latest.json")
+    a_after = cos_request("GET", checkpoint_prefix(a_user, workspace_id, a_sid) + "/latest.json")[1]
+    record(evidence, "N1 files/checkpoints", marker=marker, bShell=b_out[-1:], tries=tries, bRuntimeSessions=b_runtime_sessions,
+           bCheckpoint=b_latest[0], aCheckpointUnchanged=a_after == a_latest)
+    assert b_out and "find-done" in b_out[-1][1] and marker not in b_out[-1][1], f"B's sandbox must not hold A's files: {b_out[-1:]}"
+    assert tries["runtimeGet"] == 403 and tries["continue"] == 403 and tries["release"] in (403, 404)
+    assert tries["historyWithAHeader"] in (401, 403, 404) and tries["historyWithOwnHeader"] in (401, 403, 404)
+    assert a_oc not in b_runtime_sessions
+    assert a_user != b_user and b_latest[0] == 200 and a_after == a_latest, "each user's checkpoint stays under its own prefix"
+    other.release(b_sid, force=True)
 
 
 def test_N3_bearer_isk_is_not_a_login(api, evidence):

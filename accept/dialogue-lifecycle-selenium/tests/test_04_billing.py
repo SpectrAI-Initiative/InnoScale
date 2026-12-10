@@ -1,4 +1,4 @@
-"""欠费：余额 ≤0 时 continue → 402，且卡片可读。缺专用账号记未执行。"""
+"""欠费：余额 ≤0 时 continue → 402，卡片可读，且 Broker ensure 次数 = 0（没有为该会话建过沙箱）。缺专用账号记未执行。"""
 
 from __future__ import annotations
 
@@ -47,3 +47,13 @@ def test_billing_rejected_shows_card(
     record(evidence, "continue API", status=cont.status, body=clip(cont.body or cont.text))
     assert cont.status == 402
     assert (cont.body or {}).get("code") == "billing_rejected"
+
+    # A7 / §3 欠费: the gate sits before ensure. Every ensure writes a sandbox_instances
+    # row for the session first (status creating), so no row means ensure never ran.
+    from lib.cloud import sandbox_rows_for_session
+
+    rows = sandbox_rows_for_session(session_id)
+    mine = [b for b in (api.get("/api/sandbox/me").body or {}).get("sandboxes", []) if b.get("sessionId") == session_id]
+    record(evidence, "ensure count", sandboxRows=rows, liveSandboxes=mine)
+    assert rows == [], f"Broker ensure ran for a rejected session: {rows}"
+    assert mine == []

@@ -214,3 +214,69 @@ def binding_count(product_session_id: str) -> int:
 def sandbox_status(sandbox_id: str) -> str | None:
     """The broker's row status, including released and failed ones /api/sandbox/me no longer lists."""
     return db_scalar("SELECT status FROM sandbox_instances WHERE id = %s", (sandbox_id,))
+
+
+def _db_connect(env: dict[str, str] | None = None):
+    import re
+    from urllib.parse import unquote
+
+    import pymysql
+
+    url = (env or stack_env())["DATABASE_URL"]
+    m = re.match(r"mysql://([^:]+):([^@]+)@([^:/]+)(?::(\d+))?/([^?]+)", url)
+    if not m:
+        raise RuntimeError("DATABASE_URL is not a mysql:// URL")
+    return pymysql.connect(host=m[3], port=int(m[4] or 3306), user=unquote(m[1]), password=unquote(m[2]),
+                           database=m[5], autocommit=True, cursorclass=pymysql.cursors.DictCursor)
+
+
+def sandbox_row(sandbox_id: str) -> dict | None:
+    conn = _db_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM sandbox_instances WHERE id = %s", (sandbox_id,))
+            return cur.fetchone()
+    finally:
+        conn.close()
+
+
+def sandbox_rows_for_session(session_id: str) -> list[dict]:
+    conn = _db_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, status, provider_ref, last_active_at, status_detail FROM sandbox_instances WHERE session_id = %s", (session_id,))
+            return list(cur.fetchall())
+    finally:
+        conn.close()
+
+
+def set_sandbox_activity(sandbox_id: str, status: str, last_active_at: str) -> None:
+    """Acceptance only, on the test account's own row: stand in for a turn in progress (markBusy has no caller yet)."""
+    assert status in ("busy", "bound")
+    conn = _db_connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE sandbox_instances SET status = %s, last_active_at = %s WHERE id = %s AND status IN ('bound','busy')",
+                        (status, last_active_at, sandbox_id))
+            assert cur.rowcount == 1, "the sandbox must be live"
+    finally:
+        conn.close()
+
+
+def restart_control_plane(timeout: float = 180) -> float:
+    """Restart the api container (and the gateway in front of it); return seconds until /login answers again."""
+    import subprocess
+
+    started = time.monotonic()
+    subprocess.run(["docker", "restart", "innoscale-api-1"], check=True, capture_output=True, timeout=120)
+    deadline = started + timeout
+    while time.monotonic() < deadline:
+        if subprocess.run(["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8787/health"], capture_output=True).returncode == 0:
+            break
+        time.sleep(2)
+    subprocess.run(["docker", "restart", "innoscale-gateway-1"], check=True, capture_output=True, timeout=120)
+    while time.monotonic() < deadline:
+        if subprocess.run(["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/login"], capture_output=True).returncode == 0:
+            return time.monotonic() - started
+        time.sleep(2)
+    raise RuntimeError("the control plane did not come back")

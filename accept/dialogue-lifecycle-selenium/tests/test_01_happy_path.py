@@ -10,6 +10,7 @@ import pytest
 from conftest import record
 from lib.api_client import BrowserApi, clip
 from lib.pages.rail import RailPage
+from lib.pages.probe_app import ProbeApp, shell_outputs, stream_timing
 from lib.pages.runtime import RuntimePage
 from config import AcceptConfig
 
@@ -76,25 +77,27 @@ def test_happy_path_cold_open_continue_refresh_release(
     leaks = runtime.assert_no_sandbox_leak_in_dom()
     assert not leaks, f"DOM 疑似泄露沙箱机密: {leaks}"
 
-    # 一轮流式：经 Gateway 发 prompt（浏览器同源，不直连沙箱）
-    if not cfg.skip_prompt:
-        prompt = api.gateway_prompt(
-            active_id,
-            opencode_session_id,
-            "accept-happy: reply with the single word ok",
-        )
-        record(
-            evidence,
-            "gateway prompt",
-            status=prompt.status,
-            ms=prompt.ms,
-            body=clip(prompt.body or prompt.text),
-        )
-        assert prompt.status in {200, 201, 202, 204} or prompt.status < 500, (
-            f"Gateway prompt HTTP {prompt.status}: {clip(prompt.text)}"
-        )
-    else:
-        record(evidence, "gateway prompt skipped", reason="ACCEPT_SKIP_PROMPT=1")
+    # 一轮流式 → 工具：在 App 输入框发 prompt，回复流式出现，shell 工具先问权限、点允许后执行。
+    marker = f"accept-happy-{int(time.time())}"
+    app = ProbeApp(driver)
+    app.wait_mounted(timeout=60)
+    turn = app.run(
+        f"Use your shell tool to run exactly: echo {marker} > accept-happy.txt && cat accept-happy.txt "
+        "-- then describe in about 60 words what you did.",
+        timeout=180,
+    )
+    tools = shell_outputs(api, active_id, opencode_session_id)
+    timing = stream_timing(api, active_id, opencode_session_id)
+    record(evidence, "streamed turn with a tool", permission=turn.permission, toolBubbles=turn.tools, shell=tools,
+           sampledLengths=sorted(set(turn.lengths)), lastEnd=turn.last_end, ms=round(turn.ms), serverTiming=timing,
+           reply=turn.assistant[:400])
+    assert "shell" in turn.permission, "the shell tool must ask first (App permission path)"
+    assert turn.tools and marker in turn.tools[0], "the tool call shows in the App"
+    assert any(marker in out for _, out in tools), f"the tool really ran in the sandbox: {tools}"
+    assert turn.last_end == "session.execution.succeeded"
+    assert turn.streamed, f"text must arrive in pieces, saw lengths {sorted(set(turn.lengths))}"
+    assert all(t.get("firstToken") and t["firstToken"] < t.get("completed", 0) for t in timing if t.get("completed"))
+    assert turn.assistant.strip()
 
     # 刷新：会话仍在 rail；绑定应仍可 GET
     driver.refresh()
