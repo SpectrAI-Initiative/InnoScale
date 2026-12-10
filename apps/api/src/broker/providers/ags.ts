@@ -56,6 +56,13 @@ export interface AgsProviderOptions {
   fetchImpl?: typeof fetch;
   healthIntervalMs?: number;
   now?: () => number;
+  /**
+   * Makes the session's directory exist in the workspace bucket before an
+   * instance mounts it. AGS mounts a COS SubPath only if the prefix exists;
+   * otherwise /workspace is silently missing in the sandbox (measured on AGS,
+   * 2026-12-10). Given the object key of an empty marker to write.
+   */
+  prepareWorkspace?: (bucketName: string, markerKey: string) => Promise<void>;
 }
 
 interface AgsInstance {
@@ -142,6 +149,7 @@ export class AgsSandboxProvider implements SandboxProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly healthIntervalMs: number;
   private readonly now: () => number;
+  private readonly prepareWorkspace?: AgsProviderOptions["prepareWorkspace"];
   private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly envdTokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly envdReady = new Set<string>();
@@ -156,6 +164,30 @@ export class AgsSandboxProvider implements SandboxProvider {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.healthIntervalMs = options.healthIntervalMs ?? 1000;
     this.now = options.now ?? Date.now;
+    this.prepareWorkspace = options.prepareWorkspace;
+  }
+
+  /** Writes `<bucketPath>/<subPath>/.keep` for a COS workspace mount; see prepareWorkspace. */
+  private async ensureWorkspaceDirectory(subPath: string): Promise<void> {
+    const storage = this.config.workspaceStorage;
+    if (!storage || !("cos" in storage)) return;
+    if (!this.prepareWorkspace) {
+      throw new SandboxConfigError(
+        "A COS workspace mount needs prepareWorkspace (COS credentials) so the session's directory exists before the sandbox mounts it",
+      );
+    }
+    const key = [storage.cos.bucketPath, subPath, ".keep"]
+      .map((part) => part.replace(/^\/+|\/+$/g, ""))
+      .filter(Boolean)
+      .join("/");
+    try {
+      await this.prepareWorkspace(storage.cos.bucketName, key);
+    } catch (error) {
+      throw new SandboxProviderError(
+        `Could not create the workspace directory ${key} in ${storage.cos.bucketName}: ${error instanceof Error ? error.message : error}`,
+        error,
+      );
+    }
   }
 
   private async api<T = Record<string, unknown>>(action: string, params: Record<string, unknown>): Promise<T> {
@@ -193,6 +225,7 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
     let instanceId: string | null = null;
     const subPath = this.subPathFor(input.workspacePath);
+    await this.ensureWorkspaceDirectory(subPath);
     try {
       const started = await this.api<{ Instance?: AgsInstance }>("StartSandboxInstance", {
         ToolName: this.config.toolName,
@@ -248,6 +281,7 @@ export class AgsSandboxProvider implements SandboxProvider {
   ): Promise<ProviderInstance> {
     let instanceId: string | null = null;
     const subPath = this.subPathFor(input.workspacePath);
+    await this.ensureWorkspaceDirectory(subPath);
     try {
       const started = await this.api<{ Instance?: AgsInstance }>("StartSandboxInstance", {
         SnapshotId: snapshotId,

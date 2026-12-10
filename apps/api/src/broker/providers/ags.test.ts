@@ -218,6 +218,51 @@ describe("AgsSandboxProvider", () => {
   });
 });
 
+describe("COS workspace directory", () => {
+  const cosConfig: AgsProviderConfig = {
+    ...config,
+    pathMap: [{ from: "/research", to: "/" }],
+    workspaceStorage: { cos: { bucketName: "bucket-1", bucketPath: "/ags-accept/workspaces" } },
+  };
+
+  it("creates the session's prefix before the instance mounts it", async () => {
+    const order: string[] = [];
+    const { call } = fakeAgs();
+    const tracked = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      order.push(action);
+      return call(action, params);
+    });
+    const prepareWorkspace = vi.fn(async () => {
+      order.push("prepare");
+    });
+    const provider = new AgsSandboxProvider({ config: cosConfig, credentials: { secretId: "i", secretKey: "k" }, client: { call: tracked }, probe: async () => true, healthIntervalMs: 1, prepareWorkspace });
+
+    await provider.create(input());
+
+    expect(prepareWorkspace).toHaveBeenCalledWith("bucket-1", "ags-accept/workspaces/u1/proj/.keep");
+    expect(order.indexOf("prepare")).toBeLessThan(order.indexOf("StartSandboxInstance"));
+    const start = tracked.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as { MountOptions: unknown };
+    expect(start.MountOptions).toEqual([{ Name: "workspace", SubPath: "u1/proj" }]);
+  });
+
+  it("does not start a sandbox whose workspace directory could not be created", async () => {
+    const { call } = fakeAgs();
+    const provider = new AgsSandboxProvider({
+      config: cosConfig, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true,
+      prepareWorkspace: async () => { throw new Error("AccessDenied"); },
+    });
+    await expect(provider.create(input())).rejects.toThrow(/Could not create the workspace directory ags-accept\/workspaces\/u1\/proj\/.keep in bucket-1: AccessDenied/);
+    expect(call.mock.calls.some((c) => c[0] === "StartSandboxInstance")).toBe(false);
+  });
+
+  it("refuses a COS workspace mount without a way to create the directory", async () => {
+    const { call } = fakeAgs();
+    const provider = new AgsSandboxProvider({ config: cosConfig, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true });
+    await expect(provider.create(input())).rejects.toBeInstanceOf(SandboxConfigError);
+    expect(call).not.toHaveBeenCalled();
+  });
+});
+
 describe("buildAgsToolSpec", () => {
   it("describes a non-privileged custom tool with the general spec, probe and workspace mount", () => {
     const spec = buildAgsToolSpec({

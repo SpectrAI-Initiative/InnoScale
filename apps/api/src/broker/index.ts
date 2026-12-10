@@ -1,5 +1,6 @@
 import type { Pool } from "mysql2/promise";
 import { readCosConfig } from "../../../../src/lib/storage/cos-config";
+import { putObjectBytes } from "../../../../src/lib/storage/cos-client";
 import { CosBlobStore } from "./checkpoint/blob-store";
 import { RuntimeCheckpoints, type SessionDescription } from "./checkpoint/runtime-checkpoints";
 import { SandboxBroker, type BrokerDeps } from "./broker";
@@ -38,7 +39,17 @@ export function createProvider(config: BrokerConfig, env: EnvSource = process.en
       if (config.ags.pathMap.length === 0) {
         throw new SandboxConfigError("SANDBOX_PROVIDER=ags needs SANDBOX_AGS_PATH_MAP (workspace path → SubPath in the workspace mount)");
       }
-      return new AgsSandboxProvider({ config: config.ags, credentials: { secretId, secretKey } });
+      const cos = readCosConfig(env);
+      return new AgsSandboxProvider({
+        config: config.ags,
+        credentials: { secretId, secretKey },
+        // The control plane's COS credentials create each session's workspace
+        // prefix; the CAM user needs PutObject on the workspace bucket path.
+        prepareWorkspace: cos
+          ? (bucketName, markerKey) =>
+              putObjectBytes({ ...cos, bucket: bucketName, region: config.ags.region }, markerKey, Buffer.alloc(0)).then(() => undefined)
+          : undefined,
+      });
     }
     case "cvm":
       throw new SandboxConfigError("SANDBOX_PROVIDER=cvm is not implemented; it is the fallback if AGS falls short");
