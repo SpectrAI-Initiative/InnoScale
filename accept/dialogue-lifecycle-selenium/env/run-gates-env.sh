@@ -15,8 +15,9 @@ case "$name" in
   ckpt-off) kvs=("SANDBOX_CHECKPOINTS=off") ;;
   # S5: every create fails (no such tool); the breaker opens after 2 samples.
   breaker) kvs=("SANDBOX_AGS_TOOL_NAME=innoscale-accept-no-such-tool" "SANDBOX_BREAKER_MIN_SAMPLES=2" "SANDBOX_BREAKER_COOLDOWN_SEC=300") ;;
-  # S5: a cold AGS start takes ~12s, so every create times out.
-  ctimeout) kvs=("SANDBOX_CREATE_TIMEOUT_SEC=5") ;;
+  # S5: AGS often starts within 5s, so also point the data plane nowhere: the instance
+  # starts, its health check never answers, and the create runs out of its budget.
+  ctimeout) kvs=("SANDBOX_CREATE_TIMEOUT_SEC=5" "SANDBOX_AGS_DOMAIN=accept-unreachable.invalid") ;;
   # L3: one message a page, at most 3 pages a runtime session.
   l1-pages) kvs=("L1_SYNC_PAGE_LIMIT=1" "L1_SYNC_MAX_PAGES=3") ;;
   # N2: an online-shaped config must not run sandboxes on the app host.

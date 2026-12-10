@@ -209,3 +209,8 @@ def db_scalar(sql: str, args: tuple = (), env: dict[str, str] | None = None):
 
 def binding_count(product_session_id: str) -> int:
     return int(db_scalar("SELECT COUNT(*) FROM agent_runtime_sessions WHERE product_session_id = %s", (product_session_id,)) or 0)
+
+
+def sandbox_status(sandbox_id: str) -> str | None:
+    """The broker's row status, including released and failed ones /api/sandbox/me no longer lists."""
+    return db_scalar("SELECT status FROM sandbox_instances WHERE id = %s", (sandbox_id,))

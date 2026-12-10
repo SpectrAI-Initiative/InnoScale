@@ -8,7 +8,7 @@ Run with the api restarted accordingly and ACCEPT_GATE_ENV set to the same name
   mode-off    SANDBOX_MODE=off                   → S11
   ckpt-off    SANDBOX_CHECKPOINTS=off            → L5
   breaker     no such AGS tool + breaker after 2 → S5 (circuit breaker)
-  ctimeout    SANDBOX_CREATE_TIMEOUT_SEC=5       → S5 (timed-out create frees its slot)
+  ctimeout    5s create budget, runtime unreachable → S5 (timed-out create frees its slot)
   l1-pages    L1_SYNC_PAGE_LIMIT=1, MAX_PAGES=3  → L3 (pages merged, truncated)
   d6-prep     no restart: binds a session        → D6 (then mode-off deletes it)
   n2-docker   SANDBOX_PROVIDER=docker, not allowed → N2 (api refuses to start)
@@ -143,8 +143,8 @@ def test_S5_failing_creates_open_the_breaker_then_503_without_calling_the_provid
 
 @needs("ctimeout")
 def test_S5_timed_out_create_frees_its_creating_slot(api, workspace_id, clean, evidence):
-    # A cold AGS start takes 4–15s, so with a 5s budget most creates time out; one that
-    # makes it is released at once so it does not hold a slot either.
+    # The data-plane domain does not resolve, so the runtime never answers its health check
+    # and every create runs out of its 5s budget after AGS has started an instance.
     attempts, timed_out = [], []
     for k in range(8):
         sid = new_session(api, workspace_id, f"S5t-{k}")

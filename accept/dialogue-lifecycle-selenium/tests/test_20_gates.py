@@ -543,7 +543,7 @@ def test_L3_export_that_fails_entirely_still_reclaims_and_keeps_cos(api, workspa
 
 
 def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, workspace_id, fresh, evidence):
-    from lib.cloud import ags_all_instances, ags_call, ags_instances_for_sandbox, ags_stop, stack_env
+    from lib.cloud import ags_all_instances, ags_call, ags_instances_for_sandbox, ags_stop, sandbox_status, stack_env
 
     tool = stack_env()["SANDBOX_AGS_TOOL_NAME"]
     stamp = str(int(time.time()))
@@ -575,8 +575,8 @@ def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, wor
     deadline = time.monotonic() + 420  # reconcile runs every 5th maintenance pass (60s)
     seen = {}
     while time.monotonic() < deadline:
-        box_now = next((b for b in my_sandboxes(api) if b["sandboxId"] == box["sandboxId"]), {})
-        seen = {"orphan": status_of(orphan), "foreign": status_of(foreign), "dbSandbox": box_now.get("status")}
+        # /api/sandbox/me lists live sandboxes only; read the row for its final status.
+        seen = {"orphan": status_of(orphan), "foreign": status_of(foreign), "dbSandbox": sandbox_status(box["sandboxId"])}
         if seen["orphan"] in ("STOPPED", "STOPPING", "GONE") and seen["dbSandbox"] == "failed":
             break
         time.sleep(20)
