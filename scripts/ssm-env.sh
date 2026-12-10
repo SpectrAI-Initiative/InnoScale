@@ -103,7 +103,7 @@ if [[ "$command_name" == "materialize" ]]; then
   version="v1"
   secret_name=""
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     [[ "$line" =~ ^#\ ssm-region=(.+)$ ]] && region="${BASH_REMATCH[1]}"
     [[ "$line" =~ ^#\ ssm-secret=(.+)$ ]] && secret_name="${BASH_REMATCH[1]}"
     [[ "$line" =~ ^#\ ssm-version=(.+)$ ]] && version="${BASH_REMATCH[1]}"
@@ -113,7 +113,7 @@ if [[ "$command_name" == "materialize" ]]; then
   secret_string="$(json_field "$response" SecretString)"
   opened=0
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       name="${BASH_REMATCH[1]}"
       value="${BASH_REMATCH[2]}"
@@ -137,7 +137,7 @@ json="{"
 first=1
 published=0
 while IFS= read -r line || [[ -n "$line" ]]; do
-  line="${line%$'\r'}"
+  line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
   [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
   name="${BASH_REMATCH[1]}"
   value="${BASH_REMATCH[2]}"
@@ -160,7 +160,7 @@ fi
 {
   printf '# ssm-region=%s\n# ssm-secret=%s\n# ssm-version=%s\n' "$region" "$secret_name" "$version"
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     [[ "$line" =~ ^#\ ssm-(region|secret|version)= ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       name="${BASH_REMATCH[1]}"
