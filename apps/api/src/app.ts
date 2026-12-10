@@ -15,6 +15,12 @@ export interface AppOptions {
   logger?: boolean;
   /** The binding routes and the Gateway need them. Without deps the control plane only relays models. */
   deps?: AppDeps;
+  /**
+   * Register the product routes (auth, workspaces, sessions, …). Default true.
+   * The smoke entry turns it off: it serves in-memory stand-ins for the few
+   * product routes the frontend needs (src/smoke/pages.ts).
+   */
+  withProduct?: boolean;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
@@ -59,7 +65,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
     });
-    await app.register(productPlugin, {
+    if (options.withProduct !== false) await app.register(productPlugin, {
       authenticate: deps.authenticate,
       closeProductSession: (input) =>
         closeProductSession({
