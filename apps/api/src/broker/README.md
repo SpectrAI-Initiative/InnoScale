@@ -16,7 +16,7 @@ const broker = createBrokerFromEnv(getPool());
 const sandbox = await broker.ensure({
   userId, workspaceId, sessionId,       // sessionId = 产品会话 id
   workspacePath: workspace.folderPath,  // L0，provider 自己映射挂载源
-  runtimeEnv: { INNOSCALE_RELAY_TOKEN: relayToken }, // 只允许短时中继凭证
+  runtimeEnv: { INNOSCALE_RELAY_BASE_URL: relayUrl }, // 不含密钥；中继令牌和口令由 deps.credentials 按沙箱签发
 });
 // sandbox.endpoint → Gateway 代理目标；sandbox.runtimePin → 会话映射表
 
@@ -192,6 +192,7 @@ networks:
 | `SANDBOX_MAX_PER_USER` | `2` | 限免期上限 2，配置更大会启动失败 |
 | `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
 | `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
+| `SANDBOX_CREDENTIAL_TTL_SEC` | `86400` | 沙箱中继令牌有效期；到期前 10 分钟（或 TTL 的 1/10）起，下一次 continue 换新沙箱 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
 | `SANDBOX_CHECKPOINTS` | `auto` | `auto`：配了 `COS_*` 就开；`cos`：必须开（没配 COS 启动失败）；`off`：不做 |
 | `SANDBOX_RUNTIME_STATE_PATHS` | 空 | 沙箱内要随 checkpoint 保存的绝对路径，逗号分隔；OpenCode v2.4.3 用 `/data/opencode`（SQLite 在 `/data/opencode/data/opencode/opencode.db`） |

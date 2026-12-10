@@ -57,6 +57,11 @@ export interface EligibilityRefusal {
  */
 export interface AppDeps {
   authenticate(request: FastifyRequest): Promise<AuthContext | null>;
+  /**
+   * Whether a per-sandbox relay token may call the Relay: signed with
+   * RELAY_KEY, not expired, and its sandbox still live. Absent without a broker.
+   */
+  verifyRelayToken?(token: string): Promise<boolean>;
   runtimeSessions: RuntimeSessionStore;
   /** The workspace's folder and owner when the caller may use it, else null. */
   resolveWorkspace(auth: AuthContext, workspaceId: string): Promise<WorkspaceBinding | null>;
@@ -136,6 +141,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let sandboxBroker: SandboxBroker | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
+  let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
     const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxProviderError, SandboxQuotaExceededError }] =
       await Promise.all([
@@ -147,6 +153,33 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ]);
     const pool = getPool();
     const store = new MysqlSandboxStore(pool);
+    const credentialsModule = await import("./broker/credentials");
+    const { LIVE_STATUSES } = await import("./broker/types");
+    const credentials = credentialsModule.createSandboxCredentials({
+      relayKey: config.RELAY_KEY,
+      opencodePassword: config.OPENCODE_PASSWORD,
+      ttlSec: Number(process.env.SANDBOX_CREDENTIAL_TTL_SEC) || undefined,
+    });
+    // The password a sandbox was given: its own when it got per-sandbox
+    // credentials, the process password for one created before them.
+    const ownPassword = (record: { id: string; credentialKeyId?: string | null }) =>
+      record.credentialKeyId && config.OPENCODE_PASSWORD
+        ? credentialsModule.sandboxPassword(config.OPENCODE_PASSWORD, record.id)
+        : config.OPENCODE_PASSWORD ?? "";
+    if (credentials && config.RELAY_KEY) {
+      const relayKey = config.RELAY_KEY;
+      verifyRelayToken = async (token) => {
+        const claims = credentialsModule.verifyRelayToken(relayKey, token);
+        if (!claims) return false;
+        const record = await store.get(claims.sid);
+        return (
+          !!record &&
+          record.userId === claims.uid &&
+          record.credentialKeyId === credentials.keyId &&
+          LIVE_STATUSES.includes(record.status)
+        );
+      };
+    }
     const { syncSandboxTranscript } = await import("./history/l1-sync");
     const l1Log = {
       warn(message: string, detail?: Record<string, unknown>) {
@@ -158,9 +191,10 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       sessionId: string;
       endpoint: string | null;
       providerRef?: string | null;
+      credentialKeyId?: string | null;
     }) => {
       let extraHeaders: Record<string, string> = {};
-      let password = config.OPENCODE_PASSWORD ?? "";
+      let password = ownPassword(record);
       if (sandboxBroker) {
         try {
           extraHeaders = await sandboxBroker.endpointHeaders(record.sessionId);
@@ -182,6 +216,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     sandboxBroker = createBrokerFromEnv(pool, {
       onBeforeRelease: (record) => exportTranscript(record),
       onIdle: (record) => exportTranscript(record),
+      credentials,
     });
     const directory = sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR);
     acquireSandbox = async (input) => {
@@ -245,7 +280,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       return {
         ...runtime,
         // The sandbox checks the password it was created with, not a later rotation.
-        password: await passwordForSandbox(sandboxBroker!, record.providerRef, runtime.password),
+        password: await passwordForSandbox(sandboxBroker!, record.providerRef, ownPassword(record)),
         baseUrl: record.endpoint,
         sandboxId: record.id,
         pin: record.runtimePin ?? runtime.pin,
@@ -256,6 +291,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
 
   return {
     authenticate: auth.authenticateRequest,
+    verifyRelayToken,
     runtimeSessions: sessions.mysqlRuntimeSessions,
     async resolveWorkspace(authContext, workspaceId) {
       const workspace = await access.findOwnedWorkspace(authContext, workspaceId);
@@ -353,27 +389,23 @@ export function sandboxWorkdir(provider: ProviderName, workdir = "/workspace"): 
 }
 
 /**
- * Relay credentials and the sandbox's own basic-auth password, under both
- * names in use: the local sidecar (deploy/opencode/opencode.json) reads
- * INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD, while the delivered runtime image's
- * entrypoint (innoscale-opencode-runtime:v2.4.3) requires INNOSCALE_RELAY_API_KEY /
- * OPENCODE_SERVER_PASSWORD and refuses to start without them. It also asks the
- * Relay for INNOSCALE_RELAY_MODEL (default "innoscale-relay", which the Relay
- * would not know), so the configured model is passed explicitly.
+ * Where a sandbox finds the Relay and which model it asks for. The delivered
+ * runtime image (innoscale-opencode-runtime:v2.4.3) asks the Relay for
+ * INNOSCALE_RELAY_MODEL (default "innoscale-relay", which the Relay would not
+ * know), so the configured model is passed explicitly.
+ *
+ * No secret is here. The relay token and the sandbox's own password come from
+ * broker/credentials.ts per sandbox, under both names in use: the local sidecar
+ * (deploy/opencode/opencode.json) reads INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD,
+ * the runtime image requires INNOSCALE_RELAY_API_KEY / OPENCODE_SERVER_PASSWORD.
  */
 export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   if (config.RELAY_KEY) {
-    out.INNOSCALE_RELAY_KEY = config.RELAY_KEY;
-    out.INNOSCALE_RELAY_API_KEY = config.RELAY_KEY;
     out.INNOSCALE_RELAY_BASE_URL =
       env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
     const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
     if (model) out.INNOSCALE_RELAY_MODEL = model;
-  }
-  if (config.OPENCODE_PASSWORD) {
-    out.OPENCODE_PASSWORD = config.OPENCODE_PASSWORD;
-    out.OPENCODE_SERVER_PASSWORD = config.OPENCODE_PASSWORD;
   }
   return out;
 }

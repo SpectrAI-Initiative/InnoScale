@@ -42,7 +42,9 @@ export type ReleaseReason =
   | "admin_reclaim"
   | "session_closed"
   | "orphan"
-  | "crash";
+  | "crash"
+  /** The sandbox's relay token expired or the platform keys were rotated. */
+  | "credentials_expired";
 
 export interface SandboxRecord {
   id: string;
@@ -67,6 +69,12 @@ export interface SandboxRecord {
   readyAt: string | null;
   releasedAt: string | null;
   releaseReason: ReleaseReason | null;
+  /**
+   * Generation of the platform keys this sandbox's credentials were derived
+   * from (see broker/credentials.ts). null: created before per-sandbox
+   * credentials, or without any.
+   */
+  credentialKeyId?: string | null;
 }
 
 export type SandboxEventType =

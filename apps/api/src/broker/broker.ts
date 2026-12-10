@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { CircuitBreaker } from "./circuit-breaker";
 import { assertRuntimeEnvAllowed, type BrokerConfig } from "./config";
+import { credentialsExpireAt, type SandboxCredentials } from "./credentials";
 import {
   SandboxCapacityError,
   SandboxCheckpointError,
@@ -60,6 +61,12 @@ export interface BrokerDeps {
    * Same best-effort rule as `onBeforeRelease`.
    */
   onIdle?: (record: SandboxRecord) => Promise<void>;
+  /**
+   * Per-sandbox relay token and OpenCode password, put into each sandbox at
+   * create. A sandbox whose credentials expired or were derived from rotated
+   * keys is replaced from its checkpoint on the next continue.
+   */
+  credentials?: SandboxCredentials;
   now?: () => Date;
   newId?: (kind: "sandbox" | "event") => string;
   logger?: BrokerLogger;
@@ -104,6 +111,7 @@ export class SandboxBroker {
   private readonly checkpoints?: CheckpointHooks;
   private readonly onBeforeRelease?: BrokerDeps["onBeforeRelease"];
   private readonly onIdle?: BrokerDeps["onIdle"];
+  private readonly credentials?: SandboxCredentials;
   private readonly now: () => Date;
   private readonly newId: (kind: "sandbox" | "event") => string;
   private readonly log: BrokerLogger;
@@ -118,6 +126,7 @@ export class SandboxBroker {
     this.checkpoints = deps.checkpoints;
     this.onBeforeRelease = deps.onBeforeRelease;
     this.onIdle = deps.onIdle;
+    this.credentials = deps.credentials;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? defaultId;
     this.log = deps.logger ?? consoleLogger;
@@ -196,6 +205,12 @@ export class SandboxBroker {
     if (live.status === "bound" || live.status === "busy") return this.reuse(live, input, false);
     if (live.status === "creating") return this.waitForCreate(live, input, false);
     if (live.status !== "paused") throw new SandboxNotFoundError();
+    const stale = this.credentialsStale(live);
+    if (stale) {
+      // wake never creates; the next continue starts one from the checkpoint.
+      await this.retire(live, stale);
+      throw new SandboxNotFoundError();
+    }
 
     const decision = await this.store.withUserLock(live.userId, async () => {
       const current = await this.store.get(live.id);
@@ -254,6 +269,9 @@ export class SandboxBroker {
       }
       if (live && live.status === "creating") {
         return { kind: "wait" as const, record: live };
+      }
+      if (live && live.status === "paused" && this.credentialsStale(live)) {
+        return { kind: "retire" as const, record: live };
       }
 
       // A new slot is needed (fresh create, or resume of a paused sandbox).
@@ -316,6 +334,7 @@ export class SandboxBroker {
         readyAt: null,
         releasedAt: null,
         releaseReason: null,
+        credentialKeyId: this.credentials?.keyId ?? null,
       };
       await this.store.insert(record);
       await this.event("create_requested", record.id, record.userId, record.sessionId, {
@@ -328,13 +347,16 @@ export class SandboxBroker {
 
     switch (decision.kind) {
       case "reuse":
-        return this.reuse(decision.record, input, allowRetry, env);
+        return this.reuse(decision.record, input, allowRetry);
       case "wait":
         return this.waitForCreate(decision.record, input, allowRetry);
       case "resume":
         return this.resume(decision.record);
       case "create":
         return this.create(decision.record, input, tier, env);
+      case "retire":
+        await this.retire(decision.record, this.credentialsStale(decision.record) ?? "credentials expired");
+        return this.ensureOnce(input, allowRetry);
     }
   }
 
@@ -342,7 +364,6 @@ export class SandboxBroker {
     record: SandboxRecord,
     input: EnsureInput,
     allowRetry: boolean,
-    env: Record<string, string> = {},
   ): Promise<EnsureResult> {
     if (record.providerRef && !(await this.provider.isAlive(record.providerRef, record.endpoint))) {
       // Never hand out a dead endpoint (OpenCode 需求 §7.2 释放路径).
@@ -350,16 +371,13 @@ export class SandboxBroker {
       if (allowRetry) return this.ensureOnce(input, false);
       throw new SandboxProviderError("The sandbox stopped responding. Try again.");
     }
-    const wantedRelayKey = env.INNOSCALE_RELAY_KEY;
-    if (wantedRelayKey && record.providerRef && this.provider.bakedEnv) {
-      const baked = await this.provider.bakedEnv(record.providerRef, "INNOSCALE_RELAY_KEY");
-      if (baked && baked !== wantedRelayKey) {
-        // The model calls the control plane with the key baked at create time.
-        // A later rotation makes every reply 401 until this instance is replaced.
-        await this.markFailed(record, "relay key rotated");
-        if (allowRetry) return this.ensureOnce(input, false);
-        throw new SandboxProviderError("The sandbox relay key is stale. Try again.");
-      }
+    const stale = this.credentialsStale(record);
+    if (stale) {
+      // The model calls the Relay with the token baked at create time. Once it
+      // expired or the keys behind it were rotated, every reply would be 401.
+      await this.retire(record, stale);
+      if (allowRetry) return this.ensureOnce(input, false);
+      throw new SandboxNotFoundError();
     }
     const updated = await this.store.update(record.id, {
       lastActiveAt: this.now().toISOString(),
@@ -412,7 +430,9 @@ export class SandboxBroker {
       workspacePath: input.workspacePath,
       tier,
       runtime: this.config.runtime,
-      env,
+      env: this.credentials
+        ? assertRuntimeEnvAllowed({ ...env, ...this.credentials.envFor(record) })
+        : env,
     };
     const restoring = !!(loaded.checkpoint?.state || loaded.checkpoint?.providerState);
     const create = async (): Promise<ProviderInstance> => {
@@ -1111,6 +1131,58 @@ export class SandboxBroker {
       });
     }
     return { ran: true, checkpoints, reap, reconcile };
+  }
+
+  /**
+   * Why this sandbox's credentials no longer work, or null. A sandbox created
+   * before per-sandbox credentials (null key id) still carries platform keys
+   * and is replaced as well.
+   */
+  private credentialsStale(record: SandboxRecord): string | null {
+    if (!this.credentials) return null;
+    if ((record.credentialKeyId ?? null) !== this.credentials.keyId) return "credentials from other platform keys";
+    const ttlMs = this.credentials.ttlSec * 1000;
+    // Replace a little early, so a turn that starts now does not run out mid-way.
+    const marginMs = Math.min(10 * 60 * 1000, ttlMs / 10);
+    if (credentialsExpireAt(record.createdAt, this.credentials.ttlSec) - marginMs <= this.now().getTime()) {
+      return "credentials expired";
+    }
+    return null;
+  }
+
+  /**
+   * Put a sandbox with dead credentials away so a fresh one can restore its
+   * checkpoint. A running one goes through the normal release (checkpoint,
+   * L1 export); a checkpoint that fails cannot keep it, because without
+   * working credentials the session cannot talk to the model at all.
+   */
+  private async retire(record: SandboxRecord, why: string): Promise<void> {
+    this.log.warn("replacing a sandbox whose credentials no longer work", { sandboxId: record.id, why });
+    if (record.status === "paused") {
+      // Pausing already checkpointed it.
+      if (record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
+      const nowIso = this.now().toISOString();
+      await this.store.update(record.id, {
+        status: "terminated",
+        statusDetail: why,
+        endpoint: null,
+        releasedAt: nowIso,
+        releaseReason: "credentials_expired",
+        updatedAt: nowIso,
+      });
+      await this.event("released", record.id, record.userId, record.sessionId, { reason: "credentials_expired", why });
+      return;
+    }
+    const input: ReleaseInput = { sandboxId: record.id, userId: record.userId, reason: "credentials_expired" };
+    try {
+      await this.release(input);
+    } catch (error) {
+      if (!(error instanceof SandboxCheckpointError)) {
+        await this.markFailed(record, why);
+        return;
+      }
+      await this.release({ ...input, force: true }).catch(() => this.markFailed(record, why));
+    }
   }
 
   private async markFailed(record: SandboxRecord, why: string): Promise<void> {

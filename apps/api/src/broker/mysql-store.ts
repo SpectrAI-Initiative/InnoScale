@@ -50,6 +50,7 @@ function toRecord(row: Row): SandboxRecord {
     readyAt: row.readyAt,
     releasedAt: row.releasedAt,
     releaseReason: row.releaseReason as ReleaseReason | null,
+    credentialKeyId: row.credentialKeyId ?? null,
   };
 }
 

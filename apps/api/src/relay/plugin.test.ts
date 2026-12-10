@@ -1,6 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
+import { issueRelayToken, verifyRelayToken } from "../broker/credentials";
 import { parseModelMap, relayPlugin } from "./plugin";
 
 interface Captured {
@@ -41,13 +42,14 @@ afterAll(async () => {
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
 });
 
-async function buildApp() {
+async function buildApp(verifyToken?: (token: string) => Promise<boolean>) {
   const app = Fastify({ logger: false });
   await app.register(relayPlugin, {
     prefix: "/relay/v1",
     relayKey: "runtime-key",
     upstreamBaseUrl,
     upstreamApiKey: "provider-key",
+    verifyToken,
   });
   return app;
 }
@@ -73,6 +75,47 @@ describe("model relay", () => {
     expect(missing.statusCode).toBe(401);
     expect(wrong.statusCode).toBe(401);
     expect(captured).toHaveLength(0);
+    await app.close();
+  });
+
+  it("accepts a sandbox's relay token only while the verifier says its sandbox is live", async () => {
+    const live = new Set(["sbx_live"]);
+    const app = await buildApp(async (token) => {
+      const claims = verifyRelayToken("runtime-key", token);
+      return !!claims && live.has(claims.sid);
+    });
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const call = (token: string) =>
+      app.inject({
+        method: "POST",
+        url: "/relay/v1/chat/completions",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        payload: "{}",
+      });
+    captured.length = 0;
+
+    const ok = await call(issueRelayToken("runtime-key", { sid: "sbx_live", uid: "u1", exp }));
+    const released = await call(issueRelayToken("runtime-key", { sid: "sbx_gone", uid: "u1", exp }));
+    const expired = await call(issueRelayToken("runtime-key", { sid: "sbx_live", uid: "u1", exp: exp - 1200 }));
+    const forged = await call(issueRelayToken("other-key", { sid: "sbx_live", uid: "u1", exp }));
+
+    expect(ok.statusCode).toBe(200);
+    expect([released.statusCode, expired.statusCode, forged.statusCode]).toEqual([401, 401, 401]);
+    expect(captured).toHaveLength(1);
+    expect(captured[0].headers.authorization).toBe("Bearer provider-key");
+    await app.close();
+  });
+
+  it("refuses a relay token when no verifier is configured", async () => {
+    const app = await buildApp();
+    const token = issueRelayToken("runtime-key", { sid: "s", uid: "u", exp: Math.floor(Date.now() / 1000) + 600 });
+    const result = await app.inject({
+      method: "POST",
+      url: "/relay/v1/chat/completions",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      payload: "{}",
+    });
+    expect(result.statusCode).toBe(401);
     await app.close();
   });
 

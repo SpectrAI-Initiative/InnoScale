@@ -12,6 +12,7 @@ import {
   SandboxProviderError,
   SandboxQuotaExceededError,
 } from "./errors";
+import { createSandboxCredentials, verifyRelayToken } from "./credentials";
 import { FakeSandboxProvider } from "./providers/fake";
 import { MemorySandboxStore } from "./store";
 import type { CheckpointHooks, EnsureInput } from "./types";
@@ -191,19 +192,88 @@ describe("SandboxBroker.ensure", () => {
     await expect(broker.ensure(req("u9", "s9"))).resolves.toMatchObject({ status: "bound" });
   });
 
-  it("replaces a live sandbox whose relay key no longer matches", async () => {
-    const { broker, provider, store } = setup();
-    const first = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "old-key" } }));
-    const again = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "old-key" } }));
-    expect(again.sandboxId).toBe(first.sandboxId);
-    expect(provider.created).toHaveLength(1);
+  it("gives each sandbox its own relay token and password, never the platform keys (S7)", async () => {
+    const credentials = createSandboxCredentials({ relayKey: "platform-relay-key", opencodePassword: "platform-password" })!;
+    const { broker, provider } = setup({}, { credentials });
+    const a = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_BASE_URL: "http://relay/v1" } }));
+    const b = await broker.ensure(req("u2", "s2"));
+    const [envA, envB] = provider.created.map((c) => c.env ?? {});
 
-    const rotated = await broker.ensure(req("u1", "s1", { runtimeEnv: { INNOSCALE_RELAY_KEY: "new-key" } }));
-    expect(rotated.sandboxId).not.toBe(first.sandboxId);
-    expect((await store.get(first.sandboxId))!.status).toBe("failed");
-    expect((await store.get(first.sandboxId))!.statusDetail).toBe("relay key rotated");
-    expect(provider.created.at(-1)?.env.INNOSCALE_RELAY_KEY).toBe("new-key");
-    expect(provider.destroyed).toContain((await store.get(first.sandboxId))!.providerRef);
+    expect(Object.values(envA)).not.toContain("platform-relay-key");
+    expect(Object.values(envA)).not.toContain("platform-password");
+    expect(envA.INNOSCALE_RELAY_BASE_URL).toBe("http://relay/v1");
+    expect(envA.INNOSCALE_RELAY_API_KEY).toBe(envA.INNOSCALE_RELAY_KEY);
+    expect(envA.OPENCODE_SERVER_PASSWORD).toBe(envA.OPENCODE_PASSWORD);
+    expect(envA.INNOSCALE_RELAY_KEY).not.toBe(envB.INNOSCALE_RELAY_KEY);
+    expect(envA.OPENCODE_PASSWORD).not.toBe(envB.OPENCODE_PASSWORD);
+
+    const claims = verifyRelayToken("platform-relay-key", envA.INNOSCALE_RELAY_KEY, Date.parse("2026-12-01T00:00:00.000Z"));
+    expect(claims).toMatchObject({ sid: a.sandboxId, uid: "u1" });
+    expect(claims!.exp * 1000).toBe(Date.parse("2026-12-02T00:00:00.000Z"));
+    expect(verifyRelayToken("platform-relay-key", envB.INNOSCALE_RELAY_KEY, Date.parse("2026-12-01T00:00:00.000Z"))!.sid).toBe(b.sandboxId);
+  });
+
+  it("replaces a sandbox from its checkpoint once its credentials are about to expire", async () => {
+    const credentials = createSandboxCredentials({ relayKey: "k", opencodePassword: "p", ttlSec: 3600 })!;
+    const { broker, provider, store, advance } = setup({}, { credentials });
+    const first = await broker.ensure(req("u1", "s1"));
+    advance(30 * 60 * 1000);
+    expect((await broker.ensure(req("u1", "s1"))).sandboxId).toBe(first.sandboxId);
+
+    advance(25 * 60 * 1000); // 55 min: inside the last 6 minutes of a 1 h token
+    const replaced = await broker.ensure(req("u1", "s1"));
+    expect(replaced.sandboxId).not.toBe(first.sandboxId);
+    const old = (await store.get(first.sandboxId))!;
+    expect(old.status).toBe("terminated");
+    expect(old.releaseReason).toBe("credentials_expired");
+    expect(provider.destroyed).toContain(old.providerRef);
+    expect(provider.created).toHaveLength(2);
+  });
+
+  it("replaces a sandbox whose credentials came from rotated keys, or from before per-sandbox credentials", async () => {
+    const before = createSandboxCredentials({ relayKey: "old-key", opencodePassword: "p" })!;
+    const after = createSandboxCredentials({ relayKey: "new-key", opencodePassword: "p" })!;
+    const store = new MemorySandboxStore();
+    const provider = new FakeSandboxProvider();
+    const legacy = setup({}, { store, credentials: undefined }, provider);
+    const noCredentials = await legacy.broker.ensure(req("u1", "s0"));
+    const old = setup({}, { store, credentials: before }, provider);
+    const first = await old.broker.ensure(req("u1", "s1"));
+
+    const rotated = setup({}, { store, credentials: after }, provider);
+    const second = await rotated.broker.ensure(req("u1", "s1"));
+    const third = await rotated.broker.ensure(req("u1", "s0"));
+    expect(second.sandboxId).not.toBe(first.sandboxId);
+    expect(third.sandboxId).not.toBe(noCredentials.sandboxId);
+    expect((await store.get(first.sandboxId))!.releaseReason).toBe("credentials_expired");
+    expect((await store.get(noCredentials.sandboxId))!.releaseReason).toBe("credentials_expired");
+    expect((await store.get(second.sandboxId))!.credentialKeyId).toBe(after.keyId);
+    expect(verifyRelayToken("new-key", provider.created.at(-1)!.env!.INNOSCALE_RELAY_KEY, Date.parse("2026-12-01T00:00:00.000Z"))).not.toBeNull();
+  });
+
+  it("forces the replacement through when the old sandbox cannot be checkpointed", async () => {
+    const credentials = createSandboxCredentials({ relayKey: "k", ttlSec: 3600 })!;
+    const checkpoints: CheckpointHooks = { checkpoint: vi.fn().mockRejectedValue(new Error("disk full")) };
+    const { broker, store, advance } = setup({}, { credentials, checkpoints });
+    const first = await broker.ensure(req("u1", "s1"));
+    advance(3600 * 1000);
+    const replaced = await broker.ensure(req("u1", "s1"));
+    expect(replaced.sandboxId).not.toBe(first.sandboxId);
+    expect((await store.get(first.sandboxId))!.status).toBe("terminated");
+  });
+
+  it("does not wake a paused sandbox whose credentials expired; continue starts a new one", async () => {
+    const credentials = createSandboxCredentials({ relayKey: "k", ttlSec: 3600 })!;
+    const { broker, store, provider, advance } = setup({}, { credentials });
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl", force: true });
+    advance(3600 * 1000);
+
+    await expect(broker.wake("s1")).rejects.toBeInstanceOf(SandboxNotFoundError);
+    expect((await store.get(first.sandboxId))!.releaseReason).toBe("credentials_expired");
+    const fresh = await broker.ensure(req("u1", "s1"));
+    expect(fresh.sandboxId).not.toBe(first.sandboxId);
+    expect(provider.created).toHaveLength(2);
   });
 
   it("replaces a sandbox whose runtime died instead of returning a dead endpoint", async () => {

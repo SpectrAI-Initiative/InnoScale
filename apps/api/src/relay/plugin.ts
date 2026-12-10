@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
+import { isRelayToken } from "../broker/credentials";
 
 export interface RelayOptions {
   /** Key the OpenCode runtime presents; never the provider key itself. */
@@ -14,6 +15,11 @@ export interface RelayOptions {
    * Unset or empty means no rewriting.
    */
   modelMap?: Record<string, string>;
+  /**
+   * Accepts a sandbox's own relay token (broker/credentials.ts). Sandboxes
+   * never get `relayKey` itself; only the static sidecar presents it.
+   */
+  verifyToken?: (token: string) => Promise<boolean>;
   fetchImpl?: typeof fetch;
 }
 
@@ -23,7 +29,7 @@ function bearer(header: string | undefined): string | undefined {
 }
 
 function keyMatches(presented: string | undefined, expected: string): boolean {
-  if (!presented) return false;
+  if (!presented || !expected) return false;
   const left = Buffer.from(presented);
   const right = Buffer.from(expected);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -56,7 +62,11 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
   );
 
   app.post("/chat/completions", async (request, reply) => {
-    if (!keyMatches(bearer(request.headers.authorization), options.relayKey)) {
+    const presented = bearer(request.headers.authorization);
+    const allowed =
+      keyMatches(presented, options.relayKey) ||
+      (!!presented && isRelayToken(presented) && !!options.verifyToken && (await options.verifyToken(presented)));
+    if (!allowed) {
       return reply.code(401).send({
         error: {
           message: "Invalid relay key",

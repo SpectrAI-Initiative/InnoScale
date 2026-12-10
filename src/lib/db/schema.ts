@@ -711,6 +711,8 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
   readyAt: ts("ready_at"),
   releasedAt: ts("released_at"),
   releaseReason: varchar("release_reason", { length: 32 }),
+  /** Generation of the platform keys the sandbox's own credentials derive from. */
+  credentialKeyId: varchar("credential_key_id", { length: 32 }),
 }, (table) => [
   index("sandbox_instances_user_status_idx").on(table.userId, table.status),
   index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),

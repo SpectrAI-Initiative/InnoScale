@@ -6,15 +6,14 @@ import { l1SyncLimits, retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } fr
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
 describe("sandboxRuntimeEnv", () => {
-  it("passes the Relay credential and password under the runtime image's names and the sidecar's", () => {
-    expect(sandboxRuntimeEnv(config, { SANDBOX_RELAY_BASE_URL: "http://10.88.1.5:8787/relay/v1", LLM_MODEL: "deepseek-v4.1-flash" })).toEqual({
-      INNOSCALE_RELAY_KEY: "relay-key",
-      INNOSCALE_RELAY_API_KEY: "relay-key",
+  it("tells the sandbox where the Relay is and which model to ask for, and carries no secret", () => {
+    const env = sandboxRuntimeEnv(config, { SANDBOX_RELAY_BASE_URL: "http://10.88.1.5:8787/relay/v1", LLM_MODEL: "deepseek-v4.1-flash" });
+    expect(env).toEqual({
       INNOSCALE_RELAY_BASE_URL: "http://10.88.1.5:8787/relay/v1",
       INNOSCALE_RELAY_MODEL: "deepseek-v4.1-flash",
-      OPENCODE_PASSWORD: "runtime-password",
-      OPENCODE_SERVER_PASSWORD: "runtime-password",
     });
+    expect(Object.values(env)).not.toContain("relay-key");
+    expect(Object.values(env)).not.toContain("runtime-password");
   });
 
   it("prefers SANDBOX_RELAY_MODEL and defaults the Relay URL to the compose service", () => {
