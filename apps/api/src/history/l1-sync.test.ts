@@ -103,6 +103,21 @@ describe("syncSandboxTranscript (L1 sync)", () => {
     expect(putOpenCodeSnapshot).not.toHaveBeenCalled();
   });
 
+  it("L2: does not overwrite COS with an empty transcript when the runtime session has no messages", async () => {
+    const putOpenCodeSnapshot = vi.fn(async () => undefined);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } }));
+
+    await syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(fetchMock).toHaveBeenCalled();
+    expect(putOpenCodeSnapshot).not.toHaveBeenCalled();
+  });
+
   it("L3a: merges paginated cursor responses without combining cursor with order", async () => {
     const putOpenCodeSnapshot = vi.fn(async () => undefined);
     const urls: string[] = [];

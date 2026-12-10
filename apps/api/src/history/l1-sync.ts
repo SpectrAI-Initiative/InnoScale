@@ -176,6 +176,10 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
     throw new Error(`Failed to export OpenCode transcript for session ${binding.productSessionId}`);
   }
 
+  // Nothing was said: an empty snapshot carries no history and would overwrite
+  // whatever COS already holds for this product session (L2).
+  if (messages.length === 0) return;
+
   const snapshot: OpenCodeTranscriptSnapshot = {
     version: 1,
     format: "opencode",
