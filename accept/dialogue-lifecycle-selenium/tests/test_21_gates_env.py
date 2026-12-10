@@ -89,9 +89,13 @@ def test_L6_S10_idle_sandbox_is_paused_frees_quota_and_wakes_the_same_one(api, w
 def test_S11_mode_off_refuses_and_never_runs_on_the_app_host(api, workspace_id, evidence):
     sid = new_session(api, workspace_id, "S11")
     refused = api.runtime_continue(workspace_id, sid)
-    record(evidence, "S11", refused=[refused.status, refused.body], sandboxes=my_sandboxes(api))
+    # With SANDBOX_MODE=off the broker routes are not registered at all: 404 means no sandbox exists.
+    listed = api.get("/api/sandbox/me")
+    sandboxes = (listed.body or {}).get("sandboxes") or [] if listed.ok else []
+    record(evidence, "S11", refused=[refused.status, refused.body], sandboxMe=listed.status, sandboxes=sandboxes)
     assert refused.status in (503, 502), clip(refused.text)
-    assert active_for(api, sid) == []
+    assert listed.status in (200, 404), clip(listed.text)
+    assert [b for b in sandboxes if b.get("sessionId") == sid and b.get("status") in ("creating", "bound", "busy")] == []
 
 
 @needs("ckpt-off")

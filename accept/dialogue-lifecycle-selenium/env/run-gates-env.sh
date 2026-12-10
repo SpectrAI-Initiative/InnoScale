@@ -19,8 +19,12 @@ restore() { cp "$backup" "$env_file"; rm -f "$backup"; restart; }
 restart() {
   (cd "$root" && docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.local.yml \
      -f docker-compose.gateway.local.yml ${INNOSCALE_EXTRA_COMPOSE:+-f $INNOSCALE_EXTRA_COMPOSE} up -d --no-deps --force-recreate api >/dev/null)
-  for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8787/health && return 0; sleep 2; done
-  echo "api did not come back" >&2; return 1
+  for _ in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8787/health && break; sleep 2; done
+  curl -fsS -o /dev/null http://127.0.0.1:8787/health || { echo "api did not come back" >&2; return 1; }
+  # The gateway's nginx resolved the old api container's address; recreate it too.
+  docker restart innoscale-gateway-1 >/dev/null
+  for _ in $(seq 1 30); do curl -fsS -o /dev/null http://127.0.0.1:3000/login && return 0; sleep 2; done
+  echo "gateway did not come back" >&2; return 1
 }
 trap restore EXIT
 grep -v "^${key}=" "$backup" > "$env_file"; echo "$kv" >> "$env_file"
