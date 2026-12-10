@@ -66,6 +66,27 @@ describe("classifyRequest", () => {
     ["POST", "/api/experimental/mcp/github/disconnect"],
     ["POST", "/api/integration/1/connect/oauth"],
     ["DELETE", "/api/integration/1/connect/oauth/2"],
+    // New routes in 2.4.3
+    ["GET", "/api/experimental/browser/tunnel"],
+    ["POST", "/api/experimental/browser/tunnel"],
+    ["POST", "/api/experimental/machine/link"],
+    ["GET", "/api/experimental/machine"],
+    ["DELETE", "/api/experimental/machine/laptop"],
+    ["POST", "/api/experimental/space/sync"],
+    ["POST", "/api/experimental/space/write"],
+    ["GET", "/api/experimental/space/subscribe"],
+    ["POST", "/api/experimental/push/device/d1"],
+    ["PUT", "/api/experimental/push/settings"],
+    ["POST", "/api/experimental/push/device/d1/session/s1"],
+    ["POST", "/api/experimental/automation"],
+    ["POST", "/api/experimental/automation/a1/resume"],
+    ["DELETE", "/api/experimental/automation/a1"],
+    ["PUT", "/api/experimental/flag"],
+    ["POST", "/api/experimental/generate/video"],
+    ["POST", "/api/experimental/generate/image"],
+    ["PUT", "/api/v2/instructions"],
+    ["POST", "/api/v2/skills"],
+    ["GET", "/api/EXPERIMENTAL/Machine/link"],
   ];
 
   const allowed: Array<[string, string]> = [
@@ -83,6 +104,16 @@ describe("classifyRequest", () => {
     ["GET", "/api/fs/read/research"],
     ["GET", "/%61pi/session"],
     ["GET", "/api/x/../session"],
+    // New routes in 2.4.3 that stay readable or are session-scoped work
+    ["GET", "/api/health"],
+    ["GET", "/api/experimental/automation"],
+    ["GET", "/api/experimental/flag"],
+    ["GET", "/api/experimental/generate/video/v1"],
+    ["GET", "/api/v2/instructions"],
+    ["GET", "/api/v2/skills"],
+    ["GET", "/api/experimental/usage/limits"],
+    ["GET", "/api/event-watches"],
+    ["GET", "/api/plugin/gui"],
   ];
 
   it.each(refused)("refuses %s %s", (method, path) => {
@@ -100,7 +131,7 @@ describe("classifyRequest", () => {
     expect(classified("PATCH", "/api/experimental/config/")).toEqual({ kind: "denied" });
   });
 
-  // The runtime matches routes without regard to case (seen on 2.1.4:
+  // The runtime matches routes without regard to case (seen on 2.4.3:
   // GET /api/INFO answers like /api/info), so the rules must not be stricter.
   it("is not fooled by the case of a refused route", () => {
     expect(classified("GET", "/API/CONFIG")).toEqual({ kind: "denied" });
