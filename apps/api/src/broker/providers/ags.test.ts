@@ -43,7 +43,7 @@ function fakeAgs(opts: { statuses?: string[]; instances?: unknown[]; startError?
         return { InstanceSet: opts.instances ?? [] };
       case "AcquireSandboxInstanceToken":
         tokenCount += 1;
-        return { Token: "envd-token", TrafficToken: `traffic-${tokenCount}`, ExpiresAt: "2026-12-01T01:00:00Z" };
+        return { Token: `token-${tokenCount}`, TrafficToken: `traffic-${tokenCount}`, ExpiresAt: "2026-12-01T01:00:00Z" };
       default:
         return {};
     }
@@ -74,18 +74,19 @@ describe("AgsSandboxProvider", () => {
     });
     expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
     expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
-    // Health checked with the traffic token, only after the instance was RUNNING.
-    expect(probe).toHaveBeenCalledWith("https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "traffic-1" }, undefined);
+    // Health checked with the instance Token, only after the instance was RUNNING.
+    // TrafficToken is refused on a VPC tool's runtime port (401 AUTHENTICATION_FAILED).
+    expect(probe).toHaveBeenCalledWith("https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "token-1" }, undefined);
   });
 
-  it("uses the envd Token (not TrafficToken) on port 49983", async () => {
+  it("uses the Token (not TrafficToken) on envd port 49983 too", async () => {
     const { call } = fakeAgs();
     const probe = vi.fn(async () => true);
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe, healthIntervalMs: 1 });
     await provider.create(input({ runtime: { pinId: "v2", image: "img", port: 49983, healthPath: "/health" } }));
     expect(probe).toHaveBeenCalledWith(
       "https://49983-ins-1.ap-shanghai.tencentags.com/health",
-      { "X-Access-Token": "envd-token" },
+      { "X-Access-Token": "token-1" },
       undefined,
     );
   });
@@ -160,10 +161,18 @@ describe("AgsSandboxProvider", () => {
     let now = Date.parse("2026-12-01T00:00:00Z");
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true, now: () => now });
 
-    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-1" });
-    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-1" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
     now = Date.parse("2026-12-01T00:56:00Z"); // within 5 min of expiry
-    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "traffic-2" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-2" });
+  });
+
+  it("falls back to TrafficToken only when AGS returns no Token", async () => {
+    const call = vi.fn(async (action: string) =>
+      action === "AcquireSandboxInstanceToken" ? { TrafficToken: "traffic-only", ExpiresAt: "2026-12-01T01:00:00Z" } : {},
+    );
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true });
+    expect(await provider.accessHeaders("ins-9")).toEqual({ "X-Access-Token": "traffic-only" });
   });
 
   it("stops the instance when it never becomes healthy", async () => {

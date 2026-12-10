@@ -134,7 +134,7 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 账号当前配额（2026-12-01 查询）：实例 50、CPU 50 核、内存 100 GiB、暂停实例 20、工具 10。按 4C/8G，**同时最多 12 台沙箱**，即最多 6 个用户各开满 2 台；超过要提额（Sandbox 需求 §6.3）。
 
 已在真实实例上确认的：
-1. `Token` 用于 envd 49983，`TrafficToken` 用于其他端口；`ensure` 的 runtime 端口（4096）用 `TrafficToken`，健康检查和 exec 走 envd 时必须用 `Token`。
+1. 所有端口都用 `Token`。`TrafficToken` 只在**公网模式**工具的 runtime 端口上可用；VPC 模式工具的 4096 对 `TrafficToken` 回 401 `AUTHENTICATION_FAILED`，对 `Token` 回 200（2026-12-10 实测）。envd 49983 一直只认 `Token`。
 2. 自定义镜像**必须**自带 `/usr/bin/envd`；AGS 要求 `Command` 必填，通常是“后台起 envd + 前台起 runtime”的启动脚本。AGS 的 `exec` 已通过 envd Connect RPC 接上；checkpoint 会同时写 COS manifest/tar 和 AGS 快照，restore 从快照启动并刷新每会话 env（已验证 `/data/opencode` 保留和新 Relay token 生效）。
 3. 公网域名可用；VPC 内网域名还没有验证。
 

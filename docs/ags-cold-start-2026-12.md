@@ -13,7 +13,7 @@
 | API | `ags.tencentcloudapi.com`，Version `2025-09-20` |
 | 规格 | 4 vCPU / 8GiB / 10GiB 系统盘 |
 | 网络 | `PUBLIC` |
-| 鉴权 | `AuthMode=TOKEN`；envd 49983 用 `Token`，其他端口用 `TrafficToken` |
+| 鉴权 | `AuthMode=TOKEN`；所有端口用 `Token`（`TrafficToken` 在 VPC 模式工具的 runtime 端口回 401，见 2026-12-10 更正） |
 | 测量口径 | 发 `StartSandboxInstance` → 实例 `RUNNING` → 健康检查 <400；每轮结束 `StopSandboxInstance` 并确认停止，再下一轮 |
 
 测量脚本：`scripts/ags-cold-start.mjs`（无第三方依赖，`--dry-run` 可先看请求）。原始样本在各 `ags-cold-start-*` / `ags-concurrency-*` 目录的 `samples.jsonl`。
@@ -173,7 +173,7 @@ uid=1000(opencode) gid=1000(opencode) groups=1000(opencode)
 1. **`Metadata` 字段名错了**：代码用 `{ Key, Value }`，AGS 要 `{ Name, Value }`。`StartSandboxInstance` 直接报 `UnknownParameter: Metadata.0.Key`；`list()` 里 `m.Key` 也永远匹配不到，对账会认为没有自己的实例。
 2. **`buildAgsToolSpec()` 的 Probe 不合法**：`ReadyTimeoutMs` 最大 30000（代码写 60000）；缺 `ProbeTimeoutMs`（最小 100）和 `SuccessThreshold`（必须为 1），创建工具会被拒。
 3. **自定义工具缺必填项**：`Command` 必填；从 CCR/TCR 拉镜像必须带 `RoleArn`；当前 spec 两者都没有。
-4. **Token 选错**：代码总是 `TrafficToken || Token`，但 envd 49983 必须用 `Token`；访问普通 runtime 端口才用 `TrafficToken`。
+4. **Token 选错**：envd 49983 必须用 `Token`。2026-12-10 更正：VPC 模式工具的 runtime 端口（4096）也只认 `Token`，`TrafficToken` 回 401 `AUTHENTICATION_FAILED`；本文的公网模式测量里 `TrafficToken` 能用。代码现在所有端口都用 `Token`。
 
 这四条已在本轮用真实 API 验证并修复；AGS 真实 OpenCode 镜像已能起实例，envd exec、checkpoint 导出和快照 restore 也已打通。剩余是快照保留策略和带 L0 storage 的 restore 验证。
 

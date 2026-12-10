@@ -423,9 +423,10 @@ export class AgsSandboxProvider implements SandboxProvider {
       "AcquireSandboxInstanceToken",
       { InstanceId: providerRef },
     );
-    // TrafficToken covers ports other than envd (49983); envd needs Token.
-    const port = this.ports.get(providerRef);
-    const token = port === 49983 ? result.Token : (result.TrafficToken || result.Token);
+    // Token is accepted on every port. TrafficToken only passed on runtime
+    // ports for PUBLIC-network tools: a VPC tool's runtime port answers it with
+    // 401 AUTHENTICATION_FAILED (verified 2026-12-10), and envd always needs Token.
+    const token = result.Token || result.TrafficToken;
     if (!token) throw new SandboxProviderError("AcquireSandboxInstanceToken returned no token");
     const expiresAt = result.ExpiresAt ? Date.parse(result.ExpiresAt) : this.now() + 30 * 60 * 1000;
     this.tokens.set(providerRef, { token, expiresAt });
