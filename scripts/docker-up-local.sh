@@ -271,7 +271,9 @@ mkdir -p "$host_path/users"
 # engine, like docker-up-local.ps1. Online must not set these.
 # INNOSCALE_SANDBOX_IMAGE   runtime image (default: the compose-built sidecar image)
 # INNOSCALE_SANDBOX_CHECKPOINTS  off (default) | auto | cos
-if [[ "$(read_env_value AGENT_RUNTIME || echo opencode)" == "opencode" ]]; then
+# INNOSCALE_SANDBOX=keep    leave the SANDBOX_* lines of the env file alone (e.g. an
+#                           acceptance host that runs sandboxes on AGS)
+if [[ "${INNOSCALE_SANDBOX:-docker}" != "keep" && "$(read_env_value AGENT_RUNTIME || echo opencode)" == "opencode" ]]; then
   workspace_abs="$(cd "$host_path" && pwd)"
   set_env_value SANDBOX_MODE remote
   set_env_value SANDBOX_PROVIDER docker
@@ -331,6 +333,8 @@ echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily 
 echo "Agent runtime: opencode only"
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
+# INNOSCALE_EXTRA_COMPOSE: space-separated overlay files appended last.
+for extra in ${INNOSCALE_EXTRA_COMPOSE:-}; do compose_files+=(-f "$extra"); done
 if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
   if [[ ! -s "$root/deploy/tls-local/fullchain.pem" ]]; then
     echo "Run 'bash scripts/local-tls.sh' before INNOSCALE_LOCAL_HTTPS=true." >&2
