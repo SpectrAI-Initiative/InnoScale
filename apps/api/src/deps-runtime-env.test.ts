@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
 import { SandboxCapacityError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
-import { l1SyncLimits, retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
+import { activeSessionNames, l1SyncLimits, retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -62,5 +62,34 @@ describe("l1SyncLimits", () => {
     expect(l1SyncLimits({})).toEqual({});
     expect(l1SyncLimits({ L1_SYNC_PAGE_LIMIT: "1", L1_SYNC_MAX_PAGES: "3", L1_SYNC_BUDGET_MS: "abc" })).toEqual({ pageLimit: 1, maxPagesPerSession: 3 });
     expect(l1SyncLimits({ L1_SYNC_PAGE_LIMIT: "0", L1_SYNC_MAX_PAGES: "-2" })).toEqual({});
+  });
+});
+
+describe("activeSessionNames", () => {
+  it("names the sessions holding the slots, across the user's workspaces", async () => {
+    const names = await activeSessionNames({
+      sessionIds: ["s1", "s2"],
+      sandboxes: async () => [
+        { sessionId: "s1", workspaceId: "w1" },
+        { sessionId: "s2", workspaceId: "w2" },
+        { sessionId: "s3", workspaceId: "w3" },
+      ],
+      listSessions: async (workspaceId) =>
+        ({ w1: [{ id: "s1", name: "Agent 1" }, { id: "x", name: "other" }], w2: [{ id: "s2", name: "论文复现" }] })[workspaceId] ?? [],
+    });
+    expect(Object.fromEntries(names)).toEqual({ s1: "Agent 1", s2: "论文复现" });
+  });
+
+  it("leaves a name out when its workspace cannot be read, and never throws", async () => {
+    const names = await activeSessionNames({
+      sessionIds: ["s1", "s2"],
+      sandboxes: async () => [{ sessionId: "s1", workspaceId: "w1" }, { sessionId: "s2", workspaceId: "w2" }],
+      listSessions: async (workspaceId) => {
+        if (workspaceId === "w1") throw new Error("COS down");
+        return [{ id: "s2", name: "Agent 2" }];
+      },
+    });
+    expect(Object.fromEntries(names)).toEqual({ s2: "Agent 2" });
+    expect((await activeSessionNames({ sessionIds: ["s1"], sandboxes: async () => { throw new Error("db"); }, listSessions: async () => [] })).size).toBe(0);
   });
 });

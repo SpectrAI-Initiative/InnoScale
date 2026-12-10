@@ -236,6 +236,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {
+          const names = await activeSessionNames({
+            sessionIds: error.activeSessionIds,
+            sandboxes: () => sandboxBroker!.listForUser(input.auth.user.id),
+            listSessions: async (workspaceId) => {
+              const workspace = await access.findOwnedWorkspace(input.auth, workspaceId);
+              if (!workspace) return [];
+              return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
+            },
+          });
           return {
             refusal: {
               status: 429,
@@ -246,7 +255,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
                   limit: error.limit,
                   active: error.activeSessionIds.map((productSessionId) => ({
                     productSessionId,
-                    name: productSessionId,
+                    name: names.get(productSessionId) ?? productSessionId,
                   })),
                 },
               },
@@ -325,6 +334,37 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       : undefined,
     sandboxBroker,
   };
+}
+
+/**
+ * Names of the sessions holding a user's sandbox slots, for the 429 card's
+ * "switch to …" buttons. They may live in other workspaces of the user. A name
+ * that cannot be read falls back to the id, which still switches correctly.
+ */
+export async function activeSessionNames(input: {
+  sessionIds: string[];
+  sandboxes: () => Promise<Array<{ sessionId: string; workspaceId: string }>>;
+  listSessions: (workspaceId: string) => Promise<Array<{ id: string; name: string }>>;
+}): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (input.sessionIds.length === 0) return names;
+  const wanted = new Set(input.sessionIds);
+  let workspaces: Set<string>;
+  try {
+    workspaces = new Set((await input.sandboxes()).filter((s) => wanted.has(s.sessionId)).map((s) => s.workspaceId));
+  } catch {
+    return names;
+  }
+  for (const workspaceId of workspaces) {
+    try {
+      for (const session of await input.listSessions(workspaceId)) {
+        if (wanted.has(session.id) && session.name) names.set(session.id, session.name);
+      }
+    } catch {
+      // Ids still let the user switch.
+    }
+  }
+  return names;
 }
 
 /**

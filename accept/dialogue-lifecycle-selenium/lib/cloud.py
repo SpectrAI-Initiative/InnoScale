@@ -349,3 +349,31 @@ def direct_status(url: str, timeout: float = 20) -> int:
         return error.code
     except Exception:  # noqa: BLE001 - unreachable counts as refused
         return 0
+
+
+_EXEC_JS = r"""
+const fs = require("fs");
+const file = fs.readdirSync("apps/api/dist").find((f) => /^broker-.*\.js$/.test(f));
+import("/app/apps/api/dist/" + file).then(async (m) => {
+  const provider = m.createProvider(m.readBrokerConfig(process.env), process.env);
+  const [ref, cmdB64, timeout] = process.argv.slice(1);
+  const command = Buffer.from(cmdB64, "base64").toString("utf8");
+  const r = await provider.exec(ref, ["sh", "-c", command], { timeoutMs: Number(timeout) });
+  process.stdout.write(JSON.stringify({ exitCode: r.exitCode, stdout: r.stdout.toString("base64"), stderr: r.stderr }));
+}).catch((e) => { process.stdout.write(JSON.stringify({ error: String(e && e.message || e) })); process.exitCode = 1; });
+"""
+
+
+def sandbox_exec(provider_ref: str, command: str, timeout: float = 60) -> tuple[int, str]:
+    """Run a command in an AGS sandbox through envd, the way the control plane checkpoints it (no model involved)."""
+    import base64
+    import subprocess
+
+    done = subprocess.run(
+        ["docker", "exec", "-w", "/app", "innoscale-api-1", "node", "-e", _EXEC_JS, provider_ref,
+         base64.b64encode(command.encode()).decode(), str(int(timeout * 1000))],
+        capture_output=True, text=True, timeout=timeout + 60)
+    result = json.loads(done.stdout or "{}")
+    if "error" in result:
+        raise RuntimeError(f"sandbox exec failed: {result['error']}")
+    return int(result["exitCode"]), base64.b64decode(result["stdout"]).decode("utf8", "replace")
