@@ -39,7 +39,11 @@ function oidcCookie(value: string, secure: boolean, maxAge: number): OutboundCoo
     value,
     options: {
       httpOnly: true,
-      sameSite: "lax",
+      // Homepage login runs inside a same-origin iframe. Over HTTPS a Lax
+      // binding cookie can be dropped across the Keycloak redirect chain;
+      // None+Secure keeps the callback able to consume the transaction.
+      // Local HTTP stays Lax (None requires Secure). Ported from main 3c6964fd.
+      sameSite: secure ? "none" : "lax",
       path: "/api/auth/oidc",
       secure,
       maxAge,
@@ -177,7 +181,20 @@ export async function callbackOidcExchange(input: {
     result = { ...completion, cookies: [...sessionCookies, ...completion.cookies] };
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    result = { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+    // A failure inside the homepage dialog must break out of the iframe;
+    // otherwise the login card renders a second login card nested in it.
+    if (input.iframe) {
+      const nonce = randomValue();
+      result = {
+        kind: "html",
+        body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
+        contentType: "text/html; charset=utf-8",
+        contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+        cookies: [],
+      };
+    } else {
+      result = { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+    }
   }
   return { ...result, cookies: [...result.cookies, oidcCookie("", secure, 0)] };
 }
