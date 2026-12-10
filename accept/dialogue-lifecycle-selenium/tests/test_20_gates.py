@@ -206,8 +206,23 @@ def test_S1_general_spec_and_pin_on_the_instance(api, workspace_id, fresh, evide
     record(evidence, "S1", sandbox=box, instance=instances[:1], resources=resources)
     assert box["runtimePin"] == "2.4.3"
     assert len(instances) == 1
-    if resources:  # AGS echoes the per-instance resources when it has them
-        assert str(resources.get("CPU")) == "4" and str(resources.get("Memory")) == "8Gi" and str(resources.get("Storage")) == "10Gi"
+    if resources:  # AGS echoes the per-instance resources when it has them (CPU in millicores: "4000m")
+        assert _cores(resources.get("CPU")) == 4, resources
+        assert _mib(resources.get("Memory")) == 8 * 1024 and _mib(resources.get("Storage")) == 10 * 1024, resources
+
+
+def _cores(value) -> float:
+    text = str(value)
+    return int(text[:-1]) / 1000 if text.endswith("m") else float(text)
+
+
+def _mib(value) -> float:
+    """AGS answers 8Gi as 8192Mi and 10Gi as 10240Mi."""
+    text = str(value)
+    for unit, factor in (("Gi", 1024), ("Mi", 1)):
+        if text.endswith(unit):
+            return float(text[: -len(unit)]) * factor
+    raise AssertionError(f"unexpected size {value!r}")
 
 
 def test_S3_third_session_429_with_card_and_existing_still_reuse(driver, api, workspace_id, rail: RailPage, runtime: RuntimePage, fresh, evidence):
