@@ -129,6 +129,8 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   const billing = await import("./billing/eligibility");
   const { readBrokerConfig } = await import("./broker/config");
   const brokerConfig = readBrokerConfig(process.env);
+  const { readTelemetryConfig } = await import("./telemetry/config");
+  const telemetryConfig = readTelemetryConfig(process.env);
   const runtime = runtimeTargetFromConfig(config);
 
   let sandboxBroker: SandboxBroker | undefined;
@@ -151,11 +153,61 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         console.warn(`[l1-sync] ${message}`, detail ?? "");
       },
     };
-    const exportTranscript = async (record: {
+
+    let exportTelemetry: (record: {
       id: string;
       sessionId: string;
       endpoint: string | null;
       providerRef?: string | null;
+      runtimePin?: string | null;
+    }, extraHeaders: Record<string, string>, password: string) => Promise<void> = async () => undefined;
+
+    if (telemetryConfig.mode !== "off") {
+      const [
+        { MysqlTelemetryCursorStore },
+        { createLocalTelemetryLog },
+        { createClsClient },
+        { syncSessionTelemetry },
+      ] = await Promise.all([
+        import("./telemetry/cursor-store"),
+        import("./telemetry/local-log"),
+        import("./telemetry/cls-client"),
+        import("./telemetry/sync"),
+      ]);
+      const cursorStore = new MysqlTelemetryCursorStore(pool);
+      const localLog = createLocalTelemetryLog({
+        logDir: telemetryConfig.logDir,
+        maxMb: telemetryConfig.localLogMaxMb,
+      });
+      const clsUploader = telemetryConfig.cls
+        ? createClsClient({ target: telemetryConfig.cls })
+        : undefined;
+      const telemetryLog = {
+        warn(message: string, detail?: Record<string, unknown>) {
+          console.warn(`[telemetry] ${message}`, detail ?? "");
+        },
+      };
+      exportTelemetry = async (record, extraHeaders, password) => {
+        await syncSessionTelemetry({
+          record,
+          env: telemetryConfig.env,
+          sessions: sessions.mysqlRuntimeSessions,
+          cursorStore,
+          localLog,
+          clsUploader,
+          password,
+          extraHeaders,
+          log: telemetryLog,
+        });
+      };
+    }
+
+    const syncSandboxHooks = async (record: {
+      id: string;
+      sessionId: string;
+      endpoint: string | null;
+      providerRef?: string | null;
+      runtimePin?: string | null;
     }) => {
       let extraHeaders: Record<string, string> = {};
       let password = config.OPENCODE_PASSWORD ?? "";
@@ -167,18 +219,25 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         }
         password = await passwordForSandbox(sandboxBroker, record.providerRef, password);
       }
-      await syncSandboxTranscript({
-        record,
-        sessions: sessions.mysqlRuntimeSessions,
-        store: historyStore,
-        password,
-        extraHeaders,
-        log: l1Log,
-      });
+      let transcriptError: unknown = null;
+      try {
+        await syncSandboxTranscript({
+          record,
+          sessions: sessions.mysqlRuntimeSessions,
+          store: historyStore,
+          password,
+          extraHeaders,
+          log: l1Log,
+        });
+      } catch (error) {
+        transcriptError = error;
+      }
+      await exportTelemetry(record, extraHeaders, password);
+      if (transcriptError) throw transcriptError;
     };
     sandboxBroker = createBrokerFromEnv(pool, {
-      onBeforeRelease: (record) => exportTranscript(record),
-      onIdle: (record) => exportTranscript(record),
+      onBeforeRelease: (record) => syncSandboxHooks(record),
+      onIdle: (record) => syncSandboxHooks(record),
     });
     const directory = brokerConfig.provider === "docker" ? DOCKER_CONTAINER_WORKDIR : undefined;
     acquireSandbox = async (input) => {

@@ -27,6 +27,8 @@ export interface FakeOpenCodeOptions {
   nextIds?: string[];
   /** `GET /api/file` answers with these headers. */
   fileHeaders?: Record<string, string>;
+  /** Initial projected messages per session id for `GET /api/session/:id/message`. */
+  sessionMessages?: Record<string, Array<Record<string, unknown>>>;
 }
 
 export interface FakeOpenCode {
@@ -34,9 +36,11 @@ export interface FakeOpenCode {
   readonly requests: FakeRequest[];
   readonly sessions: FakeSession[];
   /** Puts the sessions and the stock of new ids back to a given state. */
-  reset(state: Pick<FakeOpenCodeOptions, "sessions" | "nextIds">): void;
+  reset(state: Pick<FakeOpenCodeOptions, "sessions" | "nextIds" | "sessionMessages">): void;
   /** Sends one event to every connected `/api/event` stream. */
   emit(event: Record<string, unknown>): void;
+  /** Inserts or replaces a projected message for `GET /api/session/:id/message`. */
+  upsertSessionMessage(sessionId: string, message: Record<string, unknown>): void;
   close(): Promise<void>;
 }
 
@@ -61,6 +65,9 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = options.sessions ? options.sessions.map((s) => ({ ...s })) : [];
   const pendingIds = [...(options.nextIds ?? [])];
+  const sessionMessages = new Map<string, Array<Record<string, unknown>>>(
+    Object.entries(options.sessionMessages ?? {}).map(([id, items]) => [id, [...items]]),
+  );
   const streams = new Set<http.ServerResponse>();
   const expectedAuth = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
 
@@ -194,6 +201,20 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     if (session) {
       const current = sessions.find((item) => item.id === session[1]);
       const rest = session[2] ?? "";
+      if (current && method === "GET" && rest === "/message") {
+        const all = sessionMessages.get(current.id) ?? [];
+        const limitRaw = Number(request.query.get("limit") ?? "200");
+        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.trunc(limitRaw) : 200;
+        const cursorRaw = request.query.get("cursor");
+        const offset = cursorRaw !== null && Number.isFinite(Number(cursorRaw)) ? Math.max(0, Number(cursorRaw)) : 0;
+        const page = all.slice(offset, offset + limit);
+        const nextOffset = offset + page.length;
+        json(response, 200, {
+          data: page,
+          cursor: nextOffset < all.length ? { next: String(nextOffset) } : {},
+        });
+        return;
+      }
       if (current && method === "GET" && rest === "") {
         json(response, 200, {
           data: { id: current.id, parentID: current.parentID, location: { directory: current.directory } },
@@ -254,10 +275,21 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     reset(state) {
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
+      sessionMessages.clear();
+      for (const [id, items] of Object.entries(state.sessionMessages ?? {})) {
+        sessionMessages.set(id, [...items]);
+      }
     },
     emit(event) {
       const frame = `data: ${JSON.stringify(event)}\n\n`;
       for (const stream of streams) stream.write(frame);
+    },
+    upsertSessionMessage(sessionId, message) {
+      const list = sessionMessages.get(sessionId) ?? [];
+      const idx = list.findIndex((item) => item.id === message.id);
+      if (idx >= 0) list[idx] = message;
+      else list.push(message);
+      sessionMessages.set(sessionId, list);
     },
     close() {
       return new Promise((resolve) => {

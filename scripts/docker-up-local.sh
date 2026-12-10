@@ -252,6 +252,16 @@ OPENCODE_PASSWORD=${opencode_password}
 RELAY_KEY=${relay_key}
 # 可选：逗号分隔的工具动作名，Gateway 在每个 OpenCode 会话里拒绝它们。留空不拒绝。
 OPENCODE_FORCE_DENY=
+# 后端埋点：off | local | cls（默认 off）
+TELEMETRY_MODE=off
+TELEMETRY_ENV=daily
+TELEMETRY_LOG_DIR=/app/data/telemetry
+TELEMETRY_LOCAL_LOG_MAX_MB=512
+CLS_REGION=ap-shanghai
+CLS_INTERNAL=false
+CLS_TOPIC_ID=
+CLS_SECRET_ID=
+CLS_SECRET_KEY=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.local"

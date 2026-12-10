@@ -66,6 +66,16 @@ TOKENHUB_SECRET_KEY=
 TOKENHUB_REGION=ap-guangzhou
 # Agent 运行时：I7 后仅 opencode（经控制面 apps/api 的 OpenCode）。需 OPENCODE_PASSWORD 与 RELAY_KEY。
 AGENT_RUNTIME=opencode
+# 后端埋点：off | local | cls（默认 off）
+TELEMETRY_MODE=off
+TELEMETRY_ENV=prod
+TELEMETRY_LOG_DIR=/app/data/telemetry
+TELEMETRY_LOCAL_LOG_MAX_MB=512
+CLS_REGION=ap-shanghai
+CLS_INTERNAL=true
+CLS_TOPIC_ID=
+CLS_SECRET_ID=
+CLS_SECRET_KEY=
 EOF
   chmod 600 "$env_file"
   echo "Created .env.docker.online — set DATABASE_URL, DEEPSEEK_API_KEY, AUTH_OIDC_CLIENT_SECRET before starting."

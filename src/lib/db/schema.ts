@@ -681,6 +681,29 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
 ]);
 
 // ============================================================
+// TELEMETRY SESSION CURSORS (apps/api/src/telemetry)
+//
+// Tracks incremental OpenCode durable log cursors and turn-correlation state.
+// No foreign keys on purpose: telemetry cursors must outlive deleted sessions.
+// ============================================================
+export const telemetrySessionCursors = mysqlTable("telemetry_session_cursors", {
+  id: id("id").primaryKey(),
+  productSessionId: id("product_session_id").notNull(),
+  opencodeSessionId: id("opencode_session_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  ownerUserId: id("owner_user_id").notNull(),
+  sandboxId: varchar("sandbox_id", { length: 191 }).notNull(),
+  lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
+  stateJson: longtext("state_json").notNull(),
+  lastSyncedAt: ts("last_synced_at").notNull(),
+  createdAt: ts("created_at").notNull().default(NOW_UTC),
+  updatedAt: ts("updated_at").notNull().default(NOW_UTC),
+}, (table) => [
+  uniqueIndex("telemetry_cursors_session_uq").on(table.productSessionId, table.opencodeSessionId),
+  index("telemetry_cursors_updated_idx").on(table.updatedAt),
+]);
+
+// ============================================================
 // SANDBOX BROKER (apps/api/src/broker)
 //
 // One row per sandbox instance; an agent session has at most one live row.
