@@ -118,6 +118,20 @@ def driver2(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
 
 
 @pytest.fixture
+def guest_driver(cfg: AcceptConfig) -> WebDriver:
+    """A browser that does not log in: for gates where the control plane must refuse to start."""
+    drv = create_driver(cfg)
+    drv.set_page_load_timeout(60)
+    try:
+        yield drv
+    finally:
+        try:
+            drv.quit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@pytest.fixture
 def api(driver: WebDriver) -> BrowserApi:
     return BrowserApi(driver)
 
@@ -149,7 +163,7 @@ def evidence(request: pytest.FixtureRequest) -> dict:
     yield bag
     bag["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     stamp = int(time.time())
-    for name in ("driver", "driver2"):
+    for name in ("driver", "driver2", "guest_driver"):
         drv = request.node.funcargs.get(name) if hasattr(request.node, "funcargs") else None
         if drv is None:
             continue

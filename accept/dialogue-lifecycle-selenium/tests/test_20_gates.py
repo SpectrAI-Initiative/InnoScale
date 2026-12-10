@@ -320,6 +320,29 @@ def test_S9_failed_restore_is_usable_not_500(api, workspace_id, fresh, evidence)
     assert final["state"] == "ready"
 
 
+def test_S9_deleted_snapshot_restores_fresh_and_usable(api, workspace_id, fresh, evidence):
+    """The checkpoint's AGS snapshot is gone (ops cleanup, quota, expiry): continue must not lock the session out."""
+    from lib.cloud import ags_call, checkpoint_prefix, cos_request
+
+    sid = new_session(api, workspace_id, "S9-snap")
+    continue_ready(api, workspace_id, sid)
+    released = api.release(sid)
+    assert released.ok, clip(released.text)
+    me = api.me().body["user"]["id"]
+    prefix = checkpoint_prefix(me, workspace_id, sid)
+    _, latest = cos_request("GET", prefix + "/latest.json")
+    checkpoint_id = json.loads(latest)["checkpointId"]
+    _, manifest = cos_request("GET", f"{prefix}/checkpoints/{checkpoint_id}/manifest.json")
+    snapshot = (json.loads(manifest).get("providerState") or {}).get("snapshotId")
+    assert snapshot, "an AGS checkpoint carries a snapshot"
+    ags_call("DeleteSandboxSnapshot", {"SnapshotId": snapshot})
+    again = api.runtime_continue(workspace_id, sid)
+    final = continue_ready(api, workspace_id, sid)
+    record(evidence, "S9 deleted snapshot", snapshot=snapshot, continueStatus=again.status, continueBody=clip(again.body or again.text), final=final)
+    assert again.status == 200, f"a snapshot that is gone must not fail the continue (HTTP {again.status})"
+    assert final["state"] == "ready"
+
+
 # ------------------------------------------------------------------ 2.3 gateway
 
 
@@ -490,6 +513,80 @@ def test_L9_workspace_paths_must_be_absolute_without_dotdot(api, evidence):
     assert all(status == 400 or status == 403 for status in results.values()), results
 
 
+def _stored_transcript(api, workspace_id, sid) -> dict:
+    body = api.get_session(workspace_id, sid).body or {}
+    return body.get("opencode") or (body.get("session") or {}).get("opencode") or {}
+
+
+def test_L3_export_that_fails_entirely_still_reclaims_and_keeps_cos(api, workspace_id, fresh, evidence):
+    from lib.cloud import ags_instances_for_sandbox, ags_stop
+
+    sid = new_session(api, workspace_id, "L3-fail")
+    ready = continue_ready(api, workspace_id, sid)
+    api.gateway_prompt(sid, ready["opencodeSessionId"], "Reply with exactly: L3-fail-ok")
+    time.sleep(25)
+    assert api.release(sid).ok
+    before = _stored_transcript(api, workspace_id, sid)
+    assert len(before.get("messages") or []) >= 1, "the first release exports the transcript"
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    for instance in ags_instances_for_sandbox(box["sandboxId"]):
+        ags_stop(instance["InstanceId"])  # the runtime is gone: every transcript page fails
+    time.sleep(5)
+    released = api.release(sid, force=True)
+    after = _stored_transcript(api, workspace_id, sid)
+    record(evidence, "L3 all fail", release=[released.status, released.body], live=active_for(api, sid),
+           before=len(before.get("messages") or []), after=len(after.get("messages") or []))
+    assert released.ok, "the broker still reclaims when the export fails"
+    assert active_for(api, sid) == []
+    assert after.get("messages") == before.get("messages"), "a failed export must not overwrite COS"
+
+
+def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, workspace_id, fresh, evidence):
+    from lib.cloud import ags_all_instances, ags_call, ags_instances_for_sandbox, ags_stop, stack_env
+
+    tool = stack_env()["SANDBOX_AGS_TOOL_NAME"]
+    stamp = str(int(time.time()))
+
+    def start(meta: list[dict]) -> str:
+        started = ags_call("StartSandboxInstance", {
+            "ToolName": tool, "Timeout": "15m", "AuthMode": "TOKEN", "ClientToken": f"accept-l7-{meta[0]['Value']}",
+            "Metadata": meta,
+        })
+        return started["Instance"]["InstanceId"]
+
+    orphan = start([{"Name": "innoscale-sandbox-id", "Value": f"sbx_accept_orphan_{stamp}"}])
+    foreign = start([{"Name": "accept-owner", "Value": f"not-innoscale-{stamp}"}])
+    # The DB side: a live sandbox whose instance disappears behind the broker's back.
+    sid = new_session(api, workspace_id, "L7")
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    for instance in ags_instances_for_sandbox(box["sandboxId"]):
+        ags_stop(instance["InstanceId"])
+
+    def status_of(instance_id: str) -> str:
+        return next((i.get("Status") for i in ags_all_instances() if i["InstanceId"] == instance_id), "GONE")
+
+    deadline = time.monotonic() + 420  # reconcile runs every 5th maintenance pass (60s)
+    seen = {}
+    while time.monotonic() < deadline:
+        box_now = next((b for b in my_sandboxes(api) if b["sandboxId"] == box["sandboxId"]), {})
+        seen = {"orphan": status_of(orphan), "foreign": status_of(foreign), "dbSandbox": box_now.get("status")}
+        if seen["orphan"] in ("STOPPED", "STOPPING", "GONE") and seen["dbSandbox"] == "failed":
+            break
+        time.sleep(20)
+    record(evidence, "L7", orphan=orphan, foreign=foreign, sandbox=box["sandboxId"], seen=seen)
+    try:
+        assert seen["orphan"] in ("STOPPED", "STOPPING", "GONE"), "a tagged instance without a DB row must be destroyed"
+        assert seen["foreign"] in ("RUNNING", "STARTING"), "an instance without our tag must never be touched"
+        assert seen["dbSandbox"] == "failed", "a DB sandbox whose instance is gone must be marked failed"
+    finally:
+        try:
+            ags_stop(foreign)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 # ------------------------------------------------------------------ 2.5 delete product session
 
 
@@ -521,6 +618,47 @@ def test_D3_delete_without_live_sandbox_still_deletes(api, workspace_id, evidenc
     listed = [s.get("id") for s in (api.sessions(workspace_id).body or {}).get("sessions", [])]
     record(evidence, "D3", deleted=deleted.status)
     assert deleted.status in (200, 204) and sid not in listed
+
+
+def test_D4_delete_while_starting_is_refused_and_keeps_everything(api, workspace_id, fresh, evidence):
+    new_session(api, workspace_id, "D4s-keep")
+    sid = new_session(api, workspace_id, "D4-starting")
+    api.driver.execute_script(
+        "fetch(arguments[0], {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/json'},"
+        " body: JSON.stringify({intent: 'continue'})});",
+        f"/api/workspaces/{workspace_id}/agent-sessions/{sid}/runtime",
+    )
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and not [b for b in my_sandboxes(api) if b.get("sessionId") == sid and b.get("status") == "creating"]:
+        time.sleep(0.3)
+    deleted = api.delete_session(workspace_id, sid)
+    listed = [s.get("id") for s in (api.sessions(workspace_id).body or {}).get("sessions", [])]
+    record(evidence, "D4 starting", deleted=[deleted.status, deleted.body])
+    assert deleted.status == 409 and (deleted.body or {}).get("code") == "sandbox_starting", clip(deleted.body or deleted.text)
+    assert sid in listed, "a refused delete must keep the session"
+    continue_ready(api, workspace_id, sid)  # it finishes starting and is usable
+    api.release(sid, force=True)
+
+
+def test_D4_delete_with_failed_checkpoint_keeps_cos_and_binding(api, workspace_id, fresh, evidence):
+    from lib.cloud import ags_instances_for_sandbox, ags_stop
+
+    new_session(api, workspace_id, "D4c-keep")
+    sid = new_session(api, workspace_id, "D4-checkpoint")
+    continue_ready(api, workspace_id, sid)
+    [box] = active_for(api, sid)
+    for instance in ags_instances_for_sandbox(box["sandboxId"]):
+        ags_stop(instance["InstanceId"])  # the checkpoint cannot read a stopped instance
+    time.sleep(5)
+    deleted = api.delete_session(workspace_id, sid)
+    listed = [s.get("id") for s in (api.sessions(workspace_id).body or {}).get("sessions", [])]
+    binding = api.runtime_get(workspace_id, sid)
+    record(evidence, "D4 checkpoint", deleted=[deleted.status, deleted.body], binding=[binding.status, binding.body])
+    assert deleted.status == 409 and (deleted.body or {}).get("code") == "sandbox_checkpoint_failed", clip(deleted.body or deleted.text)
+    assert sid in listed, "COS must keep the session"
+    assert binding.status == 200 and (binding.body or {}).get("opencodeSessionId"), "the binding must stay"
+    api.release(sid, force=True)
+    assert api.delete_session(workspace_id, sid).status in (200, 204)
 
 
 # ------------------------------------------------------------------ 2.6 isolation and keys

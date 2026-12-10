@@ -110,10 +110,22 @@ def tat_run(instance_id: str, script: str, timeout: int = 60, env: dict[str, str
     raise RuntimeError("TAT command did not finish")
 
 
+def ags_all_instances() -> list[dict]:
+    """Every instance of the account, all pages (stopped ones pile up past the first 100)."""
+    out: list[dict] = []
+    token = None
+    while True:
+        page = ags_call("DescribeSandboxInstanceList", {"MaxResults": 100, **({"NextToken": token} if token else {})})
+        out.extend(page.get("InstanceSet") or [])
+        token = page.get("NextToken")
+        if not token:
+            return out
+
+
 def ags_instances_for_sandbox(sandbox_id: str) -> list[dict]:
-    """Running/paused AGS instances the broker tagged with this sandbox id."""
+    """AGS instances the broker tagged with this sandbox id (any status)."""
     out = []
-    for item in ags_call("DescribeSandboxInstanceList", {"MaxResults": 100}).get("InstanceSet", []) or []:
+    for item in ags_all_instances():
         tags = {m.get("Name"): m.get("Value") for m in item.get("Metadata") or []}
         if tags.get("innoscale-sandbox-id") == sandbox_id:
             out.append(item)
@@ -126,8 +138,7 @@ def ags_stop(instance_id: str) -> None:
 
 def ags_active_count() -> int:
     """Instances of this account that are not stopped (any tool)."""
-    items = ags_call("DescribeSandboxInstanceList", {"MaxResults": 100}).get("InstanceSet", []) or []
-    return sum(1 for item in items if item.get("Status") not in ("STOPPED", "FAILED"))
+    return sum(1 for item in ags_all_instances() if item.get("Status") not in ("STOPPED", "FAILED"))
 
 
 # ------------------------------------------------------------------ COS
