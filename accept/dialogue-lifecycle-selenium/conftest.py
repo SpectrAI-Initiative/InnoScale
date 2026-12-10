@@ -62,6 +62,26 @@ def driver(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
 
 
 @pytest.fixture
+def driver2(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
+    """A second account (ACCEPT_EMAIL_2 / ACCEPT_PASSWORD_2) for cross-user gates."""
+    if not (cfg.email2 and cfg.password2):
+        pytest.skip("未执行：缺少第二个账号（ACCEPT_EMAIL_2 / ACCEPT_PASSWORD_2）")
+    from dataclasses import replace
+
+    second = replace(cfg, email=cfg.email2, password=cfg.password2, cookie="", workspace_id="")
+    drv = create_driver(second)
+    drv.set_page_load_timeout(60)
+    try:
+        ensure_logged_in(drv, second)
+        yield drv
+    finally:
+        try:
+            drv.quit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@pytest.fixture
 def api(driver: WebDriver) -> BrowserApi:
     return BrowserApi(driver)
 
@@ -88,11 +108,23 @@ def runtime(driver: WebDriver) -> RuntimePage:
 
 @pytest.fixture
 def evidence(request: pytest.FixtureRequest) -> dict:
-    """Collect per-test evidence written to reports/ on teardown."""
+    """Collect per-test evidence written to reports/ on teardown, with a screenshot of the page."""
     bag: dict = {"test": request.node.nodeid, "startedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "steps": []}
     yield bag
     bag["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    out = ROOT / "reports" / f"{request.node.name}-{int(time.time())}.json"
+    stamp = int(time.time())
+    for name in ("driver", "driver2"):
+        drv = request.node.funcargs.get(name) if hasattr(request.node, "funcargs") else None
+        if drv is None:
+            continue
+        try:
+            shot = ROOT / "reports" / f"{request.node.name}-{name}-{stamp}.png"
+            drv.save_screenshot(str(shot))
+            bag.setdefault("screenshots", []).append(shot.name)
+            bag.setdefault("pages", {})[name] = drv.current_url
+        except Exception as exc:  # noqa: BLE001 — evidence must not fail the test
+            bag.setdefault("screenshotErrors", []).append(f"{name}: {exc}")
+    out = ROOT / "reports" / f"{request.node.name}-{stamp}.json"
     out.write_text(json.dumps(bag, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("wrote evidence %s", out)
 

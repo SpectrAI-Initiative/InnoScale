@@ -1,0 +1,140 @@
+"""Out-of-band helpers for the AGS acceptance host: what the browser cannot do.
+
+Fault injection for gates that are about what happens when something underneath
+breaks: stop an AGS instance behind the control plane's back (S6 / drift), damage
+a checkpoint pointer in COS (S9). Credentials come from the stack's env file
+(ACCEPT_STACK_ENV, default <repo>/.env.docker.local); nothing is printed.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import hmac
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def stack_env() -> dict[str, str]:
+    path = Path(os.environ.get("ACCEPT_STACK_ENV") or REPO / ".env.docker.local")
+    env: dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.split("=", 1)
+                env[key.strip()] = value.strip()
+    return env
+
+
+# ------------------------------------------------------------------ AGS (TC3)
+
+
+def ags_call(action: str, params: dict, env: dict[str, str] | None = None) -> dict:
+    env = env or stack_env()
+    secret_id, secret_key = env["TENCENTCLOUD_SECRET_ID"], env["TENCENTCLOUD_SECRET_KEY"]
+    service, host, version = "ags", "ags.tencentcloudapi.com", "2025-09-20"
+    region = env.get("SANDBOX_AGS_REGION", "ap-shanghai")
+    payload = json.dumps(params)
+    ts = int(time.time())
+    date = _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%d")
+    canonical = "\n".join([
+        "POST", "/", "",
+        f"content-type:application/json; charset=utf-8\nhost:{host}\n",
+        "content-type;host",
+        hashlib.sha256(payload.encode()).hexdigest(),
+    ])
+    scope = f"{date}/{service}/tc3_request"
+    to_sign = "\n".join(["TC3-HMAC-SHA256", str(ts), scope, hashlib.sha256(canonical.encode()).hexdigest()])
+
+    def _h(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    signing = _h(_h(_h(f"TC3{secret_key}".encode(), date), service), "tc3_request")
+    signature = hmac.new(signing, to_sign.encode(), hashlib.sha256).hexdigest()
+    request = urllib.request.Request(
+        f"https://{host}",
+        data=payload.encode(),
+        method="POST",
+        headers={
+            "Authorization": f"TC3-HMAC-SHA256 Credential={secret_id}/{scope}, SignedHeaders=content-type;host, Signature={signature}",
+            "Content-Type": "application/json; charset=utf-8",
+            "Host": host,
+            "X-TC-Action": action,
+            "X-TC-Timestamp": str(ts),
+            "X-TC-Version": version,
+            "X-TC-Region": region,
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        body = json.loads(response.read())["Response"]
+    if "Error" in body:
+        raise RuntimeError(f"{action}: {body['Error']['Code']}: {body['Error']['Message']}")
+    return body
+
+
+def ags_instances_for_sandbox(sandbox_id: str) -> list[dict]:
+    """Running/paused AGS instances the broker tagged with this sandbox id."""
+    out = []
+    for item in ags_call("DescribeSandboxInstanceList", {"MaxResults": 100}).get("InstanceSet", []) or []:
+        tags = {m.get("Name"): m.get("Value") for m in item.get("Metadata") or []}
+        if tags.get("innoscale-sandbox-id") == sandbox_id:
+            out.append(item)
+    return out
+
+
+def ags_stop(instance_id: str) -> None:
+    ags_call("StopSandboxInstance", {"InstanceId": instance_id})
+
+
+def ags_active_count() -> int:
+    """Instances of this account that are not stopped (any tool)."""
+    items = ags_call("DescribeSandboxInstanceList", {"MaxResults": 100}).get("InstanceSet", []) or []
+    return sum(1 for item in items if item.get("Status") not in ("STOPPED", "FAILED"))
+
+
+# ------------------------------------------------------------------ COS
+
+
+def _cos_auth(secret_id: str, secret_key: str, method: str, path: str, headers: dict[str, str]) -> str:
+    start = int(time.time())
+    key_time = f"{start};{start + 600}"
+    sign_key = hmac.new(secret_key.encode(), key_time.encode(), hashlib.sha1).hexdigest()
+    lowered = {k.lower(): v for k, v in headers.items()}
+    names = sorted(lowered)
+    header_str = "&".join(f"{n}={urllib.parse.quote(lowered[n], safe='-_.~')}" for n in names)
+    http_string = f"{method.lower()}\n{path}\n\n{header_str}\n"
+    string_to_sign = f"sha1\n{key_time}\n{hashlib.sha1(http_string.encode()).hexdigest()}\n"
+    signature = hmac.new(sign_key.encode(), string_to_sign.encode(), hashlib.sha1).hexdigest()
+    return "&".join([
+        "q-sign-algorithm=sha1", f"q-ak={secret_id}", f"q-sign-time={key_time}", f"q-key-time={key_time}",
+        f"q-header-list={';'.join(names)}", "q-url-param-list=", f"q-signature={signature}",
+    ])
+
+
+def cos_request(method: str, key: str, body: bytes | None = None, env: dict[str, str] | None = None) -> tuple[int, bytes]:
+    env = env or stack_env()
+    bucket, region = env["COS_BUCKET"], env.get("COS_REGION", "ap-shanghai")
+    host = f"{bucket}.cos.{region}.myqcloud.com"
+    path = "/" + "/".join(urllib.parse.quote(part, safe="") for part in key.split("/"))
+    headers = {"host": host}
+    request = urllib.request.Request(
+        f"https://{host}{path}", data=body, method=method,
+        headers={"Authorization": _cos_auth(env["COS_SECRET_ID"], env["COS_SECRET_KEY"], method, path, headers)},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def checkpoint_prefix(user_id: str, workspace_id: str, session_id: str, env: dict[str, str] | None = None) -> str:
+    env = env or stack_env()
+    prefix = env.get("COS_KEY_PREFIX", "agent").strip("/")
+    return f"{prefix}/{user_id}/{workspace_id}/runtime/{session_id}"

@@ -38,6 +38,10 @@ class AcceptConfig:
     skip_prompt: bool
     workspace_id: str
     force_release: bool
+    email2: str = ""
+    password2: str = ""
+    chrome_binary: str = ""
+    chromedriver: str = ""
 
     @property
     def has_password_login(self) -> bool:
@@ -76,4 +80,8 @@ def load_config() -> AcceptConfig:
         skip_prompt=_bool("ACCEPT_SKIP_PROMPT"),
         workspace_id=_env("WORKSPACE_ID") or _env("ACCEPT_WORKSPACE_ID"),
         force_release=checkpoints not in {"", "off"},
+        email2=_env("ACCEPT_EMAIL_2"),
+        password2=_env("ACCEPT_PASSWORD_2"),
+        chrome_binary=_env("ACCEPT_CHROME_BINARY"),
+        chromedriver=_env("ACCEPT_CHROMEDRIVER"),
     )
