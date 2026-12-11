@@ -154,6 +154,31 @@ describe("createAgentHistoryStore", () => {
     expect(record.messages).toEqual([textMessage("m1", "hello from cursor")]);
   });
 
+  it("never deletes server sessions when a stale browser uploads its cached list", async () => {
+    // Created in another browser, no messages yet: the index is still "migratable".
+    const fresh = await store.createSession("user-a", "ws-1", "Made elsewhere");
+    expect((await store.listSessions("user-a", "ws-1")).migratable).toBe(true);
+
+    const result = await store.migrateIfEmpty("user-a", "ws-1", {
+      sessions: [
+        { id: "cached-1", name: "Cached, empty" },
+        { id: "legacy-1", name: "Legacy", messages: [textMessage("m1", "from before COS")] },
+      ],
+      activeSessionId: "legacy-1",
+    });
+
+    const ids = result.sessions.map((session) => session.id);
+    expect(ids).toContain(fresh.session.id);
+    expect(ids).toContain("legacy-1");
+    expect(ids).not.toContain("cached-1");
+    expect(await store.sessionExists("user-a", "ws-1", fresh.session.id)).toBe(true);
+    expect((await store.getSession("user-a", "ws-1", "legacy-1")).messages).toEqual([textMessage("m1", "from before COS")]);
+
+    // Nothing new to add: nothing changes, and it says so.
+    const again = await store.migrateIfEmpty("user-a", "ws-1", { sessions: [{ id: "cached-2", name: "Empty" }] });
+    expect(again.sessions.map((session) => session.id).sort()).toEqual([...ids].sort());
+  });
+
   it("refuses to delete the last session and merges message puts by id", async () => {
     const listed = await store.listSessions("user-a", "ws-1");
     await expect(store.deleteSession("user-a", "ws-1", listed.sessions[0].id)).rejects.toThrow(

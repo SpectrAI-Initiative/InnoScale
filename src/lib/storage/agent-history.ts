@@ -602,23 +602,37 @@ export function createAgentHistoryStore(options: {
         const index = await ensureDefault(ownerUserId, workspaceId);
         return { migrated: false, sessions: index.sessions, activeSessionId: index.activeSessionId };
       }
+      // Merged, never replaced: a session with no messages yet is still a session (created in another
+      // tab or browser, maybe already bound to a sandbox), and an upload from a stale browser cache must
+      // not delete it. Only local sessions with messages are uploaded: added when the server lacks them,
+      // or filling an empty server copy of the same id.
+      let changed = false;
       await mutateIndex(ownerUserId, workspaceId, async (current) => {
-        current.sessions = prepared.map((item) => item.meta);
-        const requested = incoming.activeSessionId;
-        current.activeSessionId = current.sessions.some((session) => session.id === requested)
-          ? requested!
-          : current.sessions[0].id;
+        const known = new Map(current.sessions.map((session) => [session.id, session]));
         for (const item of prepared) {
+          // An empty cached entry carries nothing to keep, and adding it back could revive a session
+          // deleted elsewhere.
+          if (item.messages.length === 0) continue;
+          const existing = known.get(item.meta.id);
+          if (existing && (existing.messageCount ?? 0) > 0) continue;
+          if (existing) current.sessions = current.sessions.filter((session) => session.id !== item.meta.id);
+          current.sessions.push(item.meta);
+          changed = true;
           await writeSessionRecord(ownerUserId, workspaceId, {
             version: 1,
             session: item.meta,
             messages: item.messages,
           }, null, { replace: true });
         }
+        const requested = incoming.activeSessionId;
+        if (changed && current.sessions.some((session) => session.id === requested)) current.activeSessionId = requested!;
+        if (!current.sessions.some((session) => session.id === current.activeSessionId)) {
+          current.activeSessionId = current.sessions[0]?.id ?? "";
+        }
       });
       const { index } = await readIndex(ownerUserId, workspaceId);
       const latest = index ?? emptyIndex();
-      return { migrated: true, sessions: latest.sessions, activeSessionId: latest.activeSessionId };
+      return { migrated: changed, sessions: latest.sessions, activeSessionId: latest.activeSessionId };
     },
   };
 }

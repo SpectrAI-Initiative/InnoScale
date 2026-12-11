@@ -18,7 +18,9 @@ class RuntimePage:
     ROOT = (By.CSS_SELECTOR, "[data-testid='agent-runtime']")
     CONTINUE = (By.XPATH, "//button[contains(.,'启动沙箱并继续对话') or contains(.,'Start the sandbox and continue')]")
     QUOTA_TITLE = (By.XPATH, "//*[contains(.,'已达到并发上限') or contains(.,'Concurrency limit reached')]")
-    BILLING_TITLE = (By.XPATH, "//*[contains(.,'算力余额不足') or contains(.,'insufficient compute balance')]")
+    # Either Billing card: an empty balance, or a billing account an administrator suspended.
+    BILLING_TITLE = (By.XPATH, "//*[contains(.,'算力余额不足') or contains(.,'insufficient compute balance')"
+                               " or contains(.,'计费账户已停用') or contains(.,'billing account is suspended')]")
     SLOT = (By.CSS_SELECTOR, "#opencode-slot, [data-testid='opencode-slot']")
     STATE = (By.CSS_SELECTOR, "[data-testid='agent-runtime-state']")
 

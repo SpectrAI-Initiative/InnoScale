@@ -74,6 +74,19 @@ describe("useAgentSessions", () => {
     expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]);
   });
 
+  it("does not upload a cached list of empty sessions, even while every server session is empty", async () => {
+    // This browser cached the server's list earlier; another browser has since added a session.
+    localStorage.setItem("ib:u:user-1:agent-sessions:ws-1", JSON.stringify([sessionA]));
+    vi.spyOn(history, "fetchAgentSessionList").mockResolvedValue({ ...serverList("ses-b"), migratable: true });
+    const migrate = vi.spyOn(history, "migrateAgentSessions");
+
+    const { result } = renderHook(() => useAgentSessions("ws-1"));
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+
+    expect(migrate).not.toHaveBeenCalled();
+    expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]);
+  });
+
   it("does not upload anything when the server already has sessions", async () => {
     localStorage.setItem("ib:u:user-1:agent-sessions:ws-1", JSON.stringify([sessionA]));
     vi.spyOn(history, "fetchAgentSessionList").mockResolvedValue(serverList());

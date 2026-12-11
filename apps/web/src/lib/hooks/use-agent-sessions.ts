@@ -183,8 +183,10 @@ export function useAgentSessions(workspaceId: string) {
         const localHasContent = localSessions.some(
           (session) => readMessages(scope, workspaceId, session.id).length > 0,
         );
-        // Sessions created before history lived in COS are uploaded once.
-        if (listed.migratable && (localHasContent || localSessions.length > 0)) {
+        // Sessions created before history lived in COS are uploaded once. Only content counts: the local
+        // list is also this browser's cache of the server's, and an empty cached entry is no reason to
+        // upload (the server keeps its own sessions either way).
+        if (listed.migratable && localHasContent) {
           const migrated = await migrateAgentSessions(workspaceId, {
             sessions: localSessions.map((session) => ({
               ...session,
