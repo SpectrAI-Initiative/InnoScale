@@ -166,9 +166,9 @@ def test_P7_sandbox_cpu_saturation_does_not_load_the_app_host(driver, api: Brows
     # The load is started through the sandbox's own process API (envd), not through the model: the
     # model may refuse a command whose only purpose is to saturate every core. It runs inside the
     # sandbox either way, which is all P7 is about.
-    from lib.cloud import sandbox_exec, sandbox_row
+    from lib.cloud import sandbox_exec, sandbox_rows_for_session
 
-    ref = sandbox_row(next(b["id"] for b in my_sandboxes(api) if b.get("status") in ("bound", "busy")))["provider_ref"]
+    ref = next(r["provider_ref"] for r in sandbox_rows_for_session(sid) if r["status"] in ("bound", "busy"))
     load = ("head -1 /proc/stat; for i in $(seq $(nproc)); do timeout 30 sh -c 'while :; do :; done' & done; "
             "wait; head -1 /proc/stat; nproc")
     code, out = sandbox_exec(ref, load, timeout=90)
