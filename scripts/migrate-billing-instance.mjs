@@ -50,8 +50,17 @@ try {
       const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
       for (const name of files) {
         const ddl = await readFile(new URL(name, dir), "utf8");
-        for (const statement of ddl.split(";\n").map(text => text.trim()).filter(Boolean)) {
-          await target.query(statement);
+        const statements = ddl.split(";\n")
+          .map((text) => text.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").replace(/;\s*$/, "").trim())
+          .filter(Boolean);
+        for (const statement of statements) {
+          try {
+            await target.query(statement);
+          } catch (error) {
+            // --init runs every file again; a column an earlier run added is already there.
+            if (error?.code === "ER_DUP_FIELDNAME") continue;
+            throw error;
+          }
         }
       }
       console.log(`Dedicated billing schema initialized (${files.join(", ")})`);

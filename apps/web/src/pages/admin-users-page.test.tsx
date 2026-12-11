@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import type { PublicUser } from "@/types/auth";
 import { LocaleProvider } from "@/i18n/locale-provider";
@@ -26,6 +26,7 @@ const ADMIN: PublicUser = {
   updatedAt: "2026-10-01T00:00:00.000Z",
 };
 const MEMBER: PublicUser = { ...ADMIN, id: "user-1", email: "user@innoscale.cn", name: "Member", role: "user" };
+let suspensions: Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }> = [];
 
 function LocationProbe() {
   return <output data-testid="location">{useLocation().pathname}</output>;
@@ -49,12 +50,17 @@ beforeEach(() => {
   auth.user = MEMBER;
   auth.isAuthDisabled = false;
   auth.isLoading = false;
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
-    new Response(JSON.stringify({ users: [ADMIN, MEMBER], singleAdmin: true }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
-  ));
+  suspensions = [];
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url === "/api/admin/billing/suspensions") return json({ suspensions });
+    if (url === "/api/admin/billing/suspension" && init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body)) as { userId: string; suspended: boolean; reason: string };
+      suspensions = body.suspended ? [{ userId: body.userId, suspendedAt: "2026-12-11T02:00:00.000Z", suspendedReason: body.reason }] : [];
+      return json({ userId: body.userId, suspended: body.suspended, releasedSandboxes: 1 });
+    }
+    return json({ users: [ADMIN, MEMBER], singleAdmin: true });
+  }));
 });
 
 afterEach(() => {
@@ -90,5 +96,37 @@ describe("AdminUsersPage", () => {
     expect(deleteButtons[1]).toBeEnabled();
     expect(screen.getByText("2 account(s)")).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/admin/users", expect.objectContaining({ credentials: "include" }));
+  });
+
+  it("suspends a user's billing with a reason, then resumes it", async () => {
+    auth.user = ADMIN;
+    vi.stubGlobal("prompt", vi.fn().mockReturnValue("abuse"));
+    renderAt();
+    const suspend = await screen.findAllByRole("button", { name: "Suspend billing" });
+    fireEvent.click(suspend[1]);
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith("/api/admin/billing/suspension", expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ userId: "user-1", suspended: true, reason: "abuse" }),
+      })),
+    );
+    expect(await screen.findByRole("button", { name: "Resume billing" })).toBeInTheDocument();
+    expect(screen.getByText("Suspended")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resume billing" }));
+    await waitFor(() =>
+      expect(fetch).toHaveBeenCalledWith("/api/admin/billing/suspension", expect.objectContaining({
+        body: JSON.stringify({ userId: "user-1", suspended: false, reason: "" }),
+      })),
+    );
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Suspend billing" })).toHaveLength(2));
+  });
+
+  it("does not suspend without a reason", async () => {
+    auth.user = ADMIN;
+    vi.stubGlobal("prompt", vi.fn().mockReturnValue(""));
+    renderAt();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Suspend billing" }))[1]);
+    expect(fetch).not.toHaveBeenCalledWith("/api/admin/billing/suspension", expect.anything());
   });
 });

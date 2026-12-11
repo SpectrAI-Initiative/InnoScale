@@ -11,6 +11,14 @@ export class InsufficientCreditsError extends Error {
   }
 }
 
+/** An administrator suspended the billing account: refused like an empty balance, whatever the balance is. */
+export class BillingSuspendedError extends InsufficientCreditsError {
+  constructor(readonly suspendedAt: string, readonly suspendedReason: string | null) {
+    super();
+    this.message = "Billing account suspended";
+  }
+}
+
 export type ReplyUsage =
   | { status: "settled"; tokens: number; credits: number }
   | { status: "pending"; tokens?: number; credits?: number };

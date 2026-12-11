@@ -471,6 +471,36 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(api.get).toHaveBeenCalledWith("ws-1", "ses-1", expect.anything());
   });
 
+  it("says an administrator suspended the billing account, without arrears or a top-up link", async () => {
+    const suspendedByAdmin: AgentBillingInfo = {
+      status: "suspended",
+      reason: "account_suspended",
+      balance: null,
+      currency: null,
+      since: "2026-12-11T02:00:00.000Z",
+      retainedUntil: null,
+      rechargeUrl: "/workspace/ws-1?view=settings",
+    };
+    const api = runtimeApi({
+      get: vi.fn().mockRejectedValue(
+        new AgentRuntimeError("billing_rejected", "计费账户已停用", 402, "/runtime", { billing: suspendedByAdmin }),
+      ),
+    });
+    gatewayResponse(402, { error: "suspended", code: "billing_rejected" });
+    await mountApp(api);
+    await throughGateway();
+
+    const card = await screen.findByTestId("agent-runtime-card");
+    expect(card).toHaveTextContent("计费账户已停用，无法启动 Agent 会话");
+    expect(card).toHaveTextContent("管理员停用了你的计费账户");
+    expect(card).toHaveTextContent("停用时间");
+    expect(card).not.toHaveTextContent("已欠费");
+    expect(screen.queryByRole("link", { name: "前往充值" })).toBeNull();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+    expect(screen.getByTestId("agent-runtime-billing")).toHaveTextContent("计费已停用");
+    expect(document.getElementById("opencode-slot")).toBeNull();
+  });
+
   it("starts the sandbox again when the user settled Billing", async () => {
     const api = runtimeApi({ get: vi.fn().mockRejectedValue(arrears()), continue: vi.fn().mockResolvedValue(ready()) });
     gatewayResponse(402);

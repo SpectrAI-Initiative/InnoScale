@@ -741,6 +741,9 @@ export const billingAccounts = mysqlTable("billing_accounts", {
   userId: id("user_id").primaryKey().references(() => users.id),
   balanceCredits: bigint("balance_credits", { mode: "number" }).notNull().default(0),
   reservedCredits: bigint("reserved_credits", { mode: "number" }).notNull().default(0),
+  /** Set while an administrator has suspended the account: nothing may be consumed, whatever the balance. */
+  suspendedAt: ts("suspended_at"),
+  suspendedReason: varchar("suspended_reason", { length: 200 }),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 });
 

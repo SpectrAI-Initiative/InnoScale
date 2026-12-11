@@ -1,4 +1,5 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { billingAdminRoutesPlugin } from "./billing/admin-routes";
 import { bindingPlugin } from "./binding/plugin";
 import { runtimeRoutesPlugin } from "./binding/runtime-routes";
 import { sandboxRoutesPlugin } from "./broker/routes";
@@ -76,6 +77,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           runtimeSessions: deps.runtimeSessions,
         }),
     });
+    if (options.withProduct !== false) {
+      const ledger = await import("@/lib/billing/ledger");
+      const broker = deps.sandboxBroker;
+      await app.register(billingAdminRoutesPlugin, {
+        authenticate: deps.authenticate,
+        setSuspension: ledger.setBillingSuspension,
+        listSuspended: ledger.listSuspendedAccounts,
+        releaseSandboxes: broker ? (userId, why) => broker.releaseAllForUser(userId, "billing_suspended", why) : undefined,
+      });
+    }
     if (deps.sandboxBroker) {
       await app.register(sandboxRoutesPlugin, {
         authenticate: deps.authenticate,

@@ -1,18 +1,19 @@
 import type { BillingTx } from "./access-keys";
 import { freeGrantPolicy } from "./config";
 import { billingPeriodId, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db as businessDb } from "@/lib/db";
 import { billingDb as db, ensureBillingSubject } from "./database";
 import { billingAccounts, billingLedger, billingPeriodGrants, billingReservations, users } from "@/lib/db/schema";
 import {
+  BillingSuspendedError,
   InsufficientCreditsError,
   type AgentBillingAttribution,
 } from "@/lib/runtime/billing-contract/types";
 import { ensureModelApiKeyForUser } from "./model-api-keys";
 
-export { InsufficientCreditsError, type AgentBillingAttribution };
+export { BillingSuspendedError, InsufficientCreditsError, type AgentBillingAttribution };
 
 /** Serialize all wallet mutations on the account row, including duplicate requests. */
 export async function grantCredits(
@@ -69,8 +70,62 @@ export async function getUsage(userId: string) {
     balanceCredits: account?.balanceCredits ?? 0,
     reservedCredits: account?.reservedCredits ?? 0,
     availableCredits: account?.balanceCredits ?? 0,
+    suspendedAt: account?.suspendedAt ?? null,
+    suspendedReason: account?.suspendedReason ?? null,
     tokensPerCredit: TOKENS_PER_CREDIT, entries,
   };
+}
+
+/** The billing accounts an administrator has suspended, newest first. */
+export async function listSuspendedAccounts(): Promise<Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }>> {
+  const rows = await db.select({
+    userId: billingAccounts.userId,
+    suspendedAt: billingAccounts.suspendedAt,
+    suspendedReason: billingAccounts.suspendedReason,
+  }).from(billingAccounts).where(isNotNull(billingAccounts.suspendedAt));
+  return rows
+    .map((row) => ({ userId: row.userId, suspendedAt: row.suspendedAt as string, suspendedReason: row.suspendedReason ?? null }))
+    .sort((a, b) => b.suspendedAt.localeCompare(a.suspendedAt));
+}
+
+/** Throws `BillingSuspendedError` (a 402, like an empty balance) while the account is suspended. */
+export function assertNotSuspended(usage: { suspendedAt: string | null; suspendedReason: string | null }): void {
+  if (usage.suspendedAt) throw new BillingSuspendedError(usage.suspendedAt, usage.suspendedReason);
+}
+
+/**
+ * Suspends or resumes a billing account. Suspension refuses every new use of
+ * credit whatever the balance; it does not touch the balance. Each change is
+ * kept in the ledger as a zero-credit entry naming who made it and why.
+ * Returns whether anything changed.
+ */
+export async function setBillingSuspension(
+  userId: string,
+  input: { suspended: boolean; actorUserId: string; reason: string },
+): Promise<{ changed: boolean; suspendedAt: string | null }> {
+  const reason = input.reason.trim();
+  if (input.suspended && !reason) throw new Error("A reason is required to suspend a billing account");
+  if (reason.length > 200) throw new RangeError("The reason is longer than 200 characters");
+  const [target] = await businessDb.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
+  if (!target) throw new Error("Billing user not found");
+  await ensureBillingSubject(userId);
+  await ensureBillingSubject(input.actorUserId);
+  return db.transaction(async (tx) => {
+    const account = await lockAccount(tx, userId);
+    if (!!account.suspendedAt === input.suspended) return { changed: false, suspendedAt: account.suspendedAt ?? null };
+    const now = new Date().toISOString();
+    const suspendedAt = input.suspended ? now : null;
+    await tx.update(billingAccounts)
+      .set({ suspendedAt, suspendedReason: input.suspended ? reason : null, updatedAt: now })
+      .where(eq(billingAccounts.userId, userId));
+    await tx.insert(billingLedger).values({
+      id: nanoid(), userId, idempotencyKey: `${input.suspended ? "suspend" : "resume"}:${nanoid()}`,
+      kind: input.suspended ? "account_suspended" : "account_resumed",
+      deltaCredits: 0, balanceCredits: account.balanceCredits,
+      actorUserId: input.actorUserId, reason: reason || null,
+    });
+    return { changed: true, suspendedAt };
+  });
 }
 
 export async function ensurePeriodFreeGrant(userId: string, now = new Date()) {

@@ -6,6 +6,8 @@ async function main() {
   const config = loadConfig();
   const { runMigrations } = await import("@/lib/db/migrate");
   await runMigrations();
+  const { assertBillingSchema } = await import("@/lib/billing/database");
+  await assertBillingSchema();
   const { createProductionDeps } = await import("./deps");
   const deps: AppDeps = await createProductionDeps(config);
   const { buildApp } = await import("./app");

@@ -44,7 +44,9 @@ export type ReleaseReason =
   | "orphan"
   | "crash"
   /** The sandbox's relay token expired or the platform keys were rotated. */
-  | "credentials_expired";
+  | "credentials_expired"
+  /** An administrator suspended the user's billing account. */
+  | "billing_suspended";
 
 export interface SandboxRecord {
   id: string;

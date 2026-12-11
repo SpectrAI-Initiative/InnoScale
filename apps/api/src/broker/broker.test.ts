@@ -276,6 +276,37 @@ describe("SandboxBroker.ensure", () => {
     expect(provider.created).toHaveLength(2);
   });
 
+  it("releases every live sandbox of a suspended user, paused ones too, and leaves other users alone", async () => {
+    const checkpoint = vi.fn().mockResolvedValue({ checkpointId: "cp-1" });
+    const { broker, store } = setup({}, { checkpoints: { checkpoint } });
+    const bound = await broker.ensure(req("u1", "s1"));
+    const paused = await broker.ensure(req("u1", "s2"));
+    await broker.pause({ sessionId: "s2", reason: "idle_ttl", force: true });
+    const other = await broker.ensure(req("u2", "s3"));
+    const before = checkpoint.mock.calls.length;
+
+    expect(await broker.releaseAllForUser("u1", "billing_suspended", "suspended")).toBe(2);
+
+    for (const id of [bound.sandboxId, paused.sandboxId]) {
+      const row = (await store.get(id))!;
+      expect(row.status).toBe("terminated");
+      expect(row.releaseReason).toBe("billing_suspended");
+    }
+    // Only the bound one: pausing already checkpointed the other.
+    expect(checkpoint.mock.calls.length - before).toBe(1);
+    expect((await store.get(other.sandboxId))!.status).toBe("bound");
+    await expect(broker.wake("s2")).rejects.toBeInstanceOf(SandboxNotFoundError);
+    expect(await broker.releaseAllForUser("u1", "billing_suspended", "again")).toBe(0);
+  });
+
+  it("releases a suspended user's sandbox even when its checkpoint fails", async () => {
+    const checkpoint = vi.fn().mockRejectedValue(new Error("disk full"));
+    const { broker, store } = setup({}, { checkpoints: { checkpoint } });
+    const first = await broker.ensure(req("u1", "s1"));
+    expect(await broker.releaseAllForUser("u1", "billing_suspended", "suspended")).toBe(1);
+    expect((await store.get(first.sandboxId))!.status).toBe("terminated");
+  });
+
   it("replaces a sandbox whose runtime died instead of returning a dead endpoint", async () => {
     const { broker, provider, store } = setup();
     const first = await broker.ensure(req("u1", "s1"));

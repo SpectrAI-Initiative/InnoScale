@@ -35,6 +35,8 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
   const format = useFormatter();
   const now = useMinuteClock();
   const suspended = billing?.status === "suspended";
+  // An administrator's suspension, not arrears: there is nothing to top up and no arrears to count.
+  const accountSuspended = billing?.reason === "account_suspended";
 
   const duration = (() => {
     if (!billing?.since) return null;
@@ -54,6 +56,19 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
   actions.push({ label: suspended || interrupted ? t("billingSettled") : t("retry"), onClick: onRetry });
 
   const date = (value: string) => format.dateTime(new Date(value), { dateStyle: "medium", timeStyle: "short" });
+
+  if (accountSuspended) {
+    return (
+      <RuntimeNoticeCard
+        kind="billing"
+        title={t("billingAccountSuspendedTitle")}
+        body={t("billingAccountSuspendedBody")}
+        actions={[{ label: t("retry"), onClick: onRetry }]}
+      >
+        {billing?.since && <NoticeRow label={t("billingAccountSuspendedSince")}>{date(billing.since)}</NoticeRow>}
+      </RuntimeNoticeCard>
+    );
+  }
 
   return (
     <RuntimeNoticeCard

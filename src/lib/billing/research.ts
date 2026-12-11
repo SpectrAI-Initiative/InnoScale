@@ -4,7 +4,7 @@ import { deepResearchSessions, workspaces } from "@/lib/db/schema";
 import { withResearchUsage } from "./research-reply-usage";
 import { billingEnforced, withBillingUser } from "./model";
 import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
-import { ensurePeriodFreeGrant, getUsage } from "./ledger";
+import { assertNotSuspended, ensurePeriodFreeGrant, getUsage } from "./ledger";
 async function researchOwner(sessionId: string) {
   const [row] = await db.select({ title: deepResearchSessions.title, userId: workspaces.ownerUserId }).from(deepResearchSessions)
     .innerJoin(workspaces, eq(deepResearchSessions.workspaceId, workspaces.id))
@@ -15,7 +15,9 @@ async function researchOwner(sessionId: string) {
 export async function requireResearchCredits(sessionId: string) {
   const { userId } = await researchOwner(sessionId);
   await ensurePeriodFreeGrant(userId);
-  if ((await getUsage(userId)).balanceCredits <= 0) throw new InsufficientCreditsError();
+  const usage = await getUsage(userId);
+  assertNotSuspended(usage);
+  if (usage.balanceCredits <= 0) throw new InsufficientCreditsError();
   return userId;
 }
 export async function withResearchBilling<T>(sessionId: string, work: () => Promise<T>): Promise<T> {

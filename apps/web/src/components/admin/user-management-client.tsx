@@ -17,8 +17,12 @@ export function UserManagementClient() {
     "/api/admin/users",
     fetcher,
   );
+  const { data: billing, mutate: mutateBilling } = useSWR<{
+    suspensions: Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }>;
+  }>("/api/admin/billing/suspensions", fetcher);
   const [error, setError] = useState("");
   const singleAdmin = data?.singleAdmin ?? false;
+  const suspensions = new Map((billing?.suspensions ?? []).map((row) => [row.userId, row]));
 
   async function request(path: string, init: RequestInit) {
     const res = await fetch(path, {
@@ -46,6 +50,28 @@ export function UserManagementClient() {
       mutate();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update user");
+    }
+  }
+
+  /**
+   * A suspended billing account cannot use compute whatever its balance; its
+   * running sandboxes are stopped (after a checkpoint) when it is suspended.
+   */
+  async function setBillingSuspended(userId: string, suspended: boolean) {
+    let reason = "";
+    if (suspended) {
+      reason = window.prompt("Reason for suspending billing (kept in the billing ledger, not shown to the user):")?.trim() ?? "";
+      if (!reason) return;
+    }
+    setError("");
+    try {
+      await request("/api/admin/billing/suspension", {
+        method: "PATCH",
+        body: JSON.stringify({ userId, suspended, reason }),
+      });
+      mutateBilling();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update billing");
     }
   }
 
@@ -102,6 +128,7 @@ export function UserManagementClient() {
                     <th className="py-2 pr-4 font-medium">User</th>
                     <th className="py-2 pr-4 font-medium">Role</th>
                     <th className="py-2 pr-4 font-medium">Active</th>
+                    <th className="py-2 pr-4 font-medium">Billing</th>
                     <th className="py-2 pr-4 font-medium">Last login</th>
                     <th className="py-2 text-right font-medium">Actions</th>
                   </tr>
@@ -141,6 +168,28 @@ export function UserManagementClient() {
                             {user.isActive ? "Active" : "Disabled"}
                           </Badge>
                         </div>
+                      </td>
+                      <td className="py-3 pr-4">
+                        {(() => {
+                          const suspension = suspensions.get(user.id);
+                          return (
+                            <div className="flex items-center gap-2">
+                              <Badge
+                                variant={suspension ? "outline" : "secondary"}
+                                title={suspension ? `${new Date(suspension.suspendedAt).toLocaleString()} · ${suspension.suspendedReason ?? ""}` : undefined}
+                              >
+                                {suspension ? "Suspended" : "Active"}
+                              </Badge>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setBillingSuspended(user.id, !suspension)}
+                              >
+                                {suspension ? "Resume billing" : "Suspend billing"}
+                              </Button>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 pr-4 text-muted-foreground">
                         {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}

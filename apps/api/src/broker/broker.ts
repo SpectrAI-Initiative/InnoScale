@@ -1156,8 +1156,20 @@ export class SandboxBroker {
    * L1 export); a checkpoint that fails cannot keep it, because without
    * working credentials the session cannot talk to the model at all.
    */
-  private async retire(record: SandboxRecord, why: string): Promise<void> {
-    this.log.warn("replacing a sandbox whose credentials no longer work", { sandboxId: record.id, why });
+  /**
+   * Releases every live sandbox of a user, checkpointing first where it can
+   * (a sandbox whose checkpoint fails is released anyway). Their relay tokens
+   * stop working with them, and a paused one can no longer be woken.
+   * Returns how many were released.
+   */
+  async releaseAllForUser(userId: string, reason: ReleaseReason, why: string): Promise<number> {
+    const records = await this.store.listByUser(userId, LIVE_STATUSES);
+    for (const record of records) await this.retire(record, why, reason);
+    return records.length;
+  }
+
+  private async retire(record: SandboxRecord, why: string, reason: ReleaseReason = "credentials_expired"): Promise<void> {
+    this.log.warn("releasing a sandbox that may no longer run", { sandboxId: record.id, why, reason });
     if (record.status === "paused") {
       // Pausing already checkpointed it.
       if (record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
@@ -1167,13 +1179,13 @@ export class SandboxBroker {
         statusDetail: why,
         endpoint: null,
         releasedAt: nowIso,
-        releaseReason: "credentials_expired",
+        releaseReason: reason,
         updatedAt: nowIso,
       });
-      await this.event("released", record.id, record.userId, record.sessionId, { reason: "credentials_expired", why });
+      await this.event("released", record.id, record.userId, record.sessionId, { reason, why });
       return;
     }
-    const input: ReleaseInput = { sandboxId: record.id, userId: record.userId, reason: "credentials_expired" };
+    const input: ReleaseInput = { sandboxId: record.id, userId: record.userId, reason };
     try {
       await this.release(input);
     } catch (error) {
