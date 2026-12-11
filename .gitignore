@@ -76,6 +76,7 @@ batch-test-logs/
 
 # TLS private material and local cloud credentials
 /deploy/tls/
+/deploy/tls-download/
 /deploy/tls-local/
 SecretKey.csv
 

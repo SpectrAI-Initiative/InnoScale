@@ -32,16 +32,34 @@ export function createMysqlOidcRepository(pool: Pool): OidcRepository {
       throw error;
     } finally { connection.release(); }
   }
+  function identityLookupKeys(identity: Identity): Array<{ issuer: string; subject: string }> {
+    const keys = [{ issuer: identity.issuer, subject: identity.subject }];
+    // HTTPS cutover keeps the Keycloak subject but changes the browser issuer.
+    // Look up the pre-cutover http:// row so existing users can sign in once.
+    if (identity.issuer.startsWith("https://")) {
+      keys.push({ issuer: `http://${identity.issuer.slice("https://".length)}`, subject: identity.subject });
+    }
+    return keys;
+  }
+
   async function findIdentity(connection: Connection, identity: Identity) {
-    const [row] = await rows<IdentityRow>(connection,
-      `SELECT u.id,u.role,u.is_active,u.name,i.issuer,i.subject FROM oidc_identities i
-       INNER JOIN users u ON u.id=i.user_id WHERE i.id=? FOR UPDATE`,
-      [digest(JSON.stringify([identity.issuer, identity.subject]))]);
-    if (!row) return null;
-    if (!row.is_active || row.issuer !== identity.issuer || row.subject !== identity.subject) throw new Error("Identity is unavailable");
-    const now = new Date().toISOString();
-    await connection.query("UPDATE users SET last_login_at=?,updated_at=? WHERE id=?", [now, now, row.id]);
-    return { id: row.id, role: row.role, needsNickname: !row.name.trim() };
+    for (const key of identityLookupKeys(identity)) {
+      const oldId = digest(JSON.stringify([key.issuer, key.subject]));
+      const [row] = await rows<IdentityRow>(connection,
+        `SELECT u.id,u.role,u.is_active,u.name,i.issuer,i.subject FROM oidc_identities i
+         INNER JOIN users u ON u.id=i.user_id WHERE i.id=? FOR UPDATE`,
+        [oldId]);
+      if (!row) continue;
+      if (!row.is_active || row.subject !== identity.subject) throw new Error("Identity is unavailable");
+      if (row.issuer !== identity.issuer) {
+        const nextId = digest(JSON.stringify([identity.issuer, identity.subject]));
+        await connection.query("UPDATE oidc_identities SET id=?, issuer=? WHERE id=?", [nextId, identity.issuer, oldId]);
+      }
+      const now = new Date().toISOString();
+      await connection.query("UPDATE users SET last_login_at=?,updated_at=? WHERE id=?", [now, now, row.id]);
+      return { id: row.id, role: row.role, needsNickname: !row.name.trim() };
+    }
+    return null;
   }
   return {
     async save(tx) {
