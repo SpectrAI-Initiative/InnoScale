@@ -25,8 +25,8 @@ case "$name" in
   n2-local) kvs=("SANDBOX_MODE=local_exec"); expect_down=1 ;;
   # N2: the docker provider with SANDBOX_DOCKER_ALLOWED left out: the default must refuse.
   n2-default) kvs=("SANDBOX_PROVIDER=docker" "-SANDBOX_DOCKER_ALLOWED"); expect_down=1 ;;
-  # L3: one message a page and a 0.8s export budget: the budget runs out before the pages do.
-  l1-budget) kvs=("L1_SYNC_PAGE_LIMIT=1" "L1_SYNC_BUDGET_MS=800") ;;
+  # L3: one message a page and a 0.2s export budget: a page takes ~25ms, so the budget runs out before 30 pages do.
+  l1-budget) kvs=("L1_SYNC_PAGE_LIMIT=1" "L1_SYNC_BUDGET_MS=200") ;;
   # G3: forced deny rules the Gateway merges into every session it creates or updates.
   force-deny) kvs=("OPENCODE_FORCE_DENY=webfetch") ;;
   # S6: relay-prep binds a session (no restart); relay-rotate restarts with a new RELAY_KEY.

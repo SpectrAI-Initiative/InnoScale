@@ -14,7 +14,7 @@ Run with the api restarted accordingly and ACCEPT_GATE_ENV set to the same name
   n2-docker   SANDBOX_PROVIDER=docker, not allowed → N2 (api refuses to start)
   n2-local    SANDBOX_MODE=local_exec            → N2 (api refuses to start)
   n2-default  docker provider, SANDBOX_DOCKER_ALLOWED unset → N2 (the default is false)
-  l1-budget   one message a page, 0.8s export budget → L3 (budget exceeded marks truncated)
+  l1-budget   one message a page, 0.2s export budget → L3 (budget exceeded marks truncated)
   force-deny  OPENCODE_FORCE_DENY=webfetch        → G3 (forced deny rules are merged in)
   relay-prep  no restart: binds a session         → S6 (then relay-rotate rotates RELAY_KEY)
   relay-rotate RELAY_KEY replaced                 → S6 (a sandbox with stale relay credentials is replaced)
@@ -468,22 +468,22 @@ def test_G3_forced_deny_rules_are_merged_into_new_and_updated_sessions(api, work
     sid = new_session(api, workspace_id, "G3-deny")
     continue_ready(api, workspace_id, sid)
     created = gateway(api, "POST", "/api/opencode/api/session", sid,
-                      body={"title": "G3 deny", "permissions": [{"permission": "webfetch", "pattern": "*", "action": "allow"}]})
+                      body={"title": "G3 deny", "permissions": [{"action": "webfetch", "resource": "*", "effect": "allow"}]})
     new_id = ((created["body"] or {}).get("data") or created["body"] or {}).get("id")
     on_create = gateway(api, "GET", f"/api/opencode/api/session/{new_id}", sid)
     patched = gateway(api, "PATCH", f"/api/opencode/api/session/{new_id}", sid,
-                      body={"permissions": [{"permission": "webfetch", "pattern": "*", "action": "allow"}]})
+                      body={"permissions": [{"action": "webfetch", "resource": "*", "effect": "allow"}]})
     on_patch = gateway(api, "GET", f"/api/opencode/api/session/{new_id}", sid)
 
     def denies(result) -> bool:
-        return any(r.get("permission") == "webfetch" and r.get("action") == "deny" for r in _rules(result))
+        return any(r.get("action") == "webfetch" and r.get("effect") == "deny" for r in _rules(result))
 
     def deny_wins(result) -> bool:
-        rules = [r for r in _rules(result) if r.get("permission") == "webfetch"]
-        return bool(rules) and rules[-1].get("action") == "deny"
+        rules = [r for r in _rules(result) if r.get("action") == "webfetch"]
+        return bool(rules) and rules[-1].get("effect") == "deny"
 
-    record(evidence, "G3 deny", created=created["status"], rulesOnCreate=_rules(on_create), patched=patched["status"], rulesOnPatch=_rules(on_patch))
-    assert created["status"] in (200, 201) and patched["status"] in (200, 204)
+    record(evidence, "G3 deny", created=[created["status"], clip(created["text"], 400)], rulesOnCreate=_rules(on_create), patched=patched["status"], rulesOnPatch=_rules(on_patch))
+    assert created["status"] in (200, 201) and patched["status"] in (200, 204), [created["text"][:300], patched["text"][:300]]
     assert denies(on_create) and deny_wins(on_create), "a forced deny must be merged into a new session and win over an allow"
     assert denies(on_patch) and deny_wins(on_patch), "replacing the rules cannot drop a forced deny"
 
@@ -521,7 +521,17 @@ def test_S6_rotated_relay_key_replaces_the_sandbox_on_continue(api, workspace_id
     boxes = active_for(api, sid)
     old = sandbox_row(prepared["sandboxId"])
     new = sandbox_row(boxes[0]["sandboxId"]) if boxes else {}
-    reply = sandbox_shell(api, sid, final["opencodeSessionId"], "echo relay-ok-after-rotation")
+    try:
+        reply = sandbox_shell(api, sid, final["opencodeSessionId"], "echo relay-ok-after-rotation")
+    except AssertionError as error:
+        logs = subprocess.run(["docker", "logs", "--since", "10m", "innoscale-api-1"], capture_output=True, text=True).stdout
+        relay = [line[:300] for line in logs.splitlines() if "relay" in line.lower() or "statusCode\":401" in line][-30:]
+        history = gateway(api, "GET", f"/api/opencode/api/session/{final['opencodeSessionId']}/message?order=desc&limit=6", sid)
+        turns = [[x.get("type"), x.get("outcome"), x.get("error"),
+                  [(p.get("type"), p.get("name"), (p.get("text") or json.dumps(p.get("state") or {}))[:600]) for p in x.get("content") or []]]
+                 for x in (history["body"] or {}).get("data") or []]
+        record(evidence, "S6 no reply", relayLog=relay, history=turns)
+        reply = ""
     record(evidence, "S6 rotated", cont=[cont.status, clip(cont.body)], old={k: old[k] for k in ("status", "release_reason", "credential_key_id")},
            new={k: new.get(k) for k in ("id", "status", "credential_key_id")}, reply=reply)
     RELAY_PREP.unlink()

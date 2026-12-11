@@ -52,6 +52,10 @@ def sandbox_shell(api: BrowserApi, sid: str, oc: str, command: str, timeout: flo
     """Have the agent run one shell command in its sandbox; return that command's output."""
     done = f"__done_{secrets.token_hex(4)}"
     full = f"{command}; echo {done}"
+    # A page showing this session mounts the probe App, which sets shell to "ask"; nobody would answer it.
+    allowed = gateway(api, "PATCH", f"/api/opencode/api/session/{oc}", sid,
+                      body={"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]})
+    assert allowed["status"] in (200, 204), allowed["text"][:300]
     sent = api.gateway_prompt(sid, oc, f"Run this exact shell command and show me its full output, nothing else:\n{full}")
     assert sent.status in (200, 202, 204), clip(sent.text)
     deadline = time.monotonic() + timeout

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -70,6 +71,9 @@ def require_auth(cfg: AcceptConfig) -> AcceptConfig:
 
 def _start_clean(drv: WebDriver, who: str) -> None:
     """Each case owns its sandboxes: a failed case must not leave the 2-per-user cap full for the next."""
+    # relay-prep leaves a live sandbox for relay-rotate to find after the api restarts with a new key.
+    if os.environ.get("ACCEPT_GATE_ENV") in ("relay-prep", "relay-rotate"):
+        return
     try:
         released = BrowserApi(drv).release_all_sandboxes()
         if released:
