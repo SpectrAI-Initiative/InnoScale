@@ -132,7 +132,8 @@ def test_third_session_hits_quota_card_then_release_frees_slot(
             buttons = driver.find_elements(By.XPATH, "//button[contains(.,'重试') or contains(.,'Retry')]")
             assert buttons, "quota card has no retry button"
             buttons[0].click()
-            WebDriverWait(driver, 30).until(lambda d: runtime.status() != "quota_exceeded")
+            # 重试 passes through resolving before it lands; decide only once it has.
+            WebDriverWait(driver, 30).until(lambda d: runtime.status() not in {"quota_exceeded", "resolving", ""})
             record(evidence, "quota retry after free slot", uiStatus=runtime.status())
         if runtime.status() == "cold":
             runtime.click_continue()

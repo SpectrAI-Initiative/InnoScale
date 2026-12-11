@@ -163,16 +163,16 @@ def test_P7_sandbox_cpu_saturation_does_not_load_the_app_host(driver, api: Brows
     during: list[float] = []
     sampler = threading.Thread(target=lambda: [during.append(_host_busy_pct(10)) for _ in range(4)])
     sampler.start()
-    turn = app.run(
-        "Use your shell tool to run exactly this command, then reply done: "
-        "head -1 /proc/stat; for i in $(seq $(nproc)); do timeout 30 sh -c 'while :; do :; done' & done; wait; head -1 /proc/stat; nproc",
-        timeout=150,
-    )
-    sampler.join()
-    from lib.pages.probe_app import shell_outputs
+    # The load is started through the sandbox's own process API (envd), not through the model: the
+    # model may refuse a command whose only purpose is to saturate every core. It runs inside the
+    # sandbox either way, which is all P7 is about.
+    from lib.cloud import sandbox_exec, sandbox_row
 
-    oc = api.runtime_get(workspace_id, sid).body["opencodeSessionId"]
-    out = (shell_outputs(api, sid, oc) or [("", "")])[-1][1]
+    ref = sandbox_row(next(b["id"] for b in my_sandboxes(api) if b.get("status") in ("bound", "busy")))["provider_ref"]
+    load = ("head -1 /proc/stat; for i in $(seq $(nproc)); do timeout 30 sh -c 'while :; do :; done' & done; "
+            "wait; head -1 /proc/stat; nproc")
+    code, out = sandbox_exec(ref, load, timeout=90)
+    sampler.join()
     stats = [[int(x) for x in line.split()[1:]] for line in out.splitlines() if line.startswith("cpu ")]
     sandbox_busy = None
     if len(stats) == 2:
@@ -180,9 +180,9 @@ def test_P7_sandbox_cpu_saturation_does_not_load_the_app_host(driver, api: Brows
         idle = (stats[1][3] + stats[1][4]) - (stats[0][3] + stats[0][4])
         sandbox_busy = round(100.0 * (1 - idle / max(1, total)), 1)
     record(evidence, "P7", sandboxBusyPct=sandbox_busy, sandboxCpus=out.strip().splitlines()[-1:] if out else None,
-           baselineHostBusyPct=baseline, duringHostBusyPct=during, tools=turn.tools, lastEnd=turn.last_end)
+           baselineHostBusyPct=baseline, duringHostBusyPct=during, exitCode=code)
     log.info("P7 sandbox busy %% %s; host busy %% baseline %s during %s", sandbox_busy, baseline, during)
-    assert turn.tools, "the shell tool must have run in the sandbox"
+    assert code == 0, f"the load must have run in the sandbox (exit {code})"
     assert sandbox_busy is not None and sandbox_busy >= 80, f"the sandbox CPU must really be saturated ({sandbox_busy}%)"
     api.release(sid, force=True)
 
