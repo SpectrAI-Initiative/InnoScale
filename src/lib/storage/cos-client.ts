@@ -62,10 +62,20 @@ function authorization(
   ].join("&");
 }
 
+/**
+ * Build the COS object host / signature Pathname / request URL.
+ *
+ * The signed Pathname must keep Unicode (and spaces) as UTF-8 code points;
+ * percent-encoding that Pathname causes SignatureDoesNotMatch (pre failed on
+ * `…/默认空间/.keep` when creating the AGS workspace marker). The HTTP URL
+ * still percent-encodes each path segment for the wire request.
+ */
 function objectUrl(config: CosConfig, key: string): { host: string; pathname: string; href: string } {
   const host = `${config.bucket}.cos.${config.region}.myqcloud.com`;
-  const pathname = `/${key.split("/").map(encodeURIComponent).join("/")}`;
-  return { host, pathname, href: `https://${host}${pathname}` };
+  const normalized = key.replace(/^\/+/, "");
+  const pathname = `/${normalized}`;
+  const hrefPath = `/${normalized.split("/").map(encodeURIComponent).join("/")}`;
+  return { host, pathname, href: `https://${host}${hrefPath}` };
 }
 
 function etagFrom(headers: Headers): string | null {
