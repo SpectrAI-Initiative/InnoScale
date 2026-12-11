@@ -1,4 +1,4 @@
-# syntax=docker.m.daocloud.io/docker/dockerfile:1.7
+# syntax=docker.io/docker/dockerfile:1.7
 # Control plane image (apps/api). Built from the repository root so it can
 # compile shared modules under src/lib. drizzle/ is copied for startup migrations:
 #   docker build -f apps/api/Dockerfile -t innoscale-api .

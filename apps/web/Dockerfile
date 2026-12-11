@@ -1,4 +1,4 @@
-# syntax=docker.m.daocloud.io/docker/dockerfile:1.7
+# syntax=docker.io/docker/dockerfile:1.7
 # SPA shell (apps/web) + official OpenCode App static builds.
 # Built from the repository root:
 #   docker build -f apps/web/Dockerfile -t innoscale-web .
