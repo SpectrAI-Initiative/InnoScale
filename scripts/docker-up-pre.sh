@@ -111,6 +111,8 @@ docker run --rm --env-file "$env_file" \
 
 echo "==> starting gateway + web + api (business schema migrates when api starts)"
 "${compose[@]}" up -d web api gateway
+# Nginx resolves web/api once at start; rebuilt containers get new addresses.
+"${compose[@]}" restart gateway
 
 publish_port="$(read_env_value PUBLISH_PORT)"; publish_port="${publish_port:-80}"
 for _ in $(seq 1 60); do
