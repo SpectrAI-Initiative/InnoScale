@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { clampSidebarWidth } from "./use-workspace-sidebar-layout";
+import {
+  clampSidebarWidth,
+  RAIL_COLLAPSE_SNAP,
+  resolveLeftRailWidth,
+} from "./use-workspace-sidebar-layout";
 
 describe("clampSidebarWidth", () => {
   it("clamps the left rail between 150 and 420", () => {
@@ -17,5 +21,17 @@ describe("clampSidebarWidth", () => {
     expect(clampSidebarWidth("right", 100, 1400)).toBe(260);
     expect(clampSidebarWidth("right", 520, 1400)).toBe(520);
     expect(clampSidebarWidth("right", 1200, 1400)).toBe(800);
+  });
+});
+
+describe("resolveLeftRailWidth", () => {
+  it("snaps to collapse below the shared edge threshold", () => {
+    expect(resolveLeftRailWidth(RAIL_COLLAPSE_SNAP - 1)).toBe("collapse");
+    expect(resolveLeftRailWidth(0)).toBe("collapse");
+  });
+
+  it("keeps resizing at or above the threshold", () => {
+    expect(resolveLeftRailWidth(RAIL_COLLAPSE_SNAP)).toBe("resize");
+    expect(resolveLeftRailWidth(246)).toBe("resize");
   });
 });

@@ -130,12 +130,9 @@ echo "==> checking dependencies"
 assert_database_ready
 assert_oidc_issuer_ready
 
-base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
+base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
 export BASE_IMAGE="$base_image"
-if ! docker image inspect "$base_image" >/dev/null 2>&1; then
-  echo "==> base image missing, building $base_image"
-  bash "$root/scripts/docker-build-base.sh"
-fi
+echo "==> using BASE_IMAGE=$BASE_IMAGE"
 
 # Once TLS material exists the HTTPS Nginx front has to stay in every start.
 # Otherwise use the HTTP gateway so /auth stays same-origin on the published port.

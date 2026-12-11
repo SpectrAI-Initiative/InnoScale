@@ -167,13 +167,18 @@ Agent 会话需要执行
 
 ```text
 ensureSandbox(userId, sessionId):
-  active = count(bound|busy sandboxes for userId)
+  active = list(creating|bound|busy sandboxes for userId)
   if active >= 2 and sessionId 尚未绑定其中之一:
-      return 429  // 文案：限免期最多同时运行 2 个 Agent，请先结束其中一个
+      idle = active 中 status=bound 的（按 lastActiveAt LRU）
+      if idle 足够让出名额:
+          pause/release idle  // reason=quota_yield；busy/creating 永不抢占
+      else:
+          return 429  // 文案：最多同时有 2 个正在推理的 Agent
   规格写死 general = { cpu: 4, memoryGiB: 8, diskGiB: 10 }
 ```
 
 - 同一 `sessionId` 已绑定：复用，不占第三个名额。  
+- 仅打开过、当前不在推理的空闲沙箱（`bound`）可被新会话挤出；`busy` / `creating` 才硬挡第 3 台。  
 - pause / terminated 不计入「活跃」。  
 - Admin 运维强制回收可释放名额。  
 - **禁止**限免期 UI 暴露「选规格 / 选模板 / 申请第 3 台」。

@@ -37,7 +37,8 @@ const maintenance = startBrokerMaintenance(broker); // 每 60s 一轮，每 5 �
 |---|---|
 | 该会话已有运行中的沙箱 | 复用（`reused: true`）；实例已死则自动换一台，不返回失效地址 |
 | 该会话的沙箱已暂停 | 恢复同一台（`runtimeStatus: "resumed"`），需要占一个名额 |
-| 新会话，用户已有 2 台活跃 | `SandboxQuotaExceededError`（429），带 `activeSessionIds` |
+| 新会话，用户已有 2 台活跃且其中有空闲（`bound`） | 自动 pause/release 最久未用的空闲台，给新会话让出名额 |
+| 新会话，用户已有 2 台且都在忙（`busy`/`creating`） | `SandboxQuotaExceededError`（429），带 `activeSessionIds` |
 | 平台总数到上限 | `SandboxCapacityError`（503） |
 | 近期创建失败率 > 5% | `SandboxCircuitOpenError`（503，带 `retryAfterSec`） |
 | 会话属于另一个用户 | `SandboxOwnershipError`（403） |

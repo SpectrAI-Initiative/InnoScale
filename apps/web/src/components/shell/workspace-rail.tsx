@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import {
   ArrowLeftRight, ChevronDown, ChevronRight, ChevronUp, Folder, Plus, Sun,
   MoreHorizontal, Pencil, Trash2, LogOut, UserRound, UsersRound, Check, Shield,
-  MessagesSquare, FlaskConical, MessageSquareText, FileText, PanelLeftClose,
+  MessagesSquare, FlaskConical, MessageSquareText, FileText,
 } from "lucide-react";
 import type { AgentSession } from "@/lib/hooks/use-agent-sessions";
 import type { DeepResearchSession } from "@/lib/deep-research/types";
@@ -41,7 +41,6 @@ interface WorkspaceRailProps {
   onDeleteResearch: (session: DeepResearchSession) => void;
   onOpenSettings: (section?: SettingsSection) => void;
   settingsActive: boolean;
-  onCollapseRail?: () => void;
 }
 
 export function WorkspaceRail({
@@ -50,7 +49,6 @@ export function WorkspaceRail({
   researchActive, menuOpen, onToggleMenu, onCloseMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace,
   onSelectSession, onRenameSession, onDeleteSession, onCreateSession, onSelectResearch,
   onCreateResearch, onRenameResearch, onDeleteResearch, onOpenSettings, settingsActive,
-  onCollapseRail,
 }: WorkspaceRailProps) {
   const t = useTranslations("shell");
   const { user } = useAuthUser();
@@ -127,23 +125,10 @@ export function WorkspaceRail({
 
   return (
     <aside className="rail">
-      <div className="brand-row">
-        <button type="button" onClick={onBrand} className="brand" aria-label="返回对话">
-          <span className="mk" aria-hidden="true" />
-          <span className="nm">InnoScale</span>
-        </button>
-        {onCollapseRail && (
-          <button
-            type="button"
-            className="rail-collapse"
-            onClick={onCollapseRail}
-            title="收起侧栏"
-            aria-label="收起侧栏"
-          >
-            <PanelLeftClose />
-          </button>
-        )}
-      </div>
+      <button type="button" onClick={onBrand} className="brand" aria-label="返回对话">
+        <span className="mk" aria-hidden="true" />
+        <span className="nm">InnoScale</span>
+      </button>
 
       <div className={`pspace${scopeOpen ? " pspace-scope-open" : ""}`}>
         <div className="pspace-headrow">

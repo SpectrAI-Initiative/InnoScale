@@ -137,8 +137,10 @@ export class SandboxBroker {
 
   /**
    * Return a ready sandbox for the session, creating or resuming one when
-   * needed. Throws SandboxQuotaExceededError (429) when the user already has
-   * `maxPerUser` active sandboxes for other sessions.
+   * needed. Idle (`bound`) sandboxes of other sessions are paused/released to
+   * free a slot when the user is at `maxPerUser`. Throws
+   * SandboxQuotaExceededError (429) only when every other active sandbox is
+   * busy or still creating.
    */
   async ensure(input: EnsureInput): Promise<EnsureResult> {
     if (this.config.mode === "off") throw new SandboxDisabledError();
@@ -217,6 +219,10 @@ export class SandboxBroker {
       if (!current || current.status !== "paused") return { kind: "stale" as const };
       const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES);
       if (active.length >= this.config.maxPerUser) {
+        const victims = this.pickQuotaYieldVictims(active, live.sessionId, active.length - this.config.maxPerUser + 1);
+        if (victims) {
+          return { kind: "yield" as const, victims };
+        }
         await this.event("quota_rejected", null, live.userId, live.sessionId, {
           limit: this.config.maxPerUser,
           activeSessionIds: active.map((r) => r.sessionId),
@@ -253,6 +259,10 @@ export class SandboxBroker {
       if (!current) throw new SandboxNotFoundError();
       return this.wakeOnce(current);
     }
+    if (decision.kind === "yield") {
+      await this.yieldQuotaSlots(decision.victims, live.sessionId);
+      return this.wakeOnce(live);
+    }
     return this.resume(decision.record);
   }
 
@@ -277,6 +287,10 @@ export class SandboxBroker {
       // A new slot is needed (fresh create, or resume of a paused sandbox).
       const active = await this.store.listByUser(input.userId, ACTIVE_STATUSES);
       if (active.length >= this.config.maxPerUser) {
+        const victims = this.pickQuotaYieldVictims(active, input.sessionId, active.length - this.config.maxPerUser + 1);
+        if (victims) {
+          return { kind: "yield" as const, victims };
+        }
         await this.event("quota_rejected", null, input.userId, input.sessionId, {
           limit: this.config.maxPerUser,
           activeSessionIds: active.map((r) => r.sessionId),
@@ -358,6 +372,53 @@ export class SandboxBroker {
       case "retire":
         await this.retire(decision.record, this.credentialsStale(decision.record) ?? "credentials expired");
         return this.ensureOnce(input, allowRetry);
+      case "yield":
+        await this.yieldQuotaSlots(decision.victims, input.sessionId);
+        return this.ensureOnce(input, allowRetry);
+    }
+  }
+
+  /**
+   * Idle (`bound`) sandboxes of other sessions can give up their quota slot
+   * when the user opens a new conversation. Busy / creating ones never do —
+   * those are the only cases that still surface as 429.
+   */
+  private pickQuotaYieldVictims(
+    active: SandboxRecord[],
+    sessionId: string,
+    needed: number,
+  ): SandboxRecord[] | null {
+    if (needed <= 0) return [];
+    const candidates = active
+      .filter((record) => record.status === "bound" && record.sessionId !== sessionId)
+      .sort((a, b) => Date.parse(a.lastActiveAt) - Date.parse(b.lastActiveAt));
+    if (candidates.length < needed) return null;
+    return candidates.slice(0, needed);
+  }
+
+  /** Pause (or release) idle victims so `ensure` / `wake` can take their slots. */
+  private async yieldQuotaSlots(victims: SandboxRecord[], forSessionId: string): Promise<void> {
+    for (const victim of victims) {
+      this.log.info("yielding idle sandbox for quota", {
+        sandboxId: victim.id,
+        sessionId: victim.sessionId,
+        forSessionId,
+      });
+      try {
+        if (this.provider.pause) {
+          await this.pause({ sandboxId: victim.id, reason: "quota_yield" });
+        } else {
+          await this.release({ sandboxId: victim.id, reason: "quota_yield" });
+        }
+      } catch (error) {
+        this.log.warn("quota yield failed", {
+          sandboxId: victim.id,
+          sessionId: victim.sessionId,
+          forSessionId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
     }
   }
 

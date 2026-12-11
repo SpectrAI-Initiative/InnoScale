@@ -87,6 +87,7 @@ SecretKey.csv
 
 # 本地验证脚本/临时产物目录（不入库）
 /workspace/
+/ags-cold-start-*/
 
 # OpenCode upstream + App static builds (GB-scale / binary; rebuild locally — docs/开发说明.md)
 /resource/opencode/upstream/

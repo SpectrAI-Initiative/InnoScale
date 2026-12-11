@@ -46,7 +46,12 @@ export type ReleaseReason =
   /** The sandbox's relay token expired or the platform keys were rotated. */
   | "credentials_expired"
   /** An administrator suspended the user's billing account. */
-  | "billing_suspended";
+  | "billing_suspended"
+  /**
+   * Another session of the same user needed a quota slot. Only idle (`bound`)
+   * sandboxes are yielded; busy / creating ones are never preempted.
+   */
+  | "quota_yield";
 
 export interface SandboxRecord {
   id: string;

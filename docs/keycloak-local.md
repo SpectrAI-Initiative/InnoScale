@@ -2,7 +2,7 @@
 
 用户注册与口令只存在于腾讯云上的 Keycloak。InnoScale 应用只做 OIDC 回调后的影子用户与应用会话。
 
-本地 `docker-up-local` **不再**启动 Keycloak、Mailpit 或本机身份 MySQL。`scripts/keycloak-local.ps1` / `.sh` 已退役。
+本地 `docker-up-local` **不再**启动 Keycloak、Mailpit 或本机身份 MySQL。旧的 `scripts/keycloak-local.*` 已删除，勿再调用。
 
 ## 两套环境
 

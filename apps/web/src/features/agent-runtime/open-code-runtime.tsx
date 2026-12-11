@@ -84,11 +84,12 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         content = <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
         break;
       case "starting":
-        // 新建/冷启动通常只需 1-2 秒。只显示中性文案，不暴露「沙箱」等实现细节，
+        // 新建/冷启动通常只需 1-2 秒。用「启动主机」表述，不暴露沙箱实现细节，
         // 也不展示控制面进度与等待秒数，避免用户误以为卡住。
         content = (
           <RuntimeStatePanel
             kind="busy"
+            scene="host"
             title={t("startingTitle")}
             body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
           />
@@ -98,6 +99,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         content = (
           <RuntimeStatePanel
             kind="busy"
+            scene="host"
             title={t("restoringTitle")}
             body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
             progress={runtime.progress}

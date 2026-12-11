@@ -18,10 +18,10 @@ Node.js `24+` (`package.json` `engines`). Use `npm`. The database is MySQL 8 thr
 
 - App runs only via Docker. Local entry: `scripts/docker-up-local.ps1` / `scripts/docker-up-local.sh`. Online entry: `scripts/docker-up-online.sh`.
 - Start scripts set `COMPOSE_PROJECT_NAME=innoscale` so image/container names stay on brand even if the host folder is still named something else.
-- One shared base image: `BASE_IMAGE` / `innoscale-base` (`Dockerfile.base`). `web` and `api` build from it (each runs its own `npm ci`; BuildKit npm cache mounts speed rebuilds). Start scripts build base when missing. Override with `BASE_IMAGE` / `INNOSCALE_BASE_IMAGE`. There is no `innoscale-deps` / `DEPS_IMAGE` layer.
+- One shared base image: `BASE_IMAGE` / `innoscale-base` (`Dockerfile.base`: Ubuntu + Node + build tools + api runtime apt deps `docker.io` / `libreoffice-impress` / `fonts-noto-cjk`). Canonical CCR ref: `ccr.ccs.tencentyun.com/innoscale/innoscale-base:24.04-node24.22.3`. `docker-up-*` call `docker-ensure-base` (local → CCR pull → build). Publish with `docker-build-base --push` / `-Push`. `web` and `api` build from it (each runs its own `npm ci`; BuildKit npm cache mounts speed rebuilds). Override with `BASE_IMAGE` / `INNOSCALE_BASE_IMAGE` / `INNOSCALE_BASE_REMOTE`. There is no `innoscale-deps` / `DEPS_IMAGE` layer.
 - **Cloud topology:** workstation/online CVM runs `web` (SPA) + `api` (control plane) + an Nginx gateway (same-origin `/auth` → Keycloak) + an optional `opencode` sidecar. Compose has no legacy monolith app service. Product HTTP and `drizzle/` migrations run in `apps/api` at startup. Business MySQL and Keycloak (plus Keycloak’s own MySQL) live on Tencent Cloud as separate daily / prod stacks. **Architecture (layers, modules, request paths):** `docs/架构.md`. Runbook: `docs/开发说明.md`. Deploy/user topology: `docs/用户与部署说明.md`.
 - App env sets `DATABASE_URL` + `AUTH_OIDC_*` + `COS_*` (no `KC_DB_*`). Browser issuer is same-origin `/auth/realms/...`; token/jwks hit Keycloak upstream directly. Local → daily MySQL / daily Keycloak / COS 桶 `innoscale-agent-history-daily-*`. Online → prod MySQL / prod Keycloak / COS 桶 `innoscale-agent-history-prod-*`. Prod still may serve live data from database `innoclaw` until cutover to pre-created `innoscale`. Agent 会话正文在腾讯云 COS，按 `workspace.ownerUserId` 分前缀；桶名与 CAM 密钥经 SSM（`innoscale-docker-local` / `innoscale-docker-online`）物化，daily 与 prod 互不能写对方桶。MySQL 不存对话 blob。
-- `docker-up-local` / `docker-up-online` call `scripts/assert-mysql-url.py` (and check upstream OIDC discovery) before `compose up` with the gateway overlay. They do not start host MySQL or local Keycloak (`keycloak-local.*` is retired).
+- `docker-up-local` / `docker-up-online` call `scripts/assert-mysql-url.py` (and check upstream OIDC discovery) before `compose up` with the gateway overlay. They do not start host MySQL or local Keycloak (legacy `keycloak-local.*` scripts were removed).
 - Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`, `innoscale-docker-pre`. Pre’s `DATABASE_URL` / `BILLING_DATABASE_URL` / `COS_*` must resolve to the same prod resources as online; `CONTROL_PLANE_ENV` is `pre` / `prod` / `daily`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` / `.env.docker.pre` or plaintext cloud API keys.
 - Auth cookies are `INNOSCALE_session*`. The `plugins/` CLI and `bin.innoscale` were removed in I7.
 
@@ -52,7 +52,7 @@ Product code and the runbook:
 - `docs/开发说明.md` local and online runbook
 - `public/` shipped static assets (plus optional local-only `public/opencode-app/`, not committed)
 - `site/` homepage images
-- `Dockerfile.base` shared Ubuntu+Node base; `apps/api/Dockerfile` and `apps/web/Dockerfile` are the Compose image builds.
+- `Dockerfile.base` shared Ubuntu+Node(+api apt) base; `apps/api/Dockerfile` and `apps/web/Dockerfile` are the Compose image builds.
 - `apps/api/` Fastify control plane: product `/api` and the agent runtime. Never imports `next`. Runs `drizzle/` migrations at startup.
 - `deploy/opencode/` OpenCode runtime image and config
 - `apps/web/` frontend SPA (Vite + React) that hosts the official OpenCode App; Compose service `web` is the browser page entry.

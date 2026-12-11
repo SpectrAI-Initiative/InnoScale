@@ -376,31 +376,15 @@ if ([string]::IsNullOrWhiteSpace($env:INNOSCALE_PLATFORM)) {
   Write-Host "==> INNOSCALE_PLATFORM=$($env:INNOSCALE_PLATFORM) (engine arch=$engineArch)"
 }
 
-# Short names like innoscale-base resolve to docker.io/library/... and some
-# registry mirrors reject them. Keep the canonical local tag, then also publish
-# a localhost/ alias so BuildKit uses the local image without a registry lookup.
-function Resolve-LocalBuildImage([string]$Canonical) {
-  $alias = if ($Canonical.StartsWith("localhost/")) { $Canonical } else { "localhost/$Canonical" }
-  $exists = docker image inspect $Canonical 2>$null
-  if (-not $exists) {
-    $exists = docker image inspect $alias 2>$null
-    if ($exists) {
-      docker tag $alias $Canonical | Out-Null
-    }
-  }
-  return @{ Canonical = $Canonical; Alias = $alias }
-}
-
-$BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BASE_IMAGE) { $env:INNOSCALE_BASE_IMAGE } else { "innoscale-base:24.04-node24.22.3" }
-$baseRef = Resolve-LocalBuildImage $BaseImage
-$baseExists = docker image inspect $baseRef.Canonical 2>$null
-if (-not $baseExists) {
-  Write-Host "==> base image missing, building $($baseRef.Canonical)"
-  & (Join-Path $PSScriptRoot "docker-build-base.ps1")
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-docker tag $baseRef.Canonical $baseRef.Alias | Out-Null
-$env:BASE_IMAGE = $baseRef.Alias
+# Prefer CCR pull (then local build). Short names like innoscale-base resolve to
+# docker.io/library/... and some registry mirrors reject them — publish a
+# localhost/ alias so BuildKit uses the local image without a registry lookup.
+$ensureOut = & (Join-Path $PSScriptRoot "docker-ensure-base.ps1")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$BaseImage = ($ensureOut | Select-Object -Last 1).ToString().Trim()
+$BaseAlias = if ($BaseImage.StartsWith("localhost/")) { $BaseImage } else { "localhost/$BaseImage" }
+docker tag $BaseImage $BaseAlias | Out-Null
+$env:BASE_IMAGE = $BaseAlias
 Write-Host "==> using local build image BASE_IMAGE=$($env:BASE_IMAGE)"
 
 $agentRuntime = Read-EnvMap $EnvFile

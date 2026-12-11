@@ -1,47 +1,72 @@
-# syntax=docker.io/docker/dockerfile:1.7
+# syntax=docker.1ms.run/docker/dockerfile:1.7
 # InnoScale shared base: Ubuntu 24.04 + Node + common apt packages.
 # Single foundational artifact for Compose image builds (apps/api, apps/web builder).
+# Heavy api runtime deps (docker CLI, LibreOffice Impress, Noto CJK) live here so
+# routine `web`/`api` rebuilds do not re-download multi-hundred-MB apt packages.
 #   .\scripts\docker-build-base.ps1
 #   ./scripts/docker-build-base.sh
 ARG UBUNTU_IMAGE=docker.1ms.run/library/ubuntu:24.04
 ARG NODE_VERSION=24.22.3
 ARG NODE_DIST_URL=https://cdn.npmmirror.com/binaries/node
+# Prefer aliyun HTTP: first apt update runs before ca-certificates exist, and
+# mirrors.cloud.tencent.com redirects HTTP→HTTPS which then fails cert verify.
+# On Tencent VPC you can still override APT_MIRROR=mirrors.tencentyun.com.
 ARG APT_MIRROR=mirrors.aliyun.com
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 FROM --platform=$TARGETPLATFORM ${UBUNTU_IMAGE}
 
-ARG NODE_VERSION
-ARG NODE_DIST_URL
 ARG APT_MIRROR
-ARG TARGETARCH
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    NODE_VERSION=${NODE_VERSION}
+ENV DEBIAN_FRONTEND=noninteractive
 
 # Ubuntu Server 24.04 uses deb822 sources. The base image has no CA store yet,
-# so the first apt update must stay on plain HTTP.
-RUN set -eux; \
+# so the first apt update must stay on plain HTTP. Rewrite both archive/security
+# (amd64) and ports (arm64) mirrors so large packages do not stall on upstream CDN.
+# Apt cache mounts speed re-builds of this layer; lists/debs are not stored in the image.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    set -eux; \
+    rm -f /etc/apt/apt.conf.d/docker-clean; \
+    echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' >/etc/apt/apt.conf.d/keep-cache; \
     if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then \
       sed -i \
         -e "s|http://archive.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
         -e "s|http://security.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
         -e "s|https://archive.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
         -e "s|https://security.ubuntu.com/ubuntu|http://${APT_MIRROR}/ubuntu|g" \
+        -e "s|http://ports.ubuntu.com/ubuntu-ports|http://${APT_MIRROR}/ubuntu-ports|g" \
+        -e "s|https://ports.ubuntu.com/ubuntu-ports|http://${APT_MIRROR}/ubuntu-ports|g" \
         /etc/apt/sources.list.d/ubuntu.sources; \
     fi; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=5 update; \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       ca-certificates \
       curl \
       xz-utils \
       python3 \
       make \
       g++ \
-      tini; \
+      tini \
+      docker.io \
+      libreoffice-impress \
+      fonts-noto-cjk
+
+ARG NODE_VERSION
+ARG NODE_DIST_URL
+ARG NPM_REGISTRY
+ARG TARGETARCH
+
+ENV NODE_VERSION=${NODE_VERSION} \
+    NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
+    npm_config_registry=${NPM_REGISTRY}
+
+# Node is a separate layer so bumping NODE_VERSION does not redo the apt install.
+RUN set -eux; \
     case "${TARGETARCH}" in amd64) node_arch=x64 ;; arm64) node_arch=arm64 ;; *) echo "Unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
     curl -fsSL "${NODE_DIST_URL}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
     rm -f /tmp/node.tar.xz; \
     node --version; \
     npm --version; \
-    rm -rf /var/lib/apt/lists/*
+    npm config set registry "${NPM_REGISTRY}"

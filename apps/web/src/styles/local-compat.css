@@ -282,77 +282,145 @@ html.dark .oc-chat-send.oc-chat-stop:hover { background: #5c6379 !important; }
   }
 }
 
-/* 收起左栏：主区吃满宽度，顶栏提供展开按钮。 */
+/* 收起左栏：主区吃满；同一条边缘控件留在最左侧，负责展开 / 拖出宽度。 */
 .app.workspace-resizable.rail-collapsed:not(.app-settings) {
   grid-template-columns: 0 minmax(0, 1fr) !important;
 }
 .app.workspace-resizable.rail-collapsed.cf-open:not(.app-settings) {
   grid-template-columns: 0 minmax(0, 1fr) var(--workspace-preview-width, clamp(380px, 30vw, 520px)) !important;
 }
-.app.workspace-resizable.rail-collapsed > .rail {
-  visibility: hidden !important;
-  pointer-events: none !important;
+.app.workspace-resizable > .rail {
   overflow: hidden !important;
-  border-right-width: 0 !important;
+  will-change: opacity, transform !important;
 }
-.app.workspace-resizable.rail-collapsed .workspace-sidebar-handle-left {
-  display: none !important;
+.app.workspace-resizable.rail-collapsed > .rail {
+  opacity: 0 !important;
+  transform: translateX(-14px) !important;
+  pointer-events: none !important;
+  border-right-width: 0 !important;
+  visibility: hidden !important;
 }
 
-/* 品牌行：标志 + 收起按钮并排，保留原 brand 高度与底边。 */
-.app .rail .brand-row {
+/* 收起/展开动效：仅在 rail-ready 且非拖拽时启用，避免首屏闪动与拖宽发飘。 */
+.app.workspace-resizable.rail-ready:not(.rail-resizing):not(.app-settings) {
+  transition: grid-template-columns 0.3s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.app.workspace-resizable.rail-ready:not(.rail-resizing) > .rail {
+  transition:
+    opacity 0.22s ease,
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s !important;
+}
+.app.workspace-resizable.rail-ready.rail-collapsed:not(.rail-resizing) > .rail {
+  transition:
+    opacity 0.18s ease,
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.28s !important;
+}
+.app.workspace-resizable.rail-ready:not(.rail-resizing) .workspace-sidebar-handle-left {
+  transition: left 0.3s cubic-bezier(0.22, 1, 0.36, 1), width 0.3s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.app.workspace-resizable.rail-resizing,
+.app.workspace-resizable.rail-resizing > .rail,
+.app.workspace-resizable.rail-resizing .workspace-sidebar-handle-left {
+  transition: none !important;
+}
+
+/* 左栏边缘控件：拖拽调宽 + 中部箭头收起/展开，同一条交互面。 */
+.app .workspace-sidebar-handle-rail {
+  width: 14px !important;
   display: flex !important;
   align-items: center !important;
-  width: 100% !important;
-  height: 84px !important;
-  min-height: 84px !important;
-  padding: 0 8px 0 0 !important;
-  margin-bottom: 0 !important;
-  border-bottom: 1px solid #e6e9e2 !important;
-  box-sizing: border-box !important;
-  gap: 2px !important;
+  justify-content: center !important;
 }
-.app .rail .brand-row .brand {
-  flex: 1 1 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
-  height: 100% !important;
-  min-height: 0 !important;
-  margin: 0 !important;
-  border-bottom: 0 !important;
+.app .workspace-sidebar-handle-rail::after {
+  inset: 0 5px !important;
+  border-radius: 999px !important;
+  background: #c5c9c0 !important;
+  opacity: 0 !important;
+  transition: opacity 0.16s ease !important;
 }
-.app .rail .rail-collapse {
-  flex: 0 0 auto !important;
+.app .workspace-sidebar-handle-rail:is(:hover, :focus-visible, :active)::after,
+.app .workspace-sidebar-handle-rail:has(.workspace-sidebar-handle-toggle:hover)::after {
+  opacity: 0.9 !important;
+}
+.app .workspace-sidebar-handle-toggle {
+  position: relative !important;
+  z-index: 1 !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  width: 28px !important;
+  width: 18px !important;
   height: 28px !important;
-  margin-right: 4px !important;
   padding: 0 !important;
-  border: 0 !important;
-  border-radius: 7px !important;
-  background: transparent !important;
-  color: #8b9187 !important;
+  border: 1px solid #d7dad2 !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  color: #6f746d !important;
+  box-shadow: 0 1px 2px rgba(28, 30, 27, 0.08) !important;
   cursor: pointer !important;
+  opacity: 0 !important;
+  transform: scale(0.92) !important;
+  transition:
+    opacity 0.16s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.14s ease,
+    border-color 0.14s ease,
+    background-color 0.14s ease !important;
 }
-.app .rail .rail-collapse:hover {
-  background: rgba(28, 30, 27, 0.06) !important;
+.app .workspace-sidebar-handle-rail:is(:hover, :focus-visible, :active) .workspace-sidebar-handle-toggle,
+.app .workspace-sidebar-handle-toggle:focus-visible,
+.app .workspace-sidebar-handle-rail.is-collapsed .workspace-sidebar-handle-toggle {
+  opacity: 1 !important;
+  transform: scale(1) !important;
+}
+.app .workspace-sidebar-handle-toggle:hover {
   color: #3d423c !important;
+  border-color: #b7bbb3 !important;
 }
-.app .rail .rail-collapse svg {
+.app .workspace-sidebar-handle-toggle:active {
+  transform: scale(0.9) !important;
+}
+.app .workspace-sidebar-handle-toggle svg {
+  width: 14px !important;
+  height: 14px !important;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.app .workspace-sidebar-handle-rail.is-collapsed .workspace-sidebar-handle-toggle svg {
+  transform: rotate(180deg) !important;
+}
+.app .workspace-sidebar-handle-left.is-collapsed {
+  left: 0 !important;
   width: 16px !important;
-  height: 16px !important;
+  cursor: e-resize !important;
 }
-html.dark .app .rail .brand-row {
-  border-bottom-color: var(--is-line) !important;
+html.dark .app .workspace-sidebar-handle-rail::after {
+  background: #5a6158 !important;
 }
-html.dark .app .rail .rail-collapse {
+html.dark .app .workspace-sidebar-handle-toggle {
+  background: #1a1e19 !important;
+  border-color: #2e332d !important;
   color: #a0a69c !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) !important;
 }
-html.dark .app .rail .rail-collapse:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
+html.dark .app .workspace-sidebar-handle-toggle:hover {
   color: #eceee9 !important;
+  border-color: #3d433c !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app.workspace-resizable.rail-ready:not(.rail-resizing):not(.app-settings),
+  .app.workspace-resizable.rail-ready:not(.rail-resizing) > .rail,
+  .app.workspace-resizable.rail-ready.rail-collapsed:not(.rail-resizing) > .rail,
+  .app.workspace-resizable.rail-ready:not(.rail-resizing) .workspace-sidebar-handle-left,
+  .app .workspace-sidebar-handle-toggle,
+  .app .workspace-sidebar-handle-toggle svg,
+  .app .workspace-sidebar-handle-rail::after {
+    transition: none !important;
+  }
+  .app.workspace-resizable.rail-collapsed > .rail {
+    transform: none !important;
+  }
 }
 
 /* ---------------------------------------------------------------------------

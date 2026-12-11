@@ -114,10 +114,14 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     expect(docker("exec", name, "ls", "/workspace")).toBe("a.txt");
   }, 120_000);
 
-  it("reuses the session's sandbox and rejects a third session with 429", async () => {
+  it("reuses the session's sandbox and rejects a third only when both are busy", async () => {
     expect(await broker.ensure(req("u1", "s1", "projA"))).toMatchObject({ sandboxId: s1.sandboxId, reused: true });
     s2 = await broker.ensure(req("u1", "s2", "projB"));
+    await broker.markBusy("s1");
+    await broker.markBusy("s2");
     await expect(broker.ensure(req("u1", "s3", "projA"))).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+    await broker.markIdle("s1");
+    await broker.markIdle("s2");
     expect(sandboxContainers()).toHaveLength(2);
     const other = await broker.ensure(req("u2", "s9", "projC"));
     expect((await get(`${other.endpoint}/c.txt`)).text).toBe("u2 secret");

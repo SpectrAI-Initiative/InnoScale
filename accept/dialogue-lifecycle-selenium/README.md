@@ -1,21 +1,21 @@
 # 对话生命周期 · Selenium 端到端验收
 
-对照 [`docs/对话生命周期验收.md`](../../docs/对话生命周期验收.md) **§3 端到端剧本**，从**浏览器交互**验收本地 Daily 栈（`http://127.0.0.1:3000`）。
+对照 [`docs/对话生命周期验收.md`](../../docs/对话生命周期验收.md) **用户场景 U1–U14**，从**浏览器交互**验收本地 Daily 栈（`http://127.0.0.1:3000`）。
 
 本目录自洽：依赖、用例、证据、运行脚本都在这里，不散落到 `scripts/` / `apps/`。
 
 ## 剧本覆盖
 
-| 文件 | 剧本 | 说明 |
+| 文件 | 场景 | 说明 |
 |---|---|---|
 | `tests/test_00_stack_probe.py` | 栈探针 | 不需登录；入口 200、`/api/auth/me` 无 cookie → 401 |
-| `tests/test_01_happy_path.py` | 快乐路径 | 新建 cold → open 不起机 → 点「启动沙箱并继续对话」→ Gateway prompt → 刷新 → release → rail 仍在 |
-| `tests/test_02_recycle_resume.py` | 回收再续 | release 后 open 为 cold；再 continue |
-| `tests/test_03_quota.py` | 双会话配额 | 两台活跃后第三台 UI 配额卡 + HTTP 429 |
-| `tests/test_04_billing.py` | 欠费 | 需 `ACCEPT_ENABLE_BILLING=1`；专用环境见 `env/`（临时清零 Credit） |
-| `tests/test_05_browser_switch.py` | 换浏览器 | 清 localStorage 后 rail 仍从 COS 回显 |
-| `tests/test_06_delete_session.py` | 删会话 | UI 删 rail（留至少一条）后旧 runtime 不再 ready |
-| `tests/test_07_drift.py` | 漂移 | 需 `ACCEPT_ENABLE_DRIFT=1`；本地 Docker 沙箱标签已够用，见 `env/` |
+| `tests/test_01_happy_path.py` | **U1** 快乐路径 | 新建 cold → continue → Gateway prompt → 刷新 → release → rail 仍在 |
+| `tests/test_02_recycle_resume.py` | **U5** 回收再续 | release 后 open 为 cold；再 continue |
+| `tests/test_03_quota.py` | **U2 / U3** 配额 | **待改写**：现仍按「两台 ready → 第三台 429」。目标：U2 空闲让出应成功；U3 双 busy 才出配额卡 |
+| `tests/test_04_billing.py` | **U9** 欠费 | 需 `ACCEPT_ENABLE_BILLING=1`；专用环境见 `env/`（临时清零 Credit） |
+| `tests/test_05_browser_switch.py` | **U8** 换浏览器 | 清 localStorage 后 rail 仍从 COS 回显 |
+| `tests/test_06_delete_session.py` | **U7** 删会话 | UI 删 rail（留至少一条）后旧 runtime 不再 ready |
+| `tests/test_07_drift.py` | **U10** 漂移 | 需 `ACCEPT_ENABLE_DRIFT=1`；本地 Docker 沙箱标签已够用，见 `env/` |
 
 欠费 / 漂移专用环境与操作：`env/README.md`（`setup-billing-zero.ps1`、`run-optional.ps1`）。
 
@@ -72,4 +72,4 @@ export ACCEPT_EMAIL=you@example.com ACCEPT_PASSWORD='***'
 
 - `scripts/accept-opencode-i5.mjs` / `accept-opencode-perf.mjs`：纯 HTTP，仍可单独用。
 - 本目录补的是**交互侧**出门条：rail、cold 面板、continue 按钮、配额/计费卡片、删除确认。
-- 功能门禁单测仍按文档 §2：`npm --prefix apps/api test`、`npm --prefix apps/web test`。
+- 功能基线单测仍按主文档：`npm --prefix apps/api test`、`npm --prefix apps/web test`。

@@ -203,8 +203,13 @@ node scripts/ags-cold-start.mjs --cleanup
 
 ## 7. 证据
 
-- 原始样本：`docs/ags-cold-start-2026-12-evidence/ags-cold-start-20261203-093525`（T0）、`.../ags-cold-start-20261203-093222`（T1）、`.../ags-cold-start-20261203-093419`（T2）、`.../ags-cold-start-20261203-093620`（pause/resume）、`.../ags-concurrency-b-1..6`（6 并发）、`.../ags-concurrency-12-1..12`（12 并发）、`.../ags-snapshot-test-2`（快照）、`.../ags-cold-start-20261204-141920`（T4 真实镜像）、`.../ags-envd-exec.txt`（envd exec）、`.../ags-checkpoint.txt`（AGS checkpoint）、`.../ags-snapshot-restore.txt`、`.../ags-l2-restore.txt`（完整 L2 restore）、`.../ags-broker-e2e.txt`（Broker 端到端）、`.../ags-cos-checkpoint.txt`（真实 COS）、`.../ags-l0-restore.txt`（L0 挂载 restore）、`.../ags-perf.txt`（性能门禁）。
-- 工具 ID：`sdt-kuqy6gci`（官方）、`sdt-rcigcdd8`（自定义）、`sdt-8w9v4lvw`（COS 挂载）、`sdt-rb003tla`（envd）、`sdt-5qmu5jya`（真实 OpenCode）；T0–T4 已全部删除；测试 CAM 角色也已删除。
+本文只保留结论与可复现命令；**原始 jsonl/csv 样本不再入库**（曾集中在已删除的 `docs/ags-cold-start-2026-12-evidence/`）。需要原始落盘时在仓库外执行：
+
+```bash
+node scripts/ags-cold-start.mjs --run --rounds 10 --output /path/outside/repo/ags-cold-start-$(date +%Y%m%d)
+```
+
+- 工具 ID（当次）：`sdt-kuqy6gci`（官方）、`sdt-rcigcdd8`（自定义）、`sdt-8w9v4lvw`（COS 挂载）、`sdt-rb003tla`（envd）、`sdt-5qmu5jya`（真实 OpenCode）；T0–T4 已全部删除；测试 CAM 角色也已删除。
 - 镜像 digest：`sha256:21b067114e8615b607b7b377e7a2e5ef8e6160c6525059f1d9628a9ec637003a`（sandbox-code）；`sha256:339efc1a2186ae32b9cbe388c0069c33f9c844361d7dcbc830f4e9863d6e8e51`（envd）；`sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec`（真实 OpenCode v2.4.3）。
 - 真实镜像的 SQLite：`/data/opencode/data/opencode/opencode.db`；checkpoint 范围是 `/data/opencode` 整个目录。
 - COS 测试前缀：`innoscale-agent-history-daily-1301089369/sandbox-coldstart/`（只放了 0 字节 `.keep` 占位对象，挂载为只读；占位对象保留，便于下次复测直接建 COS 挂载工具）。

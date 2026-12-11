@@ -9,6 +9,9 @@ const RAIL_COLLAPSED_KEY = "innoscale:workspace-rail-collapsed";
 const RAIL_BOUNDS = { min: 150, max: 420 } as const;
 const PREVIEW_BOUNDS = { min: 260, max: 800 } as const;
 
+/** Dragging the left rail below this snaps it closed (same edge control as click-to-collapse). */
+export const RAIL_COLLAPSE_SNAP = 112;
+
 function readStoredWidth(key: string): number | undefined {
   try {
     const raw = localStorage.getItem(key);
@@ -37,6 +40,11 @@ export function clampSidebarWidth(side: SidebarSide, width: number, containerWid
   return Math.round(Math.max(min, Math.min(max, containerWidth || max, width)));
 }
 
+/** Pure gesture resolve for the left rail edge: collapse snap vs normal resize. */
+export function resolveLeftRailWidth(width: number): "collapse" | "resize" {
+  return width < RAIL_COLLAPSE_SNAP ? "collapse" : "resize";
+}
+
 export function useWorkspaceSidebarLayout(container: RefObject<HTMLDivElement | null>) {
   const [sidebarWidths, setSidebarWidths] = useState<Partial<Record<SidebarSide, number>>>({});
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -54,7 +62,22 @@ export function useWorkspaceSidebarLayout(container: RefObject<HTMLDivElement | 
     return () => cancelAnimationFrame(frame);
   }, []);
 
+  const collapseRail = useCallback(() => {
+    setRailCollapsed(true);
+    writeStoredCollapsed(true);
+  }, []);
+
+  const expandRail = useCallback(() => {
+    setRailCollapsed(false);
+    writeStoredCollapsed(false);
+  }, []);
+
   const resizeSidebar = useCallback((side: SidebarSide, width: number) => {
+    if (side === "left" && resolveLeftRailWidth(width) === "collapse") {
+      collapseRail();
+      return;
+    }
+
     const limit = container.current?.clientWidth ?? (side === "left" ? RAIL_BOUNDS.max : PREVIEW_BOUNDS.max);
     const bounded = clampSidebarWidth(side, width, limit);
     setSidebarWidths((current) => {
@@ -62,11 +85,8 @@ export function useWorkspaceSidebarLayout(container: RefObject<HTMLDivElement | 
       writeStoredWidth(side === "left" ? RAIL_WIDTH_KEY : PREVIEW_WIDTH_KEY, bounded);
       return { ...current, [side]: bounded };
     });
-    if (side === "left" && railCollapsed) {
-      setRailCollapsed(false);
-      writeStoredCollapsed(false);
-    }
-  }, [container, railCollapsed]);
+    if (side === "left") expandRail();
+  }, [collapseRail, container, expandRail]);
 
   const toggleRailCollapsed = useCallback(() => {
     setRailCollapsed((current) => {

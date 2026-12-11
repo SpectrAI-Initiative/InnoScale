@@ -260,7 +260,7 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(document.getElementById("opencode-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
-    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(await screen.findByText("正在启动主机…")).toBeInTheDocument();
     expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object));
 
     await act(async () => pending.resolve(ready()));
@@ -275,7 +275,7 @@ describe("AgentRuntimeView in opencode mode", () => {
     });
     renderView({ api: runtimeApi({ open }) });
 
-    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(await screen.findByText("正在启动主机…")).toBeInTheDocument();
     expect(screen.queryByText("creating sandbox")).not.toBeInTheDocument();
     expect(screen.queryByText(/已等待/)).not.toBeInTheDocument();
 
@@ -706,7 +706,7 @@ describe("AgentRuntimeView while the App is mounted", () => {
     renderView({ api, onSelectSession });
 
     const card = await screen.findByTestId("agent-runtime-card");
-    expect(card).toHaveTextContent("正在运行的会话（上限 2 个）");
+    expect(card).toHaveTextContent("正在推理的会话（上限 2 个）");
     fireEvent.click(screen.getByRole("button", { name: "切换到 Agent 2" }));
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
   });

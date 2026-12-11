@@ -82,18 +82,38 @@ describe("SandboxBroker.ensure", () => {
     expect(provider.created).toHaveLength(1);
   });
 
-  it("rejects the third concurrent session of a user with 429 and keeps the first two (F4)", async () => {
+  it("yields an idle sandbox so a third session can start (F4)", async () => {
+    const { broker, store, advance } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    advance(1_000);
+    await broker.ensure(req("u1", "s2"));
+
+    // Opening a third conversation must reclaim the least-recent idle slot,
+    // not block on sandboxes that are only warm between turns.
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false, status: "bound" });
+    expect((await store.get(first.sandboxId))!).toMatchObject({ status: "paused", releaseReason: null });
+    expect(eventTypes(store)).toContain("paused");
+    expect(eventTypes(store)).not.toContain("quota_rejected");
+
+    // The more recently used idle session and the new one keep working.
+    await expect(broker.ensure(req("u1", "s2"))).resolves.toMatchObject({ reused: true });
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: true });
+  });
+
+  it("rejects the third session only when the other two are busy", async () => {
     const { broker, store } = setup();
     await broker.ensure(req("u1", "s1"));
     await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s1");
+    await broker.markBusy("s2");
 
     const third = broker.ensure(req("u1", "s3"));
     await expect(third).rejects.toBeInstanceOf(SandboxQuotaExceededError);
-    await expect(third).rejects.toMatchObject({ httpStatus: 429, code: "sandbox_quota_exceeded", activeSessionIds: ["s1", "s2"] });
-
-    // The two running sessions keep working.
-    await expect(broker.ensure(req("u1", "s1"))).resolves.toMatchObject({ reused: true });
-    await expect(broker.ensure(req("u1", "s2"))).resolves.toMatchObject({ reused: true });
+    await expect(third).rejects.toMatchObject({
+      httpStatus: 429,
+      code: "sandbox_quota_exceeded",
+      activeSessionIds: ["s1", "s2"],
+    });
     expect(eventTypes(store)).toContain("quota_rejected");
   });
 
@@ -461,12 +481,29 @@ describe("SandboxBroker.release and pause", () => {
     expect(provider.created).toHaveLength(1);
   });
 
-  it("does not wake a paused sandbox when the user is already at the active cap", async () => {
+  it("wakes a paused sandbox by yielding an idle slot at the active cap", async () => {
+    const { broker, store, advance } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+    const idle = await broker.ensure(req("u1", "s2"));
+    advance(1_000);
+    await broker.ensure(req("u1", "s3"));
+
+    await expect(broker.wake("s1")).resolves.toMatchObject({
+      sandboxId: first.sandboxId,
+      runtimeStatus: "resumed",
+    });
+    expect((await store.get(idle.sandboxId))!).toMatchObject({ status: "paused" });
+  });
+
+  it("does not wake a paused sandbox when the other active sandboxes are busy", async () => {
     const { broker } = setup();
     await broker.ensure(req("u1", "s1"));
     await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
     await broker.ensure(req("u1", "s2"));
     await broker.ensure(req("u1", "s3"));
+    await broker.markBusy("s2");
+    await broker.markBusy("s3");
 
     await expect(broker.wake("s1")).rejects.toBeInstanceOf(SandboxQuotaExceededError);
   });

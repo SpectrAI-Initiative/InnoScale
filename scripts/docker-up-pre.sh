@@ -96,12 +96,9 @@ host_path="$(read_env_value HOST_WORKSPACE_PATH)"
 host_path="${host_path:-/data/innoscale-pre/research}"
 mkdir -p "$host_path" 2>/dev/null || sudo mkdir -p "$host_path"
 
-base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
+base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
 export BASE_IMAGE="$base_image"
-if ! docker image inspect "$base_image" >/dev/null 2>&1; then
-  echo "==> base image missing, building $base_image"
-  bash "$root/scripts/docker-build-base.sh"
-fi
+echo "==> using BASE_IMAGE=$BASE_IMAGE"
 
 # HTTPS once deploy/tls-pre/ has the certificate; the plain HTTP gateway otherwise.
 # The env file has to agree: Secure cookies and an https:// callback go together with TLS.

@@ -1,0 +1,169 @@
+/* Host boot / restore: calm pulse rings + core, not a generic spinner. */
+
+.runtime-host-boot {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  margin: 0 auto;
+}
+
+.runtime-host-boot-ring,
+.runtime-host-boot-core {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 50%;
+}
+
+.runtime-host-boot-ring {
+  border: 1.5px solid color-mix(in srgb, var(--is-accent, #4f5bd5) 42%, transparent);
+  opacity: 0;
+  animation: runtime-host-ring 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.runtime-host-boot-ring:nth-child(2) {
+  animation-delay: 0.7s;
+}
+
+/* Soft halo behind the host glyph. */
+.runtime-host-boot-core {
+  width: 34px;
+  height: 34px;
+  background: color-mix(in srgb, var(--is-accent, #4f5bd5) 16%, transparent);
+  filter: blur(1px);
+  animation: runtime-host-core 1.8s ease-in-out infinite;
+}
+
+.runtime-host-boot-mark {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 30px;
+  height: 24px;
+  border: 1.5px solid color-mix(in srgb, var(--is-ink, #1c1e1b) 16%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--is-paper, #fff) 92%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 4px 14px color-mix(in srgb, var(--is-accent, #4f5bd5) 14%);
+  animation: runtime-host-mark 1.8s ease-in-out infinite;
+}
+
+.runtime-host-boot-mark::before,
+.runtime-host-boot-mark::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--is-accent, #4f5bd5) 62%, #c5c9c0);
+}
+
+.runtime-host-boot-mark::before {
+  top: 7px;
+  right: 6px;
+  animation: runtime-host-bar 1.8s ease-in-out infinite;
+}
+
+.runtime-host-boot-mark::after {
+  top: 13px;
+  width: 48%;
+  animation: runtime-host-bar 1.8s ease-in-out 0.25s infinite;
+}
+
+.runtime-host-boot-panel {
+  animation: runtime-host-panel-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.runtime-host-boot-title {
+  animation: runtime-host-copy-in 0.48s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both;
+}
+
+.runtime-host-boot-body {
+  animation: runtime-host-copy-in 0.48s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+@keyframes runtime-host-ring {
+  0% {
+    transform: scale(0.42);
+    opacity: 0.55;
+  }
+  70% {
+    opacity: 0.12;
+  }
+  100% {
+    transform: scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes runtime-host-core {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.88);
+    opacity: 0.82;
+  }
+}
+
+@keyframes runtime-host-mark {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+
+@keyframes runtime-host-bar {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes runtime-host-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes runtime-host-copy-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+html.dark .runtime-host-boot-mark {
+  border-color: color-mix(in srgb, #eceee9 18%, transparent);
+  background: color-mix(in srgb, #1a1e19 88%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runtime-host-boot-ring,
+  .runtime-host-boot-core,
+  .runtime-host-boot-mark,
+  .runtime-host-boot-mark::before,
+  .runtime-host-boot-mark::after,
+  .runtime-host-boot-panel,
+  .runtime-host-boot-title,
+  .runtime-host-boot-body {
+    animation: none !important;
+  }
+  .runtime-host-boot-ring {
+    display: none;
+  }
+  .runtime-host-boot-core,
+  .runtime-host-boot-mark::before,
+  .runtime-host-boot-mark::after {
+    opacity: 1;
+    transform: none;
+  }
+}
