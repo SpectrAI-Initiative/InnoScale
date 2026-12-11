@@ -1,6 +1,6 @@
 import type { BillingTx } from "./access-keys";
 import { freeGrantPolicy } from "./config";
-import { billingPeriodId, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
+import { billingPeriodId, isCreditAmount, normalizeCredits, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db as businessDb } from "@/lib/db";
@@ -20,7 +20,7 @@ export async function grantCredits(
   credits: number,
   meta: { idempotencyKey: string; actorUserId: string; reason: string },
 ) {
-  if (!Number.isSafeInteger(credits) || credits <= 0) throw new RangeError("credits must be a positive safe integer");
+  if (!isCreditAmount(credits) || credits <= 0) throw new RangeError("credits must be a positive amount with at most one decimal");
   if (!meta.reason.trim() || !meta.idempotencyKey.trim() || meta.idempotencyKey.length > 191) {
     throw new Error("A reason and idempotency key are required");
   }
@@ -42,8 +42,8 @@ export async function grantCredits(
       }
       return existing;
     }
-    const balanceCredits = account.balanceCredits + credits;
-    if (!Number.isSafeInteger(balanceCredits)) throw new RangeError("Credit balance overflow");
+    const balanceCredits = normalizeCredits(account.balanceCredits + credits);
+    if (!isCreditAmount(balanceCredits)) throw new RangeError("Credit balance overflow");
     const entry = {
       id: nanoid(), userId, idempotencyKey: meta.idempotencyKey,
       kind: "manual_topup", deltaCredits: credits, balanceCredits,
@@ -91,8 +91,8 @@ export async function ensurePeriodFreeGrant(userId: string, now = new Date()) {
     ));
     if (existing) return { granted: false };
     const [account] = await tx.select().from(billingAccounts).where(eq(billingAccounts.userId, userId));
-    const balanceCredits = account.balanceCredits + policy.credits;
-    if (!Number.isSafeInteger(balanceCredits)) throw new RangeError("Credit balance overflow");
+    const balanceCredits = normalizeCredits(account.balanceCredits + policy.credits);
+    if (!isCreditAmount(balanceCredits)) throw new RangeError("Credit balance overflow");
     await tx.update(billingAccounts).set({ balanceCredits, updatedAt: now.toISOString() }).where(eq(billingAccounts.userId, userId));
     await tx.insert(billingPeriodGrants).values({ id: nanoid(), userId, periodId, grantType: "period_free", credits: policy.credits });
     await tx.insert(billingLedger).values({ id: nanoid(), userId, idempotencyKey: `period_free:${periodId}`, kind: "period_free_grant", deltaCredits: policy.credits, balanceCredits });
@@ -130,7 +130,7 @@ export async function settleCompletedUsage(userId: string, id: string, usage: {
   credits: number;
 }, signal: AbortSignal, source?: string, attribution?: AgentBillingAttribution) {
   const { tokens, credits } = usage;
-  if (!Number.isSafeInteger(tokens) || tokens < 0 || !Number.isSafeInteger(credits) || credits < 0) {
+  if (!Number.isSafeInteger(tokens) || tokens < 0 || !isCreditAmount(credits) || credits < 0) {
     throw new RangeError("Invalid Agent turnover usage");
   }
   signal.throwIfAborted();
@@ -146,8 +146,8 @@ export async function settleCompletedUsage(userId: string, id: string, usage: {
       }
       return;
     }
-    const balanceCredits = account.balanceCredits - credits;
-    if (!Number.isSafeInteger(balanceCredits)) throw new RangeError("Credit balance overflow");
+    const balanceCredits = normalizeCredits(account.balanceCredits - credits);
+    if (!isCreditAmount(balanceCredits)) throw new RangeError("Credit balance overflow");
     const updatedAt = new Date().toISOString();
     await tx.update(billingAccounts).set({ balanceCredits, updatedAt }).where(eq(billingAccounts.userId, userId));
     await tx.insert(billingReservations).values({ id, userId, credits: 0, status: "committed", tokens, ...attribution });
@@ -174,7 +174,7 @@ export async function consumeAgentContinuation(userId: string, runId: string) {
 }
 
 export async function reserve(userId: string, reservationId: string, credits: number, attribution?: AgentBillingAttribution) {
-  if (!Number.isSafeInteger(credits) || credits <= 0) throw new RangeError("Invalid reservation credits");
+  if (!isCreditAmount(credits) || credits <= 0) throw new RangeError("Invalid reservation credits");
   if (!reservationId || reservationId.length > 191) throw new RangeError("Invalid reservation id");
   await ensureBillingSubject(userId);
   return db.transaction(async (tx) => {
@@ -189,7 +189,7 @@ export async function reserve(userId: string, reservationId: string, credits: nu
     }
     const available = account.balanceCredits - account.reservedCredits;
     if (available < credits) throw new InsufficientCreditsError(available, credits);
-    await tx.update(billingAccounts).set({ reservedCredits: account.reservedCredits + credits, updatedAt: new Date().toISOString() }).where(eq(billingAccounts.userId, userId));
+    await tx.update(billingAccounts).set({ reservedCredits: normalizeCredits(account.reservedCredits + credits), updatedAt: new Date().toISOString() }).where(eq(billingAccounts.userId, userId));
     const reservation = { id: reservationId, userId, credits, status: "reserved" as const, ...attribution };
     await tx.insert(billingReservations).values(reservation);
     return reservation;
@@ -213,7 +213,7 @@ export async function releaseUnverifiedReservation(userId: string, reservationId
     if (reservation.status !== "reserved") return;
     const updatedAt = new Date().toISOString();
     await tx.update(billingAccounts)
-      .set({ reservedCredits: account.reservedCredits - reservation.credits, updatedAt })
+      .set({ reservedCredits: normalizeCredits(account.reservedCredits - reservation.credits), updatedAt })
       .where(eq(billingAccounts.userId, userId));
     await tx.update(billingReservations).set({ status: "unverified", updatedAt })
       .where(eq(billingReservations.id, reservationId));
@@ -229,7 +229,7 @@ async function settle(userId: string, reservationId: string, credits: number, to
       if (reservation.status !== status || reservation.tokens !== tokens) throw new Error("Reservation settlement conflict");
       return;
     }
-    const balanceCredits = account.balanceCredits - credits;
+    const balanceCredits = normalizeCredits(account.balanceCredits - credits);
     const heldCredits = reservation.status === "reserved" ? reservation.credits : 0;
     const updatedAt = new Date().toISOString();
     await tx.update(billingAccounts).set({ balanceCredits, reservedCredits: account.reservedCredits - heldCredits, updatedAt }).where(eq(billingAccounts.userId, userId));

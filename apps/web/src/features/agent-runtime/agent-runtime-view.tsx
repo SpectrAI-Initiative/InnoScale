@@ -8,6 +8,10 @@ interface AgentRuntimeViewProps {
   sessionId: string;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
+  /** First-question auto-title forwarded to the chat. */
+  onFirstPrompt?: (text: string) => void;
+  /** Open an agent-produced artifact in the right-hand preview panel. */
+  onOpenPreview?: (path: string) => void;
 }
 
 /**
@@ -15,7 +19,7 @@ interface AgentRuntimeViewProps {
  * the official App is mounted in `#opencode-slot`. Chat rendering itself is
  * never done here.
  */
-export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession }: AgentRuntimeViewProps) {
+export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview }: AgentRuntimeViewProps) {
   const t = useTranslations("agentRuntime");
   const { config } = useAgentRuntimeContext();
 
@@ -24,5 +28,5 @@ export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession }: Ag
   }
 
   // One runtime state machine per session: switching sessions starts clean.
-  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} />;
+  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} />;
 }

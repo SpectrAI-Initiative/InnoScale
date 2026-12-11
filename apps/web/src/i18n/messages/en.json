@@ -89,6 +89,7 @@
     "saving": "Saving...",
     "saved": "Saved",
     "pdfPreviewFailed": "Unable to preview this PDF",
+    "convertingPreview": "Converting presentation, please wait…",
     "molPreviewFailed": "Unable to preview this molecular structure file",
     "cadPreviewFailed": "Unable to preview this 3D model file",
     "cadWireframe": "Wireframe",
@@ -979,6 +980,10 @@
     "workspaceRenamePrompt": "New workspace name",
     "keepOneSession": "Keep at least one session",
     "deleteSession": "Delete session “{name}”?",
+    "deleteSessionDetail": "All of this session's conversation history and generated content will be removed. This cannot be undone.",
+    "deleteResearchDetail1": "The research session's full conversation and message history.",
+    "deleteResearchDetail2": "Workflow nodes, execution records and all research reports. This cannot be undone.",
+    "deleteWorkspaceDetail": "This workspace will be removed from the list, along with its conversations and research records. This cannot be undone.",
     "sessionCreated": "Session created",
     "newSession": "New session",
     "emptyHint": "Start with a question. Examples only fill the input.",
@@ -1002,7 +1007,10 @@
     "noSessions": "No sessions to show",
     "sessionListLoadFailed": "Could not load sessions; showing the local copy",
     "retry": "Retry",
-    "sessionCreateFailed": "Could not create the session"
+    "sessionCreateFailed": "Could not create the session",
+    "searchPhase1": "Searching multiple sources…",
+    "searchPhase2": "Cross-checking results…",
+    "searchPhase3": "Organizing papers, please wait…"
   },
   "agentRuntime": {
     "modeBadge": "OpenCode · pin {pin}",
@@ -1012,8 +1020,8 @@
     "configWarning": "Runtime config: the control plane config was not usable; build-time values are active",
     "debugTitle": "Runtime pin: {runtimePin}\nApp pin: {appPin}\nGateway: {gateway}\nOpenCode session: {session}",
     "resolvingTitle": "Connecting to the Agent runtime…",
-    "startingTitle": "Starting the sandbox…",
-    "startingBody": "A cold start takes up to about a minute. Please wait.",
+    "startingTitle": "Creating your conversation, please wait…",
+    "startingBody": "Just a moment, please.",
     "restoringTitle": "Restoring the session's execution state…",
     "elapsed": "Waited {seconds} s",
     "coldTitle": "This session has no running sandbox",
@@ -1074,6 +1082,16 @@
     "gatewayLostTitle": "Connection to the Agent Gateway lost",
     "gatewayLostBody": "Several requests from the official App in a row were not answered, usually because the gateway or the sandbox stopped. This reconnects on its own once it is back.",
     "gatewayRetry": "Try again",
-    "reauthenticated": "Your sign-in had expired; you were signed in again"
+    "reauthenticated": "Your sign-in had expired; you were signed in again",
+    "thinkingLabel": "Thinking",
+    "toolDoneLabel": "Done",
+    "modelErrorTitle": "The model service returned an error",
+    "copy": "Copy",
+    "copied": "Copied",
+    "like": "Like",
+    "dislike": "Dislike",
+    "readAloud": "Read aloud",
+    "stopRead": "Stop reading",
+    "share": "Share"
   }
 }

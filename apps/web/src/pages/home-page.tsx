@@ -1,4 +1,4 @@
-import { Navigate } from "react-router";
+import { Navigate, useSearchParams } from "react-router";
 import { GuestHome } from "@/components/shell/guest-home";
 import { WelcomeScreen } from "@/components/shell/welcome-screen";
 import { useTranslations } from "@/i18n";
@@ -15,7 +15,20 @@ import { latestWorkspacePath } from "@/lib/workspaces/landing";
  */
 export function HomePage() {
   const t = useTranslations("shell");
+  const [searchParams] = useSearchParams();
   const { user, isAuthDisabled, isLoading: authLoading } = useAuthUser();
+
+  // Email action links land here after the gateway rewrites a top-level
+  // navigation to /?oneid=continue&key=... . Open the same-origin auth card
+  // with the original Keycloak action-token URL; Desktop Keycloak must not
+  // replace the whole page (it would loop back through this rewrite).
+  if (searchParams.get("oneid") === "continue" && searchParams.get("key")) {
+    const query = new URLSearchParams();
+    for (const [key, value] of searchParams.entries()) {
+      if (key !== "oneid") query.set(key, value);
+    }
+    return <GuestHome authHref={`/auth/realms/innoscale/login-actions/action-token?${query}`} />;
+  }
 
   if (authLoading) {
     return <main className="grid h-screen place-items-center text-sm text-muted-foreground">{t("loading")}</main>;

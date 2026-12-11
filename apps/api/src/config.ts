@@ -16,6 +16,10 @@ const schema = z
     // Rewrite `model` before forwarding, "from=to,from=to". Lets the runtime keep
     // one model name while the upstream (TokenHub vs the official API) uses another.
     RELAY_MODEL_MAP: z.string().optional(),
+    // Relay first-byte deadline + retries. Guards against a provider that accepts
+    // a request then hangs silently (never responds, never closes).
+    RELAY_FIRST_BYTE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+    RELAY_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(2),
     // OpenCode runtime. One fixed sidecar until the Broker provides a sandbox per session.
     OPENCODE_BASE_URL: z.string().url().default("http://opencode:4096"),
     OPENCODE_PASSWORD: z.string().min(1).optional(),

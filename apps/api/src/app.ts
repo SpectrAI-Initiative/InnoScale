@@ -32,6 +32,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     upstreamBaseUrl: config.RELAY_UPSTREAM_BASE_URL ?? "https://tokenhub.tencentmaas.com/v1",
     upstreamApiKey: config.RELAY_UPSTREAM_API_KEY ?? "",
     modelMap: parseModelMap(config.RELAY_MODEL_MAP),
+    firstByteTimeoutMs: config.RELAY_FIRST_BYTE_TIMEOUT_MS,
+    maxRetries: config.RELAY_MAX_RETRIES,
   });
 
   if (deps) {

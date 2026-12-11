@@ -1,0 +1,58 @@
+/*
+ * layout-align.css — final visual decision layer (loaded last).
+ *
+ * Mirrors the production (innoscale.cn) layout proportions on top of the
+ * local OpenCode runtime branch. This file ONLY touches presentation:
+ * widths, max-widths and centering. No runtime / gateway / billing logic,
+ * and no component behaviour is affected.
+ *
+ * Problem it solves: the local branch accumulated many `!important` width
+ * overrides (v16/v17 "global zoom"), and never received the production
+ * `design.css` centering layer. Result: content pinned to the left edge with
+ * a large empty gutter on wide screens. Here every major view's content
+ * column is centered inside its pane, matching the online proportions.
+ */
+
+/* ---------------------------------------------------------------- shell --- */
+/* Production left rail measured from the 2x innoscale.cn screenshot:
+   x=0..492 physical -> 246 CSS px. Local had drifted to 182/236/248/270px. */
+:root { --ib-railW: 246px !important; --is-rail-w: 246px !important; }
+.app:not(.app-settings) { grid-template-columns: 246px minmax(0, 1fr) !important; }
+.app:not(.app-settings).cf-open { grid-template-columns: 246px minmax(0, 1fr) clamp(380px, 30vw, 520px) !important; }
+.app:not(.app-settings) > .rail { width: 246px !important; }
+
+@media (min-width: 721px) {
+  .app.workspace-resizable:not(.app-settings) {
+    --workspace-rail-user: 246px !important;
+    --workspace-rail-width: 246px !important;
+  }
+}
+
+/* ----------------------------------------------------------- conversation --- */
+/* A single readable measure, optically centered in the middle pane.
+   Composer sizing now lives in local-compat.css (loaded last) to match the
+   online workspace input box exactly. */
+.app .mid .viewbody { background: var(--is-canvas, #f6f7f4) !important; }
+
+.oc-chat-inner { margin-inline: auto !important; padding-inline: 24px !important; }
+
+/* --------------------------------------------------------------- settings --- */
+/* Settings layout is now owned by settings-replica.css (loaded after this
+ * file), which reproduces the production tab rail / sheet / colours 1:1.
+ * Deliberately no .app.app-settings rules here so the two layers don't fight. */
+
+/* ----------------------------------------------------------------- skills --- */
+/* Skills content column centered within the pane. */
+.app .mid .viewbody .sklib { max-width: 1240px !important; margin-inline: auto !important; }
+
+/* --------------------------------------------------------------- library --- */
+/* Production library measure is 880px; local had drifted to full-width. */
+.ps-app:not(.ps-detail-on) .ps-main .wrap,
+.ps-app:not(.ps-detail-on) .home > .wrap { max-width: 960px !important; margin-inline: auto !important; }
+
+/* ------------------------------------------------------------------- misc --- */
+/* Keep the header title aligned with the content measure on each view. */
+@media (max-width: 980px) {
+  .oc-chat-inner, .oc-chat-form { max-width: 100% !important; }
+  .app.app-settings .st-sheet { max-width: 100% !important; }
+}

@@ -38,8 +38,7 @@ const GUIDES: Record<OnboardingStep, Guide> = {
     title: "Deep Research：深度研究",
     description: "提出问题与方向，多位专家为你自动化深度研究。",
     selector: ".rail .rail-section-dr",
-    placement: "region",
-    cardAnchor: { left: 0.5, top: 0.53 },
+    placement: "right",
     match: (_path, view) => view === "agent",
   },
   skills: {

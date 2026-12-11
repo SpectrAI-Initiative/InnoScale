@@ -125,15 +125,6 @@ body {
 .app .p21-dnew:hover {
   background: var(--ib-accent-soft);
 }
-.app .p21-ddel {
-  color: #b42318 !important;
-}
-.app .p21-ddel svg {
-  color: #b42318 !important;
-}
-.app .p21-ddel:hover {
-  background: #fef2f2 !important;
-}
 
 /* group headings: quiet, small caps, never shouting */
 .rail .p21-sec {

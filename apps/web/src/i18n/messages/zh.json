@@ -89,6 +89,7 @@
     "saving": "保存中...",
     "saved": "已保存",
     "pdfPreviewFailed": "无法预览此 PDF 文件",
+    "convertingPreview": "正在转换演示文稿，请稍候…",
     "molPreviewFailed": "无法预览此分子结构文件",
     "cadPreviewFailed": "无法预览此 3D 模型文件",
     "cadWireframe": "线框",
@@ -979,6 +980,10 @@
     "workspaceRenamePrompt": "新的空间名称",
     "keepOneSession": "至少保留一个会话",
     "deleteSession": "删除会话「{name}」？",
+    "deleteSessionDetail": "该会话的全部对话记录与生成内容将一并移除，此操作无法撤销。",
+    "deleteResearchDetail1": "研究会话的全部对话与消息记录。",
+    "deleteResearchDetail2": "工作流节点、执行记录以及所有研究报告，此操作无法撤销。",
+    "deleteWorkspaceDetail": "该空间将从列表中移除，空间内的对话与研究记录会一并删除，此操作无法撤销。",
     "sessionCreated": "已新建会话",
     "newSession": "新建会话",
     "emptyHint": "从一个问题开始。点示例会填入输入框，不会自动发送。",
@@ -1002,7 +1007,10 @@
     "noSessions": "没有可显示的会话",
     "sessionListLoadFailed": "会话列表加载失败，当前显示的是本机缓存",
     "retry": "重试",
-    "sessionCreateFailed": "新建会话失败"
+    "sessionCreateFailed": "新建会话失败",
+    "searchPhase1": "正在检索多个数据源…",
+    "searchPhase2": "正在交叉比对结果…",
+    "searchPhase3": "正在整理文献，请稍候…"
   },
   "agentRuntime": {
     "modeBadge": "OpenCode · pin {pin}",
@@ -1012,8 +1020,8 @@
     "configWarning": "运行时配置：控制面配置不可用，已使用构建期默认值",
     "debugTitle": "运行时 pin：{runtimePin}\nApp pin：{appPin}\nGateway：{gateway}\nOpenCode 会话：{session}",
     "resolvingTitle": "正在连接 Agent 运行环境…",
-    "startingTitle": "正在启动沙箱…",
-    "startingBody": "首次启动最多需要约 1 分钟，请稍候。",
+    "startingTitle": "正在创建对话，请稍候",
+    "startingBody": "马上就好，请稍候。",
     "restoringTitle": "正在恢复会话的执行现场…",
     "elapsed": "已等待 {seconds} 秒",
     "coldTitle": "这个会话当前没有运行中的沙箱",
@@ -1074,6 +1082,16 @@
     "gatewayLostTitle": "与 Agent 网关的连接中断",
     "gatewayLostBody": "官方界面连续多次没有收到网关的回应，通常是网关或沙箱已经停止。恢复后这里会自动接上。",
     "gatewayRetry": "再试一次",
-    "reauthenticated": "登录已过期，已重新登录"
+    "reauthenticated": "登录已过期，已重新登录",
+    "thinkingLabel": "思考过程",
+    "toolDoneLabel": "已完成",
+    "modelErrorTitle": "模型服务返回错误",
+    "copy": "复制",
+    "copied": "已复制",
+    "like": "点赞",
+    "dislike": "点踩",
+    "readAloud": "朗读",
+    "stopRead": "停止朗读",
+    "share": "分享"
   }
 }

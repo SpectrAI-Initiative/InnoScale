@@ -177,6 +177,21 @@ export function useAgentSessions(workspaceId: string) {
     void (async () => {
       migrateIfNeeded(scope, workspaceId);
       const localSessions = readSessions(scope, workspaceId);
+      // Paint the cached list immediately so a reload never shows an empty rail
+      // while the server round-trip is in flight (the same stale-while-revalidate
+      // behaviour SWR gives the Deep Research list). The authoritative server
+      // response below replaces or confirms it a moment later.
+      if (localSessions.length > 0) {
+        applyList(
+          scope,
+          workspaceId,
+          localSessions,
+          readActiveId(scope, workspaceId) ?? localSessions[0].id,
+          setSessionsState,
+          setActiveSessionIdState,
+        );
+        setHydrated(true);
+      }
       try {
         let listed = await fetchAgentSessionList(workspaceId);
         if (cancelled || gen !== hydrateGen.current) return;

@@ -1,4 +1,4 @@
-# syntax=docker.1ms.run/docker/dockerfile:1.7
+# syntax=docker.m.daocloud.io/docker/dockerfile:1.7
 # InnoScale shared base: Ubuntu 24.04 + Node + common apt packages.
 # Single foundational artifact for Compose image builds (apps/api, apps/web builder).
 #   .\scripts\docker-build-base.ps1

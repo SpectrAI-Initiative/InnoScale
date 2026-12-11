@@ -14,8 +14,25 @@ export interface RelayOptions {
    * Unset or empty means no rewriting.
    */
   modelMap?: Record<string, string>;
+  /**
+   * Max time to wait for the provider's FIRST byte (response + first SSE
+   * chunk). A provider that silently hangs — accepts the connection, never
+   * responds, never closes — is the failure mode this guards against: without
+   * a deadline the relay waits forever and the runtime shows a stuck turn.
+   * Only applies BEFORE the first byte: once streaming has begun we must not
+   * retry (that would duplicate content downstream). Defaults to 60s.
+   */
+  firstByteTimeoutMs?: number;
+  /** Retries after a first-byte timeout or a connection failure. Defaults to 2. */
+  maxRetries?: number;
+  /** Delay between retries, ms. Defaults to 500. */
+  retryDelayMs?: number;
   fetchImpl?: typeof fetch;
 }
+
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 500;
 
 function bearer(header: string | undefined): string | undefined {
   const match = /^Bearer\s+(.+)$/i.exec(header ?? "");
@@ -45,11 +62,20 @@ export function parseModelMap(raw: string | undefined): Record<string, string> {
 /**
  * Minimal OpenAI-compatible relay. The runtime sends normal chat-completions
  * requests with the relay key; the provider key is injected here and nowhere else.
+ *
+ * Upstream requests get a first-byte deadline with bounded retries. A provider
+ * that hangs after accepting the request (observed: one turn stalled 53 minutes)
+ * is retried, and if all attempts fail we return a definite error so the runtime
+ * can surface it instead of waiting forever. Retries never happen after bytes
+ * have started flowing to the client.
  */
 export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options) => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const upstream = options.upstreamBaseUrl.replace(/\/+$/, "");
   const modelMap = options.modelMap ?? {};
+  const firstByteTimeoutMs = options.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
 
   app.addContentTypeParser("application/json", (_request, payload, done) =>
     done(null, payload),
@@ -66,37 +92,41 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
       });
     }
 
-    // With a model map the body must be read to rewrite one field; without one
-    // it streams through untouched.
-    let body: ReadableStream<Uint8Array> | string | undefined = request.body as
-      | ReadableStream<Uint8Array>
-      | undefined;
-    if (Object.keys(modelMap).length > 0 && body) {
-      let json: Record<string, unknown>;
-      try {
-        json = JSON.parse(Buffer.from(await new Response(body).arrayBuffer()).toString("utf8")) as Record<
-          string,
-          unknown
-        >;
-      } catch {
-        return reply.code(400).send({
-          error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
-        });
+    // Buffer the body once so it can be replayed on retry. Chat-completions
+    // payloads are small JSON (the SSE *response* is what streams), so reading
+    // it here costs nothing and makes retries reliable.
+    let body: string | undefined;
+    if (request.body) {
+      const raw = request.body as ReadableStream<Uint8Array> | Buffer | string;
+      let buf: Buffer;
+      if (typeof raw === "string") buf = Buffer.from(raw);
+      else if (Buffer.isBuffer(raw)) buf = raw;
+      else buf = Buffer.from(await new Response(raw).arrayBuffer());
+      body = buf.toString("utf8");
+      if (Object.keys(modelMap).length > 0 && body) {
+        let json: Record<string, unknown>;
+        try {
+          json = JSON.parse(body) as Record<string, unknown>;
+        } catch {
+          return reply.code(400).send({
+            error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
+          });
+        }
+        if (typeof json.model === "string" && modelMap[json.model]) json.model = modelMap[json.model];
+        body = JSON.stringify(json);
       }
-      if (typeof json.model === "string" && modelMap[json.model]) json.model = modelMap[json.model];
-      body = JSON.stringify(json);
     }
 
-    const abort = new AbortController();
     // `writableFinished` (not `writableEnded`) is true only when the response
     // really reached the client; on a client disconnect the socket teardown
     // still sets `writableEnded`, which must count as an abort.
+    const clientAbort = new AbortController();
     reply.raw.once("close", () => {
-      if (!reply.raw.writableFinished) abort.abort();
+      if (!reply.raw.writableFinished) clientAbort.abort();
     });
+    if (clientAbort.signal.aborted) return reply;
 
-    // Node fetch requires an explicit duplex for streamed request bodies.
-    const init: RequestInit & { duplex: "half" } = {
+    const baseInit: RequestInit & { duplex: "half" } = {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -104,22 +134,73 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
         authorization: `Bearer ${options.upstreamApiKey}`,
       },
       body,
-      signal: abort.signal,
       duplex: "half",
     };
 
-    let response: Response;
-    try {
-      response = await fetchImpl(`${upstream}/chat/completions`, init);
-    } catch (error) {
-      if (abort.signal.aborted) return reply;
-      request.log.error({ err: error }, "relay upstream request failed");
+    // Attempt fetch + first byte together, with a hard deadline. Retries are
+    // safe here precisely because no bytes have reached the client yet.
+    let response: Response | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let first: ReadableStreamReadResult<Uint8Array> | undefined;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const attemptAbort = new AbortController();
+      const timer = setTimeout(() => attemptAbort.abort(), firstByteTimeoutMs);
+      const signal = AbortSignal.any([clientAbort.signal, attemptAbort.signal]);
+      try {
+        const res = await fetchImpl(`${upstream}/chat/completions`, { ...baseInit, signal });
+        response = res;
+        if (res.body) {
+          reader = res.body.getReader();
+          first = await reader.read();
+        } else {
+          reader = undefined;
+          first = undefined;
+        }
+        clearTimeout(timer);
+        break;
+      } catch (error) {
+        clearTimeout(timer);
+        if (reader) {
+          try { await reader.cancel(); } catch { /* best effort */ }
+          reader = undefined;
+        }
+        // The runtime walking away is normal (interrupt / navigation), not a
+        // relay failure; there is nobody to retry for.
+        if (clientAbort.signal.aborted) return reply;
+
+        const timedOut = attemptAbort.signal.aborted;
+        if (attempt < maxRetries) {
+          request.log.warn(
+            { err: error, attempt: attempt + 1, timedOut },
+            timedOut ? "relay first byte timed out; retrying" : "relay upstream failed; retrying",
+          );
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+          continue;
+        }
+
+        // All attempts failed. Return a definite error rather than hanging.
+        request.log.error(
+          { err: error, attempts: attempt + 1, timedOut },
+          "relay upstream unavailable after retries",
+        );
+        return reply.code(timedOut ? 504 : 502).send({
+          error: {
+            message: timedOut ? "Relay upstream timed out" : "Relay upstream unavailable",
+            type: "server_error",
+          },
+        });
+      }
+    }
+
+    if (!response) {
       return reply.code(502).send({
         error: { message: "Relay upstream unavailable", type: "server_error" },
       });
     }
 
-    // Stream the provider's (possibly SSE) response through untouched.
+    // Stream the provider's (possibly SSE) response through untouched. Past
+    // this point the first byte has arrived, so no retry is attempted.
     reply.hijack();
     reply.raw.writeHead(
       response.status,
@@ -132,21 +213,24 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
       ),
     );
     reply.raw.on("error", () => undefined);
-    if (!response.body) {
+    if (!reader) {
       reply.raw.end();
       return reply;
     }
-    const reader = response.body.getReader();
+    const write = async (chunk: Uint8Array) => {
+      if (!reply.raw.write(Buffer.from(chunk))) await once(reply.raw, "drain");
+    };
     try {
+      if (first && !first.done && first.value) await write(first.value);
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (!reply.raw.write(Buffer.from(value))) await once(reply.raw, "drain");
+        await write(value);
       }
     } catch (error) {
       // The runtime closes its side when a turn is interrupted; the upstream read
       // is then aborted. That is the client going away, not a failure of the relay.
-      if (!abort.signal.aborted) throw error;
+      if (!clientAbort.signal.aborted) throw error;
       request.log.info({ err: error }, "relay client went away; the upstream request was aborted");
     } finally {
       reply.raw.end();

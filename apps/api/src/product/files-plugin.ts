@@ -1,4 +1,5 @@
 import path from "node:path";
+import { promises as fs } from "node:fs";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { checkWorkspacePathsAccess } from "@/lib/auth/workspace-access";
 import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
@@ -9,6 +10,7 @@ import {
   readFileBuffer,
   writeFile,
 } from "@/lib/files/filesystem";
+import { pptxToPdf } from "./pptx-preview";
 import type { AuthContext } from "@/types/auth";
 import {
   exceptionStatus,
@@ -112,14 +114,54 @@ export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, 
       const buffer = await readFileBuffer(filePath);
       const ext = path.extname(filePath).slice(1).toLowerCase();
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
+      // download=1 forces a save-as download with a safe, quoted filename.
+      // Otherwise the file is served inline for in-app preview.
+      const wantsDownload = (request.query as { download?: string } | undefined)?.download === "1";
+      const disposition = wantsDownload
+        ? `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(filePath))}`
+        : "inline";
       return reply
         .code(200)
         .header("Content-Type", contentType)
-        .header("Content-Disposition", "inline")
+        .header("Content-Disposition", disposition)
         .header("Content-Length", buffer.length.toString())
         .send(buffer);
     } catch (error) {
       const failure = exceptionStatus(error, "Failed to read file");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  // Convert an agent-generated .pptx to PDF for the browser preview panel.
+  // The converted PDF is cached server-side (keyed by source path + mtime), so
+  // only the first open pays the LibreOffice conversion cost.
+  app.get("/api/files/pdf-preview", async (request, reply) => {
+    try {
+      const filePath = queryPath(request);
+      if (!filePath) return sendError(reply, 400, "Missing path parameter");
+      if (!filePath.toLowerCase().endsWith(".pptx")) {
+        return sendError(reply, 400, "Only .pptx files can be converted");
+      }
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const check = await checkWorkspacePathsAccess(auth, [filePath]);
+      if (!check.ok) return sendError(reply, 403, "Path access denied");
+
+      // Convert to a server-side cached PDF, then read it directly. The cache
+      // lives in /tmp (outside workspace roots), so bypass the workspace
+      // validator here — the path came from pptxToPdf, not from the client.
+      const pdfPath = await pptxToPdf(filePath);
+      const buffer = await fs.readFile(pdfPath);
+      return reply
+        .code(200)
+        .header("Content-Type", "application/pdf")
+        .header("Content-Disposition", "inline")
+        .header("Cache-Control", "private, max-age=3600")
+        .header("Content-Length", buffer.length.toString())
+        .send(buffer);
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to convert presentation to PDF");
       return sendError(reply, failure.status, failure.error);
     }
   });

@@ -260,14 +260,14 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(document.getElementById("opencode-slot")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
-    expect(await screen.findByText("正在启动沙箱…")).toBeInTheDocument();
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
     expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object));
 
     await act(async () => pending.resolve(ready()));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
   });
 
-  it("shows the control plane's progress while a sandbox starts", async () => {
+  it("hides sandbox implementation details while a conversation is being created", async () => {
     const pending = deferred<AgentRuntimeInfo>();
     const open = vi.fn((_workspaceId: string, _sessionId: string, options: { onProgress?: (info: AgentRuntimeInfo) => void }) => {
       options.onProgress?.(ready({ state: "starting", opencodeSessionId: null, progress: "creating sandbox" }));
@@ -275,8 +275,9 @@ describe("AgentRuntimeView in opencode mode", () => {
     });
     renderView({ api: runtimeApi({ open }) });
 
-    expect(await screen.findByText("正在启动沙箱…")).toBeInTheDocument();
-    expect(screen.getByText("creating sandbox")).toBeInTheDocument();
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(screen.queryByText("creating sandbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/已等待/)).not.toBeInTheDocument();
 
     await act(async () => pending.resolve(ready()));
     await screen.findByTestId("opencode-slot");

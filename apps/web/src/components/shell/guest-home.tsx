@@ -39,11 +39,15 @@ export function guestAccountHref(): string {
   return `/api/auth/oidc/start?${start}`;
 }
 
-export function GuestHome() {
-  const [href, setHref] = useState<string | null>(null);
+export function GuestHome({ authHref }: { authHref?: string } = {}) {
+  const [href, setHref] = useState<string | null>(authHref ?? null);
   const goLogin = useCallback(() => {
     setHref(guestAccountHref());
   }, []);
+  const closeAuth = () => {
+    setHref(null);
+    if (authHref) window.history.replaceState(null, "", "/");
+  };
 
   useEffect(() => {
     window.addEventListener(OPEN_LOGIN_EVENT, goLogin);
@@ -151,7 +155,7 @@ export function GuestHome() {
         </div>
       </section>
 
-      <QuickAuthDialog href={href} onClose={() => setHref(null)} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
+      <QuickAuthDialog href={href} onClose={closeAuth} resumeEmailAction={href?.startsWith("/auth/realms/innoscale/login-actions/action-token?")} />
     </main>
   );
 }

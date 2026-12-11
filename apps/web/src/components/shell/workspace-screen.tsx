@@ -6,15 +6,20 @@ import { useShellRouter } from "@/lib/shell/router";
 import { useTranslations } from "@/i18n";
 import { pathAfterWorkspaceDelete } from "@/lib/workspaces/landing";
 import { toast } from "sonner";
-import { Zap, FileText, Copy, ExternalLink, Share2, PanelRightClose, Eye, Info, ArrowLeft } from "lucide-react";
+import { mutate as mutateSWR } from "swr";
+import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, Minimize2 } from "lucide-react";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
+import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
 import { useDeepResearchSessions } from "@/lib/hooks/use-deep-research";
+import { nextResearchName, deriveSessionTitle, isDefaultSessionName } from "@/lib/agent/session-title";
+import type { DeepResearchSession } from "@/lib/deep-research/types";
+import { CREDIT_LIMIT_LABEL, CREDIT_SUPPORT_URL } from "@/lib/billing/client-notice";
 import {
-  buildWorkspaceHref, closePreview, parseShellSurface,
+  buildWorkspaceHref, closePreview, openPreview, parseShellSurface,
   researchFocusOf, surfaceFromResearchFocus,
   type ResearchFocus, type ShellSurface, type ShellView,
 } from "@/lib/shell/surface";
@@ -63,8 +68,11 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   } = useAgentSessions(workspace.id);
   const { sessions: researchSessions, mutate: mutateResearchSessions } = useDeepResearchSessions(workspace.id);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [previewMaximized, setPreviewMaximized] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("account");
   const [createOpen, setCreateOpen] = useState(false);
+  const confirm = useConfirmDialog();
+  const tCommon = useTranslations("common");
 
   // 会话列表只认 COS：拉不到时明说，并提供重试，而不是静默显示本地缓存。
   useEffect(() => {
@@ -77,6 +85,15 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
       action: { label: t("retry"), onClick: () => retrySessions() },
     });
   }, [sessionsError, retrySessions, t]);
+
+  // 预览放大态：切换/关闭文件时复位，Esc 退出放大。
+  useEffect(() => { setPreviewMaximized(false); }, [surface.previewPath]);
+  useEffect(() => {
+    if (!previewMaximized) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPreviewMaximized(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewMaximized]);
 
   // 旧数据迁移已提前到 useStorageScope 内同步完成（必须在会话渲染期初始化之前）。
 
@@ -124,6 +141,85 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   };
   const focus = researchFocusOf(surface);
 
+  // 深度研究：左栏「+」先预建空任务，右侧表单再补全（与 main 分支一致），含 402 额度处理。
+  const createResearch = async () => {
+    const title = nextResearchName(researchSessions.map((session) => session.title));
+    try {
+      const res = await fetch("/api/deep-research/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId: workspace.id, title }),
+      });
+      if (res.status === 402) {
+        toast.error(CREDIT_LIMIT_LABEL, {
+          action: CREDIT_SUPPORT_URL ? {
+            label: "联系产品团队",
+            onClick: () => { if (CREDIT_SUPPORT_URL) window.location.assign(CREDIT_SUPPORT_URL); },
+          } : undefined,
+        });
+        return;
+      }
+      if (!res.ok) throw new Error("create failed");
+      const created = await res.json() as { id: string };
+      await mutateResearchSessions();
+      go(surfaceFromResearchFocus(surface, { sessionId: created.id, intake: true }));
+    } catch {
+      toast.error("新建研究失败，请重试");
+    }
+  };
+
+  const renameResearch = async (session: DeepResearchSession) => {
+    const title = await confirm.ask({
+      title: t("rename"),
+      description: t("renamePrompt"),
+      inputValue: session.title,
+      inputLabel: t("renamePrompt"),
+      confirmLabel: tCommon("confirm"),
+      cancelLabel: tCommon("cancel"),
+      tone: "default",
+    });
+    if (!title?.trim()) return;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/deep-research/sessions/${session.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: title.trim() }),
+        });
+        if (!res.ok) throw new Error("rename failed");
+        await mutateResearchSessions();
+        toast.success(t("renamed"));
+      } catch {
+        toast.error(t("renameFailed"));
+      }
+    })();
+  };
+
+  const deleteResearch = async (session: DeepResearchSession) => {
+    const ok = await confirm.ask({
+      title: t("delete"),
+      description: t("deleteSession", { name: session.title }),
+      details: [t("deleteResearchDetail1"), t("deleteResearchDetail2")],
+      confirmLabel: t("delete"),
+      cancelLabel: tCommon("cancel"),
+      tone: "destructive",
+    });
+    if (!ok) return;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/deep-research/sessions/${session.id}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("delete failed");
+        await mutateResearchSessions();
+        if (surface.view === "research" && surface.researchSessionId === session.id) {
+          go(surfaceFromResearchFocus(surface, { sessionId: null, intake: true }));
+        }
+        toast.success(t("deleted"));
+      } catch {
+        toast.error(t("deleteFailed"));
+      }
+    })();
+  };
+
   const headerTitle =
     surface.view === "agent" ? (activeSession?.name ?? t("agentGroup")) :
     surface.view === "research" ? (researchSessions.find((i) => i.id === surface.researchSessionId)?.title ?? t("researchGroup")) :
@@ -149,9 +245,17 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onCreateWorkspace={() => { setMenuOpen(false); setCreateOpen(true); }}
         onRenameWorkspace={() => {
           setMenuOpen(false);
-          const name = window.prompt(t("workspaceRenamePrompt"), workspace.name);
-          if (!name?.trim()) return;
           void (async () => {
+            const name = await confirm.ask({
+              title: t("rename"),
+              description: t("workspaceRenamePrompt"),
+              inputValue: workspace.name,
+              inputLabel: t("workspaceName"),
+              confirmLabel: tCommon("confirm"),
+              cancelLabel: tCommon("cancel"),
+              tone: "default",
+            });
+            if (!name?.trim()) return;
             try {
               const res = await fetch(`/api/workspaces/${workspace.id}`, {
                 method: "PATCH",
@@ -159,7 +263,11 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
                 body: JSON.stringify({ name: name.trim() }),
               });
               if (!res.ok) throw new Error("rename failed");
-              await mutateWorkspaces();
+              // 左侧栏名称来自 useWorkspace(id) 的独立缓存，必须一并刷新才能立即生效
+              await Promise.all([
+                mutateWorkspaces(),
+                mutateSWR(`/api/workspaces/${encodeURIComponent(workspace.id)}`),
+              ]);
               toast.success(t("renamed"));
             } catch {
               toast.error(t("renameFailed"));
@@ -168,8 +276,16 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         }}
         onDeleteWorkspace={() => {
           setMenuOpen(false);
-          if (!confirm(tHome("deleteConfirm"))) return;
           void (async () => {
+            const ok = await confirm.ask({
+              title: t("delete"),
+              description: tHome("deleteConfirm"),
+              details: [t("deleteWorkspaceDetail")],
+              confirmLabel: t("delete"),
+              cancelLabel: tCommon("cancel"),
+              tone: "destructive",
+            });
+            if (!ok) return;
             try {
               const res = await fetch(`/api/workspaces/${encodeURIComponent(workspace.id)}`, { method: "DELETE" });
               if (!res.ok) throw new Error("delete failed");
@@ -187,59 +303,51 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         }}
         onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
         onRenameSession={(session) => {
-          const name = window.prompt(t("renamePrompt"), session.name);
-          if (!name?.trim()) return;
-          void renameSession(session.id, name.trim())
-            .then(() => toast.success(t("renamed")))
-            .catch(() => toast.error(t("renameFailed")));
-        }}
-        onDeleteSession={(session) => {
-          if (sessions.length <= 1) { toast.error(t("keepOneSession")); return; }
-          if (!confirm(t("deleteSession", { name: session.name }))) return;
-          void closeSession(session.id)
-            .then(() => {
-              go(closePreview({ ...surface, view: "agent" }));
-              toast.success(t("deleted"));
-            })
-            .catch(() => toast.error(t("deleteFailed")));
-        }}
-        onCreateSession={() => { void newSession(); }}
-        onSelectResearch={(sessionId) => go(surfaceFromResearchFocus(surface, { sessionId, intake: false }))}
-        onCreateResearch={() => go(surfaceFromResearchFocus(surface, { sessionId: null, intake: true }))}
-        onRenameResearch={(session) => {
-          const title = window.prompt(t("renamePrompt"), session.title);
-          if (!title?.trim()) return;
           void (async () => {
+            const name = await confirm.ask({
+              title: t("rename"),
+              description: t("renamePrompt"),
+              inputValue: session.name,
+              inputLabel: t("renamePrompt"),
+              confirmLabel: tCommon("confirm"),
+              cancelLabel: tCommon("cancel"),
+              tone: "default",
+            });
+            if (!name?.trim()) return;
             try {
-              const res = await fetch(`/api/deep-research/sessions/${session.id}`, {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ title: title.trim() }),
-              });
-              if (!res.ok) throw new Error("rename failed");
-              await mutateResearchSessions();
+              await renameSession(session.id, name.trim());
               toast.success(t("renamed"));
             } catch {
               toast.error(t("renameFailed"));
             }
           })();
         }}
-        onDeleteResearch={(session) => {
-          if (!confirm(t("deleteSession", { name: session.title }))) return;
+        onDeleteSession={(session) => {
+          if (sessions.length <= 1) { toast.error(t("keepOneSession")); return; }
           void (async () => {
+            const ok = await confirm.ask({
+              title: t("delete"),
+              description: t("deleteSession", { name: session.name }),
+              details: [t("deleteSessionDetail")],
+              confirmLabel: t("delete"),
+              cancelLabel: tCommon("cancel"),
+              tone: "destructive",
+            });
+            if (!ok) return;
             try {
-              const res = await fetch(`/api/deep-research/sessions/${session.id}`, { method: "DELETE" });
-              if (!res.ok) throw new Error("delete failed");
-              await mutateResearchSessions();
-              if (surface.view === "research" && surface.researchSessionId === session.id) {
-                go(surfaceFromResearchFocus(surface, { sessionId: null, intake: true }));
-              }
+              await closeSession(session.id);
+              go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
             } catch {
               toast.error(t("deleteFailed"));
             }
           })();
         }}
+        onCreateSession={() => { void newSession(); }}
+        onSelectResearch={(sessionId) => go(surfaceFromResearchFocus(surface, { sessionId, intake: false }))}
+        onCreateResearch={() => { void createResearch(); }}
+        onRenameResearch={renameResearch}
+        onDeleteResearch={deleteResearch}
         onOpenSettings={openSettings}
         settingsActive={surface.view === "settings"}
       />
@@ -277,6 +385,16 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               workspaceId={workspace.id}
               sessionId={activeSession.id}
               onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
+              onOpenPreview={(path) => go(openPreview(surface, path))}
+              onFirstPrompt={(text) => {
+                // Only default "新对话N" names are replaced by the first question,
+                // mirroring the Deep Research intake behaviour.
+                const current = sessions.find((s) => s.id === activeSession.id) ?? activeSession;
+                if (!isDefaultSessionName(current.name)) return;
+                const next = deriveSessionTitle(text);
+                if (!next || next === current.name) return;
+                void renameSession(current.id, next).catch(() => { /* keep default name on failure */ });
+              }}
             />
           )}
           <Suspense fallback={<ViewFallback />}>
@@ -285,7 +403,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               <LibraryView />
             )}
             {surface.view === "research" && (
-              <DeepResearchPanel workspaceId={workspace.id} focus={focus} onFocusChange={(next: ResearchFocus) => go(surfaceFromResearchFocus(surface, next))} />
+              <DeepResearchPanel
+                workspaceId={workspace.id}
+                focus={focus}
+                onFocusChange={(next: ResearchFocus) => go(surfaceFromResearchFocus(surface, next))}
+                onBackToAgent={() => showView("agent")}
+                onRenameSession={renameResearch}
+                onDeleteSession={deleteResearch}
+              />
             )}
             {surface.view === "settings" && (
               <SettingsView section={settingsSection} onSectionChange={setSettingsSection} onBack={backFromSettings} />
@@ -296,20 +421,28 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
 
       {/* 右侧文件预览面板 —— demo cfp-* 视觉，保留 FilePreviewPanel 内容与关闭回调 */}
       {surface.previewPath && (
-        <aside className="cfp-panel">
+        <aside className={`cfp-panel${previewMaximized ? " cfp-max" : ""}`}>
           <div className="cfp-hd">
             <span className="cfp-ic"><FileText /></span>
             <span className="cfp-nm">{surface.previewPath.split("/").pop()}</span>
             <div className="cfp-acts">
+              <button
+                className="cfp-ab"
+                type="button"
+                data-tip={previewMaximized ? "还原窗口" : "放大打开"}
+                aria-label={previewMaximized ? "还原窗口" : "放大打开"}
+                onClick={() => setPreviewMaximized((v) => !v)}
+              >{previewMaximized ? <Minimize2 /> : <Maximize2 />}</button>
               <button className="cfp-ab" type="button" data-tip="复制路径" aria-label="复制路径" onClick={() => { navigator.clipboard?.writeText(surface.previewPath ?? ""); toast.success("已复制"); }}><Copy /></button>
-              <button className="cfp-ab" type="button" data-tip="打开原文件" aria-label="打开原文件"><ExternalLink /></button>
-              <button className="cfp-ab" type="button" data-tip="分享" aria-label="分享" onClick={() => toast("分享：演示版未接入")}><Share2 /></button>
+              <a
+                className="cfp-ab"
+                href={`/api/files/raw?path=${encodeURIComponent(surface.previewPath ?? "")}&download=1`}
+                download={surface.previewPath?.split("/").pop()}
+                data-tip="下载文件"
+                aria-label="下载文件"
+              ><Download /></a>
             </div>
             <button className="cfp-x" type="button" data-tip="收起" aria-label="收起" onClick={() => go(closePreview(surface))}><PanelRightClose /></button>
-          </div>
-          <div className="cfp-tabs">
-            <button className="cfp-tab on" type="button" data-tip="查看渲染后的文档"><Eye />预览</button>
-            <button className="cfp-tab" type="button" data-tip="查看文件名、格式与操作说明"><Info />信息</button>
           </div>
           <div className="cfp-body">
             <FilePreviewPanel filePath={surface.previewPath} onClose={() => go(closePreview(surface))} />
@@ -318,6 +451,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
       )}
 
       <CreateWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} workspaceRoots={workspaceRoots} defaultBrowsePath={workspaceRoots[0]} />
+      <ConfirmDialog state={confirm.state} onClose={confirm.close} />
     </div>
   );
 }

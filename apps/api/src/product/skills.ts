@@ -18,6 +18,8 @@ import {
   type PreviewSkillItem,
 } from "@/lib/skills/github-fetch";
 import { parseClawHubUrl } from "@/lib/utils/clawhub";
+import { parseSkillCommunityUrl } from "@/lib/utils/skill-community";
+import { skillToMarkdown } from "@/lib/utils/skill-md";
 import { slugify } from "@/lib/utils/slugify";
 import { getOwnerUserIdForWrite } from "@/lib/auth/workspace-access";
 import type { SkillExportData } from "@/types";
@@ -136,6 +138,24 @@ export const skillsPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app,
       return sendJson(reply, 200, parseSkillRow(skill));
     } catch (error) {
       return skillFailure(reply, error, "Failed to get skill");
+    }
+  });
+
+  // 导出技能为 SKILL.md（从 main 分支搬运，对齐后端 API 契约）
+  app.get("/api/skills/:skillId/export", async (request, reply) => {
+    try {
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const { skillId } = request.params as { skillId: string };
+      const row = await requireSkillRow(auth, skillId, reply);
+      if (!row) return;
+      const skillData = parseSkillRow(row) as unknown as Record<string, unknown>;
+      const markdown = skillToMarkdown(skillData as Parameters<typeof skillToMarkdown>[0]);
+      reply.header("Content-Type", "text/markdown; charset=utf-8");
+      reply.header("Content-Disposition", `attachment; filename="${row.slug || "SKILL"}.md"`);
+      return reply.code(200).send(markdown);
+    } catch (error) {
+      return skillFailure(reply, error, "Failed to export skill");
     }
   });
 
@@ -510,6 +530,92 @@ export const skillsPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app,
       return sendJson(reply, 201, parseSkillRow(row));
     } catch (error) {
       request.log.error({ err: error }, "clawhub-import failed");
+      return sendError(reply, "Internal server error", 500);
+    }
+  });
+
+  // 技能社区导入（从 main 分支搬运，对齐后端 API 契约）
+  app.post("/api/skills/skill-community-import", async (request, reply) => {
+    try {
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const body = await readJson<{ url?: string; slug?: string; workspaceId?: string | null }>(request);
+      const { url, slug: slugOverride, workspaceId } = body;
+      if (workspaceId) {
+        const workspace = await requireWorkspace(auth, workspaceId, reply);
+        if (!workspace) return;
+      }
+      if (!url || typeof url !== "string") return sendError(reply, "Missing required field: url", 400);
+
+      const parsed = parseSkillCommunityUrl(url.trim());
+      if (!parsed) {
+        return sendError(reply, "Invalid skill URL. Expected format: owner/skill-name", 400);
+      }
+
+      const configuredBase = process.env.SKILL_COMMUNITY_API_BASE?.trim();
+      if (!configuredBase) return sendError(reply, "技能社区地址尚未配置", 503);
+      const base = new URL(configuredBase);
+      if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
+        return sendError(reply, "技能社区地址配置无效", 503);
+      }
+      if (url.includes("://") && new URL(url.trim()).origin !== base.origin) {
+        return sendError(reply, "请选择已配置的技能社区，或填写 owner/skill-name", 400);
+      }
+
+      const { owner, skillName } = parsed;
+      const fallbackSlug = slugOverride?.trim() || skillName;
+      const endpoint = base.href.replace(/\/$/, "");
+      const fetchUrls = [
+        `${endpoint}/api/skills/${owner}/${skillName}/raw`,
+        `${endpoint}/${owner}/${skillName}/raw/SKILL.md`,
+        `${endpoint}/${owner}/${skillName}/SKILL.md`,
+      ];
+      const results = await Promise.allSettled(
+        fetchUrls.map((fetchUrl) =>
+          fetch(fetchUrl, {
+            signal: AbortSignal.timeout(15_000),
+            redirect: "manual",
+            headers: { Accept: "text/plain, text/markdown, application/json" },
+          }).then(async (res) => {
+            if (!res.ok || !res.body) return null;
+            const text = await res.text();
+            return text.trim() || null;
+          }),
+        ),
+      );
+      const content = results.map((r) => (r.status === "fulfilled" ? r.value : null)).find((v) => v != null) ?? null;
+      if (!content) return sendError(reply, `No skill definition found in the skill community: ${owner}/${skillName}`, 404);
+
+      let skillData: SkillExportData | null = null;
+      try {
+        const json = JSON.parse(content) as Record<string, unknown>;
+        if (typeof json.name === "string" && typeof json.systemPrompt === "string") {
+          skillData = {
+            name: json.name,
+            slug: typeof json.slug === "string" ? json.slug : fallbackSlug,
+            description: typeof json.description === "string" ? json.description : null,
+            systemPrompt: json.systemPrompt,
+            steps: (json.steps as SkillExportData["steps"]) ?? null,
+            allowedTools: (json.allowedTools as SkillExportData["allowedTools"]) ?? null,
+            parameters: (json.parameters as SkillExportData["parameters"]) ?? null,
+          };
+        }
+      } catch {
+        // Not JSON; try markdown below.
+      }
+      if (!skillData && !/^\s*[<{\[]/.test(content)) skillData = parseSkillMd(content, fallbackSlug);
+      if (!skillData || !skillData.name || !skillData.systemPrompt) {
+        return sendError(reply, "Could not parse skill definition from skill community response", 400);
+      }
+      if (slugOverride?.trim()) skillData.slug = slugOverride.trim();
+
+      const insertedId = await insertSkill(skillData, workspaceId || null, getOwnerUserIdForWrite(auth));
+      if (!insertedId) return sendError(reply, "Failed to save skill to database", 500);
+      const [row] = await db.select().from(skills).where(eq(skills.id, insertedId)).limit(1);
+      if (!row) return sendError(reply, "Skill inserted but could not be retrieved", 500);
+      return sendJson(reply, 201, parseSkillRow(row));
+    } catch (error) {
+      request.log.error({ err: error }, "skill-community-import failed");
       return sendError(reply, "Internal server error", 500);
     }
   });

@@ -37,14 +37,14 @@ describeMysql("billing transactions", () => {
     ]);
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
     const id = results[0].status === "fulfilled" ? "r1" : "r2";
+    await ledger.commit("billing-u1", id, 20001); // round(20001/20000*10)/10 = 1.0
     await ledger.commit("billing-u1", id, 20001);
-    await ledger.commit("billing-u1", id, 20001);
-    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 4, reservedCredits: 0 });
     await expect(ledger.commit("billing-u2", id, 1)).rejects.toThrow();
     await ledger.reserve("billing-u1", "r3", 3);
     await ledger.refund("billing-u1", "r3");
     await ledger.refund("billing-u1", "r3");
-    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 4, reservedCredits: 0 });
   });
   it("attributes a multi-call reply to its owner and totals actual ledger charges once", async () => {
     const { createAgentReplyMeter, loadAgentReplyUsage } = await import("./agent-reply-usage");
@@ -63,16 +63,16 @@ describeMysql("billing transactions", () => {
       meter.started(id);
     }
     await expect(ledger.reserve("billing-u1", "reply-call-1", 1, { ...scope, agentSessionId: "different" })).rejects.toThrow("Reservation conflict");
-    await ledger.commit("billing-u1", "reply-call-1", 10000);
-    meter.settled("reply-call-1", 10000, 1);
+    await ledger.commit("billing-u1", "reply-call-1", 10000); // 10000 tokens -> 0.5
+    meter.settled("reply-call-1", 10000, 0.5);
     const load = (user = "billing-u1", workspace = "workspace", session = "session") =>
       loadAgentReplyUsage(user, workspace, session, messages);
-    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending", tokens: 10000, credits: 1 } });
-    expect(meter.usage()).toEqual({ status: "pending", tokens: 10000, credits: 1 });
+    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending", tokens: 10000, credits: 0.5 } });
+    expect(meter.usage()).toEqual({ status: "pending", tokens: 10000, credits: 0.5 });
     await ledger.commit("billing-u1", "reply-call-2", 10000);
     await ledger.commit("billing-u1", "reply-call-2", 10000);
-    meter.settled("reply-call-2", 10000, 1);
-    expect(meter.usage()).toEqual({ status: "settled", tokens: 20000, credits: 2 });
+    meter.settled("reply-call-2", 10000, 0.5);
+    expect(meter.usage()).toEqual({ status: "settled", tokens: 20000, credits: 1 });
     const restored = await load();
     expect(restored[0].metadata).toEqual({ other: true, billingUsage: meter.usage() });
     expect(restored[1].metadata).toBeUndefined();
