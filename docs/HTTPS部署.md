@@ -4,6 +4,8 @@
 
 相关代码：`docker-compose.https.yml`、`deploy/nginx/innoscale.conf`、`scripts/docker-up-online.sh`、`src/lib/auth/oidc/`。背景见 [开发说明.md](./开发说明.md)「Innoscale 域名与 HTTPS」。
 
+**本地联调不要跟这份手册混用。** 本机用自签证书目录 `deploy/tls-local/` + `scripts/local-tls.sh` + `INNOSCALE_LOCAL_HTTPS=true`，入口是 `https://localhost:8443`；步骤见 [开发说明.md §6.1](./开发说明.md)。
+
 ## 当前状态（2026-12-09）
 
 | 项 | 值 |
@@ -25,7 +27,7 @@
 1. 下载证书 → 落到应用机 `deploy/tls/{fullchain,privkey}.pem`
 2. 密封 env：浏览器侧 OIDC URL 改 `https://`，`AUTH_COOKIE_SECURE=true`，**`AUTH_OIDC_ALLOW_HTTP=true`（上游 token 仍是 HTTP 时）**
 3. prod Keycloak：`KC_HOSTNAME=https://innoscale.cn/auth`；客户端 redirect 含 https callback
-4. 挂 `docker-compose.https.yml`（应用只绑 `127.0.0.1:3000`，Nginx 占 80/443）
+4. 挂 `docker-compose.https.yml`（Nginx 占 80/443；`/` → `web`，`/api` → `api`，勿让业务容器抢公网 80）
 5. **迁移**业务库 `oidc_identities`：`http://innoscale.cn/...` → `https://innoscale.cn/...`（并重算主键 `id`）
 6. 验收：301、证书、登录、`/api/auth/me` 200、流式
 
@@ -114,14 +116,14 @@ docker compose --env-file .env.docker.online \
 Overlay 效果：
 
 - Nginx：`80`/`443`；80 → `https://innoscale.cn$request_uri`
-- 应用：**仅** `127.0.0.1:3000:3000`（勿把 `PUBLISH_PORT=80` 再映射到应用，会与 Nginx 抢 80）
-- 同域 `/auth` → Keycloak，转发 `Upgrade`
+- `api`：注入 `AUTH_COOKIE_SECURE=true`；勿把业务容器的 80 映射到公网（会与 Nginx 抢端口）
+- 同域 `/auth` → Keycloak，转发 `Upgrade`；`/` → `web:80`，`/api` → `api:8787`
 
 ## 5. 迁移 `oidc_identities`（必做）
 
 身份主键是 `digest(JSON.stringify([issuer, subject]))`。issuer 从 http 改 https 后，旧行对不上；再按邮箱建号会触发「Email already belongs… automatic linking is disabled」，表现成登录失败 + `/api/auth/me` 401。
 
-在应用容器内（需能 `require('mysql2/promise')`，脚本放在 `/app` 下跑）把：
+在 `api` 容器内（需能 `require('mysql2/promise')`，脚本放在工作目录下跑）把：
 
 - `issuer = http://innoscale.cn/auth/realms/innoscale`
 - 改成 `https://innoscale.cn/auth/realms/innoscale`
@@ -144,8 +146,8 @@ curl -sI https://innoscale.cn/api/auth/oidc/start | grep -i set-cookie
 
 - [ ] 登录成功；`/api/auth/me` → 200（未登录时 401 正常）
 - [ ] 会话 Cookie `Secure`；OIDC 绑定 Cookie `SameSite=None; Secure`
-- [ ] 无「弹窗套登录页」嵌套：失败时回调应跳出 iframe（见 `src/lib/auth/oidc/browser.ts`）
-- [ ] 流式对话、上传正常；外网不能直连 3000
+- [ ] 无「弹窗套登录页」嵌套：失败时回调应跳出 iframe（见 `browser.ts`）
+- [ ] 流式对话、上传正常；外网不能直连 `web`/`api` 内部端口
 - [ ] `/auth` 同域，地址栏不出现 Keycloak 公网 IP
 
 ## 7. 回滚
@@ -187,10 +189,10 @@ docker compose --env-file .env.docker.online \
 |------|----------|------|
 | 「身份服务暂时不可用」`oidc_unavailable` | `AUTH_OIDC_ALLOW_HTTP=false` 但 token/jwks 仍是 `http://` 上游 | 改回 `true`，或把 token/jwks 也改成 https |
 | 「身份验证未完成」+ 弹窗嵌套登录框 | 回调失败且页还在 iframe 里 | 查应用日志；修根因后硬刷新。源码失败路径会 `top.location` 跳出 |
-| 回调 `Invalid callback` / 无绑定 Cookie | HTTPS 下 iframe + `SameSite=Lax` | 绑定 Cookie 须 `SameSite=None; Secure`（`src/lib/auth/oidc/http.ts`） |
+| 回调 `Invalid callback` / 无绑定 Cookie | HTTPS 下 iframe + `SameSite=Lax` | 绑定 Cookie 须 `SameSite=None; Secure`（`src/lib/auth/oidc/browser.ts`） |
 | 回调 `Email already belongs… linking disabled` | issuer http→https 后旧 `oidc_identities` 未迁 | 见 §5 迁移 |
 | `/api/auth/me` 401 | 未登录或登录未完成 | 先修登录；登录成功后应为 200 |
-| `Bind … :80 failed` / gateway 起不来 | 应用与 Nginx 都占 80 | HTTPS overlay 固定应用 `127.0.0.1:3000` |
+| `Bind … :80 failed` / gateway 起不来 | 业务容器与 Nginx 都占 80 | 只让 `https`/gateway 发布 80/443；`web`/`api` 不占公网 80 |
 | Keycloak 起不来 Permission denied / import | `start --import-realm` + 不可读 `realm.json` | 去掉 `--import-realm`；`chmod 644 realm.json` |
 
 ## 禁止事项

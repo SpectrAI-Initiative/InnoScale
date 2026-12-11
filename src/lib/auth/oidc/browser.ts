@@ -56,6 +56,22 @@ function unavailable(): OidcResult {
 }
 
 /**
+ * A failure inside the homepage login dialog (an iframe) must break out of it;
+ * otherwise the login card renders a second login card nested in it.
+ */
+function oidcErrorResult(iframe: boolean): OidcResult {
+  if (!iframe) return { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+  const nonce = randomValue();
+  return {
+    kind: "html",
+    body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
+    contentType: "text/html; charset=utf-8",
+    contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+    cookies: [],
+  };
+}
+
+/**
  * Starts the authorization-code flow. Failures go back to the login page:
  * the entry point is a link, not a JSON API.
  */
@@ -181,20 +197,7 @@ export async function callbackOidcExchange(input: {
     result = { ...completion, cookies: [...sessionCookies, ...completion.cookies] };
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    // A failure inside the homepage dialog must break out of the iframe;
-    // otherwise the login card renders a second login card nested in it.
-    if (input.iframe) {
-      const nonce = randomValue();
-      result = {
-        kind: "html",
-        body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
-        contentType: "text/html; charset=utf-8",
-        contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
-        cookies: [],
-      };
-    } else {
-      result = { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
-    }
+    result = oidcErrorResult(input.iframe);
   }
   return { ...result, cookies: [...result.cookies, oidcCookie("", secure, 0)] };
 }
