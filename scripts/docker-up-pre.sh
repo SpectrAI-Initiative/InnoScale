@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Pre (预发) VM: pre.innoscale.cn. Same stack as online — gateway → web (SPA) +
+# api (Fastify) — with OpenCode sessions in AGS sandboxes. See docs/开发说明.md「预发环境」.
+#
+#   ./scripts/docker-up-pre.sh            # materialize from SSM (needs TENCENTCLOUD_SECRET_ID/KEY), build, start
+#   PRE_ENV_ONLY=true ./scripts/docker-up-pre.sh   # use the .env.docker.pre already on the VM
+#
+# Refuses to start against anything but the pre schemas (innoscale_pre /
+# innoscale_billing_pre): pre shares the prod MySQL instances, so a wrong URL
+# would run pre migrations and test traffic against production data.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+export COMPOSE_PROJECT_NAME=innoscale
+
+env_file="$root/.env.docker.pre"
+sealed_file="$root/config/secrets/docker.pre.env"
+
+if [[ "${PRE_ENV_ONLY:-false}" != "true" ]]; then
+  bash "$root/scripts/ssm-env.sh" materialize "$sealed_file" "$env_file"
+fi
+if [[ ! -f "$env_file" ]]; then
+  echo ".env.docker.pre is missing. Materialize it from SSM (TENCENTCLOUD_SECRET_ID/KEY) or copy it here." >&2
+  exit 1
+fi
+chmod 600 "$env_file"
+
+read_env_value() {
+  awk -F= -v k="$1" '$1==k { print substr($0, index($0,"=")+1) }' "$env_file" | tail -1
+}
+
+require_schema() {
+  local key="$1" expected="$2" url db
+  url="$(read_env_value "$key")"
+  if [[ "$url" != mysql://* ]]; then
+    echo "$key must be a mysql://... connection string." >&2
+    exit 1
+  fi
+  db="${url##*/}"; db="${db%%\?*}"
+  if [[ "$db" != "$expected" ]]; then
+    echo "$key points at database \"$db\"; pre must use \"$expected\" only." >&2
+    exit 1
+  fi
+  echo "==> checking $key ($expected)"
+  python3 "$root/scripts/assert-mysql-url.py" "$url"
+}
+
+echo "==> checking dependencies"
+require_schema DATABASE_URL innoscale_pre
+require_schema BILLING_DATABASE_URL innoscale_billing_pre
+
+token_url="$(read_env_value AUTH_OIDC_TOKEN_URL)"
+if [[ "$token_url" =~ ^(https?://[^/]+/realms/[^/]+)/ ]]; then
+  curl -fsS -o /dev/null --connect-timeout 10 "${BASH_REMATCH[1]}/.well-known/openid-configuration"
+  echo "[ok] Keycloak reachable: ${BASH_REMATCH[1]}"
+fi
+
+# Sandboxes call the Relay on the VM's private address; bind api there only.
+relay_url="$(read_env_value SANDBOX_RELAY_BASE_URL)"
+if [[ "$relay_url" =~ ^http://([0-9.]+):8787/ ]]; then
+  export PRE_RELAY_BIND="${BASH_REMATCH[1]}"
+else
+  echo "SANDBOX_RELAY_BASE_URL must be http://<pre VM private IP>:8787/relay/v1" >&2
+  exit 1
+fi
+if ! ip -4 addr | grep -q "inet ${PRE_RELAY_BIND}/"; then
+  echo "This VM does not own ${PRE_RELAY_BIND} (SANDBOX_RELAY_BASE_URL)." >&2
+  exit 1
+fi
+
+# The OpenCode App the workspace page mounts. The official build is delivered as
+# dist-app/<pin>/; until it is, PRE_ALLOW_PROBE_APP=true mounts the probe App.
+pin="$(read_env_value OPENCODE_RUNTIME_PIN)"; pin="${pin:-2.4.3}"
+if [[ ! -f "$root/public/opencode-app/$pin/manifest.json" ]]; then
+  if [[ -f "$root/dist-app/$pin/manifest.json" ]]; then
+    mkdir -p "$root/public/opencode-app" && cp -r "$root/dist-app/$pin" "$root/public/opencode-app/$pin"
+  elif [[ "${PRE_ALLOW_PROBE_APP:-false}" == "true" ]]; then
+    echo "[warn] no official OpenCode App build for $pin: mounting the probe App (not for acceptance)" >&2
+    mkdir -p "$root/public/opencode-app/$pin"
+    cp "$root/apps/api/src/smoke/probe-app/app.js" "$root/apps/api/src/smoke/probe-app/manifest.json" "$root/public/opencode-app/$pin/"
+  else
+    echo "public/opencode-app/$pin is missing. Deliver dist-app/$pin, or set PRE_ALLOW_PROBE_APP=true." >&2
+    exit 1
+  fi
+fi
+
+host_path="$(read_env_value HOST_WORKSPACE_PATH)"
+host_path="${host_path:-/data/innoscale-pre/research}"
+mkdir -p "$host_path" 2>/dev/null || sudo mkdir -p "$host_path"
+
+base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
+export BASE_IMAGE="$base_image"
+if ! docker image inspect "$base_image" >/dev/null 2>&1; then
+  echo "==> base image missing, building $base_image"
+  bash "$root/scripts/docker-build-base.sh"
+fi
+
+compose=(docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.pre.yml -f docker-compose.gateway.online.yml)
+
+echo "==> building web + api"
+"${compose[@]}" build web api
+
+# The billing schema lives in its own database and is not migrated at api start
+# (api refuses to start when it is behind). --init is idempotent.
+echo "==> billing schema (innoscale_billing_pre)"
+docker run --rm --env-file "$env_file" \
+  -v "$root/scripts:/app/apps/api/scripts:ro" \
+  -v "$root/drizzle-billing:/app/apps/api/drizzle-billing:ro" \
+  --entrypoint node innoscale-api apps/api/scripts/migrate-billing-instance.mjs --init
+
+echo "==> starting gateway + web + api (business schema migrates when api starts)"
+"${compose[@]}" up -d web api gateway
+
+publish_port="$(read_env_value PUBLISH_PORT)"; publish_port="${publish_port:-80}"
+for _ in $(seq 1 60); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:${publish_port}/api/workspaces" 2>/dev/null \
+    || [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${publish_port}/api/workspaces")" == "401" ]]; then
+    echo "[ok] pre is up on :${publish_port}"
+    exit 0
+  fi
+  sleep 3
+done
+echo "pre did not answer on :${publish_port}; see: docker logs innoscale-api" >&2
+exit 1

@@ -1,0 +1,12 @@
+# Pre (pre.innoscale.cn). Apply after docker-compose.yml and the gateway overlay:
+#   docker-compose.yml + docker-compose.pre.yml + docker-compose.gateway.online.yml
+# AGS sandboxes reach the LLM Relay over the VPC, so api also listens on the
+# CVM's private address (never 0.0.0.0); the security group admits only the
+# sandbox subnet to it.
+services:
+  api:
+    container_name: innoscale-api
+    env_file:
+      - .env.docker.pre
+    ports:
+      - "${PRE_RELAY_BIND:?set PRE_RELAY_BIND to the pre CVM private IP}:8787:8787"
