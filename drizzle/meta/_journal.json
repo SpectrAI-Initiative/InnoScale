@@ -85,6 +85,13 @@
       "when": 1796967046937,
       "tag": "0011_billing_account_suspension",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1796984753084,
+      "tag": "0012_billing_credit_decimal",
+      "breakpoints": true
     }
   ]
 }

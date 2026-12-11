@@ -10,6 +10,7 @@ import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bri
 import { ConnectionBanner } from "./connection-banner";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { OpenCodeSlot } from "./open-code-slot";
+import { OpencodeChat } from "./opencode-chat/opencode-chat";
 import { appManifestUrl } from "./opencode/load-opencode-app";
 import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtime-reducer";
 import { QuotaCard } from "./quota-card";
@@ -17,11 +18,23 @@ import { RuntimeStatePanel, type RuntimePanelAction } from "./runtime-state-pane
 import { RuntimeStatusBar } from "./runtime-status-bar";
 import { useAgentRuntime } from "./use-agent-runtime";
 
+/**
+ * Render the conversation in the shell instead of the stand-in OpenCode iframe.
+ * The runtime, Gateway, billing gates and the App loader all stay in place; this
+ * only swaps the component mounted in the ready state. Set to false to go back
+ * to the iframe App verbatim.
+ */
+const USE_NATIVE_CHAT = true;
+
 interface OpenCodeRuntimeProps {
   workspaceId: string;
   sessionId: string;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
+  /** First-question auto-title forwarded to the chat; parent renames default names. */
+  onFirstPrompt?: (text: string) => void;
+  /** Open an agent-produced artifact in the right-hand preview panel. */
+  onOpenPreview?: (path: string) => void;
 }
 
 /**
@@ -30,7 +43,7 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
@@ -71,24 +84,48 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
         content = <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
         break;
       case "starting":
+        // 新建/冷启动通常只需 1-2 秒。只显示中性文案，不暴露「沙箱」等实现细节，
+        // 也不展示控制面进度与等待秒数，避免用户误以为卡住。
+        content = (
+          <RuntimeStatePanel
+            kind="busy"
+            title={t("startingTitle")}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
+          />
+        );
+        break;
       case "restoring":
         content = (
           <RuntimeStatePanel
             kind="busy"
-            title={t(runtime.status === "starting" ? "startingTitle" : "restoringTitle")}
-            body={runtime.interrupted ? t("resumingInterruptedBody") : runtime.status === "starting" ? t("startingBody") : undefined}
+            title={t("restoringTitle")}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
             progress={runtime.progress}
             elapsedSeconds={elapsedSeconds}
           />
         );
         break;
       case "ready":
-        content = runtime.app && runtime.info?.opencodeSessionId ? (
+        // Chat surface: the shell renders the conversation itself against the
+        // same Gateway the official App uses. runtime.app / pins / state machine
+        // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
+        content = runtime.info?.opencodeSessionId && USE_NATIVE_CHAT ? (
+          <OpencodeChat
+            serverUrl={gatewayUrl}
+            sessionId={runtime.info.opencodeSessionId}
+            // The route's session is the product session the Gateway knows the binding by.
+            productSessionId={sessionId}
+            workspaceId={workspaceId}
+            locale={locale}
+            onGatewaySignal={runtime.onGatewaySignal}
+            onFirstPrompt={onFirstPrompt}
+            onOpenPreview={onOpenPreview}
+          />
+        ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
             app={runtime.app}
             serverUrl={gatewayUrl}
             sessionId={runtime.info.opencodeSessionId}
-            // The route's session is the product session the Gateway knows the binding by.
             productSessionId={sessionId}
             runtimePin={runtimePin ?? ""}
             theme={theme}
@@ -219,16 +256,20 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
           }}
         />
       )}
-      <RuntimeStatusBar
-        mode="opencode"
-        runtimePin={runtimePin}
-        appPin={appPin}
-        gatewayUrl={gatewayUrl}
-        opencodeSessionId={runtime.info?.opencodeSessionId ?? null}
-        liveState={runtime.info?.state ?? null}
-        billing={runtime.billing}
-        warning={config.warning}
-      />
+      {/* Runtime status is kept mounted for pin verification (Gate I3) but hidden
+          from the chat surface to match the online workspace layout. */}
+      <div className="oc-runtime-status-hidden">
+        <RuntimeStatusBar
+          mode="opencode"
+          runtimePin={runtimePin}
+          appPin={appPin}
+          gatewayUrl={gatewayUrl}
+          opencodeSessionId={runtime.info?.opencodeSessionId ?? null}
+          liveState={runtime.info?.state ?? null}
+          billing={runtime.billing}
+          warning={config.warning}
+        />
+      </div>
     </div>
   );
 }

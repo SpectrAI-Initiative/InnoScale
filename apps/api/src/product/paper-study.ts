@@ -5,6 +5,8 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { getConfiguredModel, getConfiguredModelWithProvider, getModelFromOverride, isAIAvailable } from "@/lib/ai/provider";
 import { modelSupportsVision } from "@/lib/ai/models";
 import { buildPaperSummarizationPrompt, buildQueryExpansionPrompt, MAX_EXPANDED_KEYWORDS } from "@/lib/ai/prompts";
+import { buildPaperQuickSummaryPrompt } from "@/lib/ai/paper-prompts";
+import { extractPaperFullContent } from "@/app/api/paper-study/extract-paper-content";
 import { trimArticlesForLLM } from "@/lib/ai/paper-utils";
 import { searchArticles, SEARCHABLE_ARTICLE_SOURCES, type ArticleSource } from "@/lib/article-search";
 import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
@@ -198,6 +200,71 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
       });
     } catch (error) {
       request.log.error({ err: error }, "paper study summarize failed");
+      return paperFailure(reply, error, "Summarization failed", false);
+    }
+  });
+
+  // 单篇文献全文总结：优先抓全文（含图表信息）再喂给模型；全文不可得时退回摘要，
+  // 并在返回值里标注 basis，前端如实展示。从 main 分支搬运。
+  app.post("/api/paper-study/summarize-full", async (request, reply) => {
+    const auth = await requireUser(options, request, reply);
+    if (!auth) return;
+    try {
+      return await withPaperBilling(auth.user.id, "总结", clientAbortSignal(request), async (settle) => {
+        const { article, llmProvider, llmModel } = await readJson<{
+          article?: ArticleBody;
+          llmProvider?: string;
+          llmModel?: string;
+        }>(request);
+        if (!article || typeof article.title !== "string" || !article.title) {
+          return sendError(reply, "缺少文献数据", 400);
+        }
+        const reference = authorizeReference(auth, typeof article.url === "string" ? article.url : "");
+        if (typeof reference !== "string") return sendError(reply, reference.message, reference.status);
+        if (!isAIAvailable()) {
+          return sendError(reply, "AI is not configured. Please set DEEPSEEK_API_KEY in .env.local.", 503);
+        }
+
+        const content = await extractPaperFullContent({
+          id: article.id || "",
+          url: reference,
+          pdfUrl: (article as { pdfUrl?: string }).pdfUrl,
+          source: (article.source || "") as PaperArticleRef["source"],
+        }, 30_000);
+        const fullText = (content.fullText || "").trim();
+        const abstract = typeof article.abstract === "string" ? article.abstract : "";
+        const basis = fullText ? "full" : "abstract";
+        const contextText = fullText || abstract;
+        if (!contextText) {
+          return sendError(reply, "该文献既没有全文也没有摘要，无法总结", 422);
+        }
+
+        const articleInfo = {
+          title: article.title,
+          authors: Array.isArray(article.authors)
+            ? article.authors.filter((item): item is string => typeof item === "string")
+            : [],
+          publishedDate: article.publishedDate || "",
+          source: article.source || "",
+          abstract,
+        };
+        const { model } = llmProvider && llmModel
+          ? getModelFromOverride(llmProvider, llmModel)
+          : { model: await getConfiguredModel() };
+        const systemPrompt =
+          buildPaperQuickSummaryPrompt(articleInfo, contextText, content.figures ?? []) +
+          "\n\n请把关键结论、关键数字、核心创新点与主要局限用 Markdown 加粗语法 **...** 标出；其余内容保持普通文字。";
+        const { text } = await generateText({
+          model,
+          system: systemPrompt,
+          prompt: "请基于以上完整内容输出结构化中文总结。",
+          maxOutputTokens: 8192,
+          abortSignal: clientAbortSignal(request),
+        });
+        return sendJson(reply, 200, { summary: text, basis, credits: await settle() });
+      });
+    } catch (error) {
+      request.log.error({ err: error }, "paper full summary failed");
       return paperFailure(reply, error, "Summarization failed", false);
     }
   });

@@ -40,6 +40,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     upstreamApiKey: config.RELAY_UPSTREAM_API_KEY ?? "",
     modelMap: parseModelMap(config.RELAY_MODEL_MAP),
     verifyToken: deps?.verifyRelayToken,
+    firstByteTimeoutMs: config.RELAY_FIRST_BYTE_TIMEOUT_MS,
+    maxRetries: config.RELAY_MAX_RETRIES,
   });
 
   if (deps) {

@@ -369,6 +369,15 @@ export function createAgentHistoryStore(options: {
         migratable: indexIsMigratable(index),
       };
     },
+    /**
+     * Read-only session index lookup: never creates or rewrites the index.
+     * Used by read paths such as billing attribution where a side effect is
+     * unacceptable.
+     */
+    async peekSessions(ownerUserId: string, workspaceId: string): Promise<AgentSessionMeta[]> {
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      return index?.sessions ?? [];
+    },
     async createSession(ownerUserId: string, workspaceId: string, name?: string) {
       const created = makeSessionMeta(nanoid(), "pending");
       const { index } = await mutateIndex(ownerUserId, workspaceId, async (current) => {

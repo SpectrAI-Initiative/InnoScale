@@ -309,3 +309,116 @@ describe("parseModelMap", () => {
     expect(parseModelMap(undefined)).toEqual({});
   });
 });
+
+function sseResponse(body: string): Response {
+  return new Response(body, {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+/** A response whose body never yields a chunk until the abort signal fires. */
+function hungResponse(init: RequestInit): Response {
+  const hung = new ReadableStream<Uint8Array>({
+    start(controller) {
+      init.signal?.addEventListener("abort", () => {
+        try { controller.error(new Error("aborted")); } catch { /* closed */ }
+      });
+    },
+  });
+  return new Response(hung, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+describe("relay first-byte timeout and retry", () => {
+  it("retries when the upstream hangs before the first byte, then succeeds", async () => {
+    let calls = 0;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      calls += 1;
+      return calls === 1
+        ? hungResponse(init)
+        : sseResponse('data: {"choices":[]}\n\ndata: [DONE]\n\n');
+    }) as unknown as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: "http://unused/v1",
+      upstreamApiKey: "p",
+      firstByteTimeoutMs: 40,
+      maxRetries: 2,
+      retryDelayMs: 5,
+      fetchImpl,
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "m", messages: [] }),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("data: [DONE]");
+    expect(calls).toBe(2);
+    await app.close();
+  });
+
+  it("returns 504 when every attempt hangs past the deadline", async () => {
+    let calls = 0;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      calls += 1;
+      return hungResponse(init);
+    }) as unknown as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: "http://unused/v1",
+      upstreamApiKey: "p",
+      firstByteTimeoutMs: 40,
+      maxRetries: 1,
+      retryDelayMs: 5,
+      fetchImpl,
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "m", messages: [] }),
+    });
+
+    expect(response.statusCode).toBe(504);
+    expect(response.json().error.message).toBe("Relay upstream timed out");
+    expect(calls).toBe(2); // initial + 1 retry
+    await app.close();
+  });
+
+  it("does not retry once bytes have started streaming", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return sseResponse('data: {"choices":[]}\n\ndata: [DONE]\n\n');
+    }) as unknown as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: "http://unused/v1",
+      upstreamApiKey: "p",
+      firstByteTimeoutMs: 1_000,
+      maxRetries: 2,
+      fetchImpl,
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "m", messages: [] }),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(calls).toBe(1);
+    await app.close();
+  });
+});

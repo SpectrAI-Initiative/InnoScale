@@ -1,0 +1,468 @@
+/* 本地分支专用适配：线上 main 的 7 个权威样式之后加载，仅修补本地组件引入的额外类名。
+   不含任何布局/配色覆盖，避免与线上视觉产生偏差。 */
+
+/* 本地 settings-view 用 st-on 标记当前面板；main 通过 DOM 顺序控制，无此类名。 */
+.app.app-settings .st-on { display: block; }
+
+/* 本地对话流的 footnote 已在组件中移除，这里兜底隐藏旧缓存样式。 */
+.oc-chat-footnote { display: none !important; }
+
+/* ---------------------------------------------------------------------------
+   对话框：按线上 innoscale.cn 输入区 1:1 复刻
+   参考图 2x 实测：外框 x410..2011 / y1209..1452 → CSS 800×121，
+   边框 #C5CADF、圆角约 16px、白底。仅前端样式，不触碰 OpenCode 运行时。
+   --------------------------------------------------------------------------- */
+.oc-chat-inner,
+.oc-chat-form { max-width: 800px !important; margin-inline: auto !important; }
+
+.oc-chat-form {
+  min-height: 121px !important;
+  box-sizing: border-box !important;
+  padding: 18px 18px 12px !important;
+  gap: 10px !important;
+  border: 1px solid #c5cadf !important;
+  border-radius: 16px !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(30, 34, 28, 0.03) !important;
+}
+.oc-chat-form:hover,
+.oc-chat-form:focus-within {
+  border-color: #c5cadf !important;
+  box-shadow: 0 1px 2px rgba(30, 34, 28, 0.03) !important;
+}
+/* 去掉聚焦时输入框内部的紫色/蓝色矩形框（截图反馈：太丑） */
+.oc-chat-form textarea,
+.oc-chat-form textarea:focus,
+.oc-chat-form textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
+.oc-chat-form *,
+.oc-chat-form *:focus,
+.oc-chat-form *:focus-visible {
+  outline: none !important;
+}
+
+/* 输入文字区：撑开上半部分，placeholder 与工具行拉开间距 */
+.oc-chat-form textarea { min-height: 44px !important; font-size: 14px !important; }
+
+/* 按钮：模型名与智能体为紫蓝文字，与线上一致 */
+.oc-chat-model, .oc-chat-agent { color: #5b64c9 !important; font-size: 12.5px !important; }
+.oc-chat-agent { color: var(--oc-ink-2) !important; }
+.oc-chat-send { border-radius: 50% !important; background: #d7d9e8 !important; color: #ffffff !important; }
+.oc-chat-send:disabled { opacity: 0.75 !important; }
+/* 需求1：有可发送内容时按钮置蓝（与线上一致） */
+.oc-chat-send:not(:disabled) { background: #4f7cff !important; color: #ffffff !important; }
+.oc-chat-send:not(:disabled):hover { background: #3f6aeb !important; }
+/* 终止按钮：回答生成中替换发送位，深色圆 + 白色方块（WorkBuddy 风格） */
+.oc-chat-send.oc-chat-stop,
+.oc-chat-send.oc-chat-stop:not(:disabled) {
+  background: #2f3340 !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  cursor: pointer !important;
+}
+.oc-chat-send.oc-chat-stop:hover { background: #454a5c !important; }
+html.dark .oc-chat-send.oc-chat-stop,
+html.dark .oc-chat-send.oc-chat-stop:not(:disabled) {
+  background: #4a5064 !important;
+  color: #ffffff !important;
+}
+html.dark .oc-chat-send.oc-chat-stop:hover { background: #5c6379 !important; }
+
+/* 提示条 / 追问条与输入框同宽（800px），不再横跨整个对话区 */
+.oc-chat-notice { max-width: 800px !important; }
+
+/* 底部 runtime 状态栏：组件保持挂载（pin 校验 / Gate I3 需要），仅视觉隐藏 */
+.oc-runtime-status-hidden { display: none !important; }
+
+/* ---------------------------------------------------------------------------
+   下拉菜单：按线上参考图复刻（白底、圆角、标题黑、主标题黑/副标题灰、蓝色勾）
+   --------------------------------------------------------------------------- */
+.oc-chat-menu.oc-chat-menu-up {
+  width: 208px;
+  background: #ffffff !important;
+  border: 1px solid #e6e8ef !important;
+  border-radius: 12px !important;
+  box-shadow: 0 12px 32px rgba(30, 34, 60, 0.14) !important;
+  padding: 8px !important;
+}
+.oc-chat-menu.oc-chat-menu-up .oc-chat-menu-title {
+  color: #1a1c24 !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  padding: 8px 10px 10px !important;
+  border-bottom: 1px solid #eef0f5;
+  border-radius: 0 !important;
+}
+.oc-chat-option {
+  display: flex !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-chat-option:hover { background: #f5f6fb !important; }
+.oc-chat-option.active { background: transparent !important; }
+.oc-chat-option-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.oc-chat-option-label { color: #1a1c24; font-size: 13px; font-weight: 600; line-height: 1.25; }
+.oc-chat-option-desc { color: #9a9eaa; font-size: 11.5px; line-height: 1.3; }
+.oc-chat-option svg { color: #4f7cff !important; flex: 0 0 auto; }
+
+/* ---------------------------------------------------------------------------
+   图片附件：输入区缩略图 + 消息内已发送图片
+   --------------------------------------------------------------------------- */
+.oc-chat-file-input { display: none !important; }
+.oc-chat-previews { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 4px; }
+.oc-chat-preview { position: relative; width: 60px; height: 60px; }
+.oc-chat-preview img {
+  width: 100%; height: 100%; object-fit: cover;
+  border: 1px solid #dfe2ec; border-radius: 8px;
+}
+.oc-chat-preview-remove {
+  position: absolute; top: -6px; right: -6px;
+  width: 18px; height: 18px; line-height: 16px;
+  border: 0; border-radius: 50%;
+  background: #2a2d38; color: #fff; font-size: 12px;
+  cursor: pointer;
+}
+.oc-chat-ask-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.oc-chat-ask-image {
+  max-width: 220px; max-height: 180px;
+  border: 1px solid rgba(255,255,255,0.25); border-radius: 10px;
+}
+
+/* ---------------------------------------------------------------------------
+   提问时间 / 回答耗时
+   --------------------------------------------------------------------------- */
+/* 提问时间：浅灰，气泡下方右对齐，清晰可见 */
+.oc-chat-ask-meta {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: #9a9eaa;
+  text-align: right;
+}
+.oc-chat-answer-meta {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: #9a9eaa;
+}
+.oc-chat-duration { color: #9a9eaa; font-variant-numeric: tabular-nums; }
+.oc-chat-usage {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #9aa0ac;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.oc-chat-usage svg { color: #9aa0ac; }
+.oc-chat-answer-live {
+  color: #5b64c9;
+  background: rgba(91, 100, 201, 0.08);
+  border-radius: 8px;
+  padding: 1px 7px;
+  font-size: 10px;
+}
+
+/* ---------------------------------------------------------------------------
+   补充提问二次确认（WorkBuddy 风格：回答进行中插入）
+   --------------------------------------------------------------------------- */
+.oc-chat-steer-confirm {
+  display: flex; align-items: center; gap: 8px;
+  /* Align the follow-up bar with the composer width instead of spanning the
+     whole chat pane (screenshot feedback: the bar was much too wide). */
+  max-width: 800px !important;
+  margin: 0 auto 8px !important;
+  box-sizing: border-box !important;
+  padding: 8px 10px;
+  border: 1px solid #dfe2f2;
+  border-radius: 10px;
+  background: #f7f8ff;
+  font-size: 12px;
+  color: #3a3d4a;
+}
+.oc-chat-steer-icon { color: #5b64c9; display: inline-flex; }
+.oc-chat-steer-text { flex: 1; }
+.oc-chat-steer-btn {
+  border: 0; border-radius: 7px; padding: 5px 10px;
+  font-size: 11.5px; cursor: pointer; white-space: nowrap;
+}
+.oc-chat-steer-btn.ghost { background: transparent; color: #7a7e8c; }
+.oc-chat-steer-btn.ghost:hover { background: #eceefa; }
+.oc-chat-steer-btn.primary { background: #4f7cff; color: #fff; }
+.oc-chat-steer-btn.primary:hover { background: #3f6aeb; }
+
+/* ---------------------------------------------------------------------------
+   回答底部操作栏：对齐线上（复制/点赞/点踩/朗读/分享 + 算力 + 3 个追问建议）
+   --------------------------------------------------------------------------- */
+.oc-chat-actionbar-wrap { margin-top: 14px; }
+.oc-chat-actionbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; min-height: 24px;
+}
+.oc-chat-action-icons { display: flex; align-items: center; gap: 4px; }
+.oc-chat-action-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent;
+  color: #9aa0ac; cursor: pointer; transition: background .15s, color .15s;
+}
+.oc-chat-action-icon:hover { background: #f1f2f6; color: #5b6172; }
+.oc-chat-action-icon.on { color: #4f7cff; background: #eef2ff; }
+.oc-chat-followups { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.oc-chat-followup {
+  padding: 5px 11px; border: 1px solid #e3e6ee; border-radius: 999px;
+  background: #fff; color: #5b6172; font-size: 11.5px; line-height: 1.4;
+  cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+}
+.oc-chat-followup:hover { border-color: #b9c6f5; background: #f7f9ff; color: #3f6aeb; }
+
+/* ---------------------------------------------------------------------------
+   设置页文字样式对齐线上：本地独有的 settings-replica 层用 13px 覆盖了卡片
+   标题，比线上权威层视觉偏小。这里按线上观测值回调，其余颜色/字重已一致。
+   --------------------------------------------------------------------------- */
+.app.app-settings .st-gen-card h3 {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  color: #1c1e1b !important;
+}
+.app.app-settings .st-gen-card { padding: 16px 18px !important; }
+
+/* ---------------------------------------------------------------------------
+   设置页布局：以 2026-12-09 14:01 线上原图（账号 jiangningxiao01@163.com，
+   2x 图、100% 缩放、视口 1454 CSS px）逐像素实测为准：
+     导航 0..457 物理 => 228 CSS px，背景 #f3f5f1；
+     主区 460..2907 物理背景 #f6f7f4（灰底，不是白底）；
+     卡片 903..2477 物理 => 451.5..1238.5，宽 787 CSS px，在主区居中。
+   注意：7 个线上权威 CSS 在 settings-replica.css 之后加载，design 层给
+   st-sheet 680px、entry 层给 900px，都会把 replica 的 786px 覆盖掉。
+   因此必须在最后一层重新锁定线上实测值。
+   2026-12-09 曾误用 80% 缩放截图改成 180/710/白底，现已纠正。
+   --------------------------------------------------------------------------- */
+.app.app-settings .st-nav {
+  width: 228px !important;
+  min-width: 228px !important;
+  flex: 0 0 228px !important;
+  background: #f3f5f1 !important;
+}
+.app.app-settings .st-mainin {
+  display: block !important;
+  /* 卡片左边缘精确命中线上 451.5px：主区从 228 起、宽 1226，P=32/R=24 居中 */
+  padding: 64px 24px 48px 32px !important;
+  background: #f6f7f4 !important;
+}
+.app.app-settings .st-sheet,
+.app.app-settings .st-sheet.wide {
+  width: 100% !important;
+  max-width: 786px !important;
+  min-height: 0 !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+}
+
+/* 工作区左栏：account-settings.css 的 --workspace-rail-width 会在
+   layout-align.css 之后参与级联，这里最后再锁定一次线上实测的 246px。 */
+@media (min-width: 721px) {
+  .app.workspace-resizable:not(.app-settings) {
+    --workspace-rail-user: 246px !important;
+    --workspace-rail-width: 246px !important;
+    grid-template-columns: 246px minmax(0, 1fr) !important;
+  }
+  .app.workspace-resizable.cf-open {
+    grid-template-columns: 246px minmax(0, 1fr) clamp(380px, 30vw, 520px) !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   2026-12-09 用户反馈的三处设置页微调。仍是最后加载层，压过所有线上权威层。
+   --------------------------------------------------------------------------- */
+
+/* 1) 导航左上角「‹ 设置」标题放大（原 13px 视觉偏小）。 */
+.app.app-settings .st-navhd {
+  font-size: 16px !important;
+}
+.app.app-settings .st-navhd .st-navttl {
+  font-size: 16px !important;
+  font-weight: 650 !important;
+}
+.app.app-settings .st-navhd .st-backbtn svg {
+  width: 17px !important;
+  height: 17px !important;
+}
+
+/* 2) 头像铺满整个圆形：内层 account-avatar 原来固定 60px，外层 76px，
+      中间露出一圈背景，看起来「只有一块」。改为 100% 撑满外层圆。 */
+.app.app-settings .st-profile-avatar .account-avatar {
+  width: 100% !important;
+  height: 100% !important;
+}
+.app.app-settings .st-profile-avatar .account-avatar svg {
+  width: 64% !important;
+  height: 64% !important;
+}
+
+/* 3) 每个 tab 标题区下方加一条横线（线上用量页同款）。
+      settings-replica.css 设了 border-bottom:0，这里最后恢复。 */
+.app.app-settings .st-phead {
+  border-bottom: 1px solid #e9ebe5 !important;
+  padding-bottom: 16px !important;
+  margin-bottom: 18px !important;
+}
+
+/* 4) 文献库字号：innoscale-demo.css 把字号放大到 16.5/14.5/12.5px，
+      线上目标是紧凑的 12.6/11.3/10.5px（见 main 的 innoscale-demo.css）。
+      最后加载层覆盖回线上值。 */
+.ps-app .ps-pt { font-size: calc(12.6px * var(--ui-font-scale, 1)) !important; line-height: 1.5 !important; }
+.ps-app .ps-pa { font-size: calc(11.3px * var(--ui-font-scale, 1)) !important; line-height: 1.66 !important; }
+.ps-app .ps-pmeta { font-size: calc(10.5px * var(--ui-font-scale, 1)) !important; }
+.ps-app .ps-num { font-size: calc(11px * var(--ui-font-scale, 1)) !important; }
+/* 详情栏摘要同样偏大，回到线上紧凑值 */
+.ps-side .ps-abstext { font-size: calc(12px * var(--ui-font-scale, 1)) !important; line-height: 1.72 !important; }
+.ps-side .ps-absau { font-size: calc(11px * var(--ui-font-scale, 1)) !important; }
+.ps-side .ps-abslabel { font-size: calc(11px * var(--ui-font-scale, 1)) !important; }
+
+/* --------------------------------------------------- Deep Research 字号 -- */
+/* 正文偏大、顶部四阶段偏小：正文收紧到与线上一致，阶段标签放大以便扫读。 */
+.app .dr-msg-body {
+  font-size: 12.5px !important;
+  line-height: 1.65 !important;
+}
+.app .dr-phase {
+  font-size: 13px !important;
+  gap: 7px !important;
+  padding: 6px 11px !important;
+}
+.app .dr-phase-num {
+  width: 19px !important;
+  height: 19px !important;
+  font-size: 11px !important;
+}
+.app .dr-phases-hint {
+  font-size: 11.5px !important;
+}
+
+/* --------------------------------------------------- 个人/团队下拉定位 -- */
+/* 对齐线上形态：弹窗从「个人」按钮下方往右展开（左对齐按钮），不再向左压住
+   侧栏树列表。父容器 .pspace 默认 overflow:auto，展开时放开以让右侧溢出可见。 */
+.app .pspace.pspace-scope-open { overflow: visible !important; }
+.app .pspace-headrow .pspace-scope .sp-drop {
+  left: -8px !important;
+  right: auto !important;
+  width: auto !important;
+  min-width: 196px !important;
+  max-width: none !important;
+}
+.app .pspace-headrow .pspace-scope .sp-drop .sp-drop-item {
+  white-space: nowrap !important;
+}
+
+/* ==========================================================================
+   暗色模式修补（2026-12-10）
+   根目录：本地独有层 settings-replica.css / local-compat.css 为对齐线上浅色
+   原图，硬编码了白底 + 深字且无 dark 分支；main 没有这两个文件，靠 design.css
+   的 .dark 变量正常工作。这里在最后加载层补 dark 覆盖，压过浅色硬编码。
+   ========================================================================== */
+
+/* 设置页：卡片白底/深字 → 深底/浅字（压过 settings-replica.css 的 #fff !important） */
+html.dark .app.app-settings .st-gen-card,
+html.dark .app.app-settings .st-acct-combo,
+html.dark .app.app-settings .cs-panel {
+  background: var(--is-paper, #1a1e19) !important;
+  border-color: var(--is-line, #2e332d) !important;
+  box-shadow: none !important;
+}
+html.dark .app.app-settings .st-gen-card h3 { color: var(--is-ink, #eceee9) !important; }
+html.dark .app.app-settings .st-gen-ctl { color: var(--is-ink-2, #c9cdc6) !important; }
+html.dark .app.app-settings .st-gen-desc { color: var(--is-muted, #a0a69c) !important; }
+html.dark .app.app-settings .st-phead { border-bottom-color: var(--is-line, #2e332d) !important; }
+/* 设置页左右底色（压过 settings-replica 的 #f3f5f1 / #f6f7f4） */
+html.dark .app.app-settings .st-nav { background: var(--is-rail, #111410) !important; }
+html.dark .app.app-settings .st-mainin { background: var(--is-canvas, #141713) !important; }
+/* 左上角「‹ 设置」返回按钮 + 标题：demo.css 硬编码 #71717a / #27272a */
+html.dark .app.app-settings .st-backbtn { color: var(--is-ink, #eceee9) !important; }
+html.dark .app.app-settings .st-navhd .st-navttl { color: var(--is-ink, #eceee9) !important; }
+html.dark .app.app-settings .st-navitem { color: var(--is-muted, #a0a69c) !important; }
+html.dark .app.app-settings .st-navitem.on { color: var(--is-accent, #9aa3ff) !important; }
+
+/* 用量明细：表头/数字/时间深灰 → 浅色（截图2：算力变动/账面余额看不清） */
+html.dark .bl2-detail th,
+html.dark .bl2-detail td,
+html.dark .bl2-detail td time,
+html.dark .bl2-detail .bl2-detail-req,
+html.dark .bl2-detail p { color: var(--is-ink-2, #c9cdc6) !important; }
+html.dark .bl2-detail th { border-bottom-color: var(--is-line, #2e332d) !important; }
+html.dark .bl2-detail td { border-bottom-color: var(--is-line-soft, #262b25) !important; }
+html.dark .bl2-detail-more { background: var(--is-accent-soft, #232742) !important; color: var(--is-accent-ink, #b6bdff) !important; }
+
+/* 文献库摘要文字（截图3：AI总结 / ABSTRACT 深灰看不清） */
+html.dark .viewbody .ps-abstext,
+html.dark .ps-side .ps-abstext,
+html.dark .ps-app .ps-abstext { color: var(--is-ink-2, #c9cdc6) !important; opacity: 1 !important; }
+html.dark .ps-absau,
+html.dark .ps-abslabel,
+html.dark .ps-summary-line,
+html.dark .ps-summary-line strong { color: var(--is-ink-2, #c9cdc6) !important; }
+/* AI 总结标签按钮：浅灰底深字 → 深底浅字 */
+html.dark .ps-ai-summary,
+html.dark .ps-summary-tag,
+html.dark .ps-absbtn { background: var(--is-accent-soft, #232742) !important; color: var(--is-accent-ink, #b6bdff) !important; }
+
+/* 对话输入区：local-compat.css 硬编码 #fff 白底 → 深底（截图4） */
+html.dark .oc-chat-form {
+  background: var(--is-paper, #1a1e19) !important;
+  border-color: var(--is-line, #2e332d) !important;
+  box-shadow: none !important;
+}
+html.dark .oc-chat-form textarea { color: var(--is-ink, #eceee9) !important; }
+html.dark .oc-chat-form textarea::placeholder { color: var(--is-faint, #8b9187) !important; }
+/* 模型/智能体下拉：白底深字 → 深底浅字 */
+html.dark .oc-chat-menu.oc-chat-menu-up {
+  background: var(--is-paper, #1a1e19) !important;
+  border-color: var(--is-line, #2e332d) !important;
+}
+html.dark .oc-chat-menu.oc-chat-menu-up .oc-chat-menu-title,
+html.dark .oc-chat-option-label { color: var(--is-ink, #eceee9) !important; }
+html.dark .oc-chat-option-desc { color: var(--is-muted, #a0a69c) !important; }
+html.dark .oc-chat-option:hover { background: var(--is-card-hover, #23271f) !important; }
+/* 追问建议按钮：白底 → 深底浅字 */
+html.dark .oc-chat-followup {
+  background: var(--is-paper, #1a1e19) !important;
+  border-color: var(--is-line, #2e332d) !important;
+  color: var(--is-ink-2, #c9cdc6) !important;
+}
+html.dark .oc-chat-followup:hover { border-color: var(--is-accent-line, #363c63) !important; }
+/* 追问确认条 / 操作图标 */
+html.dark .oc-chat-steer-confirm {
+  background: var(--is-accent-soft, #232742) !important;
+  border-color: var(--is-accent-line, #363c63) !important;
+  color: var(--is-ink-2, #c9cdc6) !important;
+}
+html.dark .oc-chat-action-icon:hover { background: var(--is-card-hover, #23271f) !important; }
+/* 步骤流文字（本轮新增组件）：暗色下结论用浅字 */
+html.dark .oc-chat-step-conclusion,
+html.dark .oc-chat-step-label { color: var(--is-ink-2, #c9cdc6) !important; }
+
+/* ==========================================================================
+   账号与安全页暗色细节（2026-12-10 二轮）
+   settings-replica.css 硬编码了：ac-k/ac-v 深字、ac-row 白线，且未覆盖
+   st-backbtn 里的 svg 图标色（demo.css 的 #71717a），暗色下看不清。
+   ========================================================================== */
+/* 左上角「设置」返回按钮里的图标（svg 继承不到按钮的 color，需单独设） */
+html.dark .app.app-settings .st-backbtn svg { color: var(--is-ink, #eceee9) !important; }
+html.dark .app.app-settings .st-navhd .st-backbtn { color: var(--is-ink, #eceee9) !important; }
+/* 昵称/邮箱标签与值：深灰 → 浅色 */
+html.dark .app.app-settings .ac-k { color: var(--is-muted, #a0a69c) !important; }
+html.dark .app.app-settings .ac-v { color: var(--is-ink, #eceee9) !important; }
+/* 账号卡片各行的分隔白线：暗色下去掉 */
+html.dark .app.app-settings .ac-row { border-bottom-color: transparent !important; }
+html.dark .app.app-settings .st-profile-card,
+html.dark .app.app-settings .st-acct-combo,
+html.dark .app.app-settings .cs-panel { border-color: var(--is-line, #2e332d) !important; }

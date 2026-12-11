@@ -178,6 +178,18 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
       );
   }, [runtimeApi, workspaceId, sessionId]);
 
+  // 新建/打开会话若被判定为 cold（无运行中沙箱），自动启动沙箱进入对话，
+  // 不再让用户手动点「启动沙箱并继续对话」。每个 session 只自动触发一次，
+  // 之后即便启动失败也不重复，避免死循环；用户仍可用卡片上的按钮手动重试。
+  const autoContinuedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (state.status !== "cold") return;
+    const key = `${workspaceId}:${sessionId}`;
+    if (autoContinuedRef.current === key) return;
+    autoContinuedRef.current = key;
+    continueSession();
+  }, [state.status, workspaceId, sessionId, continueSession]);
+
   const retry = useCallback(() => {
     continueController.current?.abort();
     checkController.current?.abort();

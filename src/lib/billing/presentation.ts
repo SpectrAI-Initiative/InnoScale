@@ -3,6 +3,7 @@ import { billingDb as db } from "./database";
 import { billingAccounts, billingLedger } from "@/lib/db/schema";
 import { billingPeriodId, PERIOD_TIME_ZONE, TOKENS_PER_CREDIT } from "./credits";
 import { freeGrantPolicy } from "./config";
+import { enrichLedgerAttribution } from "./attribution";
 
 export type TrendRange = "7d" | "30d" | "period";
 
@@ -100,12 +101,15 @@ export async function usageView(userId: string, range: TrendRange, requestedPeri
   const reservedCredits = account?.reservedCredits ?? 0;
   const availableCredits = balanceCredits;
   const totalCredits = balanceCredits + usedCredits;
+  // Resolve raw `opencode:<sid>` reasons to conversation names at read time,
+  // so historical rows are labelled without a backfill and the gateway is untouched.
+  const enriched = await enrichLedgerAttribution(rows);
   return {
     ...policy, period, accountStatus: availableCredits > 0 ? "active" : "exhausted",
     balanceCredits, reservedCredits, availableCredits, balanceTokens: availableCredits * TOKENS_PER_CREDIT,
     totalCredits, grantedCredits, manualTopupCredits, usedCredits, usedTokens,
     usedPercent: period === policy.period && totalCredits ? Math.round(usedCredits / totalCredits * 100) : null,
-    trendUnit: "credit" as const, trend: [...trend.values()], ledger: rows.slice(0, 50), ledgerTruncated: rows.length > 50,
+    trendUnit: "credit" as const, trend: [...trend.values()], ledger: enriched.slice(0, 50), ledgerTruncated: enriched.length > 50,
     contact: contact(), dataSource: "live" as const, updatedAt: now.toISOString(),
   };
 }

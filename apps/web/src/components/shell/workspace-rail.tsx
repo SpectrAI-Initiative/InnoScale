@@ -130,7 +130,7 @@ export function WorkspaceRail({
         <span className="nm">InnoScale</span>
       </button>
 
-      <div className="pspace">
+      <div className={`pspace${scopeOpen ? " pspace-scope-open" : ""}`}>
         <div className="pspace-headrow">
           <span className="pspace-caption">项目空间</span>
           <div className="pspace-scope" ref={scopeRef}>

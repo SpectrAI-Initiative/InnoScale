@@ -4,6 +4,7 @@ import {
   longtext,
   int,
   bigint,
+  decimal,
   boolean,
   customType,
   uniqueIndex,
@@ -26,6 +27,8 @@ import { sql } from "drizzle-orm";
 const id = (name: string) => varchar(name, { length: 191 });
 /** Timestamp-like strings: ISO 8601 or "YYYY-MM-DD HH:MM:SS" (UTC). */
 const ts = (name: string) => varchar(name, { length: 40 });
+/** Credit amounts: one decimal place, mapped to JS number (never string). */
+const credit = (name: string) => decimal(name, { precision: 14, scale: 1, mode: "number" });
 /** UTC now in SQLite datetime('now') format. Requires MySQL 8.0.13+. */
 const NOW_UTC = sql`(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%d %H:%i:%s'))`;
 
@@ -739,8 +742,8 @@ export const sandboxEvents = mysqlTable("sandbox_events", {
 // Billing is isolated from provider credentials and cloud resource settings.
 export const billingAccounts = mysqlTable("billing_accounts", {
   userId: id("user_id").primaryKey().references(() => users.id),
-  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull().default(0),
-  reservedCredits: bigint("reserved_credits", { mode: "number" }).notNull().default(0),
+  balanceCredits: credit("balance_credits").notNull().default(0),
+  reservedCredits: credit("reserved_credits").notNull().default(0),
   /** Set while an administrator has suspended the account: nothing may be consumed, whatever the balance. */
   suspendedAt: ts("suspended_at"),
   suspendedReason: varchar("suspended_reason", { length: 200 }),
@@ -752,8 +755,8 @@ export const billingLedger = mysqlTable("billing_ledger", {
   userId: id("user_id").notNull().references(() => users.id),
   idempotencyKey: id("idempotency_key").notNull(),
   kind: varchar("kind", { length: 40 }).notNull(),
-  deltaCredits: bigint("delta_credits", { mode: "number" }).notNull(),
-  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull(),
+  deltaCredits: credit("delta_credits").notNull(),
+  balanceCredits: credit("balance_credits").notNull(),
   tokens: bigint("tokens", { mode: "number" }),
   actorUserId: id("actor_user_id").references(() => users.id),
   reason: longtext("reason"),
@@ -768,14 +771,14 @@ export const billingPeriodGrants = mysqlTable("billing_period_grants", {
   userId: id("user_id").notNull().references(() => users.id),
   periodId: varchar("period_id", { length: 7 }).notNull(),
   grantType: varchar("grant_type", { length: 40 }).notNull(),
-  credits: bigint("credits", { mode: "number" }).notNull(),
+  credits: credit("credits").notNull(),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
 }, (table) => [uniqueIndex("billing_period_grants_unique_idx").on(table.userId, table.periodId, table.grantType)]);
 
 export const billingReservations = mysqlTable("billing_reservations", {
   id: id("id").primaryKey(),
   userId: id("user_id").notNull().references(() => users.id),
-  credits: bigint("credits", { mode: "number" }).notNull(),
+  credits: credit("credits").notNull(),
   status: varchar("status", { length: 24, enum: ["reserved", "committed", "refunded", "unverified"] }).notNull(),
   tokens: bigint("tokens", { mode: "number" }),
   createdAt: ts("created_at").notNull().default(NOW_UTC),

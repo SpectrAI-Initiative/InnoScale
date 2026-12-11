@@ -28,6 +28,22 @@ import {
   targetFor,
   type Headers,
 } from "./upstream";
+import { tokensToCredits } from "@/lib/billing/credits";
+import { settleCompletedUsage } from "@/lib/billing/ledger";
+import {
+  readSessionUsage,
+  totalTokens,
+  type SessionUsage,
+} from "./usage-meter";
+
+// Background settlement polls until the runtime goes idle (turn finished),
+// then charges the full delta once. Long reasoning turns can run for minutes;
+// waiting on the prompt response's `end` misses tokens written afterwards.
+const SETTLE_POLL_MS = 2_000;
+const SETTLE_MAX_WAIT_MS = 20 * 60 * 1_000;
+const SETTLE_STABLE_TICKS = 2;
+/** Highest cumulative billable total already charged per runtime session. */
+const lastSettledTotal = new Map<string, number>();
 
 export interface GatewayPluginOptions {
   authenticate: AppDeps["authenticate"];
@@ -133,6 +149,87 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       log,
     );
     return true;
+  }
+
+  /** Cumulative token counters + idle timestamp of a runtime session. */
+  async function sessionUsage(
+    sessionId: string,
+    binding: RuntimeSession,
+    headers: Headers,
+    runtime: RuntimeTarget,
+  ): Promise<SessionUsage | null> {
+    try {
+      const response = await ask(
+        targetFor(runtime, `/api/session/${encodeURIComponent(sessionId)}`, binding.directory),
+        "GET",
+        readableHeaders(headers),
+      );
+      if (response.statusCode !== 200) {
+        response.resume();
+        return null;
+      }
+      const body = await readBody(response, READ_LIMIT);
+      return body === null ? null : readSessionUsage(jsonObject(body));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Settle one prompt turn in the background. Polls the session until the
+   * runtime reports idle AFTER this turn started (generation finished), then
+   * charges the delta up to the final cumulative total — once. A short stable
+   * window lets the last token writes land before we freeze the total. Falls
+   * back to the last observed total if idle never arrives (crash / timeout).
+   */
+  async function settleTurn(args: {
+    sessionId: string;
+    binding: RuntimeSession;
+    headers: Headers;
+    runtime: RuntimeTarget;
+    userId: string;
+    startedAt: number;
+    beforeTotal: number;
+    log: Log;
+  }) {
+    const { sessionId, binding, headers, runtime, userId, startedAt, log, beforeTotal: baselineTotal } = args;
+    // Never double-charge tokens already settled for this session (e.g. a
+    // retried prompt or two overlapping requests).
+    let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
+
+    const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
+    let finalTotal = beforeTotal;
+    let stable = 0;
+    while (Date.now() < deadline) {
+      const usage = await sessionUsage(sessionId, binding, headers, runtime);
+      if (usage) {
+        const total = totalTokens(usage.tokens);
+        const finished = usage.idle >= startedAt;
+        if (total > finalTotal) {
+          finalTotal = total;
+          stable = 0;
+        } else if (finished) {
+          stable += 1;
+        }
+        // idle reached with a stable counter => the turn is truly complete.
+        if (finished && stable >= SETTLE_STABLE_TICKS) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    }
+
+    finalTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
+    const tokens = finalTotal - beforeTotal;
+    if (tokens <= 0) return;
+    const credits = tokensToCredits(tokens);
+    await settleCompletedUsage(
+      userId,
+      `gateway-turn:${sessionId}:${finalTotal}`,
+      { tokens, credits },
+      new AbortController().signal,
+      `opencode:${sessionId}`,
+    );
+    lastSettledTotal.set(sessionId, finalTotal);
+    log.info({ userId, sessionId, tokens, credits, total: finalTotal }, "gateway turn settled");
   }
 
   app.all("/*", async (request, reply) => {
@@ -253,6 +350,24 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     if (decision.kind !== "pass") forwardedPath = encodePath(path);
     if (json) outgoing = Buffer.from(JSON.stringify(json));
 
+    // A prompt turn is the billable unit. Snapshot the session's cumulative
+    // tokens before forwarding, then settle the delta once the runtime has
+    // finished the turn. The userId comes from the authenticated caller, never
+    // from the browser-supplied body; opencode itself holds no user identity.
+    const isPrompt =
+      method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/prompt");
+    const billableSessionId = isPrompt && "sessionId" in decision ? decision.sessionId : null;
+    // A turn started now; only idle timestamps at/after this point count as
+    // its completion, so an earlier idle cannot settle the turn prematurely.
+    const turnStartedAt = Date.now();
+    // Snapshot cumulative tokens BEFORE forwarding, so tokens written during
+    // this turn are all counted. Read failure degrades to 0 (the idle-based
+    // final counter still bounds the charge).
+    const beforeUsage = billableSessionId
+      ? await sessionUsage(billableSessionId, binding, headers, runtime)
+      : null;
+    const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
+
     const upstreamRequest = send(
       targetFor(runtime, forwardedPath, binding.directory, incoming.search),
       method,
@@ -312,6 +427,28 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         ),
       );
     }
+
+    if (billableSessionId && isSuccess(status)) {
+      // Settlement is a side channel and never touches the browser response.
+      // Start it as soon as the runtime accepts the prompt — NOT on the
+      // response's `end`, which never fires when the user aborts/stops a turn
+      // (exactly the turns that still consumed tokens). The task polls the
+      // session to completion and charges the full delta once, so long
+      // generations are no longer truncated to the first 30s of tokens.
+      void settleTurn({
+        sessionId: billableSessionId,
+        binding,
+        headers,
+        runtime,
+        userId: auth.user.id,
+        startedAt: turnStartedAt,
+        beforeTotal,
+        log: request.log,
+      }).catch((error) => {
+        request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
+      });
+    }
+
     response.pipe(reply.raw);
     return reply;
   });

@@ -1,4 +1,4 @@
-# syntax=docker.1ms.run/docker/dockerfile:1.7
+# syntax=docker.m.daocloud.io/docker/dockerfile:1.7
 # Control plane image (apps/api). Built from the repository root so it can
 # compile shared modules under src/lib. drizzle/ is copied for startup migrations:
 #   docker build -f apps/api/Dockerfile -t innoscale-api .
@@ -39,9 +39,24 @@ COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY drizzle ./drizzle
 
 # The docker sandbox provider shells out to the docker CLI and the host socket.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends docker.io \
-    && rm -rf /var/lib/apt/lists/*
+# LibreOffice Impress converts agent-generated .pptx artifacts to PDF for the
+# browser preview panel; Noto CJK keeps Chinese slide text rendering correctly.
+# NOTE: arm64 Ubuntu deb822 sources use ports.ubuntu.com/ubuntu-ports, which the
+# base image's mirror rewrite does NOT cover (it only handles archive/security).
+# Rewrite it here too, otherwise large packages (fonts-noto-cjk) stall on the
+# official CDN. Retries added for transient mirror hiccups.
+ARG APT_MIRROR=mirrors.aliyun.com
+RUN set -eux; \
+    sed -i \
+      -e "s|http://ports.ubuntu.com/ubuntu-ports|http://${APT_MIRROR}/ubuntu-ports|g" \
+      -e "s|https://ports.ubuntu.com/ubuntu-ports|http://${APT_MIRROR}/ubuntu-ports|g" \
+      /etc/apt/sources.list.d/ubuntu.sources; \
+    apt-get -o Acquire::Retries=5 update; \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+        docker.io \
+        libreoffice-impress \
+        fonts-noto-cjk; \
+    rm -rf /var/lib/apt/lists/*
 
 ARG APP_UID
 ARG APP_GID

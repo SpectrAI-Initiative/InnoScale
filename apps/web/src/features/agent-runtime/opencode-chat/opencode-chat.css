@@ -1,0 +1,996 @@
+/* Chat surface for the OpenCode runtime.
+   Visual language mirrors the product's agent panel: white canvas, warm-grey
+   user bubble on the right, borderless assistant prose on the left with a
+   small dark avatar, collapsed execution record, and a two-row composer with
+   a soft-halo focus state. Tool calls and reasoning stay folded by default so
+   the stream reads as a question/answer conversation, not a build log. */
+
+.oc-chat {
+  --oc-ink: #1e1e1c;
+  --oc-ink-2: #57574f;
+  --oc-muted: #8a8a90;
+  --oc-faint: #a6ac9f;
+  --oc-line: #e6e8e2;
+  --oc-line-soft: #f0f1ee;
+  --oc-canvas: #ffffff;
+  --oc-ask: #f0f1ef;
+  --oc-accent: var(--primary, #4f5bd5);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--oc-canvas);
+  color: var(--oc-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  overflow: hidden;
+}
+
+.dark .oc-chat {
+  --oc-ink: #e8eae5;
+  --oc-ink-2: #c2c6bd;
+  --oc-muted: #8f948b;
+  --oc-faint: #6f746b;
+  --oc-line: #33372f;
+  --oc-line-soft: #23271f;
+  --oc-canvas: #171a16;
+  --oc-ask: #23271f;
+}
+
+.oc-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.oc-chat-scroll::-webkit-scrollbar { width: 8px; }
+.oc-chat-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--oc-muted) 30%, transparent);
+  border-radius: 9999px;
+}
+
+.oc-chat-inner {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 22px 16px 28px;
+}
+
+/* ---------- Empty state ---------- */
+
+/* Empty hero, mirroring the online workspace: the title + subtitle sit in the
+   vertical centre, the composer (input) sits directly beneath them, and the
+   suggestion chips sit directly under the input — all one centred group. */
+.oc-chat--empty {
+  justify-content: center;
+}
+.oc-chat--empty .oc-chat-scroll {
+  flex: 0 0 auto;
+}
+.oc-chat--empty .oc-chat-inner {
+  padding: 0 16px 14px;
+}
+
+.oc-chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 0;
+  text-align: center;
+}
+
+.oc-chat-empty-heading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+.oc-chat-empty-icon {
+  display: flex;
+  width: 2.5rem;
+  height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.8rem;
+  background: var(--oc-line-soft);
+  color: var(--oc-accent);
+}
+.oc-chat-empty-icon svg { width: 1.5rem; height: 1.5rem; }
+
+.oc-chat-empty h2 {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.oc-chat-empty p {
+  margin: 0;
+  max-width: 26rem;
+  font-size: 0.8rem;
+  color: var(--oc-muted);
+}
+
+.oc-chat-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
+
+.oc-chat-suggestions button {
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--oc-line);
+  border-radius: 9999px;
+  background: var(--oc-canvas);
+  color: var(--oc-ink-2);
+  font-size: 0.78rem;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  cursor: pointer;
+}
+
+.oc-chat-suggestions button:hover {
+  border-color: color-mix(in oklch, var(--oc-accent) 45%, var(--oc-line));
+  background: color-mix(in oklch, var(--oc-accent) 6%, var(--oc-canvas));
+}
+
+/* ---------- Thread ---------- */
+
+.oc-chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.oc-chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.oc-chat-row-user { justify-content: flex-end; }
+.oc-chat-row-assistant { justify-content: flex-start; }
+
+/* User: right-aligned, warm-grey bubble, no avatar. */
+.oc-chat-ask {
+  max-width: 86%;
+  border-radius: 12px;
+  border: 1px solid var(--oc-line-soft);
+  background: var(--oc-ask);
+  padding: 10px 14px;
+  color: var(--oc-ink);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Assistant: small dark avatar + borderless prose. */
+.oc-chat-avatar {
+  display: flex;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  margin-top: 1px;
+}
+
+/* Assistant brand mark: cyan -> blue -> violet gradient disc with a white
+   spark. Kept identical in light/dark so the avatar never turns into a stark
+   white dot against a dark thread. */
+.oc-chat-avatar-bot {
+  background: linear-gradient(135deg, #22d3ee 0%, #4f7cff 52%, #a78bfa 100%);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(79, 124, 255, 0.28);
+}
+.dark .oc-chat-avatar-bot {
+  background: linear-gradient(135deg, #22d3ee 0%, #4f7cff 52%, #a78bfa 100%);
+  color: #ffffff;
+  box-shadow: 0 1px 6px rgba(79, 124, 255, 0.45);
+}
+/* Tool/reasoning-only turns still show the mark (no invisible spacer). */
+.oc-chat-avatar-spacer { background: transparent; }
+
+.oc-chat-answer {
+  min-width: 0;
+  flex: 1;
+  padding-top: 3px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Markdown prose ---------- */
+
+.oc-chat-prose { line-height: 1.75; }
+.oc-chat-prose > :first-child { margin-top: 0; }
+.oc-chat-prose > :last-child { margin-bottom: 0; }
+.oc-chat-prose p { margin: 0.55em 0; }
+.oc-chat-prose h1, .oc-chat-prose h2, .oc-chat-prose h3,
+.oc-chat-prose h4, .oc-chat-prose h5, .oc-chat-prose h6 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  margin: 1.1em 0 0.45em;
+}
+.oc-chat-prose h1 { font-size: 1.35em; }
+.oc-chat-prose h2 { font-size: 1.18em; }
+.oc-chat-prose h3 { font-size: 1.06em; }
+.oc-chat-prose ul, .oc-chat-prose ol { padding-left: 1.4em; margin: 0.55em 0; }
+.oc-chat-prose ul { list-style-type: disc; }
+.oc-chat-prose ol { list-style-type: decimal; }
+.oc-chat-prose li { margin: 0.2em 0; }
+.oc-chat-prose li > ul, .oc-chat-prose li > ol { margin: 0.2em 0; }
+.oc-chat-prose a { color: var(--oc-accent); text-decoration: underline; text-underline-offset: 2px; }
+.oc-chat-prose strong { font-weight: 600; }
+
+.oc-chat-prose :not(pre) > code {
+  border-radius: 5px;
+  background: color-mix(in oklch, var(--oc-ink) 6%, transparent);
+  padding: 0.1em 0.32em;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+}
+
+.oc-chat-prose pre {
+  margin: 0.65em 0;
+  max-height: 22rem;
+  overflow: auto;
+  border: 1px solid var(--oc-line);
+  border-radius: 8px;
+  background: var(--oc-line-soft);
+  padding: 0.6rem 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.oc-chat-prose table {
+  width: 100%;
+  margin: 0.7em 0;
+  border-collapse: collapse;
+  font-size: 0.86em;
+}
+.oc-chat-prose th, .oc-chat-prose td {
+  border: 1px solid var(--oc-line);
+  border-left: 0;
+  border-right: 0;
+  padding: 0.42rem 0.6rem;
+  text-align: left;
+}
+.oc-chat-prose th {
+  background: var(--oc-line-soft);
+  font-weight: 600;
+  color: var(--oc-ink-2);
+}
+.oc-chat-prose tbody tr:not(:last-child) td { border-bottom: 1px solid var(--oc-line); }
+.oc-chat-prose blockquote {
+  border-left: 3px solid var(--oc-line);
+  margin: 0.6em 0;
+  padding-left: 0.75rem;
+  color: var(--oc-muted);
+}
+
+/* ---------- Collapsed execution record / reasoning ---------- */
+
+.oc-chat-exec {
+  margin: 0.15em 0 0.5em;
+  color: var(--oc-muted);
+  font-size: 12.5px;
+}
+.oc-chat-exec summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 2px 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.oc-chat-exec summary::-webkit-details-marker { display: none; }
+.oc-chat-exec summary:hover { color: var(--oc-ink-2); }
+.oc-chat-exec-chevron { width: 13px; height: 13px; transition: transform 0.15s ease; }
+.oc-chat-exec-chevron-open { transform: rotate(90deg); }
+.oc-chat-exec-live {
+  margin-left: 4px;
+  color: #5b64c9;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.oc-chat-exec-body {
+  margin: 4px 0 8px 4px;
+  border-left: 2px solid var(--oc-line);
+  padding: 2px 0 2px 12px;
+}
+.oc-chat-exec-body pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  color: var(--oc-ink-2);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+}
+.oc-chat-exec-item { margin: 4px 0; }
+.oc-chat-exec-item code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--oc-ink-2);
+}
+.oc-chat-exec-state { margin-left: 8px; color: var(--oc-faint); font-size: 0.7rem; }
+.oc-chat-tool-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 9999px;
+  background: var(--oc-accent);
+  vertical-align: middle;
+}
+
+/* ---------- Error & typing ---------- */
+
+.oc-chat-error {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  border: 1px solid color-mix(in oklch, var(--destructive, #d64545) 32%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--destructive, #d64545) 6%, transparent);
+  padding: 0.55rem 0.65rem;
+  color: var(--destructive, #d64545);
+  font-size: 0.8rem;
+}
+.oc-chat-error strong { display: block; margin-bottom: 0.15rem; }
+.oc-chat-error p { margin: 0; color: var(--oc-ink-2); line-height: 1.5; }
+
+.oc-chat-typing { display: flex; gap: 0.25rem; padding: 0.2rem 0; }
+.oc-chat-typing span {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 9999px;
+  background: var(--oc-muted);
+  opacity: 0.5;
+  animation: oc-chat-bounce 1.2s infinite ease-in-out;
+}
+.oc-chat-typing span:nth-child(2) { animation-delay: 0.15s; }
+.oc-chat-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes oc-chat-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-0.25rem); opacity: 0.9; }
+}
+
+.oc-chat-pending {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--oc-muted);
+  font-size: 12px;
+  padding-left: 36px;
+}
+
+/* ---------- Composer ---------- */
+
+.oc-chat-composer {
+  flex: 0 0 auto;
+  background: var(--oc-canvas);
+  padding: 0 16px 12px;
+}
+
+.oc-chat-form {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 12px 14px 10px;
+  border: 1px solid #dcded7;
+  border-radius: 16px;
+  background: var(--oc-canvas);
+  box-shadow: 0 8px 24px rgba(29, 35, 28, 0.06);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.dark .oc-chat-form { border-color: var(--oc-line); box-shadow: none; }
+.oc-chat-form:hover { border-color: #cfd2c9; }
+.dark .oc-chat-form:hover { border-color: color-mix(in oklch, var(--oc-muted) 45%, var(--oc-line)); }
+.oc-chat-form:focus-within {
+  border-color: #c5cadf;
+  box-shadow: 0 0 0 3px rgba(79, 91, 213, 0.07), 0 8px 24px rgba(29, 35, 28, 0.06);
+}
+.dark .oc-chat-form:focus-within { border-color: var(--oc-accent); box-shadow: 0 0 0 3px color-mix(in oklch, var(--oc-accent) 12%, transparent); }
+
+.oc-chat-form textarea {
+  width: 100%;
+  min-height: 38px;
+  max-height: 120px;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--oc-ink);
+  padding: 2px 0;
+  font-family: var(--font-mono, var(--font-sans));
+  font-size: 14px;
+  line-height: 1.7;
+  outline: none;
+}
+.oc-chat-form textarea:focus,
+.oc-chat-form textarea:focus-visible { outline: none; box-shadow: none; }
+.oc-chat-form textarea::placeholder { color: var(--oc-faint); }
+
+/* Row 2: toolbar */
+.oc-chat-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+}
+
+.oc-chat-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--oc-ink-2);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.oc-chat-tool:hover { background: var(--oc-line-soft); color: var(--oc-ink); }
+.oc-chat-tool-quiet { color: var(--oc-faint); }
+
+.oc-chat-menu-anchor { position: relative; }
+
+.oc-chat-model,
+.oc-chat-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--oc-accent);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.oc-chat-agent { color: var(--oc-ink-2); }
+.oc-chat-model:hover, .oc-chat-agent:hover { background: var(--oc-line-soft); }
+.oc-chat-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.oc-chat-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  width: 224px;
+  border: 1px solid var(--oc-line);
+  border-radius: 10px;
+  background: var(--oc-canvas);
+  box-shadow: 0 10px 30px rgba(20, 24, 18, 0.12);
+  padding: 6px;
+}
+.oc-chat-menu-title {
+  padding: 5px 8px;
+  color: var(--oc-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oc-chat-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--oc-ink-2);
+}
+.oc-chat-menu-row.active { color: var(--oc-accent); background: color-mix(in oklch, var(--oc-accent) 7%, transparent); }
+.oc-chat-menu-hint {
+  margin-top: 4px;
+  border-top: 1px solid var(--oc-line);
+  padding: 7px 8px 3px;
+  color: var(--oc-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.oc-chat-tools-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.oc-chat-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-left: 4px;
+  border-radius: 9px;
+  background: var(--oc-accent);
+  color: #ffffff;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+.oc-chat-send:hover:not(:disabled) { opacity: 0.9; }
+.oc-chat-send:disabled { opacity: 0.28; cursor: not-allowed; }
+
+.oc-chat-footnote {
+  max-width: 900px;
+  margin: 6px auto 0;
+  color: var(--oc-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.oc-chat-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 900px;
+  margin: 0 auto 8px;
+  border: 1px solid color-mix(in oklch, var(--destructive, #d64545) 32%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--destructive, #d64545) 6%, transparent);
+  padding: 0.4rem 0.6rem;
+  color: var(--destructive, #d64545);
+  font-size: 0.78rem;
+}
+.oc-chat-notice span { flex: 1; min-width: 0; word-break: break-word; }
+.oc-chat-notice button { color: inherit; cursor: pointer; font-size: 1rem; line-height: 1; }
+
+/* ---------------------------------------------------------------------------
+   Slash skill menu — front-end only. The token `/slug key="value"` is written
+   back into the composer; OpenCode decides how to execute it once the skills
+   are present in the sandbox image.
+   --------------------------------------------------------------------------- */
+.oc-skill-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  overflow: hidden;
+  border: 1px solid #e6e8ef;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(30, 34, 60, 0.14);
+}
+.oc-skill-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid #eef0f5;
+  color: #1a1c24;
+  font-size: 12px;
+  font-weight: 650;
+}
+.oc-skill-menu-head svg { color: #4f7cff; }
+.oc-skill-menu-count {
+  margin-left: auto;
+  color: #9a9eaa;
+  font-weight: 500;
+}
+.oc-skill-menu-list { max-height: 248px; overflow-y: auto; padding: 5px; }
+.oc-skill-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.oc-skill-menu-item:hover,
+.oc-skill-menu-item.on { background: #f5f6fb; }
+.oc-skill-menu-icon { flex: 0 0 auto; color: #4f7cff; }
+.oc-skill-menu-slug {
+  flex: 0 0 auto;
+  color: #4f7cff;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.oc-skill-menu-name {
+  flex: 0 0 auto;
+  max-width: 28%;
+  overflow: hidden;
+  color: #1a1c24;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-skill-menu-desc {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: #9a9eaa;
+  font-size: 10.5px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-skill-menu-empty { padding: 16px 12px; color: #9a9eaa; font-size: 12px; text-align: center; }
+
+.oc-skill-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 24, 32, 0.34);
+}
+.oc-skill-dialog {
+  width: min(440px, calc(100vw - 32px));
+  overflow: hidden;
+  border: 1px solid #e6e8ef;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 64px rgba(20, 24, 40, 0.2);
+}
+.oc-skill-dialog-head,
+.oc-skill-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.oc-skill-dialog-head {
+  justify-content: space-between;
+  border-bottom: 1px solid #eef0f5;
+  color: #1a1c24;
+  font-size: 14px;
+  font-weight: 650;
+}
+.oc-skill-dialog-close,
+.oc-skill-dialog-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.oc-skill-dialog-close { width: 26px; height: 26px; background: transparent; color: #7a7e8c; }
+.oc-skill-dialog-close:hover { background: #f1f2f6; }
+.oc-skill-dialog-body { display: grid; gap: 12px; padding: 16px; }
+.oc-skill-field { display: grid; gap: 6px; color: #3a3d4a; font-size: 12.5px; }
+.oc-skill-field input[type="text"],
+.oc-skill-field input[type="number"],
+.oc-skill-field select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #dfe2ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #1a1c24;
+  font-size: 12.5px;
+}
+.oc-skill-field input[type="checkbox"] { width: 16px; height: 16px; accent-color: #4f7cff; }
+.oc-skill-required { margin-left: 3px; color: #d64545; }
+.oc-skill-dialog-foot { justify-content: flex-end; border-top: 1px solid #eef0f5; }
+.oc-skill-dialog-btn { min-width: 76px; height: 32px; padding: 0 12px; font-size: 12px; }
+.oc-skill-dialog-btn.ghost { background: #f1f2f6; color: #5b6172; }
+.oc-skill-dialog-btn.primary { background: #4f7cff; color: #fff; }
+.oc-skill-dialog-btn.primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Empty hero continuation: the composer hugs the title block instead of
+   docking to the bottom, so title → input → suggestions read as one group. */
+.oc-chat--empty .oc-chat-composer {
+  padding: 0 16px 0;
+  background: transparent;
+}
+.oc-chat--empty .oc-chat-form {
+  box-shadow: 0 8px 24px rgba(29, 35, 28, 0.06);
+}
+
+/* ---------- WorkBuddy-style live step timeline ---------- */
+.oc-chat-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0.35em 0 0.6em;
+}
+.oc-chat-step {
+  position: relative;
+  font-size: 12.5px;
+  color: var(--oc-muted);
+}
+.oc-chat-step-icon { width: 14px; height: 14px; flex: 0 0 auto; }
+.oc-chat-step-label { font-weight: 600; color: var(--oc-ink-2); }
+
+/* Thinking: an always-visible, live-expandable note. */
+.oc-chat-step-think summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.oc-chat-step-think summary::-webkit-details-marker { display: none; }
+.oc-chat-step-think .oc-chat-step-icon { color: var(--oc-accent); }
+.oc-chat-step-body {
+  margin: 3px 0 6px 20px;
+  border-left: 2px solid var(--oc-line);
+  padding: 2px 0 2px 10px;
+}
+.oc-chat-step-body pre {
+  max-height: 20rem;
+  overflow: auto;
+  margin: 0;
+  color: var(--oc-ink-2);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
+/* Tool row: rail + content, result and elapsed time visible inline. */
+.oc-chat-step-tool {
+  display: flex;
+  gap: 9px;
+  padding: 3px 0;
+}
+.oc-chat-step-rail {
+  display: flex;
+  align-items: flex-start;
+  padding-top: 1px;
+  color: var(--oc-accent);
+}
+.oc-chat-step-tool.is-running .oc-chat-step-rail { color: #5b64c9; }
+.oc-chat-step-tool.is-error .oc-chat-step-rail { color: var(--destructive, #d64545); }
+.oc-chat-step-main { min-width: 0; flex: 1; }
+.oc-chat-step-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.5;
+}
+.oc-chat-step-toolname {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--oc-faint);
+}
+.oc-chat-step-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.7rem;
+  color: var(--oc-faint);
+}
+.oc-chat-step-spin, .oc-chat-step-ok, .oc-chat-step-fail { width: 12px; height: 12px; flex: 0 0 auto; }
+.oc-chat-step-spin { animation: oc-chat-spin 0.9s linear infinite; color: #5b64c9; }
+.oc-chat-step-ok { color: #2f9e6b; }
+.oc-chat-step-fail { color: var(--destructive, #d64545); }
+@keyframes oc-chat-spin { to { transform: rotate(360deg); } }
+.oc-chat-step-detail {
+  margin: 1px 0 0;
+  color: var(--oc-faint);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.oc-chat-step-result {
+  max-height: 8rem;
+  overflow: auto;
+  margin: 3px 0 0;
+  color: var(--oc-ink-2);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+}
+
+/* ---------- one-line conclusions (WorkBuddy style, no raw dumps) ---------- */
+.oc-chat-step-think > summary .oc-chat-step-label {
+  max-width: 46em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.oc-chat-step-conclusion {
+  margin-top: 1px;
+  color: var(--oc-ink-2);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 52em;
+}
+.oc-chat-step-raw { margin-top: 2px; }
+.oc-chat-step-raw > summary {
+  list-style: none;
+  cursor: pointer;
+  width: fit-content;
+  color: var(--oc-faint);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  opacity: 0.8;
+}
+.oc-chat-step-raw > summary::-webkit-details-marker { display: none; }
+.oc-chat-step-raw > summary:hover { color: var(--oc-accent); opacity: 1; }
+.oc-chat-step-raw[open] > summary::before { content: "▾ "; }
+.oc-chat-step-raw:not([open]) > summary::before { content: "▸ "; }
+
+/* ---------- collapsed process summary + final conclusion ----------
+   WorkBuddy hides the noisy middle: many small steps collapse into one
+   "show work" line, and the real answer is surfaced as a labelled conclusion. */
+.oc-chat-process { margin: 0.3em 0 0.7em; }
+.oc-chat-process > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  padding: 3px 9px 3px 7px;
+  border-radius: 7px;
+  color: var(--oc-muted);
+  background: rgba(127, 140, 170, 0.08);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+.oc-chat-process > summary::-webkit-details-marker { display: none; }
+.oc-chat-process > summary:hover { color: var(--oc-ink-2); background: rgba(127, 140, 170, 0.14); }
+.oc-chat-process .oc-chat-process-chevron { width: 12px; height: 12px; transition: transform 0.15s ease; }
+.oc-chat-process[open] > summary .oc-chat-process-chevron { transform: rotate(90deg); }
+.oc-chat-process-body { margin: 6px 0 2px 2px; }
+.oc-chat-process .oc-chat-steps { border-left: 1px solid var(--oc-line); padding-left: 10px; }
+.oc-chat-process-live { color: #5b7cfe; font-weight: 600; }
+
+/* Older thinking rounds auto-fold behind one quiet line. Kept visually
+   subordinate so the latest round + conclusion stay the focus. */
+.oc-chat-process-earlier { margin: 0 0 4px; }
+.oc-chat-process-earlier > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--oc-muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  opacity: 0.9;
+}
+.oc-chat-process-earlier > summary::-webkit-details-marker { display: none; }
+.oc-chat-process-earlier > summary:hover { color: var(--oc-ink-2); background: rgba(127, 140, 170, 0.1); }
+.oc-chat-process-earlier > summary .oc-chat-process-chevron { width: 11px; height: 11px; }
+.oc-chat-process-earlier[open] > summary .oc-chat-process-chevron { transform: rotate(90deg); }
+.oc-chat-process-earlier .oc-chat-process-body { margin: 5px 0 2px; opacity: 0.72; }
+.oc-chat-process-earlier[open] .oc-chat-process-body { opacity: 1; }
+
+/* The final answer is preceded by a subtle "结论" marker so users can tell
+   the conclusion apart from the folded process above it. */
+.oc-chat-conclusion-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0.1em 0 0.35em;
+  color: var(--oc-accent);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.oc-chat-conclusion-mark::before {
+  content: "";
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* Agent-produced artifact cards (pptx/pdf/docs). Clicking opens the right preview panel. */
+.oc-chat-artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 2px;
+}
+.oc-chat-artifact {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid var(--oc-line);
+  border-radius: 9px;
+  background: var(--oc-canvas);
+  color: var(--oc-ink);
+  font: inherit;
+  font-size: 0.82rem;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.oc-chat-artifact:hover {
+  border-color: color-mix(in oklch, var(--oc-accent) 40%, var(--oc-line));
+  background: color-mix(in oklch, var(--oc-accent) 4%, var(--oc-canvas));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+.oc-chat-artifact-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 4px 7px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.oc-chat-artifact-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 7px;
+  background: color-mix(in oklch, var(--oc-accent) 11%, var(--oc-canvas));
+  color: var(--oc-accent);
+}
+.oc-chat-artifact-icon svg { width: 15px; height: 15px; stroke-width: 1.8; }
+.oc-chat-artifact-pptx { color: #d1591b; background: color-mix(in oklch, #ea6a2c 12%, var(--oc-canvas)); }
+.oc-chat-artifact-pdf  { color: #d6435c; background: color-mix(in oklch, #e2556c 12%, var(--oc-canvas)); }
+.oc-chat-artifact-sheet{ color: #138a5b; background: color-mix(in oklch, #1aa06d 12%, var(--oc-canvas)); }
+.oc-chat-artifact-doc  { color: #4f6fd8; background: color-mix(in oklch, #5b7ce8 12%, var(--oc-canvas)); }
+.oc-chat-artifact-image{ color: #8a54c9; background: color-mix(in oklch, #9b62d8 12%, var(--oc-canvas)); }
+.oc-chat-artifact-archive{ color: #a9782f; background: color-mix(in oklch, #c08a3a 12%, var(--oc-canvas)); }
+.oc-chat-artifact-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.oc-chat-artifact-open {
+  flex: 0 0 auto;
+  color: var(--oc-muted);
+  font-size: 0.72rem;
+}
+.oc-chat-artifact-dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin: 0 6px 0 2px;
+  flex: 0 0 26px;
+  border-radius: 6px;
+  color: var(--oc-muted);
+  text-decoration: none;
+  transition: background .15s, color .15s;
+}
+.oc-chat-artifact-dl:hover { background: color-mix(in oklch, var(--oc-accent) 12%, var(--oc-canvas)); color: var(--oc-accent); }

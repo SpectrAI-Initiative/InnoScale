@@ -1,0 +1,2056 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Gem,
+  Loader2,
+  Eraser,
+  Download,
+  FileArchive,
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Globe2,
+  Image as ImageIcon,
+  Pencil,
+  Plus,
+  Presentation,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Terminal,
+  ThumbsDown,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
+  Wrench,
+  X,
+  Zap,
+} from "lucide-react";
+import { useLocale, useTranslations } from "@/i18n";
+import { useSkills } from "@/lib/hooks/use-skills";
+import type { Skill } from "@/types";
+import { installGatewayWatch, type GatewaySignal } from "../gateway-watch";
+import "./opencode-chat.css";
+
+/**
+ * A chat-surface replacement for the stand-in OpenCode App.
+ *
+ * It talks to the SAME Agent Gateway endpoints (`/api/opencode/api/session/...`)
+ * as the official App. Nothing in the runtime, control plane, gateway or billing
+ * changes: this only renders messages as an ordinary question/answer stream.
+ *
+ * Live rendering: the Gateway already byte-forwards OpenCode's `/api/event`
+ * SSE stream. We subscribe with fetch (EventSource cannot send the session
+ * header) and fold `message.part.updated` text/reasoning into an in-flight
+ * answer, so text appears line by line instead of all at once. The message
+ * poll is kept as the authoritative fallback and final convergence — if an
+ * SSE frame is missed or an event name drifts, the poll still fills the gap.
+ *
+ * Kept as a separate surface so the iframe mount can be restored by one line
+ * in open-code-runtime.tsx.
+ */
+
+type Role = "user" | "assistant";
+
+interface ChatBlock {
+  id: string;
+  type: "text" | "reasoning" | "tool";
+  text: string;
+  tool?: string;
+  state?: string;
+  /** tool step: short input summary (command / path / query). */
+  detail?: string;
+  /** tool step: concluded output shown inline on the step row. */
+  result?: string;
+  /** tool step: wall-clock duration in ms (completed - created). */
+  duration?: number;
+}
+
+interface ChatAttachment {
+  name: string;
+  mime: string;
+  /** data URL for local preview; stripped to raw base64 when posted via files[].uri */
+  uri: string;
+}
+
+interface ChatMessage {
+  id: string;
+  role: Role;
+  blocks: ChatBlock[];
+  error: string | null;
+  time: number;
+  /** assistant: completion timestamp; absent while the answer is still streaming */
+  completed?: number;
+  /** assistant: opencode finish reason (e.g. "stop", "tool-calls") */
+  finish?: string;
+  model?: string;
+  attachments?: ChatAttachment[];
+  /** Per-reply billing usage from the runtime message's authoritative counters. */
+  usage?: ReplyUsage;
+}
+
+interface ReplyUsage {
+  tokens: number;
+  credits: number;
+}
+
+const TOKENS_PER_CREDIT = 20_000;
+const CREDIT_SCALE = 10;
+/** Mirrors the server's tokensToCredits: round to one decimal, floor 0.1 for any usage. */
+function tokensToCredits(tokens: number): number {
+  if (tokens <= 0) return 0;
+  const rounded = Math.round(tokens / (TOKENS_PER_CREDIT / CREDIT_SCALE)) / CREDIT_SCALE;
+  return Math.max(0.1, Math.round(rounded * CREDIT_SCALE) / CREDIT_SCALE);
+}
+/**
+ * Read the per-message token counters OpenCode records on each assistant
+ * message. This is the local equivalent of main's `billingUsage` metadata:
+ * main's AI SDK does not expose tokens on the message, so it joins the billing
+ * ledger afterwards; OpenCode already carries authoritative per-message usage,
+ * so we derive the same {tokens, credits} directly — no ledger round-trip, no
+ * change to the runtime.
+ */
+function readReplyUsage(raw: Record<string, unknown>, info: Record<string, unknown>): ReplyUsage | undefined {
+  const tokensObj = record(raw.tokens ?? info.tokens);
+  const input = number(tokensObj.input) ?? 0;
+  const output = number(tokensObj.output) ?? 0;
+  const reasoning = number(tokensObj.reasoning) ?? 0;
+  // Cache reads are a replay of history, not new work; excluded to match the
+  // gateway meter and the platform's existing `input + output` token口径.
+  const total = input + output + reasoning;
+  if (total <= 0) return undefined;
+  return { tokens: total, credits: tokensToCredits(total) };
+}
+
+interface OpencodeChatProps {
+  serverUrl: string;
+  sessionId: string;
+  productSessionId: string;
+  workspaceId: string;
+  locale: "zh" | "en";
+  onGatewaySignal: (signal: GatewaySignal) => void;
+  /** Open an agent-produced artifact in the right-hand preview panel. */
+  onOpenPreview?: (path: string) => void;
+  /** First-question auto-title. Called once after the first prompt succeeds;
+   *  the parent decides whether the current name is still a default and renames. */
+  onFirstPrompt?: (text: string) => void;
+}
+
+const POLL_MS = 2000;
+const FIRST_POLL_MS = 250;
+const MAX_ERROR_CHARS = 600;
+// Quiet window before freezing an answer. Slightly longer than one poll cycle
+// (POLL_MS) so a settle only sticks after at least one full poll confirms the
+// message list stopped growing — this is what stops the action bar / usage
+// from flashing in and then changing when a later step lands.
+const QUIET_MS = 2600;
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  const data = record(value).data;
+  return Array.isArray(data) ? data : [];
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function number(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Stable id: never `Math.random()`, or every poll rebuilds the whole timeline. */
+function messageId(raw: Record<string, unknown>, index: number, fallbackRole: Role): string {
+  const info = record(raw.info);
+  const candidate = raw.id ?? raw.messageID ?? info.id ?? info.messageID;
+  if (typeof candidate === "string" && candidate) return candidate;
+  const time = record(raw.time);
+  const created = time.created ?? record(info.time).created ?? info.timeCreated;
+  if (typeof created === "number" || typeof created === "string") {
+    return `${fallbackRole}-${String(created)}-${index}`;
+  }
+  return `${fallbackRole}-${index}`;
+}
+
+/** Turn one opencode tool part into a display-ready step. Tolerates both the
+ *  settled message shape (`name` + `state.input/content`) and the live SSE shape. */
+function parseToolPart(part: Record<string, unknown>): { tool: string; state: string; detail: string; result: string; duration?: number } {
+  const state = record(part.state);
+  const tool = text(part.name) || text(part.tool) || text(state.title) || "tool";
+  const status = text(state.status);
+  const input = record(state.input);
+  // Prefer a short, human-readable argument: command / path / url / query.
+  const detail = text(input.command) || text(input.path) || text(input.url) || text(input.query)
+    || text(input.pattern) || text(input.code) || text(input.filePath) || "";
+  const content = asArray(state.content);
+  const result = content.map((c) => text(record(c).text)).filter(Boolean).join("\n");
+  const time = record(part.time);
+  const start = number(time.created) ?? number(time.ran);
+  const end = number(time.completed);
+  const duration = start !== undefined && end !== undefined && end >= start ? end - start : undefined;
+  return { tool, state: status, detail, result, duration };
+}
+
+function normalizeBlocks(raw: Record<string, unknown>, id: string): ChatBlock[] {
+  const parts = Array.isArray(raw.parts) ? raw.parts : raw.content;
+  const list = asArray(parts);
+  const blocks: ChatBlock[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const part = record(list[i]);
+    const type = text(part.type);
+    const body = text(part.text);
+    if (type === "reasoning") {
+      if (body) blocks.push({ id: `${id}-r${i}`, type: "reasoning", text: body });
+    } else if (type === "tool" || type === "tool_use" || type === "tool_call") {
+      const parsed = parseToolPart(part);
+      blocks.push({
+        id: `${id}-t${i}`,
+        type: "tool",
+        text: parsed.result,
+        tool: parsed.tool,
+        state: parsed.state,
+        detail: parsed.detail,
+        result: parsed.result,
+        duration: parsed.duration,
+      });
+    } else if (body) {
+      blocks.push({ id: `${id}-p${i}`, type: "text", text: body });
+    }
+  }
+  // Old-format user messages carry a top-level `text` and no parts/content.
+  if (blocks.length === 0) {
+    const direct = text(raw.text);
+    if (direct) blocks.push({ id: `${id}-p0`, type: "text", text: direct });
+  }
+  return blocks;
+}
+
+function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
+  const item = record(raw);
+  const info = record(item.info);
+  let role: Role | null = null;
+  const declared = item.role ?? info.role;
+  if (declared === "user" || declared === "assistant") role = declared;
+  if (!role) {
+    if (item.type === "user" || typeof item.text === "string") role = "user";
+    else if (item.type === "assistant" || Array.isArray(item.content) || Array.isArray(item.parts)) role = "assistant";
+  }
+  if (!role) return null;
+
+  const id = messageId(item, index, role);
+  const blocks = normalizeBlocks(item, id);
+  if (blocks.length === 0) return null;
+
+  const errorValue = item.error ?? info.error;
+  const errorObj = record(errorValue);
+  let error: string | null = null;
+  if (errorValue && typeof errorValue === "object") {
+    const bodyText = text(record(errorObj.response).body);
+    let messageZh = "";
+    if (bodyText) {
+      try {
+        const parsed = record(JSON.parse(bodyText).error);
+        messageZh = text(parsed.message_zh);
+      } catch {
+        // Not a JSON error body; keep the top-level message.
+      }
+    }
+    error = messageZh || text(errorObj.message) || null;
+  } else if (typeof errorValue === "string" && errorValue) {
+    error = errorValue;
+  }
+  // A user-requested stop surfaces from OpenCode as a "Step interrupted"
+  // error. That is a deliberate end, not a model failure: clear it so the
+  // partial answer renders like a finished one (action bar + usage) instead of
+  // a red error card.
+  if (error && /step interrupted/i.test(error)) error = null;
+  if (error && error.length > MAX_ERROR_CHARS) error = `${error.slice(0, MAX_ERROR_CHARS)}…`;
+
+  // Newer builds put the timestamp on `info.time`, older ones on the message.
+  const time = record(item.time);
+  const infoTime = record(info.time);
+  const created = time.created ?? infoTime.created ?? info.timeCreated;
+  const sortTime = typeof created === "number" ? created : Date.parse(text(created));
+  const completedRaw = time.completed ?? infoTime.completed;
+  const completed = typeof completedRaw === "number" ? completedRaw : undefined;
+  const finish = text(item.finish) || text(info.finish) || undefined;
+  const model = text(record(item.model).id) || text(record(info.model).id) || undefined;
+  const usage = role === "assistant" ? readReplyUsage(item, info) : undefined;
+
+  // User messages that carried images come back as `files[].data` (raw base64).
+  const rawFiles = Array.isArray(item.files) ? item.files : [];
+  const attachments: ChatAttachment[] = rawFiles
+    .map((f) => {
+      const file = record(f);
+      const data = text(file.data);
+      const mime = text(file.mime) || "image/png";
+      if (!data) return null;
+      return {
+        name: text(file.name) || "image",
+        mime,
+        uri: data.startsWith("data:") ? data : `data:${mime};base64,${data}`,
+      } satisfies ChatAttachment;
+    })
+    .filter((a): a is ChatAttachment => a !== null);
+
+  return {
+    id,
+    role,
+    blocks,
+    error,
+    time: Number.isFinite(sortTime) ? sortTime : 0,
+    completed,
+    finish,
+    model,
+    usage,
+    attachments: attachments.length ? attachments : undefined,
+  };
+}
+
+/**
+ * The Gateway message list is newest-first. Display order must be strictly
+ * chronological (newest at the BOTTOM), so reverse the API array rather than
+ * sorting on best-effort timestamps or id lexicography: the latter used to
+ * hoist optimistic `local-…` messages above every `msg_…` history row.
+ *
+ * NOTE: narrative text from every agent step is kept as visible body text and
+ * appended in order (see mergeTurns). Earlier we demoted intermediate text to
+ * folded reasoning, which made the conclusion swap as each new step arrived —
+ * the user saw prior notes "disappear". The transcript must only ever grow.
+ */
+function orderFromApi(apiNewestFirst: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const ordered = [...apiNewestFirst].reverse();
+  const seen = new Set(ordered.map((message) => message.id));
+  // A real user message echoed by the server carries the same text as the
+  // optimistic `local-…` placeholder. Treat those as delivered so the
+  // placeholder can be retired the instant the real message arrives — no
+  // flash of the just-sent question disappearing while the first poll runs.
+  const realUserText = new Set(
+    ordered
+      .filter((message) => message.role === "user")
+      .flatMap((message) => message.blocks.filter((b) => b.type === "text").map((b) => b.text.trim()))
+      .filter(Boolean),
+  );
+  const pending = previous.filter((message) => {
+    if (!message.id.startsWith("local-") || seen.has(message.id)) return false;
+    const localText = message.blocks.find((b) => b.type === "text")?.text.trim();
+    if (localText && realUserText.has(localText)) return false; // real copy arrived
+    return true;
+  });
+  return mergeTurns([...ordered, ...pending]);
+}
+
+/**
+ * OpenCode's agent loop emits one assistant message per step: an intermediate
+ * one (`finish:"tool-calls"`) that thinks out loud and calls a tool, then the
+ * final one (`finish:"stop"`) carrying the conclusion. Fold every assistant
+ * message of a single user turn into one reply row.
+ *
+ * Every step's narrative text is kept as VISIBLE body text in chronological
+ * order, so the transcript only ever grows. We used to demote intermediate
+ * steps' text to folded `reasoning` — but then each new step replaced the
+ * "last" text on screen and the previous notes vanished, which read as the
+ * answer changing. Tool calls and reasoning parts stay in the folded "执行过程"
+ * timeline; only the agent's own prose accumulates in the body. Per-reply
+ * usage is summed across the steps.
+ */
+function mergeTurns(ordered: ChatMessage[]): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  let steps: ChatMessage[] = [];
+  const flush = () => {
+    if (!steps.length) return;
+    if (steps.length === 1) {
+      // Keep intermediate prose visible. Demoting it to `reasoning` made the
+      // text disappear from the body the moment the next step arrived; the
+      // conclusion marker is now state-driven (not inferred from block type),
+      // so visible text before `finish:"stop"` can no longer masquerade as a
+      // finished answer.
+      result.push(steps[0]);
+    } else {
+      const last = steps[steps.length - 1];
+      const blocks: ChatBlock[] = [];
+      // Append every step's prose in order. Nothing is hidden or replaced, so
+      // earlier notes stay on screen as the agent works — the body only grows.
+      steps.forEach((step) => {
+        for (const block of step.blocks) blocks.push(block);
+      });
+      const tokens = steps.reduce((sum, step) => sum + (step.usage?.tokens ?? 0), 0);
+      // Bill per whole turn, not per step: the gateway settles one delta for the
+      // turn using tokensToCredits(total). Summing per-step charges would overcount.
+      const credits = tokens > 0 ? tokensToCredits(tokens) : 0;
+      result.push({
+        ...last,
+        time: steps[0].time,
+        completed: last.completed,
+        finish: last.finish,
+        blocks,
+        usage: tokens > 0 ? { tokens, credits } : undefined,
+      });
+    }
+    steps = [];
+  };
+  for (const message of ordered) {
+    if (message.role === "user") {
+      flush();
+      result.push(message);
+    } else {
+      steps.push(message);
+    }
+  }
+  flush();
+  return result;
+}
+
+/** Append an optimistic local message at the bottom of the transcript. */
+function appendLocal(previous: ChatMessage[], local: ChatMessage): ChatMessage[] {
+  if (previous.some((message) => message.id === local.id)) return previous;
+  return [...previous, local];
+}
+
+function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((message, i) => {
+    const other = b[i];
+    return (
+      message.id === other.id &&
+      message.error === other.error &&
+      message.model === other.model &&
+      message.finish === other.finish &&
+      message.usage?.tokens === other.usage?.tokens &&
+      message.blocks.length === other.blocks.length &&
+      message.blocks.every((block, j) => block.text === other.blocks[j].text && block.type === other.blocks[j].type)
+    );
+  });
+}
+
+/* ---------- Render grouping: keep source order, fold consecutive tools ---------- */
+
+type RenderGroup =
+  | { kind: "text"; blocks: ChatBlock[] }
+  | { kind: "reasoning"; block: ChatBlock }
+  | { kind: "tools"; blocks: ChatBlock[] };
+
+function groupBlocks(blocks: ChatBlock[]): RenderGroup[] {
+  const groups: RenderGroup[] = [];
+  let pendingTools: ChatBlock[] = [];
+  const flushTools = () => {
+    if (pendingTools.length) {
+      groups.push({ kind: "tools", blocks: pendingTools });
+      pendingTools = [];
+    }
+  };
+  for (const block of blocks) {
+    if (block.type === "tool") {
+      pendingTools.push(block);
+      continue;
+    }
+    flushTools();
+    if (block.type === "reasoning") {
+      if (!block.text.trim()) continue;
+      // Merge consecutive reasoning chunks into one "思考过程" row. OpenCode
+      // splits a single thought into many reasoning parts; rendering each one
+      // produces a noisy stack of identical rows.
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "reasoning") {
+        last.block = { ...last.block, text: `${last.block.text}\n\n${block.text}` };
+      } else {
+        groups.push({ kind: "reasoning", block });
+      }
+    } else if (block.text.trim()) {
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "text") last.blocks.push(block);
+      else groups.push({ kind: "text", blocks: [block] });
+    }
+  }
+  flushTools();
+  return groups;
+}
+
+function Markdown({ children }: { children: string }) {
+  return (
+    <div className="oc-chat-prose">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex, rehypeHighlight]}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+function formatStepDuration(ms?: number, zh = true): string {
+  if (ms === undefined) return "";
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  return zh ? `${minutes}m${Math.round(seconds % 60)}s` : `${minutes}m${Math.round(seconds % 60)}s`;
+}
+
+/** Map an opencode tool name to a small icon + friendly label. */
+function toolVisual(name: string): { Icon: typeof Wrench; label: string } {
+  const key = name.toLowerCase();
+  if (/shell|bash|execute|command|terminal/.test(key)) return { Icon: Terminal, label: "运行命令" };
+  if (/write|edit|patch|apply/.test(key)) return { Icon: Pencil, label: "写入文件" };
+  if (/read|cat|view/.test(key)) return { Icon: FileText, label: "读取文件" };
+  if (/glob|find|list|ls/.test(key)) return { Icon: FolderOpen, label: "查找文件" };
+  if (/grep|search|rg/.test(key)) return { Icon: Search, label: "检索内容" };
+  if (/web|fetch|http|browse/.test(key)) return { Icon: Globe2, label: "联网检索" };
+  if (/code|python|node|js/.test(key)) return { Icon: FileCode2, label: "执行代码" };
+  return { Icon: Wrench, label: name };
+}
+
+/** Condense a raw reasoning/tool transcript into ONE readable conclusion line.
+ *  WorkBuddy shows a natural-language takeaway per step, never a raw dump. */
+function stepConclusion(raw: string, max = 64): string {
+  if (!raw) return "";
+  // Drop shell command echoes / config dumps: keep the first meaningful prose line.
+  const lines = raw.split("\n").map((line) => line.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (/^[=$>#]|\$|==|\{/.test(line)) continue;       // command / config noise
+    if (line.length < 6) continue;                       // fragments
+    const clean = line.replace(/^[\-•*\d.\s]+/, "").trim();
+    if (clean.length >= 6) return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+  }
+  return "";
+}
+
+/** Turn a tool call into one plain-language sentence describing WHAT the step
+ *  is doing, so users never have to read raw shell commands or file paths.
+ *  The exact command/path stays available in the expandable detail. */
+function humanizeToolStep(block: ChatBlock, zh: boolean): string {
+  const tool = (block.tool || "").toLowerCase();
+  const raw = `${block.detail ?? ""} ${block.result ?? ""} ${block.text ?? ""}`;
+  const base = raw.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+  const file = () => {
+    const m = base.match(/(?:Read file|读取文件|cat|open)\s+([^\s]+?\.[A-Za-z0-9]+)/i)
+      || base.match(/([^\s/\\]+\.[A-Za-z0-9]+)\s*(?:read|已读取)?/i);
+    return m ? m[1].replace(/[),.;：]+$/, "") : "";
+  };
+  const nameFromFile = () => {
+    const p = file();
+    if (!p) return "";
+    const seg = p.split("/").pop() || p;
+    return seg.length > 22 ? `${seg.slice(0, 22)}…` : seg;
+  };
+
+  // shell / command execution
+  if (/shell|bash|execute|command|terminal/.test(tool)) {
+    if (/soffice|libreoffice|convert-to|--headless/.test(base)) return zh ? "把文档转换成可预览的文件" : "Converting document for preview";
+    if (/python3?\s|node\s|\bnpm\b|\bnpx\b|command\s+-v|which\s|not\s+found/.test(base)) return zh ? "检查运行环境是否齐全" : "Checking the runtime environment";
+    if (/mkdir|touch|cp\s|mv\s|rm\s|chmod/.test(base)) return zh ? "准备工作目录和文件" : "Preparing files and folders";
+    if (/ls\b|find\b|dir\b/.test(base)) return zh ? "查看工作目录里的内容" : "Listing workspace contents";
+    if (/pptx|python-pptx|Presentation/.test(base)) return zh ? "正在生成演示文稿" : "Generating the presentation";
+    if (/\.md\b|\.docx\b|write|open\(.*"w"/.test(base)) return zh ? "正在生成文档内容" : "Writing the document";
+    return zh ? "正在执行命令并把结果整理成文件" : "Running a command to produce the file";
+  }
+  // read / write / edit
+  if (/read|cat|view|open/.test(tool)) {
+    const n = nameFromFile();
+    return zh ? (n ? `读取资料：${n}` : "查看已有的资料") : (n ? `Reading ${n}` : "Reviewing existing material");
+  }
+  if (/write|edit|patch|apply|save/.test(tool)) {
+    const n = nameFromFile();
+    return zh ? (n ? `写入文件：${n}` : "生成并保存文件") : (n ? `Writing ${n}` : "Saving the generated file");
+  }
+  if (/glob|find|list|ls/.test(tool)) return zh ? "在资料库里查找相关文件" : "Finding relevant files";
+  if (/grep|search|rg/.test(tool)) return zh ? "检索资料中的关键内容" : "Searching through the material";
+  if (/web|fetch|http|browse/.test(tool)) return zh ? "联网检索并收集资料" : "Searching the web for sources";
+  if (/code|python|node|js/.test(tool)) return zh ? "运行脚本计算结果" : "Running a script for the result";
+  return zh ? "处理中…" : "Working…";
+}
+
+/** A thinking step: show only a short conclusion inline by default; the raw
+ *  reasoning stays one click away. While streaming the summary updates live. */
+function ReasoningBlock({ block, live, zh }: { block: ChatBlock; live?: boolean; zh: boolean }) {
+  const t = useTranslations("agentRuntime");
+  const [open, setOpen] = useState(false);
+  // Show a calm, generic label instead of the model's raw English inner
+  // monologue. Users only need to know a step of thinking happened.
+  const conclusion = live
+    ? (zh ? "正在理解任务并规划步骤…" : "Planning the next step…")
+    : (zh ? "已梳理思路，确定下一步做法" : "Reasoned through the next step");
+  return (
+    <details className="oc-chat-step oc-chat-step-think" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <Sparkles className="oc-chat-step-icon" aria-hidden="true" />
+        <span className="oc-chat-step-label">{conclusion}</span>
+        {live && <span className="oc-chat-exec-live">{zh ? "生成中…" : "generating…"}</span>}
+        <ChevronRight className={`oc-chat-exec-chevron ${open ? "oc-chat-exec-chevron-open" : ""}`} />
+      </summary>
+      <div className="oc-chat-step-body"><pre>{block.text}</pre></div>
+    </details>
+  );
+}
+
+/** One tool call as a WorkBuddy-style timeline row: an icon + one conclusion
+ *  line + elapsed time. The command/output is tucked into an expandable detail
+ *  so a step never dumps pages of code. */
+function ToolStep({ block, zh }: { block: ChatBlock; zh: boolean }) {
+  const { Icon } = toolVisual(block.tool || "tool");
+  const running = block.state === "running" || block.state === "pending";
+  const failed = block.state === "error";
+  // One plain-language sentence is all users see. Raw commands / paths are
+  // tucked away in the disclosure below — never shown as the step headline.
+  const sentence = humanizeToolStep(block, zh);
+  const hasRaw = !!(block.result || block.text || block.detail);
+  return (
+    <div className={`oc-chat-step oc-chat-step-tool${running ? " is-running" : ""}${failed ? " is-error" : ""}`}>
+      <span className="oc-chat-step-rail" aria-hidden="true"><Icon className="oc-chat-step-icon" /></span>
+      <div className="oc-chat-step-main">
+        <div className="oc-chat-step-head">
+          <span className="oc-chat-step-label oc-chat-step-label-human">{sentence}</span>
+          {running && <Loader2 className="oc-chat-step-spin" aria-hidden="true" />}
+          {failed && <X className="oc-chat-step-fail" aria-hidden="true" />}
+          {!running && !failed && block.state && <Check className="oc-chat-step-ok" aria-hidden="true" />}
+          {block.duration !== undefined && <span className="oc-chat-step-time">{formatStepDuration(block.duration, zh)}</span>}
+        </div>
+        {hasRaw && (
+          <details className="oc-chat-step-raw">
+            <summary>{zh ? "查看技术细节" : "technical details"}</summary>
+            {block.detail && <pre className="oc-chat-step-detail">{block.detail}</pre>}
+            {(block.result || block.text) && <pre className="oc-chat-step-result">{block.result || block.text}</pre>}
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ToolGroup({ blocks, zh }: { blocks: ChatBlock[]; zh: boolean }) {
+  return (
+    <div className="oc-chat-steps" role="list">
+      {blocks.map((block) => <ToolStep key={block.id} block={block} zh={zh} />)}
+    </div>
+  );
+}
+
+/** Split the group timeline into "rounds": one reasoning note plus the tool
+ *  calls that follow it. Used to auto-collapse older thinking rounds so a
+ *  long task never becomes a wall of near-identical steps. */
+function splitRounds(groups: RenderGroup[]): RenderGroup[][] {
+  const rounds: RenderGroup[][] = [];
+  let current: RenderGroup[] = [];
+  for (const group of groups) {
+    if (group.kind === "reasoning" && current.length) {
+      rounds.push(current);
+      current = [];
+    }
+    current.push(group);
+  }
+  if (current.length) rounds.push(current);
+  return rounds;
+}
+
+function countSteps(groups: RenderGroup[]): number {
+  return groups.reduce((n, g) => n + (g.kind === "tools" ? g.blocks.length : 1), 0);
+}
+
+/**
+ * WorkBuddy keeps the noisy middle out of the way: many reasoning + tool
+ * steps collapse into a single "N steps" line. While the turn is live the
+ * panel is open so the user can watch progress; once the answer settles it
+ * folds back to the summary, leaving the conclusion as the visual focus.
+ * Only the latest thinking round stays expanded — earlier rounds fold behind
+ * one "show earlier steps" line, so the panel stays short even on long tasks.
+ */
+function ProcessTimeline({ groups, live, zh }: { groups: RenderGroup[]; live: boolean; zh: boolean }) {
+  const [open, setOpen] = useState(live);
+  useEffect(() => { if (!live) setOpen(false); }, [live]);
+  const stepCount = countSteps(groups);
+
+  const VISIBLE_ROUNDS = 1;
+  const rounds = splitRounds(groups);
+  const fold = rounds.length > VISIBLE_ROUNDS + 1;
+  const older = fold ? rounds.slice(0, -VISIBLE_ROUNDS) : [];
+  const recent = fold ? rounds.slice(-VISIBLE_ROUNDS) : rounds;
+  const olderCount = countSteps(older.flat());
+
+  const renderGroups = (list: RenderGroup[]) => list.map((group, i) => {
+    if (group.kind === "reasoning") {
+      return <ReasoningBlock key={`r-${group.block.id || i}`} block={group.block} live={live} zh={zh} />;
+    }
+    return <ToolGroup key={`t-${group.blocks[0]?.id || i}`} blocks={group.blocks} zh={zh} />;
+  });
+
+  return (
+    <details className="oc-chat-process" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <ChevronRight className="oc-chat-process-chevron" aria-hidden="true" />
+        <Wrench className="oc-chat-step-icon" aria-hidden="true" />
+        <span>
+          {live
+            ? (zh ? `正在执行 · 已完成 ${stepCount} 步` : `Working · ${stepCount} steps`)
+            : (zh ? `查看执行过程 · ${stepCount} 步` : `Show work · ${stepCount} steps`)}
+        </span>
+        {live && <span className="oc-chat-process-live">…</span>}
+      </summary>
+      <div className="oc-chat-process-body">
+        {older.length > 0 && (
+          <details className="oc-chat-process-earlier">
+            <summary>
+              <ChevronRight className="oc-chat-process-chevron" aria-hidden="true" />
+              {zh ? `展开更早的 ${olderCount} 步` : `Show ${olderCount} earlier steps`}
+            </summary>
+            <div className="oc-chat-process-body">{renderGroups(older.flat())}</div>
+          </details>
+        )}
+        {renderGroups(recent.flat())}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * Reveal streaming prose one line at a time instead of dumping the whole
+ * answer in a single frame. The moment the turn settles (`streaming=false`)
+ * the full text is shown at once, so the action bar never appears before the
+ * reader has the complete conclusion.
+ */
+function RevealedMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
+  const lines = useMemo(() => text.split("\n"), [text]);
+  const [count, setCount] = useState(() => (streaming ? 0 : lines.length));
+  useEffect(() => {
+    if (!streaming) { setCount(lines.length); return; }
+    if (count >= lines.length) return;
+    const id = window.setTimeout(() => setCount((c) => Math.min(lines.length, c + 1)), 45);
+    return () => window.clearTimeout(id);
+  }, [streaming, lines.length, count]);
+  const shown = streaming && count < lines.length ? lines.slice(0, count).join("\n") : text;
+  return <Markdown>{shown}</Markdown>;
+}
+
+/** Read an image File into a data URL suitable for both preview and files[].uri. */
+function fileToAttachment(file: File): Promise<ChatAttachment | null> {
+  if (!file.type.startsWith("image/")) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      resolve(result ? { name: file.name || "image", mime: file.type, uri: result } : null);
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+const MODEL_OPTIONS = [
+  { label: "SciReasoner Medium", desc: "科研专用" },
+  { label: "SciReasoner Max", desc: "科研专用" },
+];
+
+const MODE_OPTIONS = [
+  { label: "长交互智能体", desc: "长时间多步骤交互" },
+  { label: "智能体", desc: "读写文件、执行代码" },
+  { label: "规划", desc: "分析代码、制定方案" },
+  { label: "提问", desc: "回答代码相关问题" },
+];
+
+function formatClock(ts: number): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Thinking time — shown ONLY once the whole turn is settled. While the answer
+ *  is in progress the user sees a "正在思考" indicator instead (no ticking
+ *  number), because the requirement is: elapsed time, action buttons and
+ *  compute usage all appear together, exactly when the answer finishes. */
+function ThinkingDuration({ message, zh }: { message: ChatMessage; zh: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (message.completed) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [message.completed]);
+  if (!message.time) return null;
+  const end = message.completed ? message.completed : now;
+  const secs = Math.max(1, Math.round((end - message.time) / 1000));
+  return <span className="oc-chat-duration">{zh ? `思考 ${secs} 秒` : `thought for ${secs}s`}</span>;
+}
+
+/**
+ * Answer footer, mirroring the online workspace: a row of actionable icons
+ * (copy / like / dislike / read aloud / share) followed by the compute usage,
+ * then a row of follow-up suggestions. Everything here is a real client-side
+ * action — no placeholder buttons. Suggestions feed the composer via onPrompt.
+ * This is pure UI and never touches the OpenCode runtime.
+ */
+function AnswerActionBar({
+  text,
+  usage,
+  zh,
+  t,
+  onPrompt,
+  enabled,
+}: {
+  text: string;
+  usage?: ReplyUsage;
+  zh: boolean;
+  t: (key: string) => string;
+  onPrompt: (value: string) => void;
+  enabled: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [vote, setVote] = useState<"up" | "down" | null>(null);
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+  }, []);
+
+  const copy = async () => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for insecure contexts / older browsers.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch { /* no-op */ }
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const toggleSpeak = () => {
+    if (!("speechSynthesis" in window)) return;
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    if (!text) return;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = zh ? "zh-CN" : "en-US";
+    utter.onend = () => setSpeaking(false);
+    utter.onerror = () => setSpeaking(false);
+    window.speechSynthesis.speak(utter);
+    setSpeaking(true);
+  };
+
+  const share = async () => {
+    if (!text) return;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "InnoScale", text });
+      } else {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
+      }
+    } catch {
+      // User dismissed the share sheet — nothing to do.
+    }
+  };
+
+  const followups = zh
+    ? ["展开讲讲关键细节", "给出可执行的下一步", "整理成表格"]
+    : ["Explain in more detail", "Suggest next steps", "Organize into a table"];
+
+  return (
+    <div className="oc-chat-actionbar-wrap">
+      <div className="oc-chat-actionbar">
+        <div className="oc-chat-action-icons">
+          <button type="button" className="oc-chat-action-icon" title={copied ? t("copied") : t("copy")}
+            aria-label={t("copy")} onClick={() => void copy()}>
+            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+          <button type="button" className={`oc-chat-action-icon${vote === "up" ? " on" : ""}`}
+            title={t("like")} aria-label={t("like")} aria-pressed={vote === "up"}
+            onClick={() => setVote((v) => (v === "up" ? null : "up"))}>
+            <ThumbsUp className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" className={`oc-chat-action-icon${vote === "down" ? " on" : ""}`}
+            title={t("dislike")} aria-label={t("dislike")} aria-pressed={vote === "down"}
+            onClick={() => setVote((v) => (v === "down" ? null : "down"))}>
+            <ThumbsDown className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" className={`oc-chat-action-icon${speaking ? " on" : ""}`}
+            title={speaking ? t("stopRead") : t("readAloud")} aria-label={t("readAloud")}
+            onClick={toggleSpeak}>
+            {speaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
+          <button type="button" className="oc-chat-action-icon" title={t("share")}
+            aria-label={t("share")} onClick={() => void share()}>
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        {usage && (
+          <span className="oc-chat-usage" title={`${usage.tokens.toLocaleString()} tokens · round(tokens/${TOKENS_PER_CREDIT} × 10) / 10`}>
+            <Gem className="h-3 w-3" />
+            {zh ? `已消耗 ${usage.credits.toFixed(1)} 算力` : `${usage.credits.toFixed(1)} compute used`}
+          </span>
+        )}
+      </div>
+      {enabled && (
+        <div className="oc-chat-followups">
+          {followups.map((label) => (
+            <button type="button" key={label} className="oc-chat-followup" onClick={() => onPrompt(label)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** File extensions the gateway can serve / preview as a downloadable artifact. */
+const ARTIFACT_EXT = "(?:pptx|pdf|docx|xlsx|csv|md|txt|html|json|png|jpe?g|svg|webp|zip)";
+// Absolute workspace paths written by the agent, in tool output or prose.
+const ARTIFACT_PATH_RE = new RegExp(
+  `(\\/research\\/[A-Za-z0-9_\\-.\\/\\u4e00-\\u9fff()（） ]+?\\.${ARTIFACT_EXT})`,
+  "g",
+);
+
+interface Artifact {
+  path: string;
+  name: string;
+  kind: "pptx" | "pdf" | "sheet" | "doc" | "image" | "archive" | "file";
+}
+
+/** Extract distinct artifact paths an assistant step produced or referenced. */
+function extractArtifacts(message: ChatMessage): Artifact[] {
+  const found = new Map<string, Artifact>();
+  const sources: string[] = [];
+  for (const block of message.blocks) {
+    // Tool steps carry the authoritative output path in detail/result; prose
+    // repeats it. Scan both but dedupe by path.
+    if (block.detail) sources.push(block.detail);
+    if (block.result) sources.push(block.result);
+    if (block.text) sources.push(block.text);
+  }
+  for (const source of sources) {
+    ARTIFACT_PATH_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = ARTIFACT_PATH_RE.exec(source)) !== null) {
+      const pathValue = match[1].replace(/[),.;：]+$/, "");
+      if (found.has(pathValue)) continue;
+      // Skip library/template files that only appear inside tool output.
+      if (/\/tools\/|\/site-packages\/|\/node_modules\/|\.tmp$/.test(pathValue)) continue;
+      const name = pathValue.split("/").pop() || pathValue;
+      const ext = name.split(".").pop()?.toLowerCase() ?? "";
+      const kind: Artifact["kind"] =
+        ext === "pptx" ? "pptx"
+        : ext === "pdf" ? "pdf"
+        : ["xlsx", "xls", "csv"].includes(ext) ? "sheet"
+        : ["docx", "md", "txt", "doc"].includes(ext) ? "doc"
+        : ["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"].includes(ext) ? "image"
+        : ["zip", "tar", "gz", "rar", "7z"].includes(ext) ? "archive"
+        : ext === "html" ? "file"
+        : "file";
+      found.set(pathValue, { path: pathValue, name, kind });
+    }
+  }
+  return [...found.values()];
+}
+
+function artifactIcon(kind: Artifact["kind"]) {
+  switch (kind) {
+    case "pptx": return Presentation;
+    case "pdf": return FileText;
+    case "sheet": return FileSpreadsheet;
+    case "image": return ImageIcon;
+    case "archive": return FileArchive;
+    case "doc": return FileText;
+    default: return FileCode2;
+  }
+}
+
+function ArtifactCards({ artifacts, zh, onOpen }: { artifacts: Artifact[]; zh: boolean; onOpen: (path: string) => void }) {
+  if (artifacts.length === 0) return null;
+  return (
+    <div className="oc-chat-artifacts">
+      {artifacts.map((artifact) => {
+        const Icon = artifactIcon(artifact.kind);
+        const rawUrl = `/api/files/raw?path=${encodeURIComponent(artifact.path)}&download=1`;
+        return (
+          <div key={artifact.path} className="oc-chat-artifact">
+            <button type="button" className="oc-chat-artifact-main" title={artifact.path} onClick={() => onOpen(artifact.path)}>
+              <span className={`oc-chat-artifact-icon oc-chat-artifact-${artifact.kind}`}>
+                <Icon className="h-4 w-4" />
+              </span>
+              <span className="oc-chat-artifact-name">{artifact.name}</span>
+              <span className="oc-chat-artifact-open">{zh ? "打开" : "Open"}</span>
+            </button>
+            <a
+              className="oc-chat-artifact-dl"
+              href={rawUrl}
+              download={artifact.name}
+              title={zh ? "下载文件" : "Download file"}
+              aria-label={zh ? "下载文件" : "Download file"}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceSettled }: { message: ChatMessage; streaming: boolean; zh: boolean; onPrompt: (value: string) => void; onOpenPreview?: (path: string) => void; forceSettled?: boolean }) {
+  const t = useTranslations("agentRuntime");
+  const isUser = message.role === "user";
+  const groups = useMemo(() => groupBlocks(message.blocks), [message.blocks]);
+  const artifacts = useMemo(() => extractArtifacts(message), [message.blocks]);
+
+  // Once a turn settles, auto-open the first generated document (md / ppt / pptx /
+  // html) in the right-hand preview panel so the result is immediately visible.
+  // Guarded so re-renders and manual navigation never re-trigger it.
+  const autoOpenedRef = useRef(false);
+  const sawLiveRef = useRef(streaming);
+  const finishedForAutoOpen = message.finish === "stop" || !!forceSettled;
+  useEffect(() => { if (streaming) sawLiveRef.current = true; }, [streaming]);
+  useEffect(() => {
+    // Only auto-open for a turn that was live after this view mounted, so
+    // revisiting an old session doesn't keep popping the preview open.
+    if (!finishedForAutoOpen || streaming || !onOpenPreview || autoOpenedRef.current || !sawLiveRef.current) return;
+    const target = artifacts.find((a) => /\.(md|markdown|pptx?|html?)$/i.test(a.name));
+    if (!target) return;
+    autoOpenedRef.current = true;
+    onOpenPreview(target.path);
+  }, [finishedForAutoOpen, streaming, artifacts, onOpenPreview]);
+
+  if (isUser) {
+    return (
+      <div className="oc-chat-row oc-chat-row-user">
+        <div className="oc-chat-ask">
+          {message.attachments && message.attachments.length > 0 && (
+            <div className="oc-chat-ask-images">
+              {message.attachments.map((att, i) => (
+                <img key={i} src={att.uri} alt={att.name} className="oc-chat-ask-image" />
+              ))}
+            </div>
+          )}
+          {message.blocks
+            .filter((block) => block.type === "text" && block.text)
+            .map((block) => (
+              <span key={block.id}>{block.text}</span>
+            ))}
+        </div>
+        <div className="oc-chat-ask-meta">
+          {formatClock(message.time)}
+        </div>
+      </div>
+    );
+  }
+
+  // Only a terminal `finish:"stop"` settles the turn and reveals the action
+  // bar. All steps' prose is accumulated in the body (see mergeTurns), so the
+  // text is present from the first step but is labelled "思考记录" until the
+  // answer actually finishes — then it becomes "结论". The action bar / usage
+  // key off `settled`, never off the presence of visible text.
+  const hasConclusion = groups.some(
+    (group) => group.kind === "text" && group.blocks.some((b) => b.text.trim()),
+  );
+  const hasSteps = groups.some((group) => group.kind === "reasoning" || group.kind === "tools");
+  const settled = message.finish === "stop" || !!forceSettled;
+  const finished = settled && !streaming;
+  // While the turn is live, show the thinking indicator throughout — even if a
+  // partial answer has begun streaming. It disappears only when fully settled.
+  const thinking = streaming && !finished;
+  // Split the process (reasoning + tools) from the prose (text). The process is
+  // folded away; every step's prose accumulates at full width. It is labelled
+  // "思考记录" while the turn is live and "结论" once the answer has settled.
+  const processGroups = groups.filter((g) => g.kind !== "text");
+  const textGroups = groups.filter((g) => g.kind === "text");
+  const bodyLabel = finished ? (zh ? "结论" : "Conclusion") : (zh ? "思考记录" : "Notes");
+
+  return (
+    <div className="oc-chat-row oc-chat-row-assistant">
+      <div className="oc-chat-avatar oc-chat-avatar-bot" aria-hidden="true">
+        <Sparkles className="h-3.5 w-3.5" />
+      </div>
+      <div className="oc-chat-answer">
+        <div className="oc-chat-answer-meta">
+          {finished && <ThinkingDuration message={message} zh={zh} />}
+          {thinking && (
+            <span className="oc-chat-answer-live">{zh ? "正在思考" : "thinking"}</span>
+          )}
+        </div>
+        {hasSteps && <ProcessTimeline groups={processGroups} live={thinking} zh={zh} />}
+        {hasConclusion && (
+          <>
+            <div className="oc-chat-conclusion-mark">{bodyLabel}</div>
+            <RevealedMarkdown
+              text={textGroups.map((g) => g.blocks.map((b) => b.text).join("\n\n")).join("\n\n")}
+              streaming={thinking}
+            />
+          </>
+        )}
+        {!isUser && onOpenPreview && (
+          <ArtifactCards artifacts={artifacts} zh={zh} onOpen={onOpenPreview} />
+        )}
+        {message.error && (
+          <div className="oc-chat-error" role="alert">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <div>
+              <strong>{t("modelErrorTitle")}</strong>
+              <p>{message.error}</p>
+            </div>
+          </div>
+        )}
+        {thinking && (
+          <div className="oc-chat-typing" aria-label={t("thinkingLabel")}>
+            <span /><span /><span />
+          </div>
+        )}
+        {!message.error && finished && (
+          <AnswerActionBar
+            text={textGroups.map((g) => g.blocks.map((b) => b.text).join("\n\n")).join("\n\n")}
+            usage={message.usage}
+            zh={zh}
+            t={t}
+            onPrompt={onPrompt}
+            enabled
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Minimal parameter collector for the slash-skill menu. Pure front end: it
+ *  formats `/slug key="value"` into the composer and never calls the runtime. */
+function SkillParamDialog({
+  skill,
+  zh,
+  onCancel,
+  onSubmit,
+}: {
+  skill: Skill;
+  zh: boolean;
+  onCancel: () => void;
+  onSubmit: (values: Record<string, string>) => void;
+}) {
+  const params = skill.parameters ?? [];
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(params.map((p) => [p.name, p.defaultValue ?? ""]))
+  );
+
+  useEffect(() => {
+    setValues(Object.fromEntries(params.map((p) => [p.name, p.defaultValue ?? ""])));
+  }, [skill.id]);
+
+  const canSubmit = params.filter((p) => p.required).every((p) => values[p.name]?.trim());
+
+  return (
+    <div className="oc-skill-dialog-backdrop" role="presentation" onMouseDown={onCancel}>
+      <div
+        className="oc-skill-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={zh ? "填写技能参数" : "Fill skill parameters"}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="oc-skill-dialog-head">
+          <span>{zh ? `填写「${skill.name}」参数` : `Fill “${skill.name}” parameters`}</span>
+          <button type="button" className="oc-skill-dialog-close" onClick={onCancel} aria-label={zh ? "关闭" : "Close"}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="oc-skill-dialog-body">
+          {params.map((param) => (
+            <label className="oc-skill-field" key={param.name}>
+              <span>
+                {param.label || param.name}
+                {param.required && <b className="oc-skill-required">*</b>}
+              </span>
+              {param.type === "boolean" ? (
+                <input
+                  type="checkbox"
+                  checked={values[param.name] === "true"}
+                  onChange={(event) => setValues((current) => ({ ...current, [param.name]: event.target.checked ? "true" : "false" }))}
+                />
+              ) : param.type === "select" ? (
+                <select
+                  value={values[param.name] ?? ""}
+                  onChange={(event) => setValues((current) => ({ ...current, [param.name]: event.target.value }))}
+                >
+                  <option value="">{param.placeholder || (zh ? "请选择" : "Select")}</option>
+                  {(param.options ?? []).map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              ) : (
+                <input
+                  type={param.type === "number" ? "number" : "text"}
+                  value={values[param.name] ?? ""}
+                  placeholder={param.placeholder}
+                  onChange={(event) => setValues((current) => ({ ...current, [param.name]: event.target.value }))}
+                />
+              )}
+            </label>
+          ))}
+        </div>
+        <div className="oc-skill-dialog-foot">
+          <button type="button" className="oc-skill-dialog-btn ghost" onClick={onCancel}>
+            {zh ? "取消" : "Cancel"}
+          </button>
+          <button type="button" className="oc-skill-dialog-btn primary" disabled={!canSubmit} onClick={() => onSubmit(values)}>
+            {zh ? "插入到输入框" : "Insert"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt }: OpencodeChatProps) {
+  const t = useTranslations("agentRuntime");
+  const activeLocale = useLocale();
+  const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
+  const zh = chatLocale === "zh";
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Live answer built from the Gateway's SSE event stream. Its text grows as
+  // OpenCode emits parts, so the reply is revealed line by line while the
+  // message poll remains the source of truth for finished turns.
+  const [live, setLive] = useState<{ messageID: string; blocks: ChatBlock[]; time: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Explicit turn lifecycle: true the instant a question is submitted, false
+  // only when OpenCode reports `session.idle` (or the poll sees the terminal
+  // `finish:"stop"` message). This is the single source of truth for "the
+  // answer is still being produced", so the thinking indicator appears
+  // immediately and never disappears during a long tool-running turn.
+  const [turnActive, setTurnActive] = useState(false);
+  // Non-zero when the user pressed Stop: records the interrupted turn's start
+  // stamp so that turn's last assistant message is shown as a finished answer
+  // even though OpenCode never emitted a terminal `finish:"stop"`.
+  const [interruptedTurn, setInterruptedTurn] = useState(0);
+  const [input, setInput] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  // Display choices. The local relay posts with a fixed model; these mirror the
+  // online workspace and are carried as labels only (no runtime call changes).
+  const [model, setModel] = useState("SciReasoner Medium");
+  const [mode, setMode] = useState("智能体");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [steerConfirm, setSteerConfirm] = useState(false);
+  const [skillIndex, setSkillIndex] = useState(0);
+  const [paramSkill, setParamSkill] = useState<Skill | null>(null);
+  const { skills } = useSkills(workspaceId || null);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  const agentMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastSentRef = useRef(0);
+  const turnStartRef = useRef(0);
+  // Fire the first-question auto-title at most once per session. Guarded by a
+  // ref (not state) so a fast double-send cannot rename twice.
+  const autoTitleRef = useRef(false);
+  const pollRef = useRef<number | null>(null);
+  const baseRef = useRef("");
+  const liveAbortRef = useRef<AbortController | null>(null);
+  const liveRef = useRef<{ messageID: string; blocks: Map<string, ChatBlock>; time: number } | null>(null);
+  // A turn is "settled" only after a quiet window with no new content. This
+  // prevents the action bar / compute from flashing in on an intermediate
+  // `session.idle` or a partial `finish:"stop"` and then growing again when
+  // the agent emits the real conclusion a few seconds later.
+  const settledTurnRef = useRef(0);
+  const turnActiveRef = useRef(false);
+  // Timestamp of the last observed content change (SSE part or poll update).
+  // Settle requires `finish:"stop"` AND no change for QUIET_MS.
+  const lastContentAtRef = useRef(0);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+    const element = scrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [messages]);
+
+  // Grow the composer with its content, capped so the transcript keeps room.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (!modelMenuOpen && !agentMenuOpen) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (modelMenuRef.current && !modelMenuRef.current.contains(target)) setModelMenuOpen(false);
+      if (agentMenuRef.current && !agentMenuRef.current.contains(target)) setAgentMenuOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [modelMenuOpen, agentMenuOpen]);
+
+  // Any new content — an SSE part or a longer poll — refreshes this stamp.
+  // The turn settles only once a terminal `finish:"stop"` message exists AND
+  // the message list has stopped growing for QUIET_MS. Timestamp-based (not a
+  // re-arming timer) so a steady 2s poll can never postpone settle forever.
+  const noteTurnActivity = useCallback(() => {
+    lastContentAtRef.current = Date.now();
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const url = `${baseRef.current}/session/${encodeURIComponent(sessionId)}/message`;
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: "application/json", "x-innoscale-session": productSessionId },
+        credentials: "same-origin",
+      });
+      if (!response.ok) return;
+      const payload: unknown = await response.json();
+      const list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+      const next = orderFromApi(list, messagesRef.current);
+      const changed = !sameMessages(messagesRef.current, next);
+      // Once a turn has settled, freeze the transcript: the action bar and
+      // compute already shown must never be followed by new content. A fresh
+      // send clears `settledTurnRef` and resumes normal updates.
+      const frozen = settledTurnRef.current > 0 && !turnActiveRef.current;
+      if (changed && !frozen) {
+        setMessages(next);
+        noteTurnActivity();
+      }
+      // Settle only when the final answer is present AND the list has been
+      // stable for a full quiet window. This is the single gate that reveals
+      // the action bar / usage — once opened, no later step can grow the answer.
+      if (turnActiveRef.current && turnStartRef.current > 0) {
+        const hasStop = list.some((m) =>
+          m.role === "assistant" && m.finish === "stop" && m.time >= turnStartRef.current - 1000);
+        if (hasStop && Date.now() - lastContentAtRef.current >= QUIET_MS) {
+          settledTurnRef.current = turnStartRef.current;
+          turnActiveRef.current = false;
+          setTurnActive(false);
+        }
+      }
+      setLoaded(true);
+    } catch {
+      // A transient poll failure is not worth a toast; the next tick retries.
+    }
+  }, [sessionId, productSessionId, noteTurnActivity]);
+
+  useEffect(() => {
+    // serverUrl is the Gateway's same-origin path (`/api/opencode`). Keep it
+    // relative so the browser sends the auth cookie and the host stays the one
+    // the user actually visited.
+    baseRef.current = `${serverUrl.replace(/\/+$/, "")}/api`;
+    setMessages([]);
+    messagesRef.current = [];
+    setLoaded(false);
+    setNotice(null);
+    turnActiveRef.current = false;
+    setTurnActive(false);
+    setInterruptedTurn(0);
+    settledTurnRef.current = 0;
+    lastContentAtRef.current = 0;
+    turnStartRef.current = 0;
+    const element = scrollRef.current;
+    if (element) element.scrollTop = 0;
+    void refresh();
+    pollRef.current = window.setInterval(() => void refresh(), POLL_MS);
+    return () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    };
+  }, [serverUrl, sessionId, refresh]);
+
+  // Keep the gateway-failure detection that used to live in the iframe slot.
+  // Wrapping this window's fetch covers every request this component makes;
+  // resource-timing observation is only needed for the iframe's separate realm.
+  useEffect(() => {
+    return installGatewayWatch({ gatewayUrl: serverUrl, onSignal: onGatewaySignal });
+  }, [serverUrl, onGatewaySignal]);
+
+  // Subscribe to the Gateway's forwarded OpenCode event stream. The Gateway
+  // requires the product-session header on every request, so a plain
+  // EventSource will not do — fetch with an AbortController is used instead.
+  // Only `message.part.updated` for THIS session is folded into `live`; the
+  // message poll still owns finished turns and their usage/completion.
+  useEffect(() => {
+    liveAbortRef.current?.abort();
+    liveRef.current = null;
+    setLive(null);
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
+    const url = `${baseRef.current}/event`;
+
+    // Real OpenCode wraps event data in `properties`; the local mock uses
+    // `payload`. Read either so the handler works in both environments.
+    const envelopeData = (raw: unknown) => {
+      const env = record(raw);
+      return { ...record(env.payload), ...record(env.properties) };
+    };
+    const applyPart = (raw: unknown) => {
+      const part = record(envelopeData(raw).part);
+      if (text(part.sessionID) !== sessionId) return;
+      const partType = text(part.type);
+      const isTool = partType === "tool" || partType === "tool_use" || partType === "tool_call";
+      if (partType !== "text" && partType !== "reasoning" && !isTool) return;
+      const body = text(part.text);
+      if (!isTool && !body) return;
+      const partId = text(part.id) || `${partType}-0`;
+      const messageID = text(part.messageID) || "live";
+      const current = liveRef.current ?? { messageID, blocks: new Map<string, ChatBlock>(), time: Date.now() };
+      current.messageID = messageID;
+      if (isTool) {
+        const parsed = parseToolPart(part);
+        current.blocks.set(partId, {
+          id: `live-${partId}`,
+          type: "tool",
+          text: parsed.result,
+          tool: parsed.tool,
+          state: parsed.state,
+          detail: parsed.detail,
+          result: parsed.result,
+          duration: parsed.duration,
+        });
+      } else {
+        current.blocks.set(partId, { id: `live-${partId}`, type: partType, text: body });
+      }
+      liveRef.current = current;
+      setLive({ messageID, blocks: [...current.blocks.values()], time: current.time });
+      // A fresh part means the agent is still writing — push out any pending
+      // settle so the frozen answer always contains the final content.
+      noteTurnActivity();
+    };
+
+    const run = async () => {
+      try {
+        const response = await fetch(url, {
+          headers: {
+            Accept: "text/event-stream",
+            "x-innoscale-session": productSessionId,
+          },
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) return;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let split: number;
+          while ((split = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            const dataLine = frame.split("\n").find((line) => line.startsWith("data:"));
+            if (!dataLine) continue;
+            let event: unknown;
+            try {
+              event = JSON.parse(dataLine.slice(5).trim());
+            } catch {
+              continue;
+            }
+            const type = text(record(event).type);
+            if (type === "message.part.updated") {
+              applyPart(event);
+            } else if (type === "session.idle") {
+              // The event stream is sandbox-wide; ignore sessions other than
+              // this one so an unrelated turn cannot clear our live answer.
+              const idleSession = text(envelopeData(event).sessionID);
+              if (idleSession && idleSession !== sessionId) continue;
+              // Agent reports idle: mark the moment the stream went quiet and
+              // refetch the final message. We do NOT clear turnActive here —
+              // the poll settles it after QUIET_MS with no further growth, so
+              // a trailing step can never appear after the action bar.
+              noteTurnActivity();
+              liveRef.current = null;
+              setLive(null);
+              void refresh();
+            }
+          }
+        }
+      } catch {
+        // Aborted on session change/unmount, or the stream is unavailable —
+        // either way the message poll keeps the UI correct.
+      }
+    };
+    void run();
+    return () => {
+      controller.abort();
+      liveAbortRef.current = null;
+      liveRef.current = null;
+    };
+  }, [serverUrl, sessionId, productSessionId, refresh, noteTurnActivity]);
+
+  // A live answer can start before the first poll returns, so keep the thread
+  // visible whenever SSE has content for this turn.
+  const empty = useMemo(() => messages.length === 0 && !live, [messages.length, live]);
+  const lastMessage = messages[messages.length - 1];
+  // An answer counts as in-flight while its POST is pending OR while the latest
+  // assistant turn has not reported a completion timestamp. This keeps the live
+  // duration ticking through polling, not just during the short POST window.
+  const assistantInFlight =
+    !!lastMessage &&
+    lastMessage.role === "assistant" &&
+    !lastMessage.completed &&
+    !lastMessage.error &&
+    // Safety valve: a stale turn with no completion never blocks sending forever.
+    (!lastMessage.time || Date.now() - lastMessage.time < 5 * 60 * 1000);
+  // Some relays finish synchronously, so the poll never shows an in-flight
+  // Safety valve: if neither SSE `session.idle` nor a terminal poll arrives
+  // (dropped stream / wedged sandbox), never leave the UI stuck in "thinking"
+  // forever. Long research turns legitimately run many minutes, so cap at 10.
+  useEffect(() => {
+    if (!turnActive) return;
+    const id = window.setTimeout(() => {
+      turnActiveRef.current = false;
+      settledTurnRef.current = turnStartRef.current;
+      setTurnActive(false);
+    }, 10 * 60 * 1000);
+    return () => window.clearTimeout(id);
+  }, [turnActive]);
+
+  // A recent send still counts as a steer window (WorkBuddy behaviour).
+  const recentSend = Date.now() - lastSentRef.current < 12 * 1000;
+  // `streaming` drives both the steer confirmation and the "正在思考" indicator.
+  // turnActive is set the instant the question is submitted and cleared only on
+  // session.idle / terminal poll, so the whole tool-running wait is visible —
+  // no 12-second blank window. A finished answer never looks live.
+  const streaming = turnActive || busy || assistantInFlight || recentSend;
+
+  // Merge the SSE-fed live answer into the timeline. While OpenCode is still
+  // writing, the poll either shows no assistant turn yet or one with sparse
+  // blocks; in that window the live text is rendered in place so the answer
+  // unfolds line by line. Once the poll reports a completed turn, it wins and
+  // the live overlay is already cleared by the session.idle handler.
+  const viewMessages = useMemo(() => {
+    if (!live) {
+      // Turn is open but nothing has streamed back yet (the model is thinking
+      // before its first token / first tool call). Insert an empty assistant
+      // row so the reply slot — avatar + "正在思考" + pulse dots — is on screen
+      // from the instant the question is sent, never a dead blank gap.
+      const last = messages[messages.length - 1];
+      if (turnActive && (!last || last.role === "user")) {
+        return [...messages, {
+          id: `thinking-${turnStartRef.current}`,
+          role: "assistant",
+          blocks: [],
+          error: null,
+          time: turnStartRef.current || Date.now(),
+        } satisfies ChatMessage];
+      }
+      return messages;
+    }
+    const last = messages[messages.length - 1];
+    const liveMsg: ChatMessage = {
+      id: live.messageID,
+      role: "assistant",
+      blocks: live.blocks,
+      error: null,
+      time: live.time,
+    };
+    if (last && last.role === "assistant" && !last.completed) {
+      return [...messages.slice(0, -1), { ...liveMsg, id: last.id, time: last.time || live.time }];
+    }
+    return [...messages, liveMsg];
+  }, [messages, live, turnActive]);
+  const viewLast = viewMessages[viewMessages.length - 1];
+
+  const send = useCallback(async (opts?: { confirmedSteer?: boolean }) => {
+    const value = input.trim();
+    const hasImages = attachments.length > 0;
+    if (!value && !hasImages) return;
+    // If an answer is still streaming, ask for a second confirmation (WorkBuddy
+    // style) before injecting a follow-up. OpenCode delivers it as `steer`.
+    if (streaming && !opts?.confirmedSteer) {
+      setSteerConfirm(true);
+      return;
+    }
+    setSteerConfirm(false);
+    setInput("");
+    setAttachments([]);
+    setNotice(null);
+    const posting = !busy;
+    if (posting) setBusy(true);
+    const stamp = Date.now();
+    lastSentRef.current = stamp;
+    const placeholder: ChatMessage = {
+      id: `local-${stamp}`,
+      role: "user",
+      blocks: value ? [{ id: `local-${stamp}-p`, type: "text", text: value }] : [],
+      error: null,
+      time: stamp,
+      attachments: hasImages ? attachments : undefined,
+    };
+    setMessages((current) => appendLocal(current, placeholder));
+    // Open the thinking state NOW, before the POST round-trip, so the reply
+    // slot appears immediately and stays visible through the whole turn.
+    turnStartRef.current = stamp;
+    lastContentAtRef.current = stamp;
+    settledTurnRef.current = 0; // unfreeze the transcript for the new turn
+    setInterruptedTurn(0);
+    turnActiveRef.current = true;
+    setTurnActive(true);
+
+    const body: Record<string, unknown> = { text: value || (zh ? "请分析这张图片" : "Please analyze this image") };
+    if (hasImages) {
+      // Verified against opencode v2.1.4: files[].uri accepts a data URL and the
+      // relay decodes it. Raw base64 is also accepted; data URL renders inline.
+      body.files = attachments.map((a) => ({ uri: a.uri, mime: a.mime, name: a.name }));
+    }
+    try {
+      const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/prompt`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+        },
+        credentials: "same-origin",
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
+        setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+        turnActiveRef.current = false;
+        setTurnActive(false);
+      } else {
+        // Keep the optimistic user bubble on screen until the poll's real
+        // message arrives — orderFromApi retires it by matching text. This
+        // removes the ~1s gap where the just-sent question vanished.
+        window.setTimeout(() => void refresh(), FIRST_POLL_MS);
+        // Auto-title on the first successful question. The parent owns the
+        // default-name check; we only guarantee one fire per session.
+        if (value && !autoTitleRef.current) {
+          autoTitleRef.current = true;
+          onFirstPrompt?.(value);
+        }
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+      setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+      turnActiveRef.current = false;
+      setTurnActive(false);
+    } finally {
+      if (posting) setBusy(false);
+    }
+  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt]);
+
+  // Stop the in-flight answer. OpenCode v2.1.4 exposes this as
+  // POST /api/session/{id}/interrupt (verified: 200 {"interrupted":...}; the
+  // gateway policy passes /api/session/* through as a session route). Close the
+  // browser's SSE/live streams too, pull the partial answer generated so far,
+  // then freeze the transcript. The message may carry no terminal `finish`, so
+  // `interruptedTurn` tells MessageBubble to treat it as a finished answer.
+  const stopGeneration = useCallback(async () => {
+    if (!turnActiveRef.current && !busy) return;
+    const turn = turnStartRef.current;
+    setSteerConfirm(false);
+    try {
+      await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/interrupt`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+        },
+        credentials: "same-origin",
+        body: "{}",
+      });
+    } catch {
+      // Even if the interrupt request fails, settle locally so the UI does not
+      // stay stuck in the thinking state forever.
+    }
+    liveAbortRef.current?.abort();
+    liveRef.current = null;
+    setLive(null);
+    // Force one final pull of whatever the agent produced before the interrupt
+    // (frozen is still false: turnActiveRef is true until we settle below).
+    try { await refresh(); } catch { /* keep going: settle locally regardless */ }
+    settledTurnRef.current = turn;
+    turnActiveRef.current = false;
+    setTurnActive(false);
+    setBusy(false);
+    setInterruptedTurn(turn);
+  }, [busy, sessionId, productSessionId, refresh]);
+
+  // Slash skill autocomplete. Mirrors the production agent panel: only the
+  // leading `/query` token is interpreted; once a space is typed the menu
+  // closes and the text becomes an ordinary prompt (possibly `/slug args`).
+  const slashActive = input.startsWith("/") && !/\s/.test(input);
+  const slashQuery = slashActive ? input.slice(1).toLowerCase() : "";
+  const matchingSkills = useMemo(
+    () => skills.filter((skill) =>
+      skill.isEnabled &&
+      (!slashQuery || skill.slug.toLowerCase().includes(slashQuery) || skill.name.toLowerCase().includes(slashQuery))
+    ),
+    [skills, slashQuery]
+  );
+  const showSkillMenu = slashActive && !paramSkill;
+
+  useEffect(() => { setSkillIndex(0); }, [slashQuery]);
+
+  const insertSkill = useCallback((skill: Skill, values: Record<string, string> = {}) => {
+    const args = Object.entries(values)
+      .filter(([, value]) => value !== "")
+      .map(([key, value]) => `${key}="${value}"`)
+      .join(" ");
+    setInput(`/${skill.slug}${args ? ` ${args}` : " "}`);
+    setParamSkill(null);
+    setSkillIndex(0);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }, []);
+
+  const handleSkillSelect = useCallback((skill: Skill) => {
+    if (skill.parameters && skill.parameters.length > 0) {
+      setParamSkill(skill);
+      return;
+    }
+    insertSkill(skill);
+  }, [insertSkill]);
+
+  const suggestions = useMemo(
+    () =>
+      zh
+        ? ["读一篇论文", "分析实验数据", "检索研究进展"]
+        : ["Read a paper", "Analyze experimental data", "Search research progress"],
+    [zh],
+  );
+
+
+  const isEmptyHero = empty && loaded;
+
+  return (
+    <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
+      <div className="oc-chat-scroll" ref={scrollRef}>
+        <div className="oc-chat-inner">
+          {isEmptyHero ? (
+            <div className="oc-chat-empty">
+              <div className="oc-chat-empty-heading">
+                <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
+                <h2>{zh ? "今天想研究什么？" : "What do you want to research today?"}</h2>
+              </div>
+              <p>{zh ? "从第一个问题开始，推进你的科研工作。" : "Start with your first question and advance your research."}</p>
+            </div>
+          ) : (
+            <div className="oc-chat-thread">
+              {viewMessages.map((message) => (
+                <MessageBubble key={message.id} message={message}
+                  streaming={message.id === viewLast?.id && (turnActive || busy)} zh={zh}
+                  forceSettled={interruptedTurn > 0 && message.id === viewLast?.id && message.role === "assistant"}
+                  onOpenPreview={onOpenPreview}
+                  onPrompt={(value) => { setInput(value); setSteerConfirm(false); textareaRef.current?.focus(); }} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="oc-chat-composer">
+        {steerConfirm && (
+          <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"}>
+            <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
+            <span className="oc-chat-steer-text">
+              {zh ? "当前回答还在进行中，要插入这条补充提问吗？" : "The answer is still streaming. Insert this follow-up?"}
+            </span>
+            <button type="button" className="oc-chat-steer-btn ghost" onClick={() => setSteerConfirm(false)}>
+              {zh ? "取消" : "Cancel"}
+            </button>
+            <button
+              type="button"
+              className="oc-chat-steer-btn primary"
+              onClick={() => void send({ confirmedSteer: true })}
+            >
+              {zh ? "插入提问" : "Insert"}
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="oc-chat-notice" role="alert">
+            <AlertCircle className="h-4 w-4" />
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} aria-label={zh ? "关闭" : "Dismiss"}>×</button>
+          </div>
+        )}
+        <form
+          className="oc-chat-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="oc-chat-file-input"
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? []);
+              void Promise.all(files.map(fileToAttachment)).then((loaded) => {
+                const valid = loaded.filter((a): a is ChatAttachment => a !== null);
+                if (valid.length) setAttachments((current) => [...current, ...valid].slice(0, 5));
+              });
+              event.target.value = "";
+            }}
+          />
+          {showSkillMenu && (
+            <div className="oc-skill-menu" role="listbox" aria-label={zh ? "技能列表" : "Skills"}>
+              <div className="oc-skill-menu-head">
+                <Zap className="h-3 w-3" />
+                <span>{zh ? "选择技能" : "Choose a skill"}</span>
+                <span className="oc-skill-menu-count">{matchingSkills.length}</span>
+              </div>
+              {matchingSkills.length === 0 ? (
+                <div className="oc-skill-menu-empty">{zh ? "没有匹配的技能" : "No matching skills"}</div>
+              ) : (
+                <div className="oc-skill-menu-list">
+                  {matchingSkills.map((skill, index) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === skillIndex}
+                      key={skill.id}
+                      className={`oc-skill-menu-item ${index === skillIndex ? "on" : ""}`}
+                      onMouseEnter={() => setSkillIndex(index)}
+                      onClick={() => handleSkillSelect(skill)}
+                    >
+                      <Zap className="oc-skill-menu-icon h-3 w-3" />
+                      <span className="oc-skill-menu-slug">/{skill.slug}</span>
+                      <span className="oc-skill-menu-name">{skill.name}</span>
+                      {skill.description && <span className="oc-skill-menu-desc">{skill.description}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {attachments.length > 0 && (
+            <div className="oc-chat-previews">
+              {attachments.map((att, i) => (
+                <div className="oc-chat-preview" key={i}>
+                  <img src={att.uri} alt={att.name} />
+                  <button
+                    type="button"
+                    className="oc-chat-preview-remove"
+                    aria-label={zh ? "移除图片" : "Remove image"}
+                    onClick={() => setAttachments((current) => current.filter((_, j) => j !== i))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (showSkillMenu && matchingSkills.length > 0) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setSkillIndex((current) => (current + 1) % matchingSkills.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setSkillIndex((current) => (current - 1 + matchingSkills.length) % matchingSkills.length);
+                  return;
+                }
+                if ((event.key === "Enter" || event.key === "Tab") && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  handleSkillSelect(matchingSkills[skillIndex] ?? matchingSkills[0]);
+                  return;
+                }
+              }
+              if (showSkillMenu && event.key === "Escape") {
+                event.preventDefault();
+                setInput("");
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData.items)
+                .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+                .map((item) => item.getAsFile())
+                .filter((f): f is File => f !== null);
+              if (files.length) {
+                event.preventDefault();
+                void Promise.all(files.map(fileToAttachment)).then((loaded) => {
+                  const valid = loaded.filter((a): a is ChatAttachment => a !== null);
+                  if (valid.length) setAttachments((current) => [...current, ...valid].slice(0, 5));
+                });
+                return;
+              }
+              // Plain text paste with caret insertion.
+              event.preventDefault();
+              const pasted = event.clipboardData.getData("text/plain");
+              const el = event.currentTarget;
+              const start = el.selectionStart ?? input.length;
+              const end = el.selectionEnd ?? input.length;
+              setInput(`${input.slice(0, start)}${pasted}${input.slice(end)}`);
+            }}
+            placeholder={zh ? "输入问题或任务，/ 选择技能" : "Ask a question or task, / to pick a skill"}
+            rows={1}
+            aria-label={zh ? "输入消息" : "Message"}
+          />
+          <div className="oc-chat-tools">
+            <button
+              type="button"
+              className="oc-chat-tool"
+              title={zh ? "上传文件或图片" : "Upload file or image"}
+              aria-label={zh ? "上传文件或图片" : "Upload file or image"}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              className="oc-chat-tool"
+              title={zh ? "选择技能" : "Choose a skill"}
+              aria-label={zh ? "选择技能" : "Choose a skill"}
+              onClick={() => { if (!input.startsWith("/")) setInput("/"); textareaRef.current?.focus(); }}
+            >
+              <Zap className="h-4 w-4" />
+            </button>
+
+            <div className="oc-chat-menu-anchor" ref={modelMenuRef}>
+              <button
+                type="button"
+                className="oc-chat-model"
+                onClick={() => { setModelMenuOpen((v) => !v); setAgentMenuOpen(false); }}
+                aria-expanded={modelMenuOpen}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span className="truncate">{model}</span>
+                <ChevronDown className="h-3 w-3" />
+              </button>
+              {modelMenuOpen && (
+                <div className="oc-chat-menu oc-chat-menu-up">
+                  <div className="oc-chat-menu-title">{zh ? "选择模型" : "Select model"}</div>
+                  {MODEL_OPTIONS.map((opt) => (
+                    <button
+                      type="button"
+                      key={opt.label}
+                      className={`oc-chat-option ${model === opt.label ? "active" : ""}`}
+                      onClick={() => { setModel(opt.label); setModelMenuOpen(false); }}
+                    >
+                      <span className="oc-chat-option-text">
+                        <span className="oc-chat-option-label">{opt.label}</span>
+                        <span className="oc-chat-option-desc">{opt.desc}</span>
+                      </span>
+                      {model === opt.label && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="oc-chat-menu-anchor" ref={agentMenuRef}>
+              <button
+                type="button"
+                className="oc-chat-agent"
+                onClick={() => { setAgentMenuOpen((v) => !v); setModelMenuOpen(false); }}
+                aria-expanded={agentMenuOpen}
+              >
+                <span>{mode}</span>
+                <ChevronDown className="h-3 w-3" />
+              </button>
+              {agentMenuOpen && (
+                <div className="oc-chat-menu oc-chat-menu-up">
+                  <div className="oc-chat-menu-title">{zh ? "选择模式" : "Select mode"}</div>
+                  {MODE_OPTIONS.map((opt) => (
+                    <button
+                      type="button"
+                      key={opt.label}
+                      className={`oc-chat-option ${mode === opt.label ? "active" : ""}`}
+                      onClick={() => { setMode(opt.label); setAgentMenuOpen(false); }}
+                    >
+                      <span className="oc-chat-option-text">
+                        <span className="oc-chat-option-label">{opt.label}</span>
+                        <span className="oc-chat-option-desc">{opt.desc}</span>
+                      </span>
+                      {mode === opt.label && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="oc-chat-tools-right">
+              <button
+                type="button"
+                className="oc-chat-tool oc-chat-tool-quiet"
+                title={zh ? "清空输入" : "Clear input"}
+                aria-label={zh ? "清空输入" : "Clear input"}
+                onClick={() => { setInput(""); setAttachments([]); }}
+              >
+                <Eraser className="h-4 w-4" />
+              </button>
+              {(!input.trim() && attachments.length === 0) && (turnActive || busy || assistantInFlight) ? (
+                <button
+                  type="button"
+                  className="oc-chat-send oc-chat-stop"
+                  title={zh ? "终止" : "Stop"}
+                  aria-label={zh ? "终止" : "Stop"}
+                  onClick={() => void stopGeneration()}
+                >
+                  <Square className="h-3.5 w-3.5" fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="oc-chat-send"
+                  disabled={(!input.trim() && attachments.length === 0) || busy}
+                  title={zh ? "发送" : "Send"}
+                  aria-label={zh ? "发送" : "Send"}
+                >
+                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+                </button>
+              )}
+            </div>
+          </div>
+        </form>
+        {isEmptyHero && (
+          <div className="oc-chat-suggestions">
+            {suggestions.map((question) => (
+              <button key={question} type="button" onClick={() => setInput(question)}>{question}</button>
+            ))}
+          </div>
+        )}
+        {paramSkill && (
+          <SkillParamDialog
+            skill={paramSkill}
+            zh={zh}
+            onCancel={() => setParamSkill(null)}
+            onSubmit={(values) => insertSkill(paramSkill, values)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

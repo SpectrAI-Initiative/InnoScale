@@ -121,6 +121,8 @@ export interface ExecutionConfig {
 }
 
 export interface DeepResearchConfig {
+  /** 新建研究时用户选择的主导角色，用于偏置主编的规划与分工。 */
+  leadRole?: ModelRole;
   modelOverrides?: Partial<Record<ModelRole, { provider: string; modelId: string }>>;
   resolvedModel?: { provider: string; modelId: string };
   interfaceOnly?: boolean;

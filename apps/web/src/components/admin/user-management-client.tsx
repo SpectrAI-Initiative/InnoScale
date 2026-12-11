@@ -1,6 +1,7 @@
 import useSWR from "swr";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -21,6 +22,7 @@ export function UserManagementClient() {
     suspensions: Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }>;
   }>("/api/admin/billing/suspensions", fetcher);
   const [error, setError] = useState("");
+  const confirm = useConfirmDialog();
   const singleAdmin = data?.singleAdmin ?? false;
   const suspensions = new Map((billing?.suspensions ?? []).map((row) => [row.userId, row]));
 
@@ -76,9 +78,15 @@ export function UserManagementClient() {
   }
 
   async function deleteUser(userId: string) {
-    if (!window.confirm("Delete this user and transfer their data to your admin account?")) {
-      return;
-    }
+    const ok = await confirm.ask({
+      title: "Delete user",
+      description: `Delete ${userId} and transfer all of their data to your admin account?`,
+      details: ["The user's workspaces, sessions and billing history move to your account.", "This action cannot be undone."],
+      confirmLabel: "Delete user",
+      cancelLabel: "Cancel",
+      tone: "destructive",
+    });
+    if (!ok) return;
     setError("");
     try {
       await request("/api/admin/users", {
@@ -212,6 +220,7 @@ export function UserManagementClient() {
           </CardContent>
         </Card>
       </main>
+      <ConfirmDialog state={confirm.state} onClose={confirm.close} />
     </div>
   );
 }
