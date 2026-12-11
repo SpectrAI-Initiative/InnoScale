@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
+import { readControlPlaneEnv } from "@/lib/control-plane-env";
 import { db } from "@/lib/db";
 import { agentRuntimeSessions } from "@/lib/db/schema";
 
@@ -10,6 +11,8 @@ export type RuntimeState = "pending" | "ready";
 export interface RuntimeSession {
   id: string;
   productSessionId: string;
+  /** Control plane that owns this binding (`CONTROL_PLANE_ENV`). */
+  controlPlane: string;
   workspaceId: string;
   /** Owner of the product session's history (the workspace owner), not the caller. */
   ownerUserId: string;
@@ -26,12 +29,12 @@ export interface RuntimeSession {
 /** What a caller provides for a new binding; the store fills in the rest. */
 export type RuntimeSessionValues = Omit<
   RuntimeSession,
-  "id" | "opencodeSessionIds" | "l2CheckpointKey" | "state"
+  "id" | "controlPlane" | "opencodeSessionIds" | "l2CheckpointKey" | "state"
 >;
 
 /**
  * Read/write access to the mapping table. The Gateway consults it on every
- * request, so lookups go through the unique index on the product session.
+ * request, so lookups go through the unique index on (product session, control plane).
  */
 export interface BindOptions {
   /**
@@ -43,12 +46,14 @@ export interface BindOptions {
 }
 
 export interface RuntimeSessionStore {
+  readonly controlPlane: string;
   findByProductSessionId(productSessionId: string): Promise<RuntimeSession | null>;
   /**
    * Creates the binding, or refreshes the fields derived from the workspace and
    * the configuration on an existing one (owner, directory, sandbox, pin), so
    * a folder that moved or a workspace that changed hands takes effect at the
-   * next bind. Two requests racing for one product session produce one row.
+   * next bind. Two requests racing for one product session produce one row
+   * per control plane.
    */
   bind(values: RuntimeSessionValues, options?: BindOptions): Promise<RuntimeSession>;
   /**
@@ -61,9 +66,9 @@ export interface RuntimeSessionStore {
     mutate: (ids: string[]) => string[],
   ): Promise<RuntimeSession>;
   /**
-   * Drops the binding for a deleted product session. Idempotent: a session
-   * that was never bound is a no-op. The sandbox must already be released;
-   * this only removes the control-plane row.
+   * Drops the binding for a deleted product session on this control plane.
+   * Idempotent: a session that was never bound is a no-op. The sandbox must
+   * already be released; this only removes the control-plane row.
    */
   deleteByProductSessionId(productSessionId: string): Promise<void>;
 }
@@ -88,6 +93,7 @@ function toRuntimeSession(row: Row): RuntimeSession {
   return {
     id: row.id,
     productSessionId: row.productSessionId,
+    controlPlane: row.controlPlane,
     workspaceId: row.workspaceId,
     ownerUserId: row.ownerUserId,
     runtime: row.runtime,
@@ -109,93 +115,113 @@ function sessionIdsColumns(ids: string[]) {
   };
 }
 
-async function selectById(id: string): Promise<Row | undefined> {
-  const [row] = await db
-    .select()
-    .from(agentRuntimeSessions)
-    .where(eq(agentRuntimeSessions.id, id))
-    .limit(1);
-  return row;
-}
+export function createMysqlRuntimeSessions(controlPlane: string = readControlPlaneEnv()): RuntimeSessionStore {
+  async function selectById(id: string): Promise<Row | undefined> {
+    const [row] = await db
+      .select()
+      .from(agentRuntimeSessions)
+      .where(and(eq(agentRuntimeSessions.id, id), eq(agentRuntimeSessions.controlPlane, controlPlane)))
+      .limit(1);
+    return row;
+  }
 
-async function findRuntimeSession(productSessionId: string): Promise<RuntimeSession | null> {
-  const [row] = await db
-    .select()
-    .from(agentRuntimeSessions)
-    .where(eq(agentRuntimeSessions.productSessionId, productSessionId))
-    .limit(1);
-  return row ? toRuntimeSession(row) : null;
-}
-
-async function bindRuntimeSession(values: RuntimeSessionValues, options: BindOptions = {}): Promise<RuntimeSession> {
-  const now = new Date().toISOString();
-  const previous = await findRuntimeSession(values.productSessionId);
-  const sandboxMoved = previous !== null && previous.sandboxId !== values.sandboxId && !options.keepSessionIds;
-  await db
-    .insert(agentRuntimeSessions)
-    .values({
-      ...values,
-      id: nanoid(),
-      opencodeSessionIds: "[]",
-      state: "pending",
-      createdAt: now,
-      updatedAt: now,
-    })
-    .onDuplicateKeyUpdate({
-      set: {
-        ownerUserId: values.ownerUserId,
-        directory: values.directory,
-        sandboxId: values.sandboxId,
-        runtimePin: values.runtimePin,
-        updatedAt: now,
-        // The previous runtime's session ids do not exist on a new sandbox,
-        // unless the new one was restored from the old one's checkpoint.
-        ...(sandboxMoved ? sessionIdsColumns([]) : {}),
-      },
-    });
-  const stored = await findRuntimeSession(values.productSessionId);
-  if (!stored) throw new Error("Runtime session binding was not persisted");
-  return stored;
-}
-
-async function updateRuntimeSessionIds(
-  id: string,
-  mutate: (ids: string[]) => string[],
-): Promise<RuntimeSession> {
-  for (let attempt = 0; attempt < ID_UPDATE_ATTEMPTS; attempt += 1) {
-    const current = await selectById(id);
-    if (!current) throw new Error(`Runtime session binding ${id} does not exist`);
-    const columns = sessionIdsColumns(mutate(parseSessionIds(current.opencodeSessionIds)));
-    if (columns.opencodeSessionIds === current.opencodeSessionIds) {
-      return toRuntimeSession(current);
-    }
-    // Compare-and-swap: the WHERE clause still names the list read above, so
-    // one matched row means this write landed; zero means another request got
-    // there first. Reading the row back instead would mistake a later write
-    // for a lost one and run `mutate` twice.
-    const [result] = await db
-      .update(agentRuntimeSessions)
-      .set({ ...columns, updatedAt: new Date().toISOString() })
+  async function findRuntimeSession(productSessionId: string): Promise<RuntimeSession | null> {
+    const [row] = await db
+      .select()
+      .from(agentRuntimeSessions)
       .where(
         and(
-          eq(agentRuntimeSessions.id, id),
-          eq(agentRuntimeSessions.opencodeSessionIds, current.opencodeSessionIds),
+          eq(agentRuntimeSessions.productSessionId, productSessionId),
+          eq(agentRuntimeSessions.controlPlane, controlPlane),
+        ),
+      )
+      .limit(1);
+    return row ? toRuntimeSession(row) : null;
+  }
+
+  async function bindRuntimeSession(values: RuntimeSessionValues, options: BindOptions = {}): Promise<RuntimeSession> {
+    const now = new Date().toISOString();
+    const previous = await findRuntimeSession(values.productSessionId);
+    const sandboxMoved = previous !== null && previous.sandboxId !== values.sandboxId && !options.keepSessionIds;
+    await db
+      .insert(agentRuntimeSessions)
+      .values({
+        ...values,
+        controlPlane,
+        id: nanoid(),
+        opencodeSessionIds: "[]",
+        state: "pending",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onDuplicateKeyUpdate({
+        set: {
+          ownerUserId: values.ownerUserId,
+          directory: values.directory,
+          sandboxId: values.sandboxId,
+          runtimePin: values.runtimePin,
+          updatedAt: now,
+          // The previous runtime's session ids do not exist on a new sandbox,
+          // unless the new one was restored from the old one's checkpoint.
+          ...(sandboxMoved ? sessionIdsColumns([]) : {}),
+        },
+      });
+    const stored = await findRuntimeSession(values.productSessionId);
+    if (!stored) throw new Error("Runtime session binding was not persisted");
+    return stored;
+  }
+
+  async function updateRuntimeSessionIds(
+    id: string,
+    mutate: (ids: string[]) => string[],
+  ): Promise<RuntimeSession> {
+    for (let attempt = 0; attempt < ID_UPDATE_ATTEMPTS; attempt += 1) {
+      const current = await selectById(id);
+      if (!current) throw new Error(`Runtime session binding ${id} does not exist`);
+      const columns = sessionIdsColumns(mutate(parseSessionIds(current.opencodeSessionIds)));
+      if (columns.opencodeSessionIds === current.opencodeSessionIds) {
+        return toRuntimeSession(current);
+      }
+      // Compare-and-swap: the WHERE clause still names the list read above, so
+      // one matched row means this write landed; zero means another request got
+      // there first. Reading the row back instead would mistake a later write
+      // for a lost one and run `mutate` twice.
+      const [result] = await db
+        .update(agentRuntimeSessions)
+        .set({ ...columns, updatedAt: new Date().toISOString() })
+        .where(
+          and(
+            eq(agentRuntimeSessions.id, id),
+            eq(agentRuntimeSessions.controlPlane, controlPlane),
+            eq(agentRuntimeSessions.opencodeSessionIds, current.opencodeSessionIds),
+          ),
+        );
+      if (result.affectedRows === 1) {
+        return toRuntimeSession({ ...current, ...columns });
+      }
+    }
+    throw new Error(`Runtime session ids of binding ${id} kept changing`);
+  }
+
+  async function deleteRuntimeSession(productSessionId: string): Promise<void> {
+    await db
+      .delete(agentRuntimeSessions)
+      .where(
+        and(
+          eq(agentRuntimeSessions.productSessionId, productSessionId),
+          eq(agentRuntimeSessions.controlPlane, controlPlane),
         ),
       );
-    if (result.affectedRows === 1) {
-      return toRuntimeSession({ ...current, ...columns });
-    }
   }
-  throw new Error(`Runtime session ids of binding ${id} kept changing`);
+
+  return {
+    controlPlane,
+    findByProductSessionId: findRuntimeSession,
+    bind: bindRuntimeSession,
+    updateSessionIds: updateRuntimeSessionIds,
+    deleteByProductSessionId: deleteRuntimeSession,
+  };
 }
 
-async function deleteRuntimeSession(productSessionId: string): Promise<void> {
-  await db.delete(agentRuntimeSessions).where(eq(agentRuntimeSessions.productSessionId, productSessionId));
-}
-
-export const mysqlRuntimeSessions: RuntimeSessionStore = {
-  findByProductSessionId: findRuntimeSession,
-  bind: bindRuntimeSession,
-  updateSessionIds: updateRuntimeSessionIds,
-  deleteByProductSessionId: deleteRuntimeSession,
-};
+/** Default store for this process; scoped by `CONTROL_PLANE_ENV` at import time. */
+export const mysqlRuntimeSessions: RuntimeSessionStore = createMysqlRuntimeSessions();

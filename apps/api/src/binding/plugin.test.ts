@@ -214,6 +214,7 @@ describe("session binding", () => {
     memory.runtimeSessions.rows.set("ses_chat2", {
       id: "row-2",
       productSessionId: "ses_chat2",
+      controlPlane: "test",
       workspaceId: "ws-bob",
       ownerUserId: "bob",
       runtime: "opencode",

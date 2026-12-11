@@ -5,9 +5,10 @@
 #   ./scripts/docker-up-pre.sh            # materialize from SSM (needs TENCENTCLOUD_SECRET_ID/KEY), build, start
 #   PRE_ENV_ONLY=true ./scripts/docker-up-pre.sh   # use the .env.docker.pre already on the VM
 #
-# Refuses to start against anything but the pre schemas (innoscale_pre /
-# innoscale_billing_pre): pre shares the prod MySQL instances, so a wrong URL
-# would run pre migrations and test traffic against production data.
+# Requires the production schemas (innoscale / innoscale_billing): pre shares
+# workspaces, billing and COS with prod. A wrong URL would hit the retired
+# innoscale_pre / innoscale_billing_pre databases and look "empty". Sandboxes
+# stay on the pre AGS tool; CONTROL_PLANE_ENV=pre isolates sandbox rows.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,8 +48,14 @@ require_schema() {
 }
 
 echo "==> checking dependencies"
-require_schema DATABASE_URL innoscale_pre
-require_schema BILLING_DATABASE_URL innoscale_billing_pre
+require_schema DATABASE_URL innoscale
+require_schema BILLING_DATABASE_URL innoscale_billing
+control_plane="$(read_env_value CONTROL_PLANE_ENV)"
+if [[ "$control_plane" != "pre" ]]; then
+  echo "CONTROL_PLANE_ENV must be \"pre\" on the pre VM (got \"${control_plane:-}\")." >&2
+  exit 1
+fi
+echo "==> CONTROL_PLANE_ENV=pre (sandbox / runtime rows isolated from prod)"
 
 token_url="$(read_env_value AUTH_OIDC_TOKEN_URL)"
 if [[ "$token_url" =~ ^(https?://[^/]+/realms/[^/]+)/ ]]; then
@@ -115,15 +122,16 @@ compose=(docker compose --env-file "$env_file" -f docker-compose.yml -f docker-c
 echo "==> building web + api"
 "${compose[@]}" build web api
 
-# The billing schema lives in its own database and is not migrated at api start
-# (api refuses to start when it is behind). --init is idempotent.
-echo "==> billing schema (innoscale_billing_pre)"
+# Billing and business schemas are shared with production. --init and the api
+# startup migrate path advance prod schema; only ship backward-compatible
+# (expand-before-contract) migrations that already passed daily.
+echo "==> billing schema (innoscale_billing; shared with prod)"
 docker run --rm --env-file "$env_file" \
   -v "$root/scripts:/app/apps/api/scripts:ro" \
   -v "$root/drizzle-billing:/app/apps/api/drizzle-billing:ro" \
   --entrypoint node innoscale-api apps/api/scripts/migrate-billing-instance.mjs --init
 
-echo "==> starting $front + web + api (business schema migrates when api starts)"
+echo "==> starting $front + web + api (business schema migrates when api starts; shared with prod)"
 "${compose[@]}" up -d --remove-orphans web api "$front"
 # Nginx resolves web/api once at start; rebuilt containers get new addresses.
 "${compose[@]}" restart "$front"

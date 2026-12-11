@@ -7,6 +7,7 @@ function makeBinding(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
   return {
     id: "bind_1",
     productSessionId: "prod_ses_1",
+    controlPlane: "prod",
     workspaceId: "ws_1",
     ownerUserId: "user_1",
     runtime: "opencode",

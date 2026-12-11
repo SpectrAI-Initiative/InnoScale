@@ -1,6 +1,7 @@
 # syntax=docker.io/docker/dockerfile:1.7
 # Control plane image (apps/api). Built from the repository root so it can
-# compile shared modules under src/lib. drizzle/ is copied for startup migrations:
+# compile shared modules under src/lib. Runtime also ships drizzle/ (startup
+# migrations) and skills/ (default skill sync on GET /api/skills):
 #   docker build -f apps/api/Dockerfile -t innoscale-api .
 # Builder and runner both start from the shared base (Ubuntu 24.04 + Node 24 + tini).
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
@@ -37,6 +38,8 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 # Drizzle migrations run at control-plane startup (no Next instrumentation).
 COPY drizzle ./drizzle
+# Built-in SKILL.md tree; ensureProjectDefaultSkills reads process.cwd()/skills.
+COPY skills ./skills
 
 # The docker sandbox provider shells out to the docker CLI and the host socket.
 # LibreOffice Impress converts agent-generated .pptx artifacts to PDF for the

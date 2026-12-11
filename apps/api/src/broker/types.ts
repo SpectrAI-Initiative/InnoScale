@@ -53,6 +53,8 @@ export interface SandboxRecord {
   userId: string;
   workspaceId: string;
   sessionId: string;
+  /** Control plane that owns this row (`CONTROL_PLANE_ENV`); isolates pre vs prod. */
+  controlPlane: string;
   provider: ProviderName;
   providerRef: string | null;
   tier: SandboxTierId;
@@ -115,7 +117,7 @@ export interface SandboxEvent {
 export interface EnsureInput {
   userId: string;
   workspaceId: string;
-  /** Product session id (control-plane mapping key). One active sandbox per session. */
+  /** Product session id (control-plane mapping key). One active sandbox per session per control plane. */
   sessionId: string;
   /**
    * Workspace folder as stored on the workspace row (e.g. /research/u1/proj).

@@ -7,6 +7,7 @@ function binding(productSessionId: string): RuntimeSession {
   return {
     id: "bind-1",
     productSessionId,
+    controlPlane: "test",
     workspaceId: "ws-1",
     ownerUserId: "alice",
     runtime: "opencode",
@@ -22,6 +23,7 @@ function binding(productSessionId: string): RuntimeSession {
 function store() {
   const rows = new Map<string, RuntimeSession>([["ses_drop", binding("ses_drop")]]);
   return {
+    controlPlane: "test",
     rows,
     async findByProductSessionId(id: string) {
       return rows.get(id) ?? null;

@@ -126,12 +126,15 @@ export function runtimeTargetFromConfig(config: Config): RuntimeTarget {
  * relay alone can still start without a database or COS configuration.
  */
 export async function createProductionDeps(config: Config): Promise<AppDeps> {
-  const [auth, access, history, sessions] = await Promise.all([
+  const [auth, access, history, sessions, { readControlPlaneEnv }] = await Promise.all([
     import("./auth"),
     import("@/lib/auth/workspace-access"),
     import("@/lib/storage/agent-history"),
     import("./runtime-sessions"),
+    import("@/lib/control-plane-env"),
   ]);
+  const controlPlane = readControlPlaneEnv(process.env);
+  const runtimeSessions = sessions.createMysqlRuntimeSessions(controlPlane);
   const historyStore = history.getAgentHistoryStore();
   const billing = await import("./billing/eligibility");
   const { readBrokerConfig } = await import("./broker/config");
@@ -152,7 +155,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         import("./broker/errors"),
       ]);
     const pool = getPool();
-    const store = new MysqlSandboxStore(pool);
+    const store = new MysqlSandboxStore(pool, controlPlane);
     const credentialsModule = await import("./broker/credentials");
     const { LIVE_STATUSES } = await import("./broker/types");
     const credentials = credentialsModule.createSandboxCredentials({
@@ -205,7 +208,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       }
       await syncSandboxTranscript({
         record,
-        sessions: sessions.mysqlRuntimeSessions,
+        sessions: runtimeSessions,
         store: historyStore,
         password,
         extraHeaders,
@@ -301,7 +304,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   return {
     authenticate: auth.authenticateRequest,
     verifyRelayToken,
-    runtimeSessions: sessions.mysqlRuntimeSessions,
+    runtimeSessions,
     async resolveWorkspace(authContext, workspaceId) {
       const workspace = await access.findOwnedWorkspace(authContext, workspaceId);
       if (!workspace) return null;

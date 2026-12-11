@@ -1,16 +1,22 @@
+import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { ACTIVE_STATUSES, LIVE_STATUSES } from "./types";
 import type { SandboxEvent, SandboxRecord, SandboxStatus } from "./types";
 
 export type SandboxPatch = Partial<
-  Omit<SandboxRecord, "id" | "userId" | "workspaceId" | "sessionId" | "createdAt">
+  Omit<SandboxRecord, "id" | "userId" | "workspaceId" | "sessionId" | "controlPlane" | "createdAt">
 >;
 
 /**
  * Persistence for sandbox instances and events. The MySQL implementation is
  * authoritative across app instances; MemorySandboxStore serves unit tests and
  * control-plane mocks.
+ *
+ * Every store is scoped to one control plane (`CONTROL_PLANE_ENV`) so pre and
+ * prod can share a business database without reclaiming each other's sandboxes.
  */
 export interface SandboxStore {
+  /** Control plane this store reads and writes. */
+  readonly controlPlane: string;
   /** Serialise quota decisions for one user across processes. */
   withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T>;
   /**
@@ -21,7 +27,7 @@ export interface SandboxStore {
   insert(record: SandboxRecord): Promise<void>;
   update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null>;
   get(id: string): Promise<SandboxRecord | null>;
-  /** Newest non-final (creating/bound/busy/paused) sandbox of a session. */
+  /** Newest non-final (creating/bound/busy/paused) sandbox of a session on this control plane. */
   findLiveBySession(sessionId: string): Promise<SandboxRecord | null>;
   listByUser(userId: string, statuses?: readonly SandboxStatus[]): Promise<SandboxRecord[]>;
   list(statuses?: readonly SandboxStatus[]): Promise<SandboxRecord[]>;
@@ -32,9 +38,15 @@ export interface SandboxStore {
 
 /** In-process store. Not shared between processes; never use it in production. */
 export class MemorySandboxStore implements SandboxStore {
-  readonly records = new Map<string, SandboxRecord>();
+  readonly records: Map<string, SandboxRecord>;
   readonly events: SandboxEvent[] = [];
+  readonly controlPlane: string;
   private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(controlPlane: string = readControlPlaneEnv(), records: Map<string, SandboxRecord> = new Map()) {
+    this.controlPlane = controlPlane;
+    this.records = records;
+  }
 
   async withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.locks.get(userId) ?? Promise.resolve();
@@ -65,42 +77,58 @@ export class MemorySandboxStore implements SandboxStore {
 
   async insert(record: SandboxRecord): Promise<void> {
     if (this.records.has(record.id)) throw new Error(`duplicate sandbox ${record.id}`);
-    this.records.set(record.id, { ...record });
+    this.records.set(record.id, { ...record, controlPlane: this.controlPlane });
   }
 
   async update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null> {
     const current = this.records.get(id);
-    if (!current) return null;
-    const next = { ...current, ...patch };
+    if (!current || current.controlPlane !== this.controlPlane) return null;
+    const next = { ...current, ...patch, controlPlane: this.controlPlane };
     this.records.set(id, next);
     return { ...next };
   }
 
   async get(id: string): Promise<SandboxRecord | null> {
     const r = this.records.get(id);
-    return r ? { ...r } : null;
+    if (!r || r.controlPlane !== this.controlPlane) return null;
+    return { ...r };
   }
 
   async findLiveBySession(sessionId: string): Promise<SandboxRecord | null> {
     const live = [...this.records.values()]
-      .filter((r) => r.sessionId === sessionId && LIVE_STATUSES.includes(r.status))
+      .filter(
+        (r) =>
+          r.controlPlane === this.controlPlane &&
+          r.sessionId === sessionId &&
+          LIVE_STATUSES.includes(r.status),
+      )
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return live[0] ? { ...live[0] } : null;
   }
 
   async listByUser(userId: string, statuses: readonly SandboxStatus[] = ACTIVE_STATUSES) {
     return [...this.records.values()]
-      .filter((r) => r.userId === userId && statuses.includes(r.status))
+      .filter(
+        (r) =>
+          r.controlPlane === this.controlPlane &&
+          r.userId === userId &&
+          statuses.includes(r.status),
+      )
       .map((r) => ({ ...r }));
   }
 
   async list(statuses: readonly SandboxStatus[] = LIVE_STATUSES) {
-    return [...this.records.values()].filter((r) => statuses.includes(r.status)).map((r) => ({ ...r }));
+    return [...this.records.values()]
+      .filter((r) => r.controlPlane === this.controlPlane && statuses.includes(r.status))
+      .map((r) => ({ ...r }));
   }
 
   async countByStatus(statuses: readonly SandboxStatus[], userId?: string) {
     return [...this.records.values()].filter(
-      (r) => statuses.includes(r.status) && (userId === undefined || r.userId === userId),
+      (r) =>
+        r.controlPlane === this.controlPlane &&
+        statuses.includes(r.status) &&
+        (userId === undefined || r.userId === userId),
     ).length;
   }
 

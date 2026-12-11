@@ -14,19 +14,13 @@
  */
 
 /* ---------------------------------------------------------------- shell --- */
-/* Production left rail measured from the 2x innoscale.cn screenshot:
-   x=0..492 physical -> 246 CSS px. Local had drifted to 182/236/248/270px. */
-:root { --ib-railW: 246px !important; --is-rail-w: 246px !important; }
-.app:not(.app-settings) { grid-template-columns: 246px minmax(0, 1fr) !important; }
-.app:not(.app-settings).cf-open { grid-template-columns: 246px minmax(0, 1fr) clamp(380px, 30vw, 520px) !important; }
-.app:not(.app-settings) > .rail { width: 246px !important; }
-
-@media (min-width: 721px) {
-  .app.workspace-resizable:not(.app-settings) {
-    --workspace-rail-user: 246px !important;
-    --workspace-rail-width: 246px !important;
-  }
-}
+/* Default left rail matches production (246px). When `.workspace-resizable`
+   is present, column width comes from --workspace-rail-width so the user can
+   drag-resize; do not pin --workspace-rail-user here. */
+:root { --ib-railW: 246px; --is-rail-w: 246px; }
+.app:not(.app-settings):not(.workspace-resizable) { grid-template-columns: 246px minmax(0, 1fr) !important; }
+.app:not(.app-settings):not(.workspace-resizable).cf-open { grid-template-columns: 246px minmax(0, 1fr) clamp(380px, 30vw, 520px) !important; }
+.app:not(.app-settings):not(.workspace-resizable) > .rail { width: 246px !important; }
 
 /* ----------------------------------------------------------- conversation --- */
 /* A single readable measure, optically centered in the middle pane.

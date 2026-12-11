@@ -37,7 +37,9 @@ export interface MemoryDepsOptions {
 export function createMemoryDeps(options: MemoryDepsOptions) {
   const productSessions = new Set(options.productSessions ?? []);
 
+  const controlPlane = "test";
   const runtimeSessions: RuntimeSessionStore & { rows: Map<string, RuntimeSession> } = {
+    controlPlane,
     rows: new Map(),
     async findByProductSessionId(productSessionId) {
       const row = this.rows.get(productSessionId);
@@ -57,6 +59,7 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
           }
         : {
             ...values,
+            controlPlane,
             id: nanoid(),
             opencodeSessionIds: [],
             l2CheckpointKey: null,

@@ -316,6 +316,7 @@ export class SandboxBroker {
         userId: input.userId,
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
+        controlPlane: this.store.controlPlane,
         provider: this.provider.name,
         providerRef: null,
         tier: tier.id,

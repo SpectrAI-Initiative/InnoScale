@@ -140,4 +140,37 @@ describeMysql("MysqlSandboxStore (MySQL)", () => {
     expect(rows).toEqual([{ userId: "meter-user", coreSeconds: 4 * 1800, coreHours: 2 }]);
     expect(await store.listEvents({ userId: "meter-user", until: "2000-01-01T00:00:00.000Z" })).toEqual([]);
   });
+
+  it("keeps live sandboxes for the same session isolated across control planes", async () => {
+    const pool = mysql.createPool({ uri: process.env.DATABASE_URL!, connectionLimit: 4 });
+    pools.push(pool);
+    const prodStore = new MysqlSandboxStore(pool, "prod");
+    const preStore = new MysqlSandboxStore(pool, "pre");
+    const provider = new FakeSandboxProvider();
+    const prod = new SandboxBroker({
+      config: readBrokerConfig(env),
+      store: prodStore,
+      provider,
+      logger: quiet,
+    });
+    const pre = new SandboxBroker({
+      config: readBrokerConfig(env),
+      store: preStore,
+      provider,
+      logger: quiet,
+    });
+
+    const prodResult = await prod.ensure(req("plane-user", "plane-s1"));
+    const preResult = await pre.ensure(req("plane-user", "plane-s1"));
+    expect(prodResult.sandboxId).not.toBe(preResult.sandboxId);
+    expect(await prodStore.findLiveBySession("plane-s1")).toMatchObject({
+      id: prodResult.sandboxId,
+      controlPlane: "prod",
+    });
+    expect(await preStore.findLiveBySession("plane-s1")).toMatchObject({
+      id: preResult.sandboxId,
+      controlPlane: "pre",
+    });
+    expect(await prodStore.get(preResult.sandboxId)).toBeNull();
+  });
 });

@@ -268,17 +268,91 @@ html.dark .oc-chat-send.oc-chat-stop:hover { background: #5c6379 !important; }
   padding: 0 !important;
 }
 
-/* 工作区左栏：account-settings.css 的 --workspace-rail-width 会在
-   layout-align.css 之后参与级联，这里最后再锁定一次线上实测的 246px。 */
+/* 工作区左栏：默认 246px；可拖拽时用 --workspace-rail-width，不再写死宽度。 */
 @media (min-width: 721px) {
-  .app.workspace-resizable:not(.app-settings) {
-    --workspace-rail-user: 246px !important;
-    --workspace-rail-width: 246px !important;
-    grid-template-columns: 246px minmax(0, 1fr) !important;
+  .app.workspace-resizable:not(.app-settings):not(.rail-collapsed) {
+    grid-template-columns: var(--workspace-rail-width) minmax(0, 1fr) !important;
   }
-  .app.workspace-resizable.cf-open {
-    grid-template-columns: 246px minmax(0, 1fr) clamp(380px, 30vw, 520px) !important;
+  .app.workspace-resizable.cf-open:not(.rail-collapsed) {
+    grid-template-columns: var(--workspace-rail-width) minmax(0, 1fr) var(--workspace-preview-width, clamp(380px, 30vw, 520px)) !important;
   }
+  .app.workspace-resizable:not(.app-settings) > .rail {
+    width: auto !important;
+    min-width: 0 !important;
+  }
+}
+
+/* 收起左栏：主区吃满宽度，顶栏提供展开按钮。 */
+.app.workspace-resizable.rail-collapsed:not(.app-settings) {
+  grid-template-columns: 0 minmax(0, 1fr) !important;
+}
+.app.workspace-resizable.rail-collapsed.cf-open:not(.app-settings) {
+  grid-template-columns: 0 minmax(0, 1fr) var(--workspace-preview-width, clamp(380px, 30vw, 520px)) !important;
+}
+.app.workspace-resizable.rail-collapsed > .rail {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  border-right-width: 0 !important;
+}
+.app.workspace-resizable.rail-collapsed .workspace-sidebar-handle-left {
+  display: none !important;
+}
+
+/* 品牌行：标志 + 收起按钮并排，保留原 brand 高度与底边。 */
+.app .rail .brand-row {
+  display: flex !important;
+  align-items: center !important;
+  width: 100% !important;
+  height: 84px !important;
+  min-height: 84px !important;
+  padding: 0 8px 0 0 !important;
+  margin-bottom: 0 !important;
+  border-bottom: 1px solid #e6e9e2 !important;
+  box-sizing: border-box !important;
+  gap: 2px !important;
+}
+.app .rail .brand-row .brand {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  border-bottom: 0 !important;
+}
+.app .rail .rail-collapse {
+  flex: 0 0 auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  height: 28px !important;
+  margin-right: 4px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 7px !important;
+  background: transparent !important;
+  color: #8b9187 !important;
+  cursor: pointer !important;
+}
+.app .rail .rail-collapse:hover {
+  background: rgba(28, 30, 27, 0.06) !important;
+  color: #3d423c !important;
+}
+.app .rail .rail-collapse svg {
+  width: 16px !important;
+  height: 16px !important;
+}
+html.dark .app .rail .brand-row {
+  border-bottom-color: var(--is-line) !important;
+}
+html.dark .app .rail .rail-collapse {
+  color: #a0a69c !important;
+}
+html.dark .app .rail .rail-collapse:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #eceee9 !important;
 }
 
 /* ---------------------------------------------------------------------------

@@ -659,6 +659,8 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   id: id("id").primaryKey(),
   // `AgentSessionMeta.id` of the InnoScale agent session in Agent History (COS).
   productSessionId: id("product_session_id").notNull(),
+  // Which control plane owns this binding when pre and prod share one database.
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
   workspaceId: id("workspace_id").notNull(),
   // Owner of the product session's history (the workspace owner), not the caller.
   ownerUserId: id("owner_user_id").notNull(),
@@ -680,7 +682,7 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [
-  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId)
+  uniqueIndex("agent_runtime_sessions_product_plane_uq").on(table.productSessionId, table.controlPlane),
 ]);
 
 // ============================================================
@@ -696,6 +698,8 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
   workspaceId: id("workspace_id").notNull(),
   /** Product agent session id (control-plane session mapping key). */
   sessionId: id("session_id").notNull(),
+  /** Which control plane owns this row when pre and prod share one database. */
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
   provider: varchar("provider", { length: 32 }).notNull(),
   providerRef: varchar("provider_ref", { length: 191 }),
   tier: varchar("tier", { length: 32 }).notNull(),
@@ -719,6 +723,7 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
 }, (table) => [
   index("sandbox_instances_user_status_idx").on(table.userId, table.status),
   index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),
+  index("sandbox_instances_session_plane_status_idx").on(table.sessionId, table.controlPlane, table.status),
   index("sandbox_instances_status_active_idx").on(table.status, table.lastActiveAt),
 ]);
 

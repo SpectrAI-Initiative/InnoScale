@@ -9,7 +9,8 @@ import { MemoryBlobStore } from "./blob-store";
 import { RuntimeCheckpoints, type CheckpointManifest } from "./runtime-checkpoints";
 
 const record: SandboxRecord = {
-  id: "sbx_1", userId: "u1", workspaceId: "w1", sessionId: "s1", provider: "docker", providerRef: "ref-1",
+  id: "sbx_1", userId: "u1", workspaceId: "w1", sessionId: "s1", controlPlane: "prod",
+  provider: "docker", providerRef: "ref-1",
   tier: "general", cpu: 4, memoryMiB: 8192, diskGiB: 10, runtimePin: "v1", endpoint: "http://x:4096",
   status: "bound", statusDetail: null, lastCheckpointId: null, lastCheckpointAt: null,
   lastActiveAt: "2026-12-01T00:00:00.000Z", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",

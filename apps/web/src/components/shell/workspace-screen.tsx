@@ -7,7 +7,7 @@ import { useTranslations } from "@/i18n";
 import { pathAfterWorkspaceDelete } from "@/lib/workspaces/landing";
 import { toast } from "sonner";
 import { mutate as mutateSWR } from "swr";
-import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, Minimize2 } from "lucide-react";
+import { Zap, FileText, Copy, Download, PanelRightClose, PanelLeft, ArrowLeft, Maximize2, Minimize2 } from "lucide-react";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
@@ -25,6 +25,8 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
+import { SidebarResizeHandle } from "./sidebar-resize-handle";
+import { useWorkspaceSidebarLayout } from "./use-workspace-sidebar-layout";
 import type { SettingsSection } from "./settings-nav";
 
 interface WorkspaceScreenProps {
@@ -73,6 +75,13 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const [createOpen, setCreateOpen] = useState(false);
   const confirm = useConfirmDialog();
   const tCommon = useTranslations("common");
+  const workspaceContainer = useRef<HTMLDivElement>(null);
+  const {
+    sidebarStyle,
+    railCollapsed,
+    toggleRailCollapsed,
+    resizeSidebar,
+  } = useWorkspaceSidebarLayout(workspaceContainer);
 
   // 会话列表只认 COS：拉不到时明说，并提供重试，而不是静默显示本地缓存。
   useEffect(() => {
@@ -228,7 +237,11 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     surface.view === "settings" ? "设置" : "";
 
   return (
-    <div className={`app${surface.previewPath ? " cf-open" : ""}${surface.view === "settings" ? " app-settings" : ""}`}>
+    <div
+      ref={workspaceContainer}
+      style={sidebarStyle}
+      className={`app workspace-resizable${surface.previewPath ? " cf-open" : ""}${surface.view === "settings" ? " app-settings" : ""}${railCollapsed ? " rail-collapsed" : ""}`}
+    >
       <WorkspaceRail
         workspaces={workspaces}
         current={workspace}
@@ -243,6 +256,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onBrand={() => go({ ...surface, view: "agent", previewPath: null })}
         onSelectWorkspace={(workspaceId) => router.push(`/workspace/${encodeURIComponent(workspaceId)}`)}
         onCreateWorkspace={() => { setMenuOpen(false); setCreateOpen(true); }}
+        onCollapseRail={toggleRailCollapsed}
         onRenameWorkspace={() => {
           setMenuOpen(false);
           void (async () => {
@@ -352,10 +366,29 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         settingsActive={surface.view === "settings"}
       />
 
+      {surface.view !== "settings" && !railCollapsed && (
+        <SidebarResizeHandle side="left" container={workspaceContainer} onResize={resizeSidebar} />
+      )}
+      {surface.previewPath && (
+        <SidebarResizeHandle side="right" container={workspaceContainer} onResize={resizeSidebar} />
+      )}
+
       <main className="mid">
         {/* 统一头部 —— demo 的 midhd/hdwrap */}
         <header className={`midhd${surface.view === "library" ? " midhd-library" : ""}`}>
           <div className="hdwrap">
+            {railCollapsed && (
+              <button
+                className="navback rail-expand"
+                type="button"
+                data-tip="展开侧栏"
+                aria-label="展开侧栏"
+                title="展开侧栏"
+                onClick={toggleRailCollapsed}
+              >
+                <PanelLeft />
+              </button>
+            )}
             {(surface.view === "skills" || surface.view === "library") && (
               <button className="navback" type="button" data-tip="回到对话" aria-label="返回主对话" title="返回主对话" onClick={() => showView("agent")}>
                 <ArrowLeft />

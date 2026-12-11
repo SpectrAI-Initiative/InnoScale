@@ -1,4 +1,5 @@
 import type { Pool } from "mysql2/promise";
+import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { readCosConfig } from "../../../../src/lib/storage/cos-config";
 import { putObjectBytes } from "../../../../src/lib/storage/cos-client";
 import { CosBlobStore } from "./checkpoint/blob-store";
@@ -107,7 +108,7 @@ export function createBrokerFromEnv(
   return new SandboxBroker({
     ...rest,
     config,
-    store: new MysqlSandboxStore(pool),
+    store: new MysqlSandboxStore(pool, readControlPlaneEnv(env)),
     provider,
     checkpoints: config.mode === "off" ? undefined : createCheckpoints(config, provider, env, describeSession),
   });
