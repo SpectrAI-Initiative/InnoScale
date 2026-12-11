@@ -78,6 +78,7 @@ batch-test-logs/
 /deploy/tls/
 /deploy/tls-download/
 /deploy/tls-local/
+/deploy/tls-pre/
 SecretKey.csv
 
 /deploy/keycloak/runtime/

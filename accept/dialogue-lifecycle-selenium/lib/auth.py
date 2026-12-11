@@ -74,8 +74,13 @@ def _login_via_keycloak_iframe(driver: WebDriver, cfg: AcceptConfig, timeout: fl
     )
     login_btn.click()
 
-    iframe = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "dialog.gld-native iframe, iframe[title='InnoScale 账号']")))
-    driver.switch_to.frame(iframe)
+    # Same-origin /auth: the form is in the dialog's iframe. A login page on
+    # another origin (pre.innoscale.cn → https://innoscale.cn/auth) cannot be
+    # framed, so the whole window goes there instead.
+    wait.until(lambda d: _login_form_frame(d) is not None)
+    frame = _login_form_frame(driver)
+    if frame is not False:
+        driver.switch_to.frame(frame)
 
     # Username step (browser-idf: auth-username-form first)
     username = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "#username")))
@@ -96,6 +101,24 @@ def _login_via_keycloak_iframe(driver: WebDriver, cfg: AcceptConfig, timeout: fl
         or "/enter" in d.current_url
         or _has_signed_in_rail(d)
     )
+
+
+def _login_form_frame(driver: WebDriver):
+    """The dialog iframe holding the login form, False when the top-level page is the form, None while neither."""
+    driver.switch_to.default_content()
+    if driver.find_elements(By.CSS_SELECTOR, "#username"):
+        return False
+    for iframe in driver.find_elements(By.CSS_SELECTOR, "dialog.gld-native iframe, iframe[title='InnoScale 账号']"):
+        try:
+            driver.switch_to.frame(iframe)
+            found = bool(driver.find_elements(By.CSS_SELECTOR, "#username"))
+        except Exception:  # noqa: BLE001 — the frame may be navigating away
+            found = False
+        finally:
+            driver.switch_to.default_content()
+        if found:
+            return iframe
+    return None
 
 
 def _has_signed_in_rail(driver: WebDriver) -> bool:

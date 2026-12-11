@@ -96,7 +96,21 @@ if ! docker image inspect "$base_image" >/dev/null 2>&1; then
   bash "$root/scripts/docker-build-base.sh"
 fi
 
-compose=(docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.pre.yml -f docker-compose.gateway.online.yml)
+# HTTPS once deploy/tls-pre/ has the certificate; the plain HTTP gateway otherwise.
+# The env file has to agree: Secure cookies and an https:// callback go together with TLS.
+redirect_uri="$(read_env_value AUTH_OIDC_REDIRECT_URI)"
+if [[ -s "$root/deploy/tls-pre/fullchain.pem" && -s "$root/deploy/tls-pre/privkey.pem" ]]; then
+  front=https
+  front_file=docker-compose.https.pre.yml
+  [[ "$redirect_uri" == https://* && "$(read_env_value AUTH_COOKIE_SECURE)" == "true" ]] || {
+    echo "deploy/tls-pre has a certificate but AUTH_OIDC_REDIRECT_URI / AUTH_COOKIE_SECURE are not HTTPS." >&2; exit 1; }
+else
+  front=gateway
+  front_file=docker-compose.gateway.online.yml
+  [[ "$redirect_uri" == http://* ]] || {
+    echo "AUTH_OIDC_REDIRECT_URI is https:// but deploy/tls-pre has no certificate." >&2; exit 1; }
+fi
+compose=(docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.pre.yml -f "$front_file")
 
 echo "==> building web + api"
 "${compose[@]}" build web api
@@ -109,19 +123,24 @@ docker run --rm --env-file "$env_file" \
   -v "$root/drizzle-billing:/app/apps/api/drizzle-billing:ro" \
   --entrypoint node innoscale-api apps/api/scripts/migrate-billing-instance.mjs --init
 
-echo "==> starting gateway + web + api (business schema migrates when api starts)"
-"${compose[@]}" up -d web api gateway
+echo "==> starting $front + web + api (business schema migrates when api starts)"
+"${compose[@]}" up -d --remove-orphans web api "$front"
 # Nginx resolves web/api once at start; rebuilt containers get new addresses.
-"${compose[@]}" restart gateway
+"${compose[@]}" restart "$front"
 
-publish_port="$(read_env_value PUBLISH_PORT)"; publish_port="${publish_port:-80}"
+if [[ "$front" == https ]]; then
+  probe=(curl -sk -o /dev/null -w '%{http_code}' --resolve "pre.innoscale.cn:443:127.0.0.1" https://pre.innoscale.cn/api/workspaces)
+else
+  publish_port="$(read_env_value PUBLISH_PORT)"
+  probe=(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${publish_port:-80}/api/workspaces")
+fi
 for _ in $(seq 1 60); do
-  if curl -fsS -o /dev/null "http://127.0.0.1:${publish_port}/api/workspaces" 2>/dev/null \
-    || [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${publish_port}/api/workspaces")" == "401" ]]; then
-    echo "[ok] pre is up on :${publish_port}"
+  # 401 is the healthy answer without a session.
+  if [[ "$("${probe[@]}")" == "401" ]]; then
+    echo "[ok] pre is up ($front)"
     exit 0
   fi
   sleep 3
 done
-echo "pre did not answer on :${publish_port}; see: docker logs innoscale-api" >&2
+echo "pre did not answer through $front; see: docker logs innoscale-api" >&2
 exit 1

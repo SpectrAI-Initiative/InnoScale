@@ -68,7 +68,7 @@ Open Deep Research when a remote profile is configured. Review the proposed chan
 
 When the service is running, open it in a browser, register, create a workspace, and click Sync.
 
-Installation and deployment are described in [开发说明](docs/开发说明.md). The online service is production. Changes go through pre first (`http://pre.innoscale.cn`, same stack with its own databases, bucket and sandboxes); do not deploy to production until a change has been verified locally and on pre.
+Installation and deployment are described in [开发说明](docs/开发说明.md). The online service is production. Changes go through pre first (`https://pre.innoscale.cn`, same stack with its own databases, bucket and sandboxes); do not deploy to production until a change has been verified locally and on pre.
 
 <a id="community"></a>
 
