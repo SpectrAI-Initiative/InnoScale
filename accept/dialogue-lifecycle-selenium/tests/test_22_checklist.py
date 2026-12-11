@@ -520,6 +520,7 @@ def test_A7_suspended_billing_account_gets_402_and_its_sandboxes_are_released(dr
             refused = api_b.runtime_continue(ws_b, fresh)
             refused_running = api_b.runtime_continue(ws_b, running)
             fresh_rows = sandbox_rows_for_session(fresh)
+            fresh_bindings = binding_count(fresh)
             # What B sees: the card for a suspended account, not the arrears or balance copy.
             driver2.refresh()
             page = RuntimePage(driver2)
@@ -536,7 +537,7 @@ def test_A7_suspended_billing_account_gets_402_and_its_sandboxes_are_released(dr
     record(evidence, "A7 suspended", suspend=[suspend.status, suspend.body], refused=[refused.status, refused.body],
            refusedRunning=[refused_running.status, (refused_running.body or {}).get("billing")],
            released=[(r["status"], r.get("release_reason")) for r in after_suspend],
-           events=[e.get("type") for e in events], freshRows=fresh_rows, card=card_text,
+           events=[e.get("type") for e in events], freshRows=fresh_rows, freshBindings=fresh_bindings, card=card_text,
            resume=[resume.status, resume.body], resumedState=resumed.get("state"))
     assert suspend.status == 200 and (suspend.body or {}).get("releasedSandboxes") == 1, clip(suspend.text)
     released = [r for r in after_suspend if r["id"] == live[0]["id"]][0]
@@ -548,7 +549,7 @@ def test_A7_suspended_billing_account_gets_402_and_its_sandboxes_are_released(dr
         assert body.get("code") == "billing_rejected", body
         assert (body.get("billing") or {}).get("status") == "suspended" and body["billing"].get("reason") == "account_suspended", body
         assert "A7 acceptance" not in json.dumps(body, ensure_ascii=False), "the administrator's reason is not shown to the user"
-    assert fresh_rows == [] and binding_count(fresh) == 0, "ensure = 0 for a suspended account"
+    assert fresh_rows == [] and fresh_bindings == 0, "ensure = 0 for a suspended account"
     assert "计费账户已停用" in card_text and "已欠费" not in card_text, card_text
     assert resume.status == 200 and resumed.get("state") == "ready", "resuming the account lets B continue again"
 
