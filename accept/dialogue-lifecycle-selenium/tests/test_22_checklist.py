@@ -496,8 +496,65 @@ def test_3_7_killed_runtime_process_is_replaced_not_returned(api, workspace_id, 
 # ------------------------------------------------------------------ A7 a deactivated account
 
 
-def test_A7_deactivated_account_gets_no_sandbox(driver2, evidence):
-    """Account B is deactivated for the duration of the test (users.is_active), then restored."""
+def test_A7_suspended_billing_account_gets_402_and_its_sandboxes_are_released(driver, driver2, api, evidence):
+    """A7 「停用 → 402」: an administrator suspends account B's billing account through the admin API.
+
+    Account A is made an administrator for the duration of the test (users.role), then restored.
+    """
+    api_b = BrowserApi(driver2)
+    ws_b = workspace_id_from_url(driver2)
+    user_a = api.me().body["user"]["id"]
+    user_b = api_b.me().body["user"]["id"]
+    release_all(api_b)
+    running = new_session(api_b, ws_b, "A7-running")
+    continue_ready(api_b, ws_b, running)
+    live = [r for r in sandbox_rows_for_session(running) if r["status"] in ("bound", "busy")]
+    assert live, "B needs a running sandbox before the suspension"
+    db_write_own("UPDATE users SET role = 'admin' WHERE id = %s", (user_a,))
+    try:
+        suspend = api.request("PATCH", "/api/admin/billing/suspension", {"userId": user_b, "suspended": True, "reason": "A7 acceptance"})
+        try:
+            after_suspend = sandbox_rows_for_session(running)
+            events = sandbox_events(live[0]["id"])
+            fresh = new_session(api_b, ws_b, "A7-suspended")
+            refused = api_b.runtime_continue(ws_b, fresh)
+            refused_running = api_b.runtime_continue(ws_b, running)
+            fresh_rows = sandbox_rows_for_session(fresh)
+            # What B sees: the card for a suspended account, not the arrears or balance copy.
+            driver2.refresh()
+            page = RuntimePage(driver2)
+            page.wait_present()
+            if page.status() == "cold":
+                page.click_continue()
+            page.wait_billing(timeout=60)
+            card_text = driver2.find_element(By.CSS_SELECTOR, "[data-testid='agent-runtime-card']").text
+        finally:
+            resume = api.request("PATCH", "/api/admin/billing/suspension", {"userId": user_b, "suspended": False})
+        resumed = continue_ready(api_b, ws_b, fresh)
+    finally:
+        db_write_own("UPDATE users SET role = 'user' WHERE id = %s", (user_a,))
+    record(evidence, "A7 suspended", suspend=[suspend.status, suspend.body], refused=[refused.status, refused.body],
+           refusedRunning=[refused_running.status, (refused_running.body or {}).get("billing")],
+           released=[(r["status"], r.get("release_reason")) for r in after_suspend],
+           events=[e.get("type") for e in events], freshRows=fresh_rows, card=card_text,
+           resume=[resume.status, resume.body], resumedState=resumed.get("state"))
+    assert suspend.status == 200 and (suspend.body or {}).get("releasedSandboxes") == 1, clip(suspend.text)
+    released = [r for r in after_suspend if r["id"] == live[0]["id"]][0]
+    assert released["status"] == "terminated" and released.get("release_reason") == "billing_suspended", released
+    assert "checkpoint_ok" in [e.get("type") for e in events], "the suspended sandbox is checkpointed before it goes"
+    for result in (refused, refused_running):
+        assert result.status == 402, f"a suspended account must get 402 (got {result.status})"
+        body = result.body or {}
+        assert body.get("code") == "billing_rejected", body
+        assert (body.get("billing") or {}).get("status") == "suspended" and body["billing"].get("reason") == "account_suspended", body
+        assert "A7 acceptance" not in json.dumps(body, ensure_ascii=False), "the administrator's reason is not shown to the user"
+    assert fresh_rows == [] and binding_count(fresh) == 0, "ensure = 0 for a suspended account"
+    assert "计费账户已停用" in card_text and "已欠费" not in card_text, card_text
+    assert resume.status == 200 and resumed.get("state") == "ready", "resuming the account lets B continue again"
+
+
+def test_A7_deactivated_user_is_signed_out_and_gets_no_sandbox(driver2, evidence):
+    """A deactivated user (users.is_active, not billing) is signed out: 401, and no sandbox. Restored afterwards."""
     api_b = BrowserApi(driver2)
     ws_b = workspace_id_from_url(driver2)
     user_b = api_b.me().body["user"]["id"]
@@ -511,7 +568,5 @@ def test_A7_deactivated_account_gets_no_sandbox(driver2, evidence):
         db_write_own("UPDATE users SET is_active = 1 WHERE id = %s", (user_b,))
     rows = sandbox_rows_for_session(sid)
     record(evidence, "A7 deactivated", cont=[refused.status, refused.body], me=me.status, rows=rows, bindings=binding_count(sid))
-    assert refused.status in (401, 402), f"a deactivated account must be refused (got {refused.status})"
-    if refused.status == 402:
-        assert (refused.body or {}).get("code") == "billing_rejected"
-    assert rows == [] and binding_count(sid) == 0, "ensure = 0 for a deactivated account"
+    assert refused.status == 401 and me.status == 401, f"a deactivated user is signed out (got {refused.status})"
+    assert rows == [] and binding_count(sid) == 0, "ensure = 0 for a deactivated user"

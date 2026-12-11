@@ -244,7 +244,7 @@ def sandbox_rows_for_session(session_id: str) -> list[dict]:
     conn = _db_connect()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, status, provider_ref, last_active_at, status_detail FROM sandbox_instances WHERE session_id = %s", (session_id,))
+            cur.execute("SELECT id, status, provider_ref, last_active_at, status_detail, release_reason FROM sandbox_instances WHERE session_id = %s", (session_id,))
             return list(cur.fetchall())
     finally:
         conn.close()
