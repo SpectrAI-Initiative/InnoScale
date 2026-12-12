@@ -37,6 +37,9 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 # Drizzle migrations run at control-plane startup (no Next instrumentation).
 COPY drizzle ./drizzle
+# Built-in skill definitions. ensureProjectDefaultSkills reads skills/ from the
+# process working directory on the first /api/skills request.
+COPY skills ./skills
 
 # The docker sandbox provider shells out to the docker CLI and the host socket.
 RUN apt-get update \
