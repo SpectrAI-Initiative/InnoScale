@@ -8,7 +8,7 @@ vi.mock("@/lib/db", () => ({ db: {} }));
 import { parseSkillMd } from "./skills-insert";
 
 describe("parseSkillMd on a built-in skill definition", () => {
-  it.each(["argument-analyst", "fallacy-detector", "formal-logic-solver"])(
+  it.each(["argument-audit", "argument-analyst", "fallacy-detector", "formal-logic-solver"])(
     "reads the vendored %s skill into a usable library entry",
     async (slug) => {
       const content = await fs.readFile(path.join(process.cwd(), "skills", slug, "SKILL.md"), "utf8");
