@@ -94,6 +94,21 @@ export type BindingAccess =
 export type BindingResult = { refusal: BindingRefusal } | { session: RuntimeSession; created: boolean };
 
 /**
+ * Whether `continue` should keep prior OpenCode session ids after the Broker
+ * placed a (possibly new) sandbox. Resume reuses the same box; restore and
+ * degraded-with-checkpoint still hold the previous OpenCode SQLite rows.
+ * A blank `fresh`/`degraded` without a checkpoint must start a new OpenCode session.
+ */
+export function keepsOpenCodeSessionIds(
+  placement?: Pick<SandboxPlacement, "runtimeStatus" | "checkpointId"> | null,
+): boolean {
+  const status = placement?.runtimeStatus;
+  if (status === "restored" || status === "resumed") return true;
+  if (status === "degraded" && placement?.checkpointId) return true;
+  return false;
+}
+
+/**
  * Proves that the caller may run `productSessionId` of `workspaceId` on the
  * runtime. Nothing is recorded; the runtime is not contacted.
  */
@@ -149,7 +164,7 @@ export async function ensureBinding(
     directory: placement?.directory ?? access.workspace.directory,
     sandboxId: placement?.sandboxId ?? options.runtime.sandboxId,
     runtimePin: placement?.runtimePin ?? options.runtime.pin,
-  }, { keepSessionIds: placement?.runtimeStatus === "restored" });
+  }, { keepSessionIds: keepsOpenCodeSessionIds(placement) });
   return { session, created: !access.existing };
 }
 

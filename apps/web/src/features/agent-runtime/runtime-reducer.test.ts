@@ -134,6 +134,13 @@ describe("agentRuntimeReducer", () => {
     expect(state).toMatchObject({ status: "starting", info: null, busySince: T0 + 5 });
   });
 
+  it("restores the host when the user continues an interrupted cold session", () => {
+    let state = agentRuntimeReducer(mountedApp(), { type: "runtime_changed", info: info({ state: "cold", opencodeSessionId: null }) });
+    expect(state).toMatchObject({ status: "cold", interrupted: true });
+    state = agentRuntimeReducer(state, { type: "continue", now: T0 + 5 });
+    expect(state).toMatchObject({ status: "restoring", info: null, busySince: T0 + 5, interrupted: true });
+  });
+
   function mountedApp(): AgentRuntimeState {
     let state = agentRuntimeReducer(initialAgentRuntimeState, { type: "settled", info: info() });
     state = agentRuntimeReducer(state, { type: "app_loaded", app: appOf("v2.4.2") });

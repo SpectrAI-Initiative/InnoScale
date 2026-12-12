@@ -38,6 +38,12 @@ export interface SandboxPlacement {
   directory?: string;
   /** Outcome reported by `broker.ensure` (used to detect replacement without restore). */
   runtimeStatus?: EnsureResult["runtimeStatus"];
+  /**
+   * Checkpoint id when L2 state was loaded for this placement. Present for
+   * `restored` and for `degraded` after a successful apply with verify gaps;
+   * absent when ensure fell through to a blank sandbox.
+   */
+  checkpointId?: string | null;
 }
 
 /**
@@ -236,6 +242,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
           runtimePin: ensured.runtimePin ?? runtime.pin,
           directory,
           runtimeStatus: ensured.runtimeStatus,
+          checkpointId: ensured.checkpointId,
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {

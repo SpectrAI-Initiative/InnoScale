@@ -3,6 +3,7 @@ import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
 import { loadConfig } from "../config";
 import { createMemoryDeps, cookieFor, type MemoryWorkspace } from "../testing/memory-deps";
+import { keepsOpenCodeSessionIds } from "./plugin";
 
 const originalAuthMode = process.env.AUTH_MODE;
 
@@ -50,6 +51,21 @@ const runtime = {
 };
 
 const gateway = { path: "/api/opencode", sessionHeader: "x-innoscale-session" };
+
+describe("keepsOpenCodeSessionIds", () => {
+  it("keeps ids for restore, resume, and degraded-with-checkpoint", () => {
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "restored", checkpointId: "cp_1" })).toBe(true);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "resumed" })).toBe(true);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded", checkpointId: "cp_partial" })).toBe(true);
+  });
+
+  it("clears ids for fresh or degraded without a checkpoint", () => {
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "fresh" })).toBe(false);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded", checkpointId: null })).toBe(false);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded" })).toBe(false);
+    expect(keepsOpenCodeSessionIds(undefined)).toBe(false);
+  });
+});
 
 describe("session binding", () => {
   let workspaces: MemoryWorkspace[];

@@ -4,17 +4,35 @@ import { ApiError, apiRequest } from "@/api/http";
  * Agent session metadata. The list and per-session names live in COS (L1) and
  * stay the product's only authority for the rail, cold opens and other browsers.
  *
- * The frontend no longer reads or writes transcript bodies here: the control
- * plane exports OpenCode snapshots to COS, and the official App reads them
- * through the Gateway. Only the one-time upload of pre-COS local history
- * (`migrateAgentSessions`) still sends legacy message bodies.
+ * Live chat normally reads OpenCode messages through the Gateway. The detail
+ * fetch below is only a cold-path fallback when Gateway returns an empty list
+ * after restore (e.g. blank sandbox with a prior L1 export). Legacy UIMessage
+ * bodies and the one-time `migrateAgentSessions` upload still use the same
+ * session record.
  */
+/** UIMessage / OpenCode message bodies; opaque to this client beyond display. */
+type LegacyMessage = Record<string, unknown>;
+
 export type AgentSession = {
   id: string;
   name: string;
   createdAt: string;
   updatedAt?: string;
   messageCount?: number;
+};
+
+/** L1 OpenCode export written by the control plane before idle/release. */
+export type OpenCodeTranscriptSnapshot = {
+  version: 1;
+  format: "opencode";
+  exportedAt: string;
+  messages: LegacyMessage[];
+  truncated?: boolean;
+};
+
+export type AgentSessionDetail = AgentSession & {
+  messages: LegacyMessage[];
+  opencode?: OpenCodeTranscriptSnapshot;
 };
 
 export type AgentSessionList = {
@@ -28,9 +46,6 @@ export type AgentSessionMutation = {
   activeSessionId: string;
 };
 
-/** UIMessage bodies written by the pre-COS frontend; opaque to this app. */
-type LegacyMessage = Record<string, unknown>;
-
 function collectionPath(workspaceId: string): string {
   return `/api/workspaces/${encodeURIComponent(workspaceId)}/agent-sessions`;
 }
@@ -41,6 +56,14 @@ function sessionPath(workspaceId: string, sessionId: string): string {
 
 export async function fetchAgentSessionList(workspaceId: string): Promise<AgentSessionList> {
   return apiRequest<AgentSessionList>(collectionPath(workspaceId));
+}
+
+/** Full session record including L1 transcript bodies (cold echo fallback). */
+export async function fetchAgentSessionDetail(
+  workspaceId: string,
+  sessionId: string,
+): Promise<AgentSessionDetail> {
+  return apiRequest<AgentSessionDetail>(sessionPath(workspaceId, sessionId));
 }
 
 export async function createAgentSession(

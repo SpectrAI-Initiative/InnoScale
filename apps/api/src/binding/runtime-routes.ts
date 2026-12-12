@@ -15,7 +15,13 @@ import {
 } from "../gateway/upstream";
 import type { RuntimeSession } from "../runtime-sessions";
 import { mayAccessBinding } from "./access";
-import { ensureBinding, resolveAccess, type BindingPluginOptions, type BindingRefusal } from "./plugin";
+import {
+  ensureBinding,
+  keepsOpenCodeSessionIds,
+  resolveAccess,
+  type BindingPluginOptions,
+  type BindingRefusal,
+} from "./plugin";
 
 /** The runtime switch and addresses the frontend starts from. */
 export interface RuntimeRoutesOptions extends BindingPluginOptions {
@@ -238,11 +244,12 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
 
     let bindingSession = result.session;
     // A dead sandbox replaced without L2 checkpoint restore no longer owns its old OpenCode SQLite rows.
+    // Restored / resumed / degraded-with-checkpoint still carry those rows — keep the ids.
     if (
       placement &&
       previousSandboxId &&
       previousSandboxId !== placement.sandboxId &&
-      placement.runtimeStatus !== "restored" &&
+      !keepsOpenCodeSessionIds(placement) &&
       bindingSession.opencodeSessionIds.length > 0
     ) {
       bindingSession = await options.runtimeSessions.updateSessionIds(bindingSession.id, () => []);

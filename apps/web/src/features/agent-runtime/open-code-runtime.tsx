@@ -113,6 +113,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
         content = runtime.info?.opencodeSessionId && USE_NATIVE_CHAT ? (
           <OpencodeChat
+            // Remount on every product/OpenCode session pair so a rail switch
+            // cannot reuse the previous transcript or a half-finished COS seed.
+            key={`${sessionId}:${runtime.info.opencodeSessionId}`}
             serverUrl={gatewayUrl}
             sessionId={runtime.info.opencodeSessionId}
             // The route's session is the product session the Gateway knows the binding by.
@@ -145,7 +148,10 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             kind="notice"
             title={t("coldTitle")}
             body={t(runtime.interrupted ? "coldInterruptedBody" : "coldBody")}
-            action={{ label: t("coldAction"), onClick: runtime.continueSession }}
+            action={{
+              label: t(runtime.interrupted ? "coldRestoreAction" : "coldAction"),
+              onClick: runtime.continueSession,
+            }}
           />
         );
         break;

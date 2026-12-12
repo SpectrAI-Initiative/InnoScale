@@ -164,7 +164,14 @@ export function agentRuntimeReducer(state: AgentRuntimeState, action: AgentRunti
     case "open":
       return { ...initialAgentRuntimeState, busySince: action.now, online: state.online };
     case "continue":
-      return { ...initialAgentRuntimeState, status: "starting", busySince: action.now, online: state.online, interrupted: state.interrupted };
+      // Interrupted cold → restore the previous host; first-time cold → start one.
+      return {
+        ...initialAgentRuntimeState,
+        status: state.interrupted ? "restoring" : "starting",
+        busySince: action.now,
+        online: state.online,
+        interrupted: state.interrupted,
+      };
     case "progress":
       return { ...progressState(action.info, state.busySince), online: state.online, interrupted: state.interrupted };
     case "settled":

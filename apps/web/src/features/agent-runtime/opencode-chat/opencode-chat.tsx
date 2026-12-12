@@ -40,9 +40,11 @@ import {
   Zap,
 } from "lucide-react";
 import { useLocale, useTranslations } from "@/i18n";
+import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
 import { installGatewayWatch, type GatewaySignal } from "../gateway-watch";
+import { mergeApiMessages, toDisplayOrder } from "./message-order";
 import "./opencode-chat.css";
 
 /**
@@ -210,6 +212,19 @@ function parseToolPart(part: Record<string, unknown>): { tool: string; state: st
   return { tool, state: status, detail, result, duration };
 }
 
+/** Reasoning text may live on `text`, `reasoning`, or nested content parts. */
+function reasoningText(part: Record<string, unknown>): string {
+  return (
+    text(part.text)
+    || text(part.reasoning)
+    || text(record(part.delta).text)
+    || asArray(part.content)
+      .map((c) => text(record(c).text) || text(record(c).reasoning))
+      .filter(Boolean)
+      .join("\n")
+  );
+}
+
 function normalizeBlocks(raw: Record<string, unknown>, id: string): ChatBlock[] {
   const parts = Array.isArray(raw.parts) ? raw.parts : raw.content;
   const list = asArray(parts);
@@ -217,8 +232,8 @@ function normalizeBlocks(raw: Record<string, unknown>, id: string): ChatBlock[] 
   for (let i = 0; i < list.length; i += 1) {
     const part = record(list[i]);
     const type = text(part.type);
-    const body = text(part.text);
-    if (type === "reasoning") {
+    if (type === "reasoning" || type === "thinking") {
+      const body = reasoningText(part);
       if (body) blocks.push({ id: `${id}-r${i}`, type: "reasoning", text: body });
     } else if (type === "tool" || type === "tool_use" || type === "tool_call") {
       const parsed = parseToolPart(part);
@@ -232,8 +247,9 @@ function normalizeBlocks(raw: Record<string, unknown>, id: string): ChatBlock[] 
         result: parsed.result,
         duration: parsed.duration,
       });
-    } else if (body) {
-      blocks.push({ id: `${id}-p${i}`, type: "text", text: body });
+    } else {
+      const body = text(part.text);
+      if (body) blocks.push({ id: `${id}-p${i}`, type: "text", text: body });
     }
   }
   // Old-format user messages carry a top-level `text` and no parts/content.
@@ -286,11 +302,17 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
   if (error && error.length > MAX_ERROR_CHARS) error = `${error.slice(0, MAX_ERROR_CHARS)}…`;
 
   // Newer builds put the timestamp on `info.time`, older ones on the message.
+  // `time` may itself be a number (epoch ms) rather than `{ created }`.
   const time = record(item.time);
   const infoTime = record(info.time);
-  const created = time.created ?? infoTime.created ?? info.timeCreated;
+  const created =
+    time.created
+    ?? infoTime.created
+    ?? info.timeCreated
+    ?? (typeof item.time === "number" ? item.time : undefined)
+    ?? (typeof info.time === "number" ? info.time : undefined);
   const sortTime = typeof created === "number" ? created : Date.parse(text(created));
-  const completedRaw = time.completed ?? infoTime.completed;
+  const completedRaw = time.completed ?? infoTime.completed ?? info.timeCompleted;
   const completed = typeof completedRaw === "number" ? completedRaw : undefined;
   const finish = text(item.finish) || text(info.finish) || undefined;
   const model = text(record(item.model).id) || text(record(info.model).id) || undefined;
@@ -327,18 +349,20 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
 }
 
 /**
- * The Gateway message list is newest-first. Display order must be strictly
- * chronological (newest at the BOTTOM), so reverse the API array rather than
- * sorting on best-effort timestamps or id lexicography: the latter used to
- * hoist optimistic `local-…` messages above every `msg_…` history row.
+ * Display order is chronological (oldest at top / newest at the BOTTOM).
+ *
+ * Pairing is already correct in the API/COS list — only the overall direction
+ * may be newest-first. `toDisplayOrder` reverses once when needed and never
+ * re-sorts by role (that used to turn U,A,U,A into U,U,A,A and merge replies).
  *
  * NOTE: narrative text from every agent step is kept as visible body text and
  * appended in order (see mergeTurns). Earlier we demoted intermediate text to
  * folded reasoning, which made the conclusion swap as each new step arrived —
  * the user saw prior notes "disappear". The transcript must only ever grow.
  */
-function orderFromApi(apiNewestFirst: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const ordered = [...apiNewestFirst].reverse();
+function orderFromApi(apiMessages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  // Merge first: a short live Gateway window must not wipe a longer COS seed.
+  const ordered = mergeApiMessages(previous, apiMessages);
   const seen = new Set(ordered.map((message) => message.id));
   // A real user message echoed by the server carries the same text as the
   // optimistic `local-…` placeholder. Treat those as delivered so the
@@ -1072,7 +1096,15 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
     (group) => group.kind === "text" && group.blocks.some((b) => b.text.trim()),
   );
   const hasSteps = groups.some((group) => group.kind === "reasoning" || group.kind === "tools");
-  const settled = message.finish === "stop" || !!forceSettled;
+  // Restored history often lacks `finish:"stop"`. Once we are not streaming,
+  // any visible conclusion counts as settled so the label is 「结论」 and the
+  // action bar can appear — otherwise every cold echo stuck on 「思考记录」.
+  const settled =
+    message.finish === "stop"
+    || message.finish === "length"
+    || !!forceSettled
+    || !!message.completed
+    || (!streaming && hasConclusion);
   const finished = settled && !streaming;
   // While the turn is live, show the thinking indicator throughout — even if a
   // partial answer has begun streaming. It disappears only when fully settled.
@@ -1277,6 +1309,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // `session.idle` or a partial `finish:"stop"` and then growing again when
   // the agent emits the real conclusion a few seconds later.
   const settledTurnRef = useRef(0);
+  // Cold-path: seed once from COS L1 when Gateway returns an empty transcript
+  // after restore (blank sandbox still has the product session's export).
+  const cosSeededRef = useRef(false);
   const turnActiveRef = useRef(false);
   // Timestamp of the last observed content change (SSE part or poll update).
   // Settle requires `finish:"stop"` AND no change for QUIET_MS.
@@ -1315,16 +1350,47 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastContentAtRef.current = Date.now();
   }, []);
 
+  const seedFromCos = useCallback(async (): Promise<ChatMessage[]> => {
+    if (!workspaceId || !productSessionId) return [];
+    try {
+      const detail = await fetchAgentSessionDetail(workspaceId, productSessionId);
+      // L1 export is order=asc; legacy bodies are chronological. Direction is
+      // normalized later by toDisplayOrder (reverse once if newest-first).
+      const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
+      return asArray(raw).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+    } catch {
+      return [];
+    }
+  }, [workspaceId, productSessionId]);
+
   const refresh = useCallback(async () => {
-    const url = `${baseRef.current}/session/${encodeURIComponent(sessionId)}/message`;
+    // Prefer asc so the list is already chronological; if a pin still returns
+    // newest-first, toDisplayOrder reverses once without breaking alternation.
+    const url = `${baseRef.current}/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`;
     try {
       const response = await fetch(url, {
         headers: { Accept: "application/json", "x-innoscale-session": productSessionId },
         credentials: "same-origin",
       });
-      if (!response.ok) return;
-      const payload: unknown = await response.json();
-      const list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+      let list: ChatMessage[] = [];
+      if (response.ok) {
+        const payload: unknown = await response.json();
+        list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+      }
+
+      // Keep a prior COS seed when Gateway is still empty (fresh/degraded /
+      // 404 on a kept-but-missing OpenCode id). Once Gateway returns real
+      // messages, they take over.
+      if (list.length === 0 && messagesRef.current.length > 0) {
+        setLoaded(true);
+        return;
+      }
+
+      if (list.length === 0 && !cosSeededRef.current) {
+        cosSeededRef.current = true;
+        list = await seedFromCos();
+      }
+
       const next = orderFromApi(list, messagesRef.current);
       const changed = !sameMessages(messagesRef.current, next);
       // Once a turn has settled, freeze the transcript: the action bar and
@@ -1349,9 +1415,18 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       }
       setLoaded(true);
     } catch {
-      // A transient poll failure is not worth a toast; the next tick retries.
+      // A transient poll failure is not worth a toast; still try COS once so
+      // switching onto a session whose sandbox is not ready yet can echo history.
+      if (!cosSeededRef.current && messagesRef.current.length === 0) {
+        cosSeededRef.current = true;
+        const seeded = await seedFromCos();
+        if (seeded.length > 0) {
+          setMessages(orderFromApi(seeded, []));
+        }
+        setLoaded(true);
+      }
     }
-  }, [sessionId, productSessionId, noteTurnActivity]);
+  }, [sessionId, productSessionId, seedFromCos, noteTurnActivity]);
 
   useEffect(() => {
     // serverUrl is the Gateway's same-origin path (`/api/opencode`). Keep it
@@ -1366,6 +1441,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setTurnActive(false);
     setInterruptedTurn(0);
     settledTurnRef.current = 0;
+    cosSeededRef.current = false;
     lastContentAtRef.current = 0;
     turnStartRef.current = 0;
     const element = scrollRef.current;
@@ -1409,8 +1485,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (text(part.sessionID) !== sessionId) return;
       const partType = text(part.type);
       const isTool = partType === "tool" || partType === "tool_use" || partType === "tool_call";
-      if (partType !== "text" && partType !== "reasoning" && !isTool) return;
-      const body = text(part.text);
+      const isReasoning = partType === "reasoning" || partType === "thinking";
+      if (partType !== "text" && !isReasoning && !isTool) return;
+      const body = isReasoning ? reasoningText(part) : text(part.text);
       if (!isTool && !body) return;
       const partId = text(part.id) || `${partType}-0`;
       const messageID = text(part.messageID) || "live";
@@ -1429,7 +1506,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           duration: parsed.duration,
         });
       } else {
-        current.blocks.set(partId, { id: `live-${partId}`, type: partType, text: body });
+        current.blocks.set(partId, {
+          id: `live-${partId}`,
+          type: isReasoning ? "reasoning" : "text",
+          text: body,
+        });
       }
       liveRef.current = current;
       setLive({ messageID, blocks: [...current.blocks.values()], time: current.time });
@@ -1507,13 +1588,15 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // An answer counts as in-flight while its POST is pending OR while the latest
   // assistant turn has not reported a completion timestamp. This keeps the live
   // duration ticking through polling, not just during the short POST window.
+  // `time===0` means "unknown" (COS/Gateway omitted it) — never treat that as
+  // an in-flight turn, or restored history stays stuck on Stop / 「思考记录」.
   const assistantInFlight =
     !!lastMessage &&
     lastMessage.role === "assistant" &&
     !lastMessage.completed &&
     !lastMessage.error &&
-    // Safety valve: a stale turn with no completion never blocks sending forever.
-    (!lastMessage.time || Date.now() - lastMessage.time < 5 * 60 * 1000);
+    lastMessage.time > 0 &&
+    Date.now() - lastMessage.time < 5 * 60 * 1000;
   // Some relays finish synchronously, so the poll never shows an in-flight
   // Safety valve: if neither SSE `session.idle` nor a terminal poll arrives
   // (dropped stream / wedged sandbox), never leave the UI stuck in "thinking"

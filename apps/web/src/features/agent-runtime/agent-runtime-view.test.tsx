@@ -540,7 +540,7 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(document.getElementById("opencode-slot")).toBeNull();
     expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("沙箱已回收");
 
-    fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "恢复云主机并继续对话" }));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
   });
 
