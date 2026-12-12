@@ -247,11 +247,9 @@ def setup_prompt(case: str) -> str:
         "Run exactly this one shell command and show its raw output, nothing else:\n"
         f"mkdir -p /workspace/.archive/{stamp} && find /workspace -mindepth 1 -maxdepth 1 {keep} "
         f"-exec mv -t /workspace/.archive/{stamp} {{}} + ; "
-        # stage-case.py copies with shutil.copy, whose chmod the COS (virtiofs) workspace mount
-        # refuses (EPERM); copyfile writes the same bytes without it.
-        "python3 -c \"import runpy, shutil, sys; shutil.copy = shutil.copyfile; "
-        f"sys.argv = ['stage-case.py', '{IMAGE_CASES}/{case}', '/workspace']; "
-        "runpy.run_path('/opt/innoscale/bio-harness/stage-case.py', run_name='__main__')\" && ls -la /workspace"
+        # v2.4.3-bio10 copied with shutil.copy, whose chmod the COS (virtiofs) workspace mount
+        # refuses (EPERM). bio11 copies without it, so the image's own script is used as it ships.
+        f"python3 /opt/innoscale/bio-harness/stage-case.py {IMAGE_CASES}/{case} /workspace && ls -la /workspace"
     )
 
 
