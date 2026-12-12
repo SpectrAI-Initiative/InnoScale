@@ -26,6 +26,22 @@ describe("parseSkillMd on a built-in skill definition", () => {
     }
   );
 
+  it("parses every bundled skill directory into a usable library entry", async () => {
+    const root = path.join(process.cwd(), "skills");
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+    expect(dirs.length).toBeGreaterThan(200);
+    for (const slug of dirs) {
+      const content = await fs.readFile(path.join(root, slug, "SKILL.md"), "utf8");
+      const parsed = parseSkillMd(content, slug);
+      // The library would show a folded `description: >` block as the text ">".
+      expect(parsed, slug).not.toBeNull();
+      expect(parsed?.slug, slug).toBe(slug);
+      expect((parsed?.description ?? "").length, slug).toBeGreaterThan(7);
+      expect(parsed?.description, slug).not.toMatch(/^\s*>/);
+    }
+  });
+
   it("reads the vendored aigc-reduce skill into a usable library entry", async () => {
     const content = await fs.readFile(path.join(process.cwd(), "skills", "aigc-reduce", "SKILL.md"), "utf8");
 
