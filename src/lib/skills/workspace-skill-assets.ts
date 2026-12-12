@@ -5,6 +5,7 @@ import { resolvePathWithinRoots } from "@/lib/files/canonical-path";
 export const PROJECT_SKILLS_DIRECTORY = path.join(process.cwd(), "skills");
 
 const PACKAGED_SKILLS = new Set([
+  "aigc-reduce",
   "citation-management",
   "experimental-design",
   "humanizer-paper",
