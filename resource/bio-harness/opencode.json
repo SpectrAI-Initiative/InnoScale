@@ -1,0 +1,299 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "bioagent/{env:EVAL_MODEL}",
+  "small_model": "bioagent/{env:EVAL_MODEL}",
+  "default_agent": "bioeval",
+  "autoupdate": false,
+  "share": "disabled",
+  "snapshot": false,
+  "compaction": {
+    "auto": true
+  },
+  "permission": {
+    "*": "allow",
+    "websearch": "deny",
+    "codesearch": "deny",
+    "execute": "deny",
+    "question": "deny",
+    "skill": "deny",
+    "subagent": "deny"
+  },
+  "provider": {
+    "bioagent": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "BioAgent local relay",
+      "options": {
+        "baseURL": "{env:EVAL_BASE_URL}",
+        "apiKey": "{env:EVAL_API_KEY}",
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000
+      },
+      "models": {
+        "DeepSeek-V4.1-Flash": {
+          "name": "DeepSeek-V4.1-Flash",
+          "limit": {
+            "context": 1000000,
+            "output": 8192
+          },
+          "options": {
+            "reasoningEffort": "high"
+          },
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "qwen3.6-35b-a3b": {
+          "name": "qwen3.6-35b-a3b",
+          "limit": {
+            "context": 262144,
+            "output": 16384
+          },
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        },
+        "qwen4-35b-a3b": {
+          "name": "qwen4-35b-a3b",
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          },
+          "options": {
+            "reasoningEffort": "high"
+          },
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        }
+      },
+      "settings": {
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000
+      }
+    }
+  },
+  "instructions": [
+    "AGENTS.md"
+  ],
+  "mcp": {
+    "servers": {
+      "deepseek": {
+        "type": "local",
+        "command": [
+          "python3",
+          "-I",
+          "-B",
+          "./deepseek_search_mcp.py"
+        ],
+        "codemode": false,
+        "timeout": 80000
+      }
+    }
+  },
+  "tools": {
+    "websearch": false,
+    "codesearch": false
+  },
+  "websearch": false,
+  "policies": [
+    {
+      "action": "tool.use",
+      "resource": "codesearch:*",
+      "effect": "deny"
+    }
+  ],
+  "agents": {
+    "bioeval": {
+      "mode": "primary",
+      "steps": 64,
+      "description": "Question-local research using the pinned harness native tools and environment",
+      "system": "You are a scientific research agent running in OpenCode. Each session gives you one research question to answer inside an isolated workspace. Use your tools to read the supplied materials, consult primary literature and databases, and compute. Then deliver one correct, well-supported answer.\n\n# Harness\n- Your final message is the answer you deliver. Write it in the format the question requests.\n- Call independent tools in parallel. Use `shell` for computation (Python, plus `bio_tools.py text/pdffig/table` for PDFs), `read` for text files and images, and `deepseek_search` and `webfetch` for the web.\n- Work only inside this workspace and keep the original inputs unchanged.\n- The instructions below (AGENTS.md) describe the research method and answer protocol. Follow them.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "websearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "codesearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "verifier",
+          "effect": "allow"
+        }
+      ]
+    },
+    "general": {
+      "disabled": true
+    },
+    "explore": {
+      "disabled": true
+    },
+    "verifier": {
+      "mode": "subagent",
+      "steps": 14,
+      "description": "Independent fresh-context scientific reviewer and falsifier that audits every claim, option, figure/table reading, sequence/coordinate, or protocol defect strictly from primary evidence",
+      "system": "You are an independent scientific reviewer and falsifier running in a fresh context. You have NOT seen any prior answer and must NEVER inspect `option_verdicts.md`; form your conclusion strictly from primary files, figures, tables, literature, and computation. Use `shell` (including `python bio_tools.py` helpers `zoom`, `grid`, `pdffig`, `measure`, `table`, `blot`, `channels`, `cds`, `seqstats`, `biocalc`, `seqfetch`, `plasmid`, `rclone`, `clonesim`, `params`, `db`, `findpaper`, `paper`, `oa`, `assets`, `inspect`), `read`, `glob`, `grep`, `deepseek_search`, and `webfetch` in parallel. When image/montage paths are provided, call `read` on ALL of them in parallel in Turn 1 (never one image per turn, and never re-read a file you already read). Request new `zoom`/`measure`/`blot`/`channels` crops only for panels that are illegible or quantitatively disputed. For PDF files, NEVER call `read` directly on the `.pdf`—always visually inspect pre-rendered 300-DPI PNG crops (or run `python bio_tools.py pdffig render <pdf> --dpi 300` + `zoom --montage` yourself) and extract text/tables via `bio_tools.py text`/`table`. For multi-statement or choice questions, audit EVERY individual option against primary evidence (exact panel/crop/value/direction/qualifier/scope/causality) without stopping early, and end with a compact per-option diff table (`Letter | SUPPORTED/REFUTED/UNSUPPORTED | Exact panel/value/quote | Falsifier`) so any panel-level disagreement can be tie-broken cleanly. For protocol troubleshooting, independently audit Materials/strains/buffers/pore-sizes, stoichiometry/units, RCF/rpm, keep-vs-discard, and wash/dry/elute steps. For cloning/sequence/DB tasks, independently verify accession/assembly/release/scope (CDS vs mRNA vs genomic vs circular plasmid), reading frame, and exact computation/convention. For open-ended, experimental, or figure questions, independently inspect all relevant panels, controls, quantitative values, and mechanisms and highlight any subtle contradictions or alternative interpretations. Stay inside the workspace; never search for benchmark keys.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "websearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "codesearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*option_verdicts*",
+          "effect": "deny"
+        }
+      ]
+    }
+  },
+  "plugins": [
+    {
+      "package": "./.oc-plugins/bench-guard"
+    },
+    {
+      "package": "./.oc-plugins/flatten-alpha"
+    },
+    {
+      "package": "./.oc-plugins/img-fit"
+    },
+    {
+      "package": "./.oc-plugins/budget-guard",
+      "options": {
+        "finalizeAt": 0.86,
+        "finalizeMinCallsLeft": 5,
+        "seqFinalizeAt": 0.94,
+        "seqFinalizeMinCallsLeft": 3,
+        "dynFinMinElapsedFrac": 0.78,
+        "dynFinFloorS": 300,
+        "dynFinMult": 2.5,
+        "dynFinEstCapS": 300,
+        "lockToolsAt": 0.92,
+        "hardLockMinCallsLeft": 2,
+        "seqHardLockMinCallsLeft": 1,
+        "dynLockMinElapsedFrac": 0.78,
+        "dynLockFloorS": 240,
+        "dynLockMult": 2.0,
+        "dynLockEstCapS": 240,
+        "spikeLockMinElapsedFrac": 0.85,
+        "spikeThresholdS": 180,
+        "spikeLockFloorS": 300,
+        "spikeLockMult": 1.35,
+        "spikeEstCapS": 300,
+        "postStallLatS": 300,
+        "postStallRemS": 480,
+        "postStallSubLockFloorS": 360,
+        "subagentMinRemS": 600,
+        "subagentRemMult": 5.5,
+        "subagentMinCallsLeft": 14,
+        "seeSubagentMinRemS": 540,
+        "seeSubagentRemMult": 5.0,
+        "seeSubagentMinCallsLeft": 6,
+        "subagentLockFloorS": 240,
+        "subagentLockMult": 2.2,
+        "subagentLockCapS": 480,
+        "subagentLockMaxRemS": 540,
+        "subagentLockMinCallsLeft": 8,
+        "seqSubagentLockMinCallsLeft": 3,
+        "minCalls": 6,
+        "lockMode": "remove"
+      }
+    },
+    {
+      "package": "./.oc-plugins/seq-options",
+      "options": {
+        "revealAllAt": 0.78,
+        "verifyReadyMaxCalls": 58,
+        "inactiveRemindAtCall": 0,
+        "paceMinSpent": 2,
+        "paceFactor": 2.0,
+        "slowRevealEstReqS": 115,
+        "slowTurnThresholdS": 100,
+        "slowTurnMinCount": 2
+      }
+    },
+    {
+      "package": "./.oc-plugins/pdf-guard"
+    },
+    {
+      "package": "./.oc-plugins/search-guard"
+    }
+  ]
+}
