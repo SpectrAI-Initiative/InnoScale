@@ -8,6 +8,24 @@ vi.mock("@/lib/db", () => ({ db: {} }));
 import { parseSkillMd } from "./skills-insert";
 
 describe("parseSkillMd on a built-in skill definition", () => {
+  it.each(["argument-analyst", "fallacy-detector", "formal-logic-solver"])(
+    "reads the vendored %s skill into a usable library entry",
+    async (slug) => {
+      const content = await fs.readFile(path.join(process.cwd(), "skills", slug, "SKILL.md"), "utf8");
+
+      const parsed = parseSkillMd(content, slug);
+
+      expect(parsed?.slug).toBe(slug);
+      expect(parsed?.name).toBe(slug);
+      // The frontmatter parser reads flat single-line keys only: upstream's
+      // folded `description: >` block would reach the library as the text ">".
+      expect((parsed?.description ?? "").length).toBeGreaterThan(100);
+      expect(parsed?.description).not.toMatch(/^\s*>/);
+      expect(parsed?.systemPrompt?.length ?? 0).toBeGreaterThan(1000);
+      expect(parsed?.systemPrompt).not.toContain("~/.claude");
+    }
+  );
+
   it("reads the vendored aigc-reduce skill into a usable library entry", async () => {
     const content = await fs.readFile(path.join(process.cwd(), "skills", "aigc-reduce", "SKILL.md"), "utf8");
 
