@@ -71,7 +71,7 @@ describe("useAgentSessions", () => {
       sessions: [{ id: "local-1", name: "Local", createdAt: "2026-10-01T00:00:00.000Z", messages: [{ id: "m1", role: "user" }] }],
       activeSessionId: "local-1",
     });
-    expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]);
+    await waitFor(() => expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]));
   });
 
   it("does not upload a cached list of empty sessions, even while every server session is empty", async () => {
@@ -84,7 +84,7 @@ describe("useAgentSessions", () => {
     await waitFor(() => expect(result.current.hydrated).toBe(true));
 
     expect(migrate).not.toHaveBeenCalled();
-    expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]);
+    await waitFor(() => expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]));
   });
 
   it("does not upload anything when the server already has sessions", async () => {
@@ -108,7 +108,7 @@ describe("useAgentSessions", () => {
     const { result } = renderHook(() => useAgentSessions("ws-1"));
     await waitFor(() => expect(result.current.hydrated).toBe(true));
 
-    expect(result.current.error).toBe("Request failed: /api/workspaces/ws-1/agent-sessions 503");
+    await waitFor(() => expect(result.current.error).toBe("Request failed: /api/workspaces/ws-1/agent-sessions 503"));
     expect(result.current.sessions.map((session) => session.id)).toEqual(["ses-a", "ses-b"]);
 
     act(() => result.current.retry());
