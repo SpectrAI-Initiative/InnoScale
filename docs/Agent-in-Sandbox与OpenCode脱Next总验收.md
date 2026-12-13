@@ -1,16 +1,18 @@
-# InnoScale Agent-in-Sandbox · OpenCode · 前端脱 Next 总验收
+# InnoScale Agent-in-Sandbox · OpenCode · SPA 总验收（历史）
 
-本文是 **Agent 进沙箱 + OpenCode Runtime 镜像 + 前端 SPA 重构 + 清理遗留 Next.js** 的**唯一出门条权威**：架构边界、联调门禁、功能/性能验收、退役清单、Daily 切流签收。
+> **地位**：改造期出门条档案。**现行运行拓扑以 [架构.md](./架构.md) 为准**；本地/线上起法见 [开发说明.md](./开发说明.md)。下文保留当时的签收清单与性能门槛（§7），不再作为日常开发合同。
 
-- **架构权威（冲突时）**  
-  - 执行引擎、线协议、源码 pin、脱 Next、删除 `plugins/` → [`InnoScale-OpenCode-Runtime改造需求.md`](./InnoScale-OpenCode-Runtime改造需求.md)  
+本文曾是 **Agent 进沙箱 + OpenCode Runtime 镜像 + 前端 SPA 重构** 的出门条：架构边界、联调门禁、功能/性能验收、退役清单、Daily 切流签收。
+
+- **对照文档**  
+  - 执行引擎、线协议、源码 pin、删除 `plugins/` → [`InnoScale-OpenCode-Runtime改造需求.md`](./InnoScale-OpenCode-Runtime改造需求.md)  
   - 沙箱配额、生命周期、L0–L3、Broker → [`InnoScale-Sandbox弹性扩容需求.md`](./InnoScale-Sandbox弹性扩容需求.md)  
   - Credit 账本 / TokenHub / OneID 产品原则 → [`计费与Daily总验收.md`](./计费与Daily总验收.md)（账本条款仍以该文为准；本文只验「资格门闩如何挡住 ensure」）  
   - 官方 App 构建物合同 → [`OpenCode-App构建物交接.md`](./OpenCode-App构建物交接.md)  
   - 前端壳与 mock 场景 → [`apps/web/README.md`](../apps/web/README.md)  
   - 运行时冒烟与本地起法 → [`开发说明.md`](./开发说明.md)「Agent 运行时：OpenCode」
 - **分支基线**：`local/opencode-runtime-billing-accept`（远程同名；父提交 `feature/opencode-runtime` `fc3da59` + 计费合入）。
-- **验收环境**：本机 Daily `http://127.0.0.1:3000`（或生产形态 Compose：Nginx → `apps/web` 静态 + `apps/api` + Gateway；同域 `/auth` → daily Keycloak；业务 / 计费 MySQL；COS daily 桶；AGS 沙箱）。**无预发。未签收前不对生产切流。**
+- **验收环境**：本机 Daily `http://127.0.0.1:3000`（或生产形态 Compose：Nginx → `apps/web` 静态 + `apps/api` + Gateway；同域 `/auth` → daily Keycloak；业务 / 计费 MySQL；COS daily 桶；AGS 沙箱）。
 - **原则**：每一步以**用户能感知的结果**为准；工程绿灯只是前提，不是签收本身。
 
 ---

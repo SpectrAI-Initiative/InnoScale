@@ -376,15 +376,12 @@ if ([string]::IsNullOrWhiteSpace($env:INNOSCALE_PLATFORM)) {
   Write-Host "==> INNOSCALE_PLATFORM=$($env:INNOSCALE_PLATFORM) (engine arch=$engineArch)"
 }
 
-# Prefer CCR pull (then local build). Short names like innoscale-base resolve to
-# docker.io/library/... and some registry mirrors reject them — publish a
-# localhost/ alias so BuildKit uses the local image without a registry lookup.
+# Prefer CCR pull (then local build). ensure-base returns localhost/<tag> so
+# BuildKit does not mis-resolve bare innoscale-base:* via docker.io mirrors.
 $ensureOut = & (Join-Path $PSScriptRoot "docker-ensure-base.ps1")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $BaseImage = ($ensureOut | Select-Object -Last 1).ToString().Trim()
-$BaseAlias = if ($BaseImage.StartsWith("localhost/")) { $BaseImage } else { "localhost/$BaseImage" }
-docker tag $BaseImage $BaseAlias | Out-Null
-$env:BASE_IMAGE = $BaseAlias
+$env:BASE_IMAGE = $BaseImage
 Write-Host "==> using local build image BASE_IMAGE=$($env:BASE_IMAGE)"
 
 $agentRuntime = Read-EnvMap $EnvFile

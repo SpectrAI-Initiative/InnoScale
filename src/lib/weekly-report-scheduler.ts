@@ -2,9 +2,10 @@
  * Server-side weekly report scheduler.
  *
  * Uses setTimeout chain to fire every Friday at noon (12:00) and generate
- * weekly reports for all workspaces. Initialized once from instrumentation.ts.
+ * weekly reports for all workspaces. Call `startWeeklyReportScheduler()` once
+ * from process startup.
  *
- * Uses globalThis singleton pattern to survive HMR.
+ * Uses globalThis singleton pattern to survive hot reload.
  */
 
 const globalForScheduler = globalThis as unknown as {

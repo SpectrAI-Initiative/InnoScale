@@ -1,6 +1,6 @@
 # @innoscale/api
 
-InnoScale 的控制面：Agent 会话运行在 OpenCode 2.4.3 上时，由这里提供模型中转、会话绑定和 Gateway。独立进程，不依赖 Next.js，复用仓库 `src/lib` 里不依赖 Next 的模块。
+InnoScale 的控制面：Agent 会话运行在 OpenCode 2.4.3 上时，由这里提供模型中转、会话绑定和 Gateway。独立 Fastify 进程，复用仓库 `src/lib` 里与传输无关的模块。
 
 OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在的翻译桥接已删除，原因见 `docs/开发说明.md` 的「Agent 运行时：OpenCode」一节。
 
@@ -18,9 +18,7 @@ OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在�
 | `src/smoke/` | 冒烟用的控制面入口：内存版的用户、工作区和绑定，由 `scripts/opencode-smoke.sh` 构建到 `dist-smoke`；不进镜像。`pages.ts` 另外答前端工作区页面要的几个接口（`browser` 模式用），`probe-app/` 是顶替官方 App 的探针页面（按 2.1.4 的协议说话，没有构建步骤） |
 | `src/testing/` | 内存版依赖、假 OpenCode 和前后端共用的响应样例 `fixtures/agent-runtime.json`（`apps/web` 的测试也读它），测试用；不进镜像 |
 
-`AGENT_RUNTIME=opencode` 时 `index.ts` 才装配依赖并注册会话运行时接口、绑定接口和 Gateway；`legacy` 下只有 `/health` 和模型中转，不连数据库。
-
-Next 侧：`src/lib/agent-runtime.ts`（开关 `AGENT_RUNTIME`）。开关为 `opencode` 时，旧的 `POST /api/agent` 返回 501。
+控制面只支持 `AGENT_RUNTIME=opencode`（未设置时默认 `opencode`）。`index.ts` 装配依赖并注册会话运行时接口、绑定接口和 Gateway。`POST /api/agent` 返回 **410**。
 
 ## 命令
 
@@ -41,7 +39,7 @@ npm run dev                 # tsx watch，开发用
 | 变量 | 必需 | 说明 |
 |------|------|------|
 | `DATABASE_URL` | 是 | 与应用相同的 MySQL 连接串 |
-| `AGENT_RUNTIME` | 否 | `legacy`（默认）或 `opencode` |
+| `AGENT_RUNTIME` | 否 | 必须为 `opencode`（默认）；其它值启动失败 |
 | `OPENCODE_BASE_URL` | 否 | 默认 `http://opencode:4096` |
 | `OPENCODE_PASSWORD` | opencode 时 | sidecar 的 Basic 密码（用户名固定 `opencode`） |
 | `RELAY_KEY` | opencode 时 | sidecar 访问中转时出示的密钥 |

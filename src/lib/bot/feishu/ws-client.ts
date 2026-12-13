@@ -5,8 +5,8 @@
  * connection with Feishu, receiving events in real-time instead of through
  * HTTP webhooks.
  *
- * Started once via `startFeishuWSClient()` in instrumentation.ts when the
- * Next.js server boots.
+ * Call `startFeishuWSClient()` once from the process that should own the
+ * long connection (control-plane startup when Feishu WS mode is enabled).
  *
  * **Important**: The SDK's `WSClient.start()` resolves its promise *before*
  * the WebSocket connection is fully established (the internal `reConnect()`
@@ -38,7 +38,7 @@ type FeishuWsClientConstructor = new (options: {
 // Singleton guard (survives HMR in dev)
 // ---------------------------------------------------------------------------
 
-// Use globalThis to prevent multiple WSClient instances during Next.js HMR
+// Use globalThis to prevent multiple WSClient instances across hot reloads.
 const globalForFeishu = globalThis as unknown as {
   __feishuWsStarted?: boolean;
   __feishuWsClient?: FeishuWsClientLike;
@@ -159,7 +159,7 @@ function cleanupWsClient(reason: string, err?: unknown): void {
  * Start the Feishu WSClient long connection.
  *
  * Safe to call multiple times — only the first call creates the connection.
- * Uses globalThis to survive Next.js HMR reloads in development.
+ * Uses globalThis to survive hot reloads in development.
  */
 export function startFeishuWSClient(): void {
   if (globalForFeishu.__feishuWsStarted) {

@@ -2,7 +2,7 @@
   "name": "@innoscale/api",
   "version": "0.1.0",
   "private": true,
-  "description": "InnoScale control plane: model relay, session binding and the Gateway to the OpenCode runtime. Runs without Next.js.",
+  "description": "InnoScale control plane: model relay, session binding and the Gateway to the OpenCode runtime.",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"

@@ -96,6 +96,7 @@ host_path="$(read_env_value HOST_WORKSPACE_PATH)"
 host_path="${host_path:-/data/innoscale-pre/research}"
 mkdir -p "$host_path" 2>/dev/null || sudo mkdir -p "$host_path"
 
+# ensure-base returns localhost/<tag> for BuildKit-safe FROM resolution.
 base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
 export BASE_IMAGE="$base_image"
 echo "==> using BASE_IMAGE=$BASE_IMAGE"

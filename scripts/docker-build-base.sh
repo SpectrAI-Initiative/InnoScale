@@ -74,8 +74,15 @@ echo "[ok] $tag"
 docker image inspect "$tag" --format '{{.Id}} {{.Size}}'
 
 if [[ "$push" -eq 1 ]]; then
+  login="$root/scripts/docker-ccr-login.sh"
+  if [[ -f "$login" ]]; then
+    echo "==> ensuring CCR login before push"
+    bash "$login"
+  fi
   echo "==> tagging and pushing $remote"
   docker tag "$tag" "$remote"
   docker push "$remote"
+  short="${tag#localhost/}"
+  docker tag "$tag" "localhost/${short}" >/dev/null
   echo "[ok] pushed $remote"
 fi

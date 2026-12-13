@@ -5,6 +5,8 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
+        # Default short tag is Linux-safe (pre/online). Windows docker-up-local
+        # overrides with localhost/... so BuildKit does not hit docker.io mirrors.
         BASE_IMAGE: ${BASE_IMAGE:-innoscale-base:24.04-node24.22.3}
         NGINX_IMAGE: ${NGINX_IMAGE:-docker.1ms.run/library/nginx:stable-alpine}
     restart: unless-stopped

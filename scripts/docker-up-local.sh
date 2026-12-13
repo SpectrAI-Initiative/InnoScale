@@ -311,14 +311,10 @@ if [[ -z "${INNOSCALE_PLATFORM:-}" ]]; then
   echo "==> INNOSCALE_PLATFORM=$INNOSCALE_PLATFORM (engine arch=${engine_arch:-unknown})"
 fi
 
-# Prefer CCR pull (then local build) via docker-ensure-base. Short names resolve to
-# docker.io/library/... and some mirrors reject those lookups — use a localhost/
-# alias so BuildKit uses the local image without registry I/O.
+# Prefer CCR pull (then local build). ensure-base returns localhost/<tag> so
+# BuildKit does not mis-resolve bare innoscale-base:* via docker.io mirrors.
 base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
-base_alias="${base_image#localhost/}"
-base_alias="localhost/${base_alias}"
-docker tag "$base_image" "$base_alias" >/dev/null
-export BASE_IMAGE="$base_alias"
+export BASE_IMAGE="$base_image"
 echo "==> using local build image BASE_IMAGE=$BASE_IMAGE"
 
 agent_runtime="$(read_env_value AGENT_RUNTIME || true)"

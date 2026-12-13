@@ -11,9 +11,9 @@
 | 人 | [database.md](database.md) | MySQL / Drizzle 约定 |
 | 人 | [keycloak-local.md](keycloak-local.md) | 云上 daily/prod Keycloak，同域 `/auth` |
 | 人 | [计费与Daily总验收.md](计费与Daily总验收.md) | 计费设计与 Daily 验收权威 |
-| 人 | [Agent-in-Sandbox与OpenCode脱Next总验收.md](Agent-in-Sandbox与OpenCode脱Next总验收.md) | 沙箱 + 脱 Next 出门条 |
-| 人 | [InnoScale-Sandbox弹性扩容需求.md](InnoScale-Sandbox弹性扩容需求.md) | 需求稿（实现以架构.md / 验收为准） |
-| 人 | [InnoScale-OpenCode-Runtime改造需求.md](InnoScale-OpenCode-Runtime改造需求.md) | 需求稿（实现以架构.md / 验收为准） |
+| 人 | [Agent-in-Sandbox与OpenCode脱Next总验收.md](Agent-in-Sandbox与OpenCode脱Next总验收.md) | 历史出门条（沙箱 + OpenCode + SPA；改造已完成，现行看架构.md） |
+| 人 | [InnoScale-Sandbox弹性扩容需求.md](InnoScale-Sandbox弹性扩容需求.md) | 历史需求稿（实现以架构.md 为准） |
+| 人 | [InnoScale-OpenCode-Runtime改造需求.md](InnoScale-OpenCode-Runtime改造需求.md) | 历史需求稿（实现以架构.md 为准） |
 | Cursor | [AGENTS.md](../AGENTS.md) | 改代码约定 |
 
 `AGENTS.md` 必须留在仓库根目录，否则 Cursor 不会每轮自动加载。

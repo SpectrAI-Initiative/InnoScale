@@ -10,7 +10,7 @@ export interface RuntimePanelAction {
   onClick?: () => void;
   /** In-app destination, navigated without reloading the page. */
   linkTo?: string;
-  /** Full URL, e.g. the legacy app on another origin. */
+  /** Full URL for an external destination. */
   href?: string;
 }
 

@@ -4,7 +4,7 @@ InnoScale 的前端 SPA：登录态、工作区、会话 rail、设置，以及�
 
 - 包管理器 npm，Node `>=24`。根目录**不是** npm workspaces，所有命令都带 `npm --prefix apps/web`。
 - 根目录的 `tsc` / `eslint` / `vitest` 都跳过 `apps/`，本目录用自己的配置。
-- 代码从 `src/` 迁来，`@/…` 路径保持不变；`apps/web` 里没有任何 `next/*` 依赖（`next-themes` 是与框架无关的第三方库）。
+- 代码从共享树迁来，`@/…` 路径保持不变。主题库 `next-themes` 与框架无关，可继续使用。
 
 ## 目录
 
@@ -178,4 +178,4 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。
 - **旧面板里官方 App 没有对应物的功能**没有迁移，需要产品决定去留：Buddy 陪伴、记忆面板、费用显示、上下文压缩对话框、四种 agent 模式、技能斜杠补全。
 - 右侧文件预览（`?file=`）保留可用，但原先由旧聊天面板的「打开文件」触发，现在只能通过地址打开。
-- 产品 API（auth / workspaces / DR / 技能 / 文献等）已在 `apps/api`；Compose 无 Next 业务容器。细节见 `docs/架构.md`。
+- 产品 API（auth / workspaces / DR / 技能 / 文献等）在 `apps/api`。细节见 `docs/架构.md`。

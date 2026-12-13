@@ -64,8 +64,6 @@ export function suspendedRefusalBody(input: {
 /**
  * Control-plane eligibility: period free grant (idempotent) then hard gate on
  * ledger balance. Broker quota (429) is layered on by the caller when wired.
- *
- * Imports only Next-free billing modules so apps/api never pulls `next/*`.
  */
 export async function checkBillingEligibility(input: {
   auth: AuthContext;

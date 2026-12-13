@@ -130,6 +130,7 @@ echo "==> checking dependencies"
 assert_database_ready
 assert_oidc_issuer_ready
 
+# ensure-base returns localhost/<tag> for BuildKit-safe FROM resolution.
 base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
 export BASE_IMAGE="$base_image"
 echo "==> using BASE_IMAGE=$BASE_IMAGE"

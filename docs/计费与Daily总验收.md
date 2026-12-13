@@ -678,7 +678,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 
 | 编号 | 结果 | 证据（脱敏） |
 |------|------|--------------|
-| 部署/路由 | ✅ | 曾因 Windows tar 丢掉 `src/app/workspace/[workspaceId]` 致 404；改用 `scripts/pack-online-tree.py` 打包重建后工作区 200 |
+| 部署/路由 | ✅ | 曾因 Windows tar 丢掉 Next `src/app/workspace/[workspaceId]` 致 404；现产品入口为 `apps/web` + `apps/api`，预发/线上打包用 `scripts/pack-deploy-tree.py` |
 | 鉴权负向 | ✅ | `GET /api/billing/usage` 匿名/Bearer `isk_` → **401**；`/api/settings` 匿名 401；home/OIDC 200 |
 | 首赠 #1 | ✅ | `period_free_grant` +5000；`billing_period_grants` 一条 `2026-12 / period_free / 5000` |
 | TokenHub #5 | ✅ | `user_model_api_keys`：`ak-20261205-eae77a2a…`，encrypted_secret len=106，status=enable；UI 无 sk |

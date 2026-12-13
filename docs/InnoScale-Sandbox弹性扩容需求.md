@@ -1,6 +1,6 @@
 # InnoScale Sandbox / Agent in Sandbox 弹性扩容需求
 
-> **地位**：需求稿（设计意图）。**现行运行拓扑与代码分层以 [架构.md](./架构.md) 为准**；出门条以 [Agent-in-Sandbox与OpenCode脱Next总验收.md](./Agent-in-Sandbox与OpenCode脱Next总验收.md) 为准。  
+> **地位**：历史需求稿（设计意图）。**现行运行拓扑与代码分层以 [架构.md](./架构.md) 为准**；改造期出门条档案见 [Agent-in-Sandbox与OpenCode脱Next总验收.md](./Agent-in-Sandbox与OpenCode脱Next总验收.md)。  
 > **产品核心**：**Agent in Sandbox**——Agent 的执行生命在隔离沙箱里；沙箱可回收，但**上下文必须可离线持久化并可恢复**；稳定认知进入 **Agent Memory（可注入提示词的一等能力）**，而不是只靠 COS 对话 transcript，也不是现网几乎未闭环的 `notes`。  
 > **相关现状（需求起草时）**：工具曾在应用容器 `execInWorkspace`；工作区在 `/research`；**对话**在 COS。现行执行面已是控制面 Broker + OpenCode 沙箱（见架构.md）。  
 
@@ -8,7 +8,7 @@
 > **与 K8s 无关**：不依赖自建 Kubernetes / `K8S_*`。  
 > **选型结论（默认）**：腾讯云 **Agent 沙箱（AGS）** 优先；独享保障缺口时回退 **CVM**。详见 §4.2。  
 > **限免期配额**：每用户同时最多 **2** 台通用沙箱，规格固定 **4C / 8GiB / 10GiB**；**本阶段只交付到限免期能力**（§6）。定制模板 / 更大规格 / 付费扩容另开。  
-> **Runtime 引擎**：交互 Agent 执行引擎采用 OpenCode。源码留存、脱 Next、Gateway、官方 App 与删除 `plugins/` 见 [InnoScale-OpenCode-Runtime改造需求.md](./InnoScale-OpenCode-Runtime改造需求.md)。沙箱生命周期与配额仍以本文为准；与 OpenCode 文冲突时，会话执行引擎、流协议、源码寄存听 OpenCode 文。
+> **Runtime 引擎**：交互 Agent 执行引擎采用 OpenCode。源码留存、Gateway、官方 App 与删除 `plugins/` 见 [InnoScale-OpenCode-Runtime改造需求.md](./InnoScale-OpenCode-Runtime改造需求.md)。沙箱生命周期与配额仍以本文为准；与 OpenCode 文冲突时，会话执行引擎、流协议、源码寄存听 OpenCode 文。
 
 ---
 

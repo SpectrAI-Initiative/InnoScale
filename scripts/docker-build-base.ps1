@@ -4,6 +4,9 @@ param(
   [switch]$Push
 )
 $ErrorActionPreference = "Stop"
+if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $Root
 
@@ -49,10 +52,20 @@ Write-Host "[ok] $Tag"
 docker image inspect $Tag --format "{{.Id}} {{.Size}}"
 
 if ($Push) {
+  $login = Join-Path $PSScriptRoot "docker-ccr-login.ps1"
+  if (Test-Path $login) {
+    Write-Host "==> ensuring CCR login before push"
+    & $login
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
   Write-Host "==> tagging and pushing $Remote"
   docker tag $Tag $Remote
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   docker push $Remote
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  # Keep BuildKit-friendly local alias in sync with the short tag.
+  $short = $Tag
+  if ($short.StartsWith("localhost/")) { $short = $short.Substring("localhost/".Length) }
+  docker tag $Tag "localhost/$short" | Out-Null
   Write-Host "[ok] pushed $Remote"
 }
