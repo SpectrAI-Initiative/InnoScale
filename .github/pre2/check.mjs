@@ -1,3 +1,6 @@
+import { URL } from "node:url";
+import console from "node:console";
+import process from "node:process";
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
