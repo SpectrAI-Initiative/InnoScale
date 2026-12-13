@@ -1,0 +1,65 @@
+name: Pre2 CI
+run-name: "pre2 ${{ github.event_name }} ${{ github.event.pull_request.number || 0 }} ${{ github.event.pull_request.head.sha || github.sha }} ${{ github.event.pull_request.base.sha || github.sha }} ${{ github.sha }}"
+on:
+  pull_request:
+    branches: [che-0212/cicd-pipeline]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [che-0212/cicd-pipeline]
+permissions:
+  contents: read
+jobs:
+  gate:
+    if: >-
+      github.repository == 'SpectrAI-Initiative/InnoScale' &&
+      (github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.id == github.event.repository.id &&
+      !github.event.pull_request.draft &&
+      (contains(fromJSON('["che-0212/ci-test-a","che-0212/ci-test-b","che-0212/ci-test-c"]'), github.head_ref) ||
+       startsWith(github.head_ref, 'che-0212/ci-batch/'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: temporary-test-only
+          MYSQL_ROOT_HOST: "%"
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping -h 127.0.0.1" --health-interval=5s --health-timeout=4s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify candidate
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+            test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install
+        run: |
+          npm ci
+          npm --prefix apps/web ci
+          npm --prefix apps/api ci
+      - name: Type checks
+        run: |
+          npx --no-install tsc --noEmit
+          npm --prefix apps/web run typecheck
+          npm --prefix apps/api run typecheck
+      - name: ESLint, Vitest, MySQL migrations and isolation
+        env:
+          TEST_DATABASE_URL: mysql://root:temporary-test-only@127.0.0.1:3306/innoscale_test
+        run: node .github/pre2/check.mjs
+      - run: npm run build
+      - name: HTTPS and anonymous authentication
+        run: bash .github/pre2/gateway.sh
