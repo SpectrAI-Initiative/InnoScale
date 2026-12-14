@@ -1,0 +1,60 @@
+# 预发沙箱允许访问的域名。前导点表示连子域一起放行（squid dstdomain 语法）。
+# 这份名单是从 resource/bio-harness/bio_tools.py 里实际出现的 URL 抠出来的，
+# 不是拍脑袋列的。要加站点就往下加，然后 docker kill -s HUP innoscale-proxy。
+#
+# 被拒的请求会在 access.log 里留下 TCP_DENIED 和目标域名——缺哪个看日志就知道，
+# 不用猜。opencode 自带 websearch 的 provider（tinyfish）域名未知，就是这么找出来的。
+
+# —— 文献 / 检索 ——
+.ncbi.nlm.nih.gov
+.europepmc.org
+.ebi.ac.uk
+.openalex.org
+.crossref.org
+.unpaywall.org
+.semanticscholar.org
+.biorxiv.org
+.doi.org
+
+# —— 序列 / 结构 / 通路数据库 ——
+.uniprot.org
+.ensembl.org
+.ensemblgenomes.org
+.rcsb.org
+.kegg.jp
+.string-db.org
+.reactome.org
+.proteinatlas.org
+.encodeproject.org
+.regulomedb.org
+.gtexportal.org
+.opentargets.org
+.broadinstitute.org
+myvariant.info
+.jaspar.elixir.no
+.cziscience.com
+.humancellatlas.org
+.ucsc.edu
+.cngb.org
+.genomics.cn
+.wenglab.org
+
+# —— 专利 ——
+patents.google.com
+patentimages.storage.googleapis.com
+.patentsview.org
+.epo.org
+.surechembl.org
+
+# —— 出版商 / 全文与图表资源 ——
+.elifesciences.org
+.plos.org
+.springer.com
+.springernature.com
+.els-cdn.com
+
+# —— 工具 ——
+.addgene.org
+.snapgene.com
+github.com
+raw.githubusercontent.com
