@@ -9,7 +9,16 @@ services:
     volumes:
       - ./deploy/nginx/pre.conf:/etc/nginx/conf.d/default.conf:ro
       - ./deploy/nginx/upgrade.conf:/etc/nginx/conf.d/upgrade.conf:ro
+      - ./deploy/nginx/00-relay-ext.conf.template:/etc/nginx/templates/00-relay-ext.conf.template:ro
       - ./deploy/tls-pre:/etc/nginx/tls:ro
+    environment:
+      # 外部 Relay 入口的鉴权。两个都留空 = 关闭（白名单只剩 default 0，全部 401）。
+      # RELAY_EXT_KEY 留空时填一个长哨兵，免得正则退化成能匹配 "Bearer " 的样子。
+      RELAY_EXT_ALLOW: ${RELAY_EXT_ALLOW:-}
+      RELAY_EXT_KEY: ${RELAY_EXT_KEY:-__relay_ext_disabled_do_not_use__}
+      RELAY_KEY: ${RELAY_KEY:-__relay_key_absent__}
+      # 只替换 RELAY_* ，别碰模板里的 nginx 变量。
+      NGINX_ENVSUBST_FILTER: '^RELAY_'
     depends_on:
       - web
       - api

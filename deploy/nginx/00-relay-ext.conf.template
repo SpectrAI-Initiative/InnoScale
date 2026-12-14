@@ -1,0 +1,32 @@
+# 外部 bio-harness 跑评测时用的 Relay 入口（只在预发启用，生产的 gateway.online.conf 不含本文件）。
+#
+# 调用方拿到的是一把"代持钥匙"RELAY_EXT_KEY，只有 nginx 认识它；校验通过后 nginx 把
+# Authorization 换成真正的 RELAY_KEY 再转发给 api。真 RELAY_KEY 不出这台机器。
+#
+# 两道闸，任意一道不过就是 401：
+#   1. 源 IP 必须在 RELAY_EXT_ALLOW 白名单里；该变量为空时只剩 `default 0`，即全部拒绝——
+#      这是故意的 fail-closed，没配白名单时这条链路等于关闭。
+#   2. Bearer 必须等于 RELAY_EXT_KEY。该变量为空时 compose 会填入一个长哨兵值
+#      （见 docker-compose.https.pre.yml），避免空值让正则退化成能匹配 "Bearer " 的样子。
+#
+# 撤销：把 .env.docker.pre 里这两个变量清空，然后 `docker compose ... up -d https`。
+# 文件名以 00- 开头是为了排在 default.conf 前面：limit_req 在解析期就要找到同名共享内存区。
+
+# geo 而不是 map：map $remote_addr 只做精确字符串匹配，不认 CIDR；geo 认。
+geo $relay_ext_ip {
+    default 0;
+    ${RELAY_EXT_ALLOW}
+}
+
+map $http_authorization $relay_ext_auth {
+    default "";
+    "~^Bearer\s+${RELAY_EXT_KEY}$" "Bearer ${RELAY_KEY}";
+}
+
+# IP 不在白名单里就把上一步的结果丢掉，两道闸由此串联（map 的取值可以引用别的变量）。
+map $relay_ext_ip $relay_ext_gate {
+    default "";
+    1       $relay_ext_auth;
+}
+
+limit_req_zone $binary_remote_addr zone=relay_ext:1m rate=120r/m;
