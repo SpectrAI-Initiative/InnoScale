@@ -28,7 +28,7 @@ def git(repo,*args,data=None,index=None,allow=False,timeout=90):
                     'GIT_'+kind+'_DATE':'2000-01-01T00:00:00Z'})
     if index:env['GIT_INDEX_FILE']=str(index)
     result=subprocess.run(['git','-c','core.hooksPath=/dev/null','-c','gc.auto=0','-c','core.quotePath=false',
-                           '-c','http.version=HTTP/1.1',*args],env=env,input=data,stdout=subprocess.PIPE,
+                           '-c','http.version=HTTP/1.1',*args],env=env,cwd=index.parent if index else None,input=data,stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE,timeout=timeout)
     if allow:return result
     expect(result.returncode==0,'Git 操作失败 '+args[0])
