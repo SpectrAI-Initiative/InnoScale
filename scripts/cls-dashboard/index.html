@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>InnoScale · CLS 用户操作看板</title>
+<link rel="icon" href="data:," />
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #1d2330; --muted: #6b7385; --line: #e5e8ee;
+    --accent: #3b6cf6; --accent-soft: #e8eefe; --warn: #c2410c; --ok: #15803d;
+    --c1: #3b6cf6; --c2: #10b981; --c3: #f59e0b; --c4: #ef4444; --c5: #8b5cf6;
+    --c6: #06b6d4; --c7: #ec4899; --c8: #84cc16; --c9: #64748b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--ink); }
+  header.top { background: var(--card); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header.top h1 { font-size: 17px; margin: 0; }
+  .meta { color: var(--muted); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; }
+  .filters { background: var(--card); border-bottom: 1px solid var(--line); padding: 10px 24px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  .filters label { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: #fff; padding: 5px 11px; cursor: pointer; font: inherit; color: var(--muted); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--accent); color: #fff; }
+  input[type=text], input[type=datetime-local], select { border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; font: inherit; background: #fff; color: var(--ink); }
+  input[type=text] { width: 170px; }
+  button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 7px; padding: 6px 14px; font: inherit; cursor: pointer; font-weight: 600; }
+  button.ghost { background: #fff; border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; font: inherit; cursor: pointer; color: var(--muted); }
+  .status { margin-left: auto; color: var(--muted); font-size: 12px; }
+  main { padding: 18px 24px 40px; display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .card h2 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+  .span-12 { grid-column: span 12; } .span-8 { grid-column: span 8; } .span-6 { grid-column: span 6; } .span-4 { grid-column: span 4; }
+  @media (max-width: 1100px) { .span-8, .span-6, .span-4 { grid-column: span 12; } }
+  .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(3, 1fr); } }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .kpi .v { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
+  .kpi .l { color: var(--muted); font-size: 12px; }
+  .empty, .loading, .error { color: var(--muted); padding: 18px 0; text-align: center; }
+  .error { color: var(--warn); }
+  .banner { grid-column: span 12; background: #fff7ed; border: 1px solid #fed7aa; color: var(--warn); border-radius: 10px; padding: 8px 12px; display: none; }
+  .hbar { display: grid; grid-template-columns: minmax(120px, 34%) 1fr 48px; gap: 8px; align-items: center; padding: 3px 0; cursor: default; }
+  .hbar.clickable { cursor: pointer; }
+  .hbar.clickable:hover .lab { color: var(--accent); }
+  .hbar .lab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hbar .lab small { color: var(--muted); margin-left: 4px; }
+  .hbar .track { background: #f0f2f6; border-radius: 4px; height: 14px; overflow: hidden; }
+  .hbar .fill { height: 100%; border-radius: 4px; }
+  .hbar .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; background: #fafbfc; position: sticky; top: 0; }
+  td.mono, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+  .scroll { max-height: 380px; overflow: auto; }
+  a.link { color: var(--accent); cursor: pointer; text-decoration: none; }
+  a.link:hover { text-decoration: underline; }
+  .arrow { color: var(--muted); padding: 0 4px; }
+  .from { color: #9a3412; background: #fff7ed; padding: 0 4px; border-radius: 4px; }
+  .to { color: #166534; background: #f0fdf4; padding: 0 4px; border-radius: 4px; }
+  .donut-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .legend { display: grid; gap: 4px; font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .tip { position: fixed; pointer-events: none; background: #111827; color: #fff; padding: 4px 8px; border-radius: 6px; font-size: 12px; display: none; z-index: 20; white-space: nowrap; }
+  details summary { cursor: pointer; color: var(--accent); }
+  pre { margin: 6px 0 0; background: #f8fafc; border: 1px solid var(--line); border-radius: 6px; padding: 8px; max-height: 260px; overflow: auto; font-size: 11px; }
+  .row-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; background: #fff; cursor: pointer; font-size: 11.5px; }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: #f1f5f9; color: #475569; font-size: 11px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>InnoScale · 用户操作看板</h1>
+  <span class="pill" id="envPill">CLS</span>
+  <div class="meta" id="meta">加载主题信息…</div>
+</header>
+
+<div class="filters">
+  <label>时间
+    <span class="seg" id="rangeSeg">
+      <button data-range="1h">1 小时</button>
+      <button data-range="24h" class="on">24 小时</button>
+      <button data-range="7d">7 天</button>
+      <button data-range="30d">30 天</button>
+      <button data-range="custom">自定义</button>
+    </span>
+  </label>
+  <span id="customRange" style="display:none; gap:6px; align-items:center;">
+    <input type="datetime-local" id="fromInput" /> — <input type="datetime-local" id="toInput" />
+  </span>
+  <label>用户 <input type="text" id="userFilter" placeholder="user_id" /></label>
+  <label>工作区 <input type="text" id="wsFilter" placeholder="workspace_id" /></label>
+  <label>动作 <select id="actionFilter"><option value="">全部</option></select></label>
+  <label><input type="checkbox" id="excludeProbe" checked /> 排除探针/测试数据</label>
+  <button class="primary" id="refreshBtn">刷新</button>
+  <label>自动刷新
+    <select id="autoRefresh"><option value="0">关闭</option><option value="30">30 秒</option><option value="60">60 秒</option></select>
+  </label>
+  <span class="status" id="status"></span>
+</div>
+
+<main>
+  <div class="banner" id="banner"></div>
+
+  <section class="span-12 kpis" id="kpis"></section>
+
+  <section class="card span-8">
+    <h2>操作趋势 <small id="trendHint"></small></h2>
+    <div id="trend"></div>
+  </section>
+  <section class="card span-4">
+    <h2>事件类型总览 <small>前端 + 后端</small></h2>
+    <div id="eventTypes"></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>按钮动作排行 <small>点击条目可筛选</small></h2>
+    <div class="scroll" id="topActions"></div>
+  </section>
+  <section class="card span-6">
+    <h2>活跃用户 <small>点击用户可筛选</small></h2>
+    <div class="scroll" id="users"></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>界面区域分布 <small>ui_zone</small></h2>
+    <div id="zones"></div>
+  </section>
+  <section class="card span-6">
+    <h2>操作对象分布 <small>target_entity</small></h2>
+    <div id="entities"></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>重命名审计 <small>改前 → 改后</small></h2>
+    <div class="scroll" id="renames"></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>会话轨迹回放 <small>按 client_session_id 或 user_id 查看完整点击序列</small></h2>
+    <div class="row-actions">
+      <input type="text" id="traceInput" placeholder="tab_… 或 user_id" style="width:320px" />
+      <button class="ghost" id="traceBtn">查看轨迹</button>
+      <span style="color:var(--muted);font-size:12px">最近会话：</span>
+      <span class="chips" id="recentTabs"></span>
+    </div>
+    <div class="scroll" id="trace"><div class="empty">选择一个最近会话，或输入 ID 查看。</div></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>最新原始事件 <small id="rawHint"></small></h2>
+    <div class="scroll" id="raw"></div>
+  </section>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+
+const ACTION_LABELS = {
+  "workspace.create.open": "打开新建工作区",
+  "workspace.create.submit": "提交新建工作区",
+  "workspace.switch": "切换工作区",
+  "workspace.rename": "重命名工作区",
+  "workspace.delete": "删除工作区",
+  "session.agent.create": "新建对话",
+  "session.agent.select": "选择对话",
+  "session.agent.rename": "重命名对话",
+  "session.agent.delete": "删除对话",
+  "session.research.create": "新建深度研究",
+  "session.research.select": "选择深度研究",
+  "session.research.rename": "重命名深度研究",
+  "session.research.delete": "删除深度研究",
+  "runtime.continue": "启动沙箱并继续对话",
+  "runtime.retry": "运行时重试",
+  "runtime.quota.switch_session": "额度不足·切换会话",
+  "runtime.billing.recharge": "去充值",
+  "runtime.billing.retry": "计费重试",
+  "checkpoint.approve": "检查点·批准",
+  "checkpoint.revise": "检查点·修改",
+  "checkpoint.branch": "检查点·分支",
+  "checkpoint.reject": "检查点·拒绝",
+  "checkpoint.stop": "检查点·停止",
+  "nav.skills.open": "打开技能库",
+  "nav.library.open": "打开文献库",
+  "nav.agent.back": "返回主对话",
+  "preview.path.copy": "预览·复制路径",
+  "preview.file.open": "预览·打开原文件",
+  "preview.share": "预览·分享",
+  "preview.close": "预览·收起",
+  "skill.toggle": "技能·启用/停用",
+  "skill.translate": "技能·翻译",
+  "library.search": "文献·搜索",
+  "library.ai_search": "文献·AI 搜索",
+  "library.summary.generate": "文献·生成摘要",
+  "library.ideate": "文献·激发灵感",
+  "library.discuss": "文献·讨论",
+  "library.article.open_source": "文献·打开原文",
+  "auth.logout": "退出登录",
+};
+const ZONE_LABELS = { rail: "左侧栏", header: "顶部导航", runtime: "运行时面板", deep_research: "深度研究", preview: "文件预览", skills: "技能库", library: "文献库", auth: "账号" };
+const ENTITY_LABELS = { workspace: "工作区", agent_session: "Agent 对话", research_session: "深度研究", runtime: "运行时", checkpoint: "检查点", navigation: "导航", preview: "预览", skill: "技能", library: "文献", auth: "账号" };
+const PALETTE = ["--c1","--c2","--c3","--c4","--c5","--c6","--c7","--c8","--c9"].map((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim());
+
+const $ = (id) => document.getElementById(id);
+const state = { range: "24h", events: [], autoTimer: null, loadSeq: 0 };
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function escapeQueryValue(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+const fmtNum = (n) => Number(n || 0).toLocaleString("zh-CN");
+function fmtTime(ms, withSeconds = true) {
+  if (!ms) return "—";
+  const d = new Date(Number(ms));
+  const pad = (x) => String(x).padStart(2, "0");
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}${withSeconds ? ":" + pad(d.getSeconds()) : ""}`;
+}
+const actionLabel = (id) => ACTION_LABELS[id] || id || "(未知)";
+const isPresent = (v) => v !== undefined && v !== null && v !== "" && v !== "null";
+
+function timeRange() {
+  const now = Date.now();
+  if (state.range === "custom") {
+    const from = Date.parse($("fromInput").value);
+    const to = Date.parse($("toInput").value);
+    if (Number.isFinite(from) && Number.isFinite(to) && from < to) return { from, to };
+    return { from: now - 24 * 3600e3, to: now };
+  }
+  const spans = { "1h": 3600e3, "24h": 24 * 3600e3, "7d": 7 * 86400e3, "30d": 30 * 86400e3 };
+  return { from: now - spans[state.range], to: now + 60e3 };
+}
+
+function filterQuery({ uiOnly = true } = {}) {
+  const parts = [];
+  if (uiOnly) parts.push('event_type:"ui.button.clicked"');
+  const user = $("userFilter").value.trim();
+  const ws = $("wsFilter").value.trim();
+  if (user) parts.push(`user_id:"${escapeQueryValue(user)}"`);
+  if (ws) parts.push(`workspace_id:"${escapeQueryValue(ws)}"`);
+  if ($("excludeProbe").checked) parts.push("NOT user_id:e2e_*");
+  return parts.length ? parts.join(" AND ") : "*";
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function countBy(items, keyFn) {
+  const map = new Map();
+  for (const item of items) {
+    const key = keyFn(item);
+    map.set(key, (map.get(key) || 0) + 1);
+  }
+  return [...map.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/* ---------- renderers ---------- */
+const tip = $("tip");
+function bindTip(el, text) {
+  el.addEventListener("mousemove", (e) => { tip.textContent = text; tip.style.display = "block"; tip.style.left = `${e.clientX + 12}px`; tip.style.top = `${e.clientY + 12}px`; });
+  el.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+}
+
+function renderHBars(container, entries, { label = (k) => k, sub, onClick, colorIdx = 0 } = {}) {
+  container.innerHTML = "";
+  if (!entries.length) { container.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+  const max = Math.max(...entries.map((e) => e[1]));
+  for (const [key, value] of entries) {
+    const row = document.createElement("div");
+    row.className = "hbar" + (onClick ? " clickable" : "");
+    const subText = sub ? sub(key) : "";
+    row.innerHTML = `<div class="lab" title="${escapeHtml(key)}">${escapeHtml(label(key))}${subText ? `<small>${escapeHtml(subText)}</small>` : ""}</div>
+      <div class="track"><div class="fill" style="width:${Math.max(2, (value / max) * 100)}%;background:${PALETTE[colorIdx % PALETTE.length]}"></div></div>
+      <div class="num">${fmtNum(value)}</div>`;
+    if (onClick) row.addEventListener("click", () => onClick(key));
+    container.appendChild(row);
+  }
+}
+
+function renderDonut(container, entries, labelFn) {
+  container.innerHTML = "";
+  if (!entries.length) { container.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+  const total = entries.reduce((s, e) => s + e[1], 0);
+  const size = 150, r = 58, stroke = 22, c = 2 * Math.PI * r;
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("width", size); svg.setAttribute("height", size); svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  let offset = 0;
+  entries.forEach(([key, value], i) => {
+    const circle = document.createElementNS(svgNS, "circle");
+    const len = (value / total) * c;
+    circle.setAttribute("cx", size / 2); circle.setAttribute("cy", size / 2); circle.setAttribute("r", r);
+    circle.setAttribute("fill", "none"); circle.setAttribute("stroke", PALETTE[i % PALETTE.length]);
+    circle.setAttribute("stroke-width", stroke);
+    circle.setAttribute("stroke-dasharray", `${len} ${c - len}`);
+    circle.setAttribute("stroke-dashoffset", String(-offset));
+    circle.setAttribute("transform", `rotate(-90 ${size / 2} ${size / 2})`);
+    bindTip(circle, `${labelFn(key)}：${fmtNum(value)}（${((value / total) * 100).toFixed(1)}%）`);
+    svg.appendChild(circle);
+    offset += len;
+  });
+  const text = document.createElementNS(svgNS, "text");
+  text.setAttribute("x", size / 2); text.setAttribute("y", size / 2 + 6); text.setAttribute("text-anchor", "middle");
+  text.setAttribute("font-size", "18"); text.setAttribute("font-weight", "700"); text.setAttribute("fill", "#1d2330");
+  text.textContent = fmtNum(total);
+  svg.appendChild(text);
+  const legend = document.createElement("div");
+  legend.className = "legend";
+  legend.innerHTML = entries.map(([key, value], i) =>
+    `<div><i style="background:${PALETTE[i % PALETTE.length]}"></i>${escapeHtml(labelFn(key))} <span style="color:var(--muted)">${fmtNum(value)} · ${((value / total) * 100).toFixed(0)}%</span></div>`).join("");
+  const wrap = document.createElement("div");
+  wrap.className = "donut-wrap";
+  wrap.append(svg, legend);
+  container.appendChild(wrap);
+}
+
+function bucketSizeMs() {
+  const { from, to } = timeRange();
+  const span = to - from;
+  if (span <= 2 * 3600e3) return 60e3;
+  if (span <= 2 * 86400e3) return 3600e3;
+  return 86400e3;
+}
+
+function renderTrend(events) {
+  const container = $("trend");
+  container.innerHTML = "";
+  const { from, to } = timeRange();
+  const bucket = bucketSizeMs();
+  $("trendHint").textContent = `按${bucket === 60e3 ? "分钟" : bucket === 3600e3 ? "小时" : "天"}聚合`;
+  const tzOffset = new Date().getTimezoneOffset() * 60e3;
+  const align = (t) => Math.floor((t - tzOffset) / bucket) * bucket + tzOffset;
+  const start = align(from), end = align(Math.min(to, Date.now()));
+  const counts = new Map();
+  for (const e of events) {
+    const t = align(Number(e.__time));
+    counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  const buckets = [];
+  for (let t = start; t <= end; t += bucket) buckets.push([t, counts.get(t) || 0]);
+  if (!buckets.length || !events.length) { container.innerHTML = '<div class="empty">该时间范围内暂无点击</div>'; return; }
+
+  const W = Math.max(container.clientWidth || 700, 400), H = 220, padL = 36, padB = 26, padT = 10;
+  const max = Math.max(1, ...buckets.map((b) => b[1]));
+  const barW = (W - padL - 6) / buckets.length;
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("width", "100%"); svg.setAttribute("height", H); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("preserveAspectRatio", "none");
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {
+    const y = padT + (H - padT - padB) * (1 - i / ticks);
+    const line = document.createElementNS(svgNS, "line");
+    line.setAttribute("x1", padL); line.setAttribute("x2", W); line.setAttribute("y1", y); line.setAttribute("y2", y);
+    line.setAttribute("stroke", "#eef0f4");
+    svg.appendChild(line);
+    const label = document.createElementNS(svgNS, "text");
+    label.setAttribute("x", padL - 6); label.setAttribute("y", y + 4); label.setAttribute("text-anchor", "end");
+    label.setAttribute("font-size", "10"); label.setAttribute("fill", "#8a91a3");
+    label.textContent = Math.round((max * i) / ticks);
+    svg.appendChild(label);
+  }
+  const labelEvery = Math.ceil(buckets.length / 8);
+  buckets.forEach(([t, v], i) => {
+    const h = ((H - padT - padB) * v) / max;
+    const rect = document.createElementNS(svgNS, "rect");
+    rect.setAttribute("x", padL + i * barW + Math.min(2, barW * 0.15));
+    rect.setAttribute("width", Math.max(1, barW - Math.min(4, barW * 0.3)));
+    rect.setAttribute("y", H - padB - h); rect.setAttribute("height", Math.max(0, h));
+    rect.setAttribute("rx", 2); rect.setAttribute("fill", v ? PALETTE[0] : "transparent");
+    const hit = document.createElementNS(svgNS, "rect");
+    hit.setAttribute("x", padL + i * barW); hit.setAttribute("width", barW); hit.setAttribute("y", padT); hit.setAttribute("height", H - padT - padB);
+    hit.setAttribute("fill", "transparent");
+    bindTip(hit, `${fmtTime(t, false)}  ·  ${fmtNum(v)} 次点击`);
+    svg.append(rect, hit);
+    if (i % labelEvery === 0) {
+      const label = document.createElementNS(svgNS, "text");
+      label.setAttribute("x", padL + i * barW + barW / 2); label.setAttribute("y", H - 8); label.setAttribute("text-anchor", "middle");
+      label.setAttribute("font-size", "10"); label.setAttribute("fill", "#8a91a3");
+      const d = new Date(t);
+      label.textContent = bucket >= 86400e3 ? `${d.getMonth() + 1}/${d.getDate()}` : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      svg.appendChild(label);
+    }
+  });
+  container.appendChild(svg);
+}
+
+function renderKpis(events, totalFromSql) {
+  const uniq = (key) => new Set(events.map((e) => e[key]).filter(isPresent)).size;
+  const cards = [
+    ["按钮点击", totalFromSql ?? events.length],
+    ["活跃用户", uniq("user_id")],
+    ["浏览器标签会话", uniq("client_session_id")],
+    ["涉及工作区", uniq("workspace_id")],
+    ["涉及对话", uniq("product_session_id")],
+    ["动作种类", uniq("action_id")],
+  ];
+  $("kpis").innerHTML = cards.map(([l, v]) => `<div class="kpi"><div class="v">${fmtNum(v)}</div><div class="l">${escapeHtml(l)}</div></div>`).join("");
+}
+
+function renderUsers(events) {
+  const container = $("users");
+  const map = new Map();
+  for (const e of events) {
+    const id = isPresent(e.user_id) ? e.user_id : "(匿名)";
+    const u = map.get(id) || { id, clicks: 0, actions: new Set(), tabs: new Set(), first: Infinity, last: 0 };
+    u.clicks += 1;
+    if (isPresent(e.action_id)) u.actions.add(e.action_id);
+    if (isPresent(e.client_session_id)) u.tabs.add(e.client_session_id);
+    u.first = Math.min(u.first, Number(e.__time)); u.last = Math.max(u.last, Number(e.__time));
+    map.set(id, u);
+  }
+  const rows = [...map.values()].sort((a, b) => b.clicks - a.clicks).slice(0, 100);
+  if (!rows.length) { container.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+  container.innerHTML = `<table><thead><tr><th>用户</th><th>点击</th><th>动作种类</th><th>标签会话</th><th>首次</th><th>最近</th></tr></thead><tbody>${
+    rows.map((u) => `<tr><td class="mono"><a class="link" data-user="${escapeHtml(u.id)}">${escapeHtml(u.id)}</a></td><td>${fmtNum(u.clicks)}</td><td>${u.actions.size}</td><td>${u.tabs.size}</td><td>${fmtTime(u.first)}</td><td>${fmtTime(u.last)}</td></tr>`).join("")
+  }</tbody></table>`;
+  container.querySelectorAll("a[data-user]").forEach((a) => a.addEventListener("click", () => { $("userFilter").value = a.dataset.user; loadAll(); }));
+}
+
+function renderRenames(events) {
+  const container = $("renames");
+  const rows = events.filter((e) => e.target_action === "rename" || String(e.action_id || "").endsWith(".rename"));
+  if (!rows.length) { container.innerHTML = '<div class="empty">该时间范围内没有重命名操作</div>'; return; }
+  container.innerHTML = `<table><thead><tr><th>时间</th><th>用户</th><th>对象</th><th>对象 ID</th><th>改前 → 改后</th></tr></thead><tbody>${
+    rows.map((e) => {
+      const from = e.from_value ?? e.payload?.from_value;
+      const to = e.to_value ?? e.payload?.to_value;
+      const targetId = e.target_id ?? e.payload?.target_id;
+      const change = isPresent(from) || isPresent(to)
+        ? `<span class="from">${escapeHtml(from ?? "—")}</span><span class="arrow">→</span><span class="to">${escapeHtml(to ?? "—")}</span>`
+        : '<span style="color:var(--muted)">（旧版本事件未记录名称）</span>';
+      return `<tr><td>${fmtTime(e.__time)}</td><td class="mono">${escapeHtml(e.user_id)}</td><td>${escapeHtml(ENTITY_LABELS[e.target_entity] || e.target_entity || actionLabel(e.action_id))}</td><td class="mono">${escapeHtml(targetId ?? "—")}</td><td>${change}</td></tr>`;
+    }).join("")
+  }</tbody></table>`;
+}
+
+function renderRecentTabs(events) {
+  const container = $("recentTabs");
+  const map = new Map();
+  for (const e of events) {
+    if (!isPresent(e.client_session_id)) continue;
+    const prev = map.get(e.client_session_id);
+    if (!prev || Number(e.__time) > prev.last) map.set(e.client_session_id, { id: e.client_session_id, user: e.user_id, last: Number(e.__time), count: (prev?.count || 0) + 1 });
+    else prev.count += 1;
+  }
+  const tabs = [...map.values()].sort((a, b) => b.last - a.last).slice(0, 10);
+  container.innerHTML = tabs.length ? "" : '<span style="color:var(--muted);font-size:12px">无</span>';
+  for (const t of tabs) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = `${t.id.slice(0, 16)}… · ${t.count} 次 · ${fmtTime(t.last, false)}`;
+    chip.title = `${t.id}\n用户 ${t.user}`;
+    chip.addEventListener("click", () => { $("traceInput").value = t.id; loadTrace(); });
+    container.appendChild(chip);
+  }
+}
+
+function renderRaw(events) {
+  const container = $("raw");
+  const rows = events.slice(0, 100);
+  $("rawHint").textContent = `显示最近 ${rows.length} 条`;
+  if (!rows.length) { container.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+  container.innerHTML = `<table><thead><tr><th>时间</th><th>动作</th><th>区域</th><th>用户</th><th>按钮文案</th><th>详情</th></tr></thead><tbody>${
+    rows.map((e) => `<tr><td>${fmtTime(e.__time)}</td><td>${escapeHtml(actionLabel(e.action_id))}<br/><span class="tag mono">${escapeHtml(e.action_id)}</span></td><td>${escapeHtml(ZONE_LABELS[e.ui_zone] || e.ui_zone || "—")}</td><td class="mono">${escapeHtml(e.user_id)}</td><td>${escapeHtml(e.payload?.element_label ?? "—")}</td><td><details><summary>JSON</summary><pre>${escapeHtml(JSON.stringify(e, null, 2))}</pre></details></td></tr>`).join("")
+  }</tbody></table>`;
+}
+
+function fillActionSelect(events) {
+  const select = $("actionFilter");
+  const current = select.value;
+  const ids = [...new Set([...events.map((e) => e.action_id).filter(isPresent), ...Object.keys(ACTION_LABELS)])];
+  const counts = new Map(countBy(events, (e) => e.action_id));
+  ids.sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0));
+  select.innerHTML = '<option value="">全部</option>' + ids.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(actionLabel(id))}${counts.get(id) ? `（${counts.get(id)}）` : ""}</option>`).join("");
+  select.value = current;
+}
+
+/* ---------- loading ---------- */
+function setLoading(ids) {
+  for (const id of ids) $(id).innerHTML = '<div class="loading">加载中…</div>';
+}
+function setError(ids, msg) {
+  for (const id of ids) $(id).innerHTML = `<div class="error">${escapeHtml(msg)}</div>`;
+}
+
+async function loadEventTypes() {
+  const { from, to } = timeRange();
+  const parts = [];
+  const user = $("userFilter").value.trim();
+  if (user) parts.push(`user_id:"${escapeQueryValue(user)}"`);
+  if ($("excludeProbe").checked) parts.push("NOT user_id:e2e_*");
+  const filter = parts.length ? parts.join(" AND ") : "*";
+  try {
+    const data = await api("/api/sql", { query: `${filter} | select event_type, count(*) as c group by event_type order by c desc limit 50`, from, to });
+    const entries = data.rows.map((r) => [r.event_type, Number(r.c)]).filter((e) => isPresent(e[0]));
+    renderHBars($("eventTypes"), entries, { label: (k) => (k === "ui.button.clicked" ? "前端按钮点击" : k), colorIdx: 4 });
+  } catch (err) {
+    setError(["eventTypes"], err.message);
+  }
+}
+
+async function loadAll() {
+  const seq = ++state.loadSeq;
+  const panels = ["trend", "topActions", "users", "zones", "entities", "renames", "raw"];
+  setLoading(panels);
+  $("kpis").innerHTML = '<div class="kpi"><div class="v">…</div><div class="l">加载中</div></div>';
+  $("banner").style.display = "none";
+  $("status").textContent = "查询中…";
+  const started = performance.now();
+  const { from, to } = timeRange();
+  const query = filterQuery();
+  loadEventTypes();
+  try {
+    const [eventsRes, totalRes] = await Promise.all([
+      api("/api/events", { query, from, to, sort: "desc" }),
+      api("/api/sql", { query: `${query} | select count(*) as c`, from, to }).catch(() => null),
+    ]);
+    if (seq !== state.loadSeq) return;
+    let events = eventsRes.events;
+    state.events = events;
+    fillActionSelect(events);
+    const action = $("actionFilter").value;
+    if (action) events = events.filter((e) => e.action_id === action);
+
+    const total = totalRes?.rows?.[0]?.c !== undefined ? Number(totalRes.rows[0].c) : null;
+    if (eventsRes.truncated) {
+      $("banner").textContent = `数据量较大：仅聚合了最近 ${fmtNum(eventsRes.events.length)} 条事件（总计 ${fmtNum(total ?? 0)} 条）。缩小时间范围或添加用户筛选可得到完整统计。`;
+      $("banner").style.display = "block";
+    }
+    renderKpis(events, action || eventsRes.truncated ? null : total);
+    renderTrend(events);
+    renderHBars($("topActions"), countBy(events, (e) => e.action_id || "(未知)"), {
+      label: actionLabel,
+      sub: (k) => (ACTION_LABELS[k] ? k : ""),
+      onClick: (k) => { $("actionFilter").value = k; loadAll(); },
+    });
+    renderUsers(events);
+    renderDonut($("zones"), countBy(events, (e) => e.ui_zone || "(未知)"), (k) => ZONE_LABELS[k] || k);
+    renderDonut($("entities"), countBy(events, (e) => e.target_entity || "(未知)"), (k) => ENTITY_LABELS[k] || k);
+    renderRenames(events);
+    renderRecentTabs(events);
+    renderRaw(events);
+    $("status").textContent = `${fmtNum(events.length)} 条事件 · ${eventsRes.pages} 页 · ${Math.round(performance.now() - started)} ms · 更新于 ${fmtTime(Date.now())}`;
+  } catch (err) {
+    if (seq !== state.loadSeq) return;
+    setError(panels, `查询失败：${err.message}`);
+    $("kpis").innerHTML = "";
+    $("status").textContent = "查询失败";
+  }
+}
+
+async function loadTrace() {
+  const container = $("trace");
+  const id = $("traceInput").value.trim();
+  if (!id) { container.innerHTML = '<div class="empty">请输入 client_session_id 或 user_id</div>'; return; }
+  container.innerHTML = '<div class="loading">加载中…</div>';
+  const { from, to } = timeRange();
+  const isTab = id.startsWith("tab_");
+  try {
+    let events;
+    if (isTab) {
+      // client_session_id may be unindexed on historical logs; filter client-side over the loaded window.
+      const data = await api("/api/events", { query: 'event_type:"ui.button.clicked"', from, to, sort: "asc" });
+      events = data.events.filter((e) => e.client_session_id === id);
+    } else {
+      const data = await api("/api/events", { query: `event_type:"ui.button.clicked" AND user_id:"${escapeQueryValue(id)}"`, from, to, sort: "asc" });
+      events = data.events;
+    }
+    events.sort((a, b) => Number(a.__time) - Number(b.__time) || Number(a.ui_seq) - Number(b.ui_seq));
+    if (!events.length) { container.innerHTML = '<div class="empty">该时间范围内没有找到此会话的点击</div>'; return; }
+    let prev = 0;
+    container.innerHTML = `<table><thead><tr><th>#</th><th>时间</th><th>间隔</th><th>动作</th><th>区域</th><th>按钮文案</th><th>目标</th>${isTab ? "" : "<th>标签会话</th>"}</tr></thead><tbody>${
+      events.map((e) => {
+        const t = Number(e.__time);
+        const gap = prev ? `${((t - prev) / 1000).toFixed(1)}s` : "—";
+        prev = t;
+        const from = e.from_value ?? e.payload?.from_value;
+        const to = e.to_value ?? e.payload?.to_value;
+        const target = isPresent(from) || isPresent(to)
+          ? `<span class="from">${escapeHtml(from ?? "—")}</span><span class="arrow">→</span><span class="to">${escapeHtml(to ?? "—")}</span>`
+          : escapeHtml(e.target_id ?? e.payload?.target_id ?? "—");
+        return `<tr><td>${escapeHtml(e.ui_seq ?? "")}</td><td>${fmtTime(t)}</td><td style="color:var(--muted)">${gap}</td><td>${escapeHtml(actionLabel(e.action_id))}</td><td>${escapeHtml(ZONE_LABELS[e.ui_zone] || e.ui_zone || "—")}</td><td>${escapeHtml(e.payload?.element_label ?? "—")}</td><td class="mono">${target}</td>${isTab ? "" : `<td class="mono">${escapeHtml((e.client_session_id || "").slice(0, 18))}</td>`}</tr>`;
+      }).join("")
+    }</tbody></table>`;
+  } catch (err) {
+    container.innerHTML = `<div class="error">查询失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function loadMeta() {
+  try {
+    const meta = await api("/api/meta");
+    $("envPill").textContent = `CLS · ${meta.env}`;
+    $("meta").innerHTML = `<span>日志集 <b>${escapeHtml(meta.logsetName || "—")}</b></span><span>主题 <b>${escapeHtml(meta.topicName || "—")}</b></span><span class="mono">${escapeHtml(meta.topicId)}</span><span>地域 <b>${escapeHtml(meta.region)}</b></span><span>凭据 <b>${escapeHtml(meta.credSource)}</b></span>`;
+  } catch (err) {
+    $("meta").innerHTML = `<span class="error">${escapeHtml(err.message)}</span>`;
+  }
+}
+
+/* ---------- wiring ---------- */
+$("rangeSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-range]");
+  if (!btn) return;
+  state.range = btn.dataset.range;
+  $("rangeSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+  $("customRange").style.display = state.range === "custom" ? "inline-flex" : "none";
+  if (state.range === "custom" && !$("fromInput").value) {
+    const toLocal = (ms) => new Date(ms - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+    $("fromInput").value = toLocal(Date.now() - 24 * 3600e3);
+    $("toInput").value = toLocal(Date.now());
+  }
+  loadAll();
+});
+["fromInput", "toInput"].forEach((id) => $(id).addEventListener("change", loadAll));
+["userFilter", "wsFilter"].forEach((id) => $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") loadAll(); }));
+$("actionFilter").addEventListener("change", loadAll);
+$("excludeProbe").addEventListener("change", loadAll);
+$("refreshBtn").addEventListener("click", loadAll);
+$("traceBtn").addEventListener("click", loadTrace);
+$("traceInput").addEventListener("keydown", (e) => { if (e.key === "Enter") loadTrace(); });
+$("autoRefresh").addEventListener("change", () => {
+  clearInterval(state.autoTimer);
+  const sec = Number($("autoRefresh").value);
+  if (sec > 0) state.autoTimer = setInterval(loadAll, sec * 1000);
+});
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => renderTrend($("actionFilter").value ? state.events.filter((e) => e.action_id === $("actionFilter").value) : state.events), 200); });
+
+loadMeta();
+loadAll();
+</script>
+</body>
+</html>

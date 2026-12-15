@@ -10,6 +10,7 @@ export const MAX_INGEST_BATCH_EVENTS = 50;
 export const MAX_CLIENT_CLOCK_SKEW_MS = 5 * 60_000;
 export const MAX_UI_LABEL_BYTES = 128;
 export const MAX_UI_TARGET_ID_BYTES = 128;
+export const MAX_UI_VALUE_BYTES = 256;
 
 const DEFAULT_RATE_WINDOW_MS = 60_000;
 const DEFAULT_MAX_REQUESTS_PER_WINDOW = 60;
@@ -41,6 +42,8 @@ const contextSchema = z.object({
 const targetSchema = z.object({
   label: optionalBounded(512),
   targetId: optionalBounded(512),
+  fromValue: optionalBounded(512),
+  toValue: optionalBounded(512),
 });
 
 const ingestEventSchema = z.object({
@@ -99,6 +102,11 @@ function createRateLimiter(input: {
     bucket.events += eventCount;
     return true;
   };
+}
+
+function trimTruncate(raw: string | undefined, maxBytes: number): string {
+  const trimmed = raw?.trim();
+  return trimmed ? truncateUtf8(trimmed, maxBytes).text : "";
 }
 
 /**
@@ -163,6 +171,11 @@ export const telemetryIngestPlugin: FastifyPluginAsync<TelemetryIngestOptions> =
             ? clientTimeMs
             : receivedAtMs;
 
+        const labelText = trimTruncate(evt.target?.label, MAX_UI_LABEL_BYTES);
+        const targetIdText = trimTruncate(evt.target?.targetId, MAX_UI_TARGET_ID_BYTES);
+        const fromValueText = trimTruncate(evt.target?.fromValue, MAX_UI_VALUE_BYTES);
+        const toValueText = trimTruncate(evt.target?.toValue, MAX_UI_VALUE_BYTES);
+
         const actionSpec = UI_BUTTON_ACTIONS[evt.actionId];
         const fields: Record<string, string> = {
           event_source: "web_ui",
@@ -175,13 +188,9 @@ export const telemetryIngestPlugin: FastifyPluginAsync<TelemetryIngestOptions> =
         };
         if (evt.context.routePattern) fields.route_pattern = evt.context.routePattern;
         if (evt.context.shellView) fields.shell_view = evt.context.shellView;
-
-        const labelText = evt.target?.label?.trim()
-          ? truncateUtf8(evt.target.label.trim(), MAX_UI_LABEL_BYTES).text
-          : "";
-        const targetIdText = evt.target?.targetId?.trim()
-          ? truncateUtf8(evt.target.targetId.trim(), MAX_UI_TARGET_ID_BYTES).text
-          : "";
+        if (targetIdText) fields.target_id = targetIdText;
+        if (fromValueText) fields.from_value = fromValueText;
+        if (toValueText) fields.to_value = toValueText;
 
         const payload: Record<string, unknown> = {
           client_time_ms: clientTimeMs,
@@ -189,6 +198,8 @@ export const telemetryIngestPlugin: FastifyPluginAsync<TelemetryIngestOptions> =
         };
         if (labelText) payload.element_label = labelText;
         if (targetIdText) payload.target_id = targetIdText;
+        if (fromValueText) payload.from_value = fromValueText;
+        if (toValueText) payload.to_value = toValueText;
         if (evt.flushReason) payload.flush_reason = evt.flushReason;
 
         return {

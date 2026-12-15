@@ -161,14 +161,21 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onRenameWorkspace={() => {
           setMenuOpen(false);
           const name = window.prompt(t("workspaceRenamePrompt"), workspace.name);
-          if (!name?.trim()) return;
-          trackButtonClick("workspace.rename", { uiZone: "rail", label: t("rename"), targetId: workspace.id });
+          const nextName = name?.trim();
+          if (!nextName) return;
+          trackButtonClick("workspace.rename", {
+            uiZone: "rail",
+            label: t("rename"),
+            targetId: workspace.id,
+            fromValue: workspace.name,
+            toValue: nextName,
+          });
           void (async () => {
             try {
               const res = await fetch(`/api/workspaces/${workspace.id}`, {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: name.trim() }),
+                body: JSON.stringify({ name: nextName }),
               });
               if (!res.ok) throw new Error("rename failed");
               await mutateWorkspaces();
@@ -201,9 +208,16 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
         onRenameSession={(session) => {
           const name = window.prompt(t("renamePrompt"), session.name);
-          if (!name?.trim()) return;
-          trackButtonClick("session.agent.rename", { uiZone: "rail", label: "重命名", targetId: session.id });
-          void renameSession(session.id, name.trim())
+          const nextName = name?.trim();
+          if (!nextName) return;
+          trackButtonClick("session.agent.rename", {
+            uiZone: "rail",
+            label: "重命名",
+            targetId: session.id,
+            fromValue: session.name,
+            toValue: nextName,
+          });
+          void renameSession(session.id, nextName)
             .then(() => toast.success(t("renamed")))
             .catch(() => toast.error(t("renameFailed")));
         }}
@@ -223,14 +237,21 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onCreateResearch={() => go(surfaceFromResearchFocus(surface, { sessionId: null, intake: true }))}
         onRenameResearch={(session) => {
           const title = window.prompt(t("renamePrompt"), session.title);
-          if (!title?.trim()) return;
-          trackButtonClick("session.research.rename", { uiZone: "rail", label: "重命名", targetId: session.id });
+          const nextTitle = title?.trim();
+          if (!nextTitle) return;
+          trackButtonClick("session.research.rename", {
+            uiZone: "rail",
+            label: "重命名",
+            targetId: session.id,
+            fromValue: session.title,
+            toValue: nextTitle,
+          });
           void (async () => {
             try {
               const res = await fetch(`/api/deep-research/sessions/${session.id}`, {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ title: title.trim() }),
+                body: JSON.stringify({ title: nextTitle }),
               });
               if (!res.ok) throw new Error("rename failed");
               await mutateResearchSessions();

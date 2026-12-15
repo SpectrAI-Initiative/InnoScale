@@ -314,4 +314,76 @@ describe("telemetryIngestPlugin", () => {
     expect(recorded[0]?.timeMs).toBe(1_797_000_000_000);
     await app.close();
   });
+
+  it("emits target_id, from_value, and UTF-8-bounded to_value as top-level CLS fields on rename", async () => {
+    const memory = createMemoryDeps({ users: [alice], workspaces: [], runtime });
+    const recorded: TelemetryEvent[] = [];
+    const batcher = createTelemetryBatcher({
+      localLog: { async append(events) { recorded.push(...events); } },
+    });
+    const app = Fastify({ logger: false });
+    await app.register(telemetryIngestPlugin, {
+      authenticate: memory.deps.authenticate,
+      mode: "cls",
+      env: "daily",
+      batcher,
+      now: () => 1_797_000_005_000,
+    });
+
+    const longNextName = `新会话_${"中".repeat(120)}`;
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/telemetry/events",
+      headers: { cookie: cookieFor(alice) },
+      payload: validBatch({
+        events: [
+          {
+            eventId: "ui_evt_rename_1",
+            eventType: "ui.button.clicked",
+            clientTimeMs: 1_797_000_001_000,
+            uiSeq: 4,
+            actionId: "session.agent.rename",
+            context: {
+              routePattern: "/workspace/:workspaceId",
+              shellView: "agent",
+              uiZone: "rail",
+              workspaceId: "ws_1",
+              productSessionId: "prod_1",
+              opencodeSessionId: "oc_1",
+              runtimePin: "2.1.4",
+            },
+            target: {
+              label: "重命名",
+              targetId: "prod_1",
+              fromValue: "旧对话标题",
+              toValue: longNextName,
+            },
+          },
+        ],
+      }),
+    });
+    expect(res.statusCode).toBe(202);
+
+    await batcher.close();
+    expect(recorded).toHaveLength(1);
+    const evt = recorded[0]!;
+    expect(evt.fields.target_id).toBe("prod_1");
+    expect(evt.fields.from_value).toBe("旧对话标题");
+    expect(evt.fields.to_value).toBeTruthy();
+    expect(evt.fields.to_value).not.toBe(longNextName);
+    expect(Buffer.byteLength(evt.fields.to_value!, "utf8")).toBeLessThanOrEqual(256);
+
+    expect(evt.payload).toMatchObject({
+      target_id: "prod_1",
+      from_value: "旧对话标题",
+      to_value: evt.fields.to_value,
+    });
+
+    const clsLog = telemetryEventToClsLog(evt);
+    const kv = Object.fromEntries(clsLog.contents.map((c) => [c.key, c.value]));
+    expect(kv.target_id).toBe("prod_1");
+    expect(kv.from_value).toBe("旧对话标题");
+    expect(kv.to_value).toBe(evt.fields.to_value);
+    await app.close();
+  });
 });

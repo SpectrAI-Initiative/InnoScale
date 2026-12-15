@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTelemetryClient } from "./client";
+import { createTelemetryClient, MAX_TARGET_VALUE_CHARS } from "./client";
 import { clearTelemetryRuntimeContext, clearTelemetryWorkspaceContext, setTelemetryRuntimeContext, setTelemetryWorkspaceContext } from "./context";
 
 describe("createTelemetryClient", () => {
@@ -192,5 +192,42 @@ describe("createTelemetryClient", () => {
     }
     // 401 is dropped without retry
     expect(fetchImpl).toHaveBeenCalledTimes(payloads.length);
+  });
+
+  it("normalizes and caps rename fromValue and toValue on target payloads", async () => {
+    const sentBodies: Array<{ events: Array<{ actionId: string; target?: Record<string, unknown> }> }> = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ accepted: 1 }), { status: 202 });
+    });
+
+    const client = createTelemetryClient({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => 2_000,
+      getPathname: () => "/workspace/ws_123",
+      storage: null,
+    });
+
+    const longNextName = `新名称_${"a".repeat(200)}`;
+    expect(
+      client.trackButtonClick("session.agent.rename", {
+        uiZone: "rail",
+        label: "重命名",
+        targetId: "sess_1",
+        fromValue: "  旧名称 \n  第一版  ",
+        toValue: longNextName,
+      }),
+    ).toBe(true);
+
+    await client.flushNow({ reason: "manual" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const evt = sentBodies[0]?.events[0];
+    expect(evt?.actionId).toBe("session.agent.rename");
+    expect(evt?.target).toEqual({
+      label: "重命名",
+      targetId: "sess_1",
+      fromValue: "旧名称 第一版",
+      toValue: longNextName.slice(0, MAX_TARGET_VALUE_CHARS),
+    });
   });
 });

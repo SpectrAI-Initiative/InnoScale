@@ -9,6 +9,7 @@ export const MAX_REQUEST_EVENTS = 50;
 export const MAX_REQUEST_BYTES = 48 * 1024;
 export const DEDUP_WINDOW_MS = 300;
 export const MAX_LABEL_CHARS = 64;
+export const MAX_TARGET_VALUE_CHARS = 128;
 
 const TAB_ID_STORAGE_KEY = "innoscale:telemetry-tab-id";
 
@@ -30,6 +31,8 @@ export interface UiTelemetryEventItem {
   target?: {
     label?: string;
     targetId?: string;
+    fromValue?: string;
+    toValue?: string;
   };
   flushReason?: string;
 }
@@ -38,6 +41,8 @@ export interface TrackButtonClickOptions {
   uiZone: UiZone;
   label?: string;
   targetId?: string;
+  fromValue?: string;
+  toValue?: string;
 }
 
 export interface FlushNowOptions {
@@ -110,11 +115,19 @@ function resolveTabSessionId(
   return randomId();
 }
 
-function normalizeLabel(raw: string | undefined): string | undefined {
+function normalizeBoundedText(raw: string | undefined, maxChars: number): string | undefined {
   if (!raw) return undefined;
   const collapsed = raw.replace(/\s+/g, " ").trim();
   if (!collapsed) return undefined;
-  return collapsed.length > MAX_LABEL_CHARS ? collapsed.slice(0, MAX_LABEL_CHARS) : collapsed;
+  return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;
+}
+
+function normalizeLabel(raw: string | undefined): string | undefined {
+  return normalizeBoundedText(raw, MAX_LABEL_CHARS);
+}
+
+function normalizeTargetValue(raw: string | undefined): string | undefined {
+  return normalizeBoundedText(raw, MAX_TARGET_VALUE_CHARS);
 }
 
 export function createTelemetryClient(options: TelemetryClientOptions = {}): TelemetryClient {
@@ -292,6 +305,8 @@ export function createTelemetryClient(options: TelemetryClientOptions = {}): Tel
       const ctx = getTelemetryContext();
       const label = normalizeLabel(trackOptions.label);
       const targetId = trackOptions.targetId?.trim() || undefined;
+      const fromValue = normalizeTargetValue(trackOptions.fromValue);
+      const toValue = normalizeTargetValue(trackOptions.toValue);
 
       const event: UiTelemetryEventItem = {
         eventId: randomId(),
@@ -308,11 +323,13 @@ export function createTelemetryClient(options: TelemetryClientOptions = {}): Tel
           ...(ctx.opencodeSessionId ? { opencodeSessionId: ctx.opencodeSessionId } : {}),
           ...(ctx.runtimePin ? { runtimePin: ctx.runtimePin } : {}),
         },
-        ...(label || targetId
+        ...(label || targetId || fromValue || toValue
           ? {
               target: {
                 ...(label ? { label } : {}),
                 ...(targetId ? { targetId } : {}),
+                ...(fromValue ? { fromValue } : {}),
+                ...(toValue ? { toValue } : {}),
               },
             }
           : {}),
