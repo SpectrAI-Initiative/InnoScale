@@ -798,7 +798,34 @@ export class SandboxBroker {
       updatedAt: nowIso,
     });
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
+    await this.forgetCheckpoints(record, input.reason);
     return { sandboxId: record.id, status: "terminated", checkpointId };
+  }
+
+  /**
+   * After a release the session can never resume from: hand the checkpoint
+   * implementation its own cleanup. Without this the checkpoint taken by the
+   * very last release keeps its AGS snapshot forever, because `dropState` only
+   * fires when a newer checkpoint supersedes an older one — and the quota is 10
+   * per account, so a few dozen closed sessions wedge every new sandbox.
+   * Never fails the release: the sandbox is already gone by now.
+   */
+  private async forgetCheckpoints(record: SandboxRecord, reason: ReleaseReason): Promise<void> {
+    if (reason !== "session_closed" && reason !== "orphan") return;
+    if (!this.checkpoints?.forget) return;
+    try {
+      await this.checkpoints.forget({
+        userId: record.userId,
+        workspaceId: record.workspaceId,
+        sessionId: record.sessionId,
+      });
+    } catch (error) {
+      this.log.warn("could not free the closed session's checkpoint state", {
+        sandboxId: record.id,
+        sessionId: record.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Checkpoint, then stop the instance but keep its disk for a quick resume. */

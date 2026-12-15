@@ -22,6 +22,7 @@
 .ensemblgenomes.org
 .rcsb.org
 .kegg.jp
+.genome.jp
 .string-db.org
 .reactome.org
 .proteinatlas.org
@@ -42,6 +43,7 @@ myvariant.info
 # —— 专利 ——
 patents.google.com
 patentimages.storage.googleapis.com
+storage.googleapis.com
 .patentsview.org
 .epo.org
 .surechembl.org

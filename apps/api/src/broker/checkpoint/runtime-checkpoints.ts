@@ -182,6 +182,19 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     return { checkpointId };
   }
 
+  /**
+   * Free the provider state (AGS snapshot) still held by the session's newest
+   * checkpoint. Called once the session is permanently closed; the COS objects
+   * are left in place, and `load` degrades to a fresh start if anything ever
+   * points at them again (broker §5.3.3).
+   */
+  async forget(target: CheckpointTarget): Promise<void> {
+    if (!this.options.provider.dropState) return;
+    const state = await this.latestProviderState(target);
+    if (!state) return;
+    await this.options.provider.dropState(state);
+  }
+
   /** Provider state of the session's current latest checkpoint; null when there is none or it cannot be read. */
   private async latestProviderState(target: CheckpointTarget): Promise<unknown> {
     try {

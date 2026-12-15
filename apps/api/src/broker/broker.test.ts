@@ -387,6 +387,38 @@ describe("SandboxBroker.release and pause", () => {
     expect((await store.get(sandboxId))!.lastCheckpointId).toBe("cp-1");
   });
 
+  it("frees the last checkpoint's provider state once the session is closed for good", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await broker.release({ sessionId: "s1", reason: "session_closed" });
+    expect(forget).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", sessionId: "s1" }));
+  });
+
+  it("keeps the checkpoint when the release is only a reclaim the session can resume from", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await broker.release({ sessionId: "s1", reason: "idle_ttl" });
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("releases even when freeing the closed session's checkpoint state throws", async () => {
+    const hooks: CheckpointHooks = {
+      checkpoint: async () => ({ checkpointId: "cp-1" }),
+      forget: vi.fn(async () => { throw new Error("ags down"); }),
+    };
+    const { broker, store } = setup({}, { checkpoints: hooks });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.release({ sessionId: "s1", reason: "session_closed" })).resolves.toMatchObject({ status: "terminated" });
+    expect((await store.get(sandboxId))!.status).toBe("terminated");
+  });
+
   it("keeps the sandbox when the checkpoint fails, unless forced", async () => {
     const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => { throw new Error("cos down"); }) };
     const { broker, provider, store } = setup({}, { checkpoints: hooks });
