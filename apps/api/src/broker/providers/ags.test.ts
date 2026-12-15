@@ -72,7 +72,9 @@ describe("AgsSandboxProvider", () => {
       MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
     });
-    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-tool", Value: config.toolName });
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
     expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
     // Health checked with the instance Token, only after the instance was RUNNING.
     // TrafficToken is refused on a VPC tool's runtime port (401 AUTHENTICATION_FAILED).
@@ -148,6 +150,9 @@ describe("AgsSandboxProvider", () => {
       StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
     });
     expect(start).not.toHaveProperty("ToolName");
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-tool", Value: config.toolName });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
     expect(start.CustomConfiguration).toMatchObject({
       Env: [
         { Name: "INNOSCALE_SANDBOX_ID", Value: "sbx_abc" },
@@ -212,16 +217,29 @@ describe("AgsSandboxProvider", () => {
     expect(() => provider.subPathFor("/research/../etc")).toThrow(SandboxConfigError);
   });
 
-  it("lists only instances it created and skips stopped ones", async () => {
+  it("limits reconciliation to this tool, including legacy instances and restores without a ToolName", async () => {
+    const legacy = [{ Name: "innoscale-sandbox-id", Value: "sbx_old" }];
+    const owned = (tool: string) => [
+      { Name: "innoscale-sandbox-v2", Value: "sbx_new" },
+      { Name: "innoscale-tool", Value: tool },
+    ];
     const { call } = fakeAgs({
       instances: [
-        { InstanceId: "ins-a", Status: "RUNNING", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_a" }] },
-        { InstanceId: "ins-b", Status: "STOPPED", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_b" }] },
-        { InstanceId: "ins-other", Status: "RUNNING" },
+        { InstanceId: "own", Status: "RUNNING", ToolName: config.toolName, Metadata: legacy },
+        { InstanceId: "foreign", Status: "RUNNING", ToolName: "other", Metadata: legacy },
+        { InstanceId: "unknown", Status: "RUNNING", Metadata: legacy },
+        { InstanceId: "restored", Status: "RUNNING", Metadata: owned(config.toolName) },
+        { InstanceId: "foreign-restore", Status: "RUNNING", Metadata: owned("other") },
+        { InstanceId: "mismatch", Status: "RUNNING", ToolName: "other", Metadata: owned(config.toolName) },
+        { InstanceId: "stopped", Status: "STOPPED", ToolName: config.toolName, Metadata: owned(config.toolName) },
+        { InstanceId: "unmanaged", Status: "RUNNING", ToolName: config.toolName },
       ],
     });
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
-    await expect(provider.list()).resolves.toEqual([{ providerRef: "ins-a", sandboxId: "sbx_a", running: true }]);
+    await expect(provider.list()).resolves.toEqual([
+      { providerRef: "own", sandboxId: "sbx_old", running: true },
+      { providerRef: "restored", sandboxId: "sbx_new", running: true },
+    ]);
   });
 
   it("treats stopping a missing instance as done and pauses without memory", async () => {

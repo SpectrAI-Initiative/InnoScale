@@ -67,11 +67,16 @@ export interface AgsProviderOptions {
 
 interface AgsInstance {
   InstanceId: string;
+  ToolName?: string;
   Status: string;
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
-const SANDBOX_ID_KEY = "innoscale-sandbox-id";
+// Older controllers reclaim every instance carrying the legacy key, even on a different tool.
+const LEGACY_ID_KEY = "innoscale-sandbox-id";
+const SANDBOX_ID_KEY = "innoscale-sandbox-v2";
+const TOOL_KEY = "innoscale-tool";
+
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -238,6 +243,7 @@ export class AgsSandboxProvider implements SandboxProvider {
           : {}),
         Metadata: [
           { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: TOOL_KEY, Value: this.config.toolName },
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -302,6 +308,7 @@ export class AgsSandboxProvider implements SandboxProvider {
           : {}),
         Metadata: [
           { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: TOOL_KEY, Value: this.config.toolName },
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -382,8 +389,13 @@ export class AgsSandboxProvider implements SandboxProvider {
       });
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
-        const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
-        // Instances without our metadata belong to someone else on the account; never touch them.
+        if (instance.ToolName && instance.ToolName !== this.config.toolName) continue;
+        const metadata = instance.Metadata ?? [];
+        const owner = metadata.find((m) => m.Name === TOOL_KEY)?.Value;
+        // Restores start from a snapshot without ToolName. Legacy records require AGS proof of ownership.
+        if (owner ? owner !== this.config.toolName : instance.ToolName !== this.config.toolName) continue;
+        const idKey = owner ? SANDBOX_ID_KEY : LEGACY_ID_KEY;
+        const sandboxId = metadata.find((m) => m.Name === idKey)?.Value;
         if (!sandboxId) continue;
         out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
       }
