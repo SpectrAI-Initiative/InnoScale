@@ -318,6 +318,11 @@ if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
   echo "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:${publish_port} via gateway)"
 fi
 
+if [[ "${INNOSCALE_LOCAL_SCIENTIFIC_PLOT:-false}" == "true" ]]; then
+  compose_files+=(-f docker-compose.scientific-plot.local.yml)
+  echo "Local scientific plotting MCP enabled"
+fi
+
 echo "==> building and starting web + api + opencode + gateway (daily MySQL, same-origin /auth)"
 docker compose \
   --env-file "$env_file" \

@@ -424,6 +424,11 @@ if ($env:INNOSCALE_LOCAL_HTTPS -eq "true") {
   Write-Host "Local HTTPS enabled: https://localhost:8443 (also http://127.0.0.1:$PublishPort via gateway)"
 }
 
+if ($env:INNOSCALE_LOCAL_SCIENTIFIC_PLOT -eq "true") {
+  $composeFiles += @("-f", "docker-compose.scientific-plot.local.yml")
+  Write-Host "Local scientific plotting MCP enabled"
+}
+
 Write-Host "==> building and starting web + api + opencode + gateway (daily MySQL, same-origin /auth)"
 docker compose --env-file $EnvFile @composeFiles up -d --build @args
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

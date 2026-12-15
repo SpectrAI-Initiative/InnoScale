@@ -1,0 +1,12 @@
+{
+  "csv_data": "condition,response\nControl,0.61\nControl,0.68\nControl,0.72\nControl,0.74\nControl,0.78\nControl,0.81\nControl,0.83\nControl,0.87\nTreatment,0.94\nTreatment,1.00\nTreatment,1.08\nTreatment,1.16\nTreatment,1.20\nTreatment,1.24\nTreatment,1.29\nTreatment,1.41\n",
+  "spec": {
+    "kind": "box",
+    "x": "condition",
+    "y": "response",
+    "title": "Signal distribution by condition",
+    "xlabel": "Condition",
+    "ylabel": "Signal (mV)",
+    "dpi": 200
+  }
+}

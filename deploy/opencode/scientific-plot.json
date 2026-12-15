@@ -1,0 +1,6 @@
+{
+  "type": "remote",
+  "url": "http://scientific-plot:8000/mcp",
+  "oauth": false,
+  "codemode": false
+}

@@ -1,0 +1,26 @@
+services:
+  scientific-plot:
+    build: ./deploy/scientific-plot
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  opencode:
+    image: innoscale-opencode-scientific-plot:2.1.4
+    build:
+      target: scientific-plot
+    environment:
+      OPENCODE_CONFIG: /etc/opencode/opencode.scientific-plot.json
+    depends_on:
+      scientific-plot:
+        condition: service_healthy
+
+  api:
+    environment:
+      SANDBOX_RUNTIME_IMAGE: innoscale-opencode-scientific-plot:2.1.4
+    depends_on:
+      scientific-plot:
+        condition: service_healthy
