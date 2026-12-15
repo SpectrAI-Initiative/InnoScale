@@ -54,14 +54,36 @@ export function RuntimeNoticeCard({ kind, title, lead, body, children, detail, a
           {actions.map((action) =>
             action.linkTo ? (
               <Button key={action.label} asChild variant="outline" size="sm">
-                <Link to={action.linkTo}>{action.label}</Link>
+                <Link
+                  to={action.linkTo}
+                  data-track-id={action.trackId}
+                  data-track-zone={action.trackId ? "runtime" : undefined}
+                  data-track-target-id={action.trackTargetId}
+                >
+                  {action.label}
+                </Link>
               </Button>
             ) : action.href ? (
               <Button key={action.label} asChild variant="outline" size="sm">
-                <a href={action.href}>{action.label}</a>
+                <a
+                  href={action.href}
+                  data-track-id={action.trackId}
+                  data-track-zone={action.trackId ? "runtime" : undefined}
+                  data-track-target-id={action.trackTargetId}
+                >
+                  {action.label}
+                </a>
               </Button>
             ) : (
-              <Button key={action.label} variant="outline" size="sm" onClick={action.onClick}>
+              <Button
+                key={action.label}
+                variant="outline"
+                size="sm"
+                data-track-id={action.trackId}
+                data-track-zone={action.trackId ? "runtime" : undefined}
+                data-track-target-id={action.trackTargetId}
+                onClick={action.onClick}
+              >
                 {action.label}
               </Button>
             ),

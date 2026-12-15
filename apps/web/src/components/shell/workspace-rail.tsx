@@ -12,6 +12,7 @@ import type { DeepResearchSession } from "@/lib/deep-research/types";
 import { isCompletedSessionStatus } from "@/lib/deep-research/session-status";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
+import { trackButtonClick } from "@/lib/telemetry/client";
 import type { Workspace } from "@/types";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
@@ -117,6 +118,7 @@ export function WorkspaceRail({
 
   const logout = () => {
     setLogoutPending(true);
+    trackButtonClick("auth.logout", { uiZone: "auth", label: "退出登录" });
     void logoutThroughIdentityProvider().catch((error: unknown) => {
       toast.error(error instanceof Error ? error.message : t("logoutFailed"));
       setLogoutPending(false);
@@ -207,6 +209,8 @@ export function WorkspaceRail({
                 <button
                   type="button"
                   className="p21-mi-space"
+                  data-track-id="workspace.create.open"
+                  data-track-zone="rail"
                   onMouseEnter={() => setSwitchSubOpen(false)}
                   onClick={onCreateWorkspace}
                 >
@@ -226,7 +230,15 @@ export function WorkspaceRail({
                   <div className="p21-subdrop" onClick={(event) => event.stopPropagation()}>
                     {others.length === 0 && <div className="p21-subempty">{t("noOtherWorkspace")}</div>}
                     {others.map((workspace) => (
-                      <button key={workspace.id} type="button" className="p21-subitem" onClick={() => onSelectWorkspace(workspace.id)}>
+                      <button
+                        key={workspace.id}
+                        type="button"
+                        className="p21-subitem"
+                        data-track-id="workspace.switch"
+                        data-track-zone="rail"
+                        data-track-target-id={workspace.id}
+                        onClick={() => onSelectWorkspace(workspace.id)}
+                      >
                         <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
                         {workspace.id === current.id && <Check className="h-3.5 w-3.5" />}
                       </button>
@@ -246,7 +258,15 @@ export function WorkspaceRail({
             <div className="rail-section">
               <div className="rail-section-hd">
                 <span className="rail-section-title"><MessagesSquare />Agent</span>
-                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" onClick={onCreateSession}>
+                <button
+                  type="button"
+                  className="rail-section-add"
+                  title="新建对话任务"
+                  aria-label="新建对话任务"
+                  data-track-id="session.agent.create"
+                  data-track-zone="rail"
+                  onClick={onCreateSession}
+                >
                   <Plus />
                 </button>
               </div>
@@ -255,11 +275,15 @@ export function WorkspaceRail({
                   const selected = !researchActive && session.id === activeSessionId;
                   return (
                     <div key={session.id} className={`p21-t${selected ? " cur" : ""}`} role="button" tabIndex={0}
+                      data-track-id="session.agent.select"
+                      data-track-zone="rail"
+                      data-track-target-id={session.id}
+                      data-track-label={session.name}
                       onClick={() => onSelectSession(session.id)}
                       onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}>
                       <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
                       <span className="p21-tn">{session.name}</span>
-                      <button type="button" className="p21-more" data-act="menu" data-tip="更多"
+                      <button type="button" className="p21-more" data-act="menu" data-tip="更多" data-track-ignore="true"
                         onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
                         aria-label="任务更多操作">
                         <MoreHorizontal className="h-3.5 w-3.5" />
@@ -273,7 +297,15 @@ export function WorkspaceRail({
             <div className="rail-section rail-section-dr">
               <div className="rail-section-hd">
                 <span className="rail-section-title rail-title-long"><FlaskConical />Deep Research</span>
-                <button type="button" className="rail-section-add" title="新建深度研究" aria-label="新建深度研究" onClick={onCreateResearch}>
+                <button
+                  type="button"
+                  className="rail-section-add"
+                  title="新建深度研究"
+                  aria-label="新建深度研究"
+                  data-track-id="session.research.create"
+                  data-track-zone="rail"
+                  onClick={onCreateResearch}
+                >
                   <Plus />
                 </button>
               </div>
@@ -283,11 +315,15 @@ export function WorkspaceRail({
                   const done = isCompletedSessionStatus(session.status);
                   return (
                     <div key={session.id} className={`p21-t dr-item${selected ? " cur" : ""}`} role="button" tabIndex={0}
+                      data-track-id="session.research.select"
+                      data-track-zone="rail"
+                      data-track-target-id={session.id}
+                      data-track-label={session.title}
                       onClick={() => onSelectResearch(session.id)}
                       onKeyDown={(event) => { if (event.key === "Enter") onSelectResearch(session.id); }}>
                       <FileText className={`rail-item-ico research${selected ? " cur" : ""}${done ? " done" : ""}`} />
                       <span className="p21-tn">{session.title}</span>
-                      <button type="button" className="p21-more" data-act="menu" data-tip="更多"
+                      <button type="button" className="p21-more" data-act="menu" data-tip="更多" data-track-ignore="true"
                         onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "research" }); }}
                         aria-label="任务更多操作">
                         <MoreHorizontal className="h-3.5 w-3.5" />

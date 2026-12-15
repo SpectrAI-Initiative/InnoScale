@@ -4,6 +4,7 @@ import { useTheme } from "next-themes";
 import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
+import { clearTelemetryRuntimeContext, setTelemetryRuntimeContext } from "@/lib/telemetry/context";
 import { useAgentRuntimeContext } from "./agent-runtime-context";
 import { BillingCard } from "./billing-card";
 import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bridge";
@@ -47,11 +48,24 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
     beginReauthentication(location.pathname + location.search);
   }, [unauthorized, location.pathname, location.search]);
 
+  const runtimePin = runtime.info?.runtimePin ?? null;
+  const opencodeSessionId = runtime.info?.opencodeSessionId ?? "";
+  useEffect(() => {
+    setTelemetryRuntimeContext({
+      opencodeSessionId,
+      runtimePin: runtimePin ?? "",
+    });
+    return () => clearTelemetryRuntimeContext();
+  }, [opencodeSessionId, runtimePin]);
+
   if (!config) return null;
 
   const elapsedSeconds = Math.floor(runtime.elapsedMs / 1000);
-  const retryAction = (): RuntimePanelAction => ({ label: t("retry"), onClick: runtime.retry });
-  const runtimePin = runtime.info?.runtimePin ?? null;
+  const retryAction = (): RuntimePanelAction => ({
+    label: t("retry"),
+    onClick: runtime.retry,
+    trackId: "runtime.retry",
+  });
   const appPin = runtime.appPin;
   const gatewayUrl = runtime.info?.gatewayBaseUrl ?? config.opencodeGatewayBaseUrl;
 
@@ -106,7 +120,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession }: Ope
             kind="notice"
             title={t("coldTitle")}
             body={t(runtime.interrupted ? "coldInterruptedBody" : "coldBody")}
-            action={{ label: t("coldAction"), onClick: runtime.continueSession }}
+            action={{ label: t("coldAction"), onClick: runtime.continueSession, trackId: "runtime.continue" }}
           />
         );
         break;

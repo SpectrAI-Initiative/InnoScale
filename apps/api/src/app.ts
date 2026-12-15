@@ -8,6 +8,7 @@ import { gatewayPlugin } from "./gateway/plugin";
 import { closeProductSession } from "./product/close-session";
 import { productPlugin } from "./product/plugin";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
+import { telemetryIngestPlugin } from "./telemetry/ingest-plugin";
 
 export interface AppOptions {
   config: Config;
@@ -75,6 +76,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         broker: deps.sandboxBroker,
       });
     }
+    await app.register(telemetryIngestPlugin, {
+      authenticate: deps.authenticate,
+      mode: deps.telemetry?.mode ?? "off",
+      env: deps.telemetry?.env ?? "daily",
+      batcher: deps.telemetry?.batcher,
+    });
   }
 
   app.setErrorHandler((error: FastifyError, request, reply) => {

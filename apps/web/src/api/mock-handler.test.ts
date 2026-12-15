@@ -170,4 +170,10 @@ describe("mock control plane: Agent runtime scenarios", () => {
     }
     await expect(api("ok").handle(request("GET", "/opencode-app/v9.9.9/manifest.json"))).resolves.toMatchObject({ status: 404 });
   });
+
+  it("accepts telemetry batches at POST /api/telemetry/events", async () => {
+    await expect(
+      api("ok").handle(request("POST", "/api/telemetry/events", { events: [{ eventId: "ui_1" }, { eventId: "ui_2" }] })),
+    ).resolves.toMatchObject({ status: 202, body: { accepted: 2 } });
+  });
 });

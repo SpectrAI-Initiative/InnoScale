@@ -497,7 +497,7 @@ export function LibraryView() {
                     <FileText />
                     <input className="ps-in" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="输入论文标题查找…" aria-label="论文标题" />
                   </div>
-                  <button className="ps-btn" type="submit" disabled={state === "loading"}><SearchIcon />查找</button>
+                  <button className="ps-btn" type="submit" disabled={state === "loading"} data-track-id="library.search" data-track-zone="library"><SearchIcon />查找</button>
                 </div>
 
                 {/* 高级检索：与检索框同属一张卡片，行内紧凑对齐（参考文件 v12） */}
@@ -548,8 +548,8 @@ export function LibraryView() {
                     ))}
                     <span className="ps-sp" />
                     <button type="button" className="ps-clearbtn" onClick={clearAll}>清空</button>
-                    <button type="button" className="ps-aibtn" disabled={state === "loading"} onClick={() => void aiSearch()}><Sparkles /> AI 搜索</button>
-                    <button type="button" className="ps-gobtn" disabled={state === "loading"} onClick={() => void search()}>
+                    <button type="button" className="ps-aibtn" disabled={state === "loading"} data-track-id="library.ai_search" data-track-zone="library" onClick={() => void aiSearch()}><Sparkles /> AI 搜索</button>
+                    <button type="button" className="ps-gobtn" disabled={state === "loading"} data-track-id="library.search" data-track-zone="library" onClick={() => void search()}>
                       <SearchIcon />搜索
                     </button>
                   </div>
@@ -561,7 +561,7 @@ export function LibraryView() {
               <span>{state === "ready" ? `找到 ${articles.length} 篇论文` : "检索结果"}</span>
               <span className="ps-sp" />
               <label className="ps-allwrap"><input type="checkbox" className="ps-check" checked={allSelected} onChange={toggleAll} disabled={articles.length === 0} /><span>全选</span></label>
-              <button type="button" className="ps-sumbtn" disabled={summary.status === "loading"} onClick={() => void runSummary()}>
+              <button type="button" className="ps-sumbtn" disabled={summary.status === "loading"} data-track-id="library.summary.generate" data-track-zone="library" onClick={() => void runSummary()}>
                 {summary.status === "loading" ? <Loader2 className="ps-spin-inline" /> : <Sparkles />}
                 {summary.status === "loading" ? "总结中…" : `总结 (${selected.length})`}
               </button>
@@ -595,7 +595,7 @@ export function LibraryView() {
                         <pre>{summary.fallback}</pre>
                       </div>
                     )}
-                    <button type="button" className="ps-summary-retry" onClick={() => void runSummary()}>重试</button>
+                    <button type="button" className="ps-summary-retry" data-track-id="library.summary.generate" data-track-zone="library" onClick={() => void runSummary()}>重试</button>
                   </>
                 )}
               </div>
@@ -666,7 +666,19 @@ export function LibraryView() {
                 <div className="ps-absau">作者：{current.authors?.join(" · ") || "—"}</div>
                 <div className="ps-abslabel">摘要</div>
                 <p className="ps-abstext">{current.abstract || "（该来源未提供摘要）"}</p>
-                {current.url && <a className="ps-srclink" href={current.url} target="_blank" rel="noreferrer"><ExternalLink />打开原文</a>}
+                {current.url && (
+                  <a
+                    className="ps-srclink"
+                    href={current.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    data-track-id="library.article.open_source"
+                    data-track-zone="library"
+                    data-track-target-id={current.id}
+                  >
+                    <ExternalLink />打开原文
+                  </a>
+                )}
               </div>
               {current.aiInsights && current.aiInsights.length > 0 && (
                 <div className="ps-aicard">
@@ -691,7 +703,15 @@ export function LibraryView() {
                 <p className="ps-ag-desc">基于这篇文献，让 Agent 帮你梳理研究构思：<br />空白点 · 可复现性 · 可延展的实验设计</p>
                 <textarea className="ps-ag-ta" value={ideaSeed} onChange={(e) => setIdeaSeed(e.target.value)} placeholder="补充你的研究方向与约束，例如：我想在钙钛矿稳定性上做延拓…" />
                 <div className="ps-ag-ctl">
-                  <button className="ps-ag-go" type="button" disabled={ideaState.status === "loading"} onClick={() => void runGeneration("idea")}>
+                  <button
+                    className="ps-ag-go"
+                    type="button"
+                    disabled={ideaState.status === "loading"}
+                    data-track-id="library.ideate"
+                    data-track-zone="library"
+                    data-track-target-id={current.id}
+                    onClick={() => void runGeneration("idea")}
+                  >
                     {ideaState.status === "loading" ? "生成中…" : "开始分析"}
                   </button>
                   {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
@@ -714,7 +734,15 @@ export function LibraryView() {
                 <p className="ps-ag-desc">围绕这篇文献与 Agent 讨论：<br />方法细节 · 数据可靠性 · 与你的课题如何结合</p>
                 <textarea className="ps-ag-ta" value={talkSeed} onChange={(e) => setTalkSeed(e.target.value)} placeholder="输入你的问题或讨论方向…" />
                 <div className="ps-ag-ctl">
-                  <button className="ps-ag-go" type="button" disabled={talkState.status === "loading"} onClick={() => void runGeneration("talk")}>
+                  <button
+                    className="ps-ag-go"
+                    type="button"
+                    disabled={talkState.status === "loading"}
+                    data-track-id="library.discuss"
+                    data-track-zone="library"
+                    data-track-target-id={current.id}
+                    onClick={() => void runGeneration("talk")}
+                  >
                     {talkState.status === "loading" ? "生成中…" : (talkState.turns.length > 0 ? "重新生成" : "发送")}
                   </button>
                   {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}

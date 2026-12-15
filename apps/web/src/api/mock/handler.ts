@@ -586,6 +586,10 @@ export function createMockApi(options: MockOptions = {}) {
     compile("POST", "/api/files/mkdir", (_params, request) =>
       json(200, { path: ((request.body ?? {}) as { path?: string }).path ?? "" })),
     compile("GET", "/api/files/browse", () => json(200, { path: "", parent: null, entries: [] })),
+    compile("POST", "/api/telemetry/events", (_params, request) => {
+      const events = (request.body as { events?: unknown } | null)?.events;
+      return json(202, { accepted: Array.isArray(events) ? events.length : 0 });
+    }),
 
     // Manifest of the stand-in App. In the dev server the built files answer first;
     // this also covers a missing build and the pins that only exist for scenarios.

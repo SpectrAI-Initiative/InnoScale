@@ -86,6 +86,9 @@ export function DeleteSessionDialog({
             variant="destructive"
             onClick={handleDelete}
             disabled={deleting}
+            data-track-id="session.research.delete"
+            data-track-zone="deep_research"
+            data-track-target-id={sessionId}
             className="gap-1.5 text-xs"
           >
             {deleting ? (

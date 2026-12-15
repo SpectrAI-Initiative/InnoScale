@@ -21,6 +21,7 @@ import type {
   DeepResearchArtifact,
   MainBrainAudit,
 } from "@/lib/deep-research/types";
+import type { UiButtonActionId } from "@/lib/telemetry/actions";
 
 interface CheckpointReviewProps {
   checkpoint: CheckpointPackage;
@@ -38,15 +39,16 @@ const ASSESSMENT_BADGE_CLASS: Record<MainBrainAudit["resultAssessment"], string>
 const ACTION_BUTTONS: Array<{
   outcome: ConfirmationOutcome;
   label: string;
+  trackId: UiButtonActionId;
   icon: typeof CheckCircle;
   variant?: "default" | "outline";
   className?: string;
 }> = [
-  { outcome: "confirmed", label: "Continue", icon: CheckCircle },
-  { outcome: "revision_requested", label: "Revise", icon: RotateCcw, variant: "outline" },
-  { outcome: "branch_requested", label: "Branch", icon: GitBranch, variant: "outline" },
-  { outcome: "rejected", label: "Reject", icon: XCircle, variant: "outline", className: "text-red-600" },
-  { outcome: "stopped", label: "Stop", icon: Square, variant: "outline", className: "text-red-600" },
+  { outcome: "confirmed", label: "Continue", trackId: "checkpoint.approve", icon: CheckCircle },
+  { outcome: "revision_requested", label: "Revise", trackId: "checkpoint.revise", icon: RotateCcw, variant: "outline" },
+  { outcome: "branch_requested", label: "Branch", trackId: "checkpoint.branch", icon: GitBranch, variant: "outline" },
+  { outcome: "rejected", label: "Reject", trackId: "checkpoint.reject", icon: XCircle, variant: "outline", className: "text-red-600" },
+  { outcome: "stopped", label: "Stop", trackId: "checkpoint.stop", icon: Square, variant: "outline", className: "text-red-600" },
 ];
 
 function CheckpointCallout({
@@ -370,12 +372,15 @@ export function CheckpointReview({ checkpoint, artifacts, onConfirm }: Checkpoin
               />
 
               <div className="flex flex-wrap gap-2">
-                {ACTION_BUTTONS.map(({ outcome, label, icon: Icon, variant, className }) => (
+                {ACTION_BUTTONS.map(({ outcome, label, trackId, icon: Icon, variant, className }) => (
                   <Button
                     key={outcome}
                     size="sm"
                     variant={variant}
                     className={`h-7 gap-1.5 px-3 text-xs ${className ?? ""}`.trim()}
+                    data-track-id={trackId}
+                    data-track-zone="deep_research"
+                    data-track-target-id={checkpoint.checkpointId}
                     onClick={() => handleAction(outcome)}
                     disabled={submitting}
                   >

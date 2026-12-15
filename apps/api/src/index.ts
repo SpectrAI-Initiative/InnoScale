@@ -20,6 +20,10 @@ async function main() {
   }
 
   app.addHook("onClose", async () => {
+    await deps.telemetry?.batcher?.close();
+  });
+
+  app.addHook("onClose", async () => {
     const { closeDb } = await import("@/lib/db");
     await closeDb();
   });

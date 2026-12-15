@@ -48,10 +48,20 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
   const recharge = billing?.rechargeUrl;
   const actions: RuntimePanelAction[] = [];
   if (recharge && recharge !== settingsHref) {
-    actions.push(recharge.startsWith("/") ? { label: t("billingRecharge"), linkTo: recharge } : { label: t("billingRecharge"), href: recharge });
+    actions.push(
+      recharge.startsWith("/")
+        ? { label: t("billingRecharge"), linkTo: recharge, trackId: "runtime.billing.recharge" }
+        : { label: t("billingRecharge"), href: recharge, trackId: "runtime.billing.recharge" },
+    );
   }
-  if (!recharge || recharge === settingsHref) actions.push({ label: t("billingAction"), linkTo: settingsHref });
-  actions.push({ label: suspended || interrupted ? t("billingSettled") : t("retry"), onClick: onRetry });
+  if (!recharge || recharge === settingsHref) {
+    actions.push({ label: t("billingAction"), linkTo: settingsHref, trackId: "runtime.billing.recharge" });
+  }
+  actions.push({
+    label: suspended || interrupted ? t("billingSettled") : t("retry"),
+    onClick: onRetry,
+    trackId: "runtime.billing.retry",
+  });
 
   const date = (value: string) => format.dateTime(new Date(value), { dateStyle: "medium", timeStyle: "short" });
 

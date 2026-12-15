@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { useControlledOpen } from "@/lib/hooks/use-controlled-open";
 import { useDirectoryBrowser } from "@/lib/hooks/use-directory-browser";
 import { useShellRouter } from "@/lib/shell/router";
+import { trackButtonClick } from "@/lib/telemetry/client";
 
 interface CreateWorkspaceDialogProps {
   trigger?: React.ReactNode;
@@ -67,6 +68,7 @@ export function CreateWorkspaceDialog({
 
   const handleCreate = async () => {
     if (!currentPath || !workspaceName.trim() || creating) return;
+    trackButtonClick("workspace.create.submit", { uiZone: "rail", label: t("newWorkspace") });
     const name = workspaceName.trim();
     const newFolderPath = `${currentPath.replace(/[\\/]$/, "")}/${name}`;
     setCreating(true);

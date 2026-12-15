@@ -4,6 +4,7 @@ import type { SandboxBroker } from "./broker/broker";
 import type { EnsureResult } from "./broker/types";
 import type { Config } from "./config";
 import type { RuntimeSessionStore } from "./runtime-sessions";
+import type { TelemetryBatcher, TelemetryEnv, TelemetryMode } from "./telemetry/types";
 
 /**
  * What a binding knows about its workspace. Both values are resolved by the
@@ -94,6 +95,12 @@ export interface AppDeps {
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
+  /** Telemetry mode, environment tag, and UI ingest batcher. */
+  telemetry?: {
+    mode: TelemetryMode;
+    env: TelemetryEnv;
+    batcher?: TelemetryBatcher;
+  };
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */
@@ -133,6 +140,38 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   const telemetryConfig = readTelemetryConfig(process.env);
   const runtime = runtimeTargetFromConfig(config);
 
+  let localLog: import("./telemetry/local-log").LocalTelemetryLog | undefined;
+  let clsUploader: import("./telemetry/cls-client").ClsUploader | undefined;
+  let telemetryBatcher: TelemetryBatcher | undefined;
+  const telemetryLog = {
+    warn(message: string, detail?: Record<string, unknown>) {
+      console.warn(`[telemetry] ${message}`, detail ?? "");
+    },
+  };
+  if (telemetryConfig.mode !== "off") {
+    const [
+      { createLocalTelemetryLog },
+      { createClsClient },
+      { createTelemetryBatcher },
+    ] = await Promise.all([
+      import("./telemetry/local-log"),
+      import("./telemetry/cls-client"),
+      import("./telemetry/batcher"),
+    ]);
+    localLog = createLocalTelemetryLog({
+      logDir: telemetryConfig.logDir,
+      maxMb: telemetryConfig.localLogMaxMb,
+    });
+    clsUploader = telemetryConfig.cls
+      ? createClsClient({ target: telemetryConfig.cls })
+      : undefined;
+    telemetryBatcher = createTelemetryBatcher({
+      localLog,
+      clsUploader,
+      log: telemetryLog,
+    });
+  }
+
   let sandboxBroker: SandboxBroker | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
@@ -163,30 +202,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     }, extraHeaders: Record<string, string>, password: string) => Promise<void> = async () => undefined;
 
     if (telemetryConfig.mode !== "off") {
-      const [
-        { MysqlTelemetryCursorStore },
-        { createLocalTelemetryLog },
-        { createClsClient },
-        { syncSessionTelemetry },
-      ] = await Promise.all([
+      const [{ MysqlTelemetryCursorStore }, { syncSessionTelemetry }] = await Promise.all([
         import("./telemetry/cursor-store"),
-        import("./telemetry/local-log"),
-        import("./telemetry/cls-client"),
         import("./telemetry/sync"),
       ]);
       const cursorStore = new MysqlTelemetryCursorStore(pool);
-      const localLog = createLocalTelemetryLog({
-        logDir: telemetryConfig.logDir,
-        maxMb: telemetryConfig.localLogMaxMb,
-      });
-      const clsUploader = telemetryConfig.cls
-        ? createClsClient({ target: telemetryConfig.cls })
-        : undefined;
-      const telemetryLog = {
-        warn(message: string, detail?: Record<string, unknown>) {
-          console.warn(`[telemetry] ${message}`, detail ?? "");
-        },
-      };
       exportTelemetry = async (record, extraHeaders, password) => {
         await syncSessionTelemetry({
           record,
@@ -342,6 +362,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         }
       : undefined,
     sandboxBroker,
+    telemetry: {
+      mode: telemetryConfig.mode,
+      env: telemetryConfig.env,
+      batcher: telemetryBatcher,
+    },
   };
 }
 

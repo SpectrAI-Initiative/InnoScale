@@ -12,7 +12,14 @@ export type TelemetryEventType =
   | "agent.retry.scheduled"
   | "agent.compaction.ended"
   | "agent.skill.activated"
-  | "agent.shell.ended";
+  | "agent.shell.ended"
+  | "ui.button.clicked";
+
+export interface TelemetryBatcher {
+  enqueue(events: TelemetryEvent[]): void;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}
 
 /**
  * Normalized telemetry event written to local daily JSONL and/or Tencent Cloud CLS.

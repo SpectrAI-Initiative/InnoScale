@@ -3,6 +3,8 @@ import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
 import { useShellRouter } from "@/lib/shell/router";
+import { trackButtonClick } from "@/lib/telemetry/client";
+import { clearTelemetryWorkspaceContext, setTelemetryWorkspaceContext } from "@/lib/telemetry/context";
 import { useTranslations } from "@/i18n";
 import { pathAfterWorkspaceDelete } from "@/lib/workspaces/landing";
 import { toast } from "sonner";
@@ -87,6 +89,15 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
 
+  useEffect(() => {
+    setTelemetryWorkspaceContext({
+      workspaceId: workspace.id,
+      productSessionId: activeSession?.id ?? "",
+      shellView: surface.view,
+    });
+    return () => clearTelemetryWorkspaceContext();
+  }, [workspace.id, activeSession?.id, surface.view]);
+
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
   const newSession = async () => {
     let createdId: string;
@@ -151,6 +162,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
           setMenuOpen(false);
           const name = window.prompt(t("workspaceRenamePrompt"), workspace.name);
           if (!name?.trim()) return;
+          trackButtonClick("workspace.rename", { uiZone: "rail", label: t("rename"), targetId: workspace.id });
           void (async () => {
             try {
               const res = await fetch(`/api/workspaces/${workspace.id}`, {
@@ -169,6 +181,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onDeleteWorkspace={() => {
           setMenuOpen(false);
           if (!confirm(tHome("deleteConfirm"))) return;
+          trackButtonClick("workspace.delete", { uiZone: "rail", label: t("delete"), targetId: workspace.id });
           void (async () => {
             try {
               const res = await fetch(`/api/workspaces/${encodeURIComponent(workspace.id)}`, { method: "DELETE" });
@@ -189,6 +202,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onRenameSession={(session) => {
           const name = window.prompt(t("renamePrompt"), session.name);
           if (!name?.trim()) return;
+          trackButtonClick("session.agent.rename", { uiZone: "rail", label: "重命名", targetId: session.id });
           void renameSession(session.id, name.trim())
             .then(() => toast.success(t("renamed")))
             .catch(() => toast.error(t("renameFailed")));
@@ -196,6 +210,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onDeleteSession={(session) => {
           if (sessions.length <= 1) { toast.error(t("keepOneSession")); return; }
           if (!confirm(t("deleteSession", { name: session.name }))) return;
+          trackButtonClick("session.agent.delete", { uiZone: "rail", label: "删除任务", targetId: session.id });
           void closeSession(session.id)
             .then(() => {
               go(closePreview({ ...surface, view: "agent" }));
@@ -209,6 +224,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         onRenameResearch={(session) => {
           const title = window.prompt(t("renamePrompt"), session.title);
           if (!title?.trim()) return;
+          trackButtonClick("session.research.rename", { uiZone: "rail", label: "重命名", targetId: session.id });
           void (async () => {
             try {
               const res = await fetch(`/api/deep-research/sessions/${session.id}`, {
@@ -226,6 +242,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         }}
         onDeleteResearch={(session) => {
           if (!confirm(t("deleteSession", { name: session.title }))) return;
+          trackButtonClick("session.research.delete", { uiZone: "rail", label: "删除任务", targetId: session.id });
           void (async () => {
             try {
               const res = await fetch(`/api/deep-research/sessions/${session.id}`, { method: "DELETE" });
@@ -249,16 +266,16 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         <header className={`midhd${surface.view === "library" ? " midhd-library" : ""}`}>
           <div className="hdwrap">
             {(surface.view === "skills" || surface.view === "library") && (
-              <button className="navback" type="button" data-tip="回到对话" aria-label="返回主对话" title="返回主对话" onClick={() => showView("agent")}>
+              <button className="navback" type="button" data-tip="回到对话" aria-label="返回主对话" title="返回主对话" data-track-id="nav.agent.back" data-track-zone="header" onClick={() => showView("agent")}>
                 <ArrowLeft />
               </button>
             )}
             <span className="mtitle">{headerTitle}</span>
             <div className="tabs">
-              <button className={`pill${surface.view === "skills" ? " on" : ""}`} type="button" data-tip="技能库" onClick={() => showView("skills")}>
+              <button className={`pill${surface.view === "skills" ? " on" : ""}`} type="button" data-tip="技能库" data-track-id="nav.skills.open" data-track-zone="header" onClick={() => showView("skills")}>
                 <Zap /><span>技能库</span>
               </button>
-              <button className={`pill${surface.view === "library" ? " on" : ""}`} type="button" data-tip="文献库" onClick={() => showView("library")}>
+              <button className={`pill${surface.view === "library" ? " on" : ""}`} type="button" data-tip="文献库" data-track-id="nav.library.open" data-track-zone="header" onClick={() => showView("library")}>
                 <FileText /><span>文献库</span>
               </button>
             </div>
@@ -301,11 +318,11 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             <span className="cfp-ic"><FileText /></span>
             <span className="cfp-nm">{surface.previewPath.split("/").pop()}</span>
             <div className="cfp-acts">
-              <button className="cfp-ab" type="button" data-tip="复制路径" aria-label="复制路径" onClick={() => { navigator.clipboard?.writeText(surface.previewPath ?? ""); toast.success("已复制"); }}><Copy /></button>
-              <button className="cfp-ab" type="button" data-tip="打开原文件" aria-label="打开原文件"><ExternalLink /></button>
-              <button className="cfp-ab" type="button" data-tip="分享" aria-label="分享" onClick={() => toast("分享：演示版未接入")}><Share2 /></button>
+              <button className="cfp-ab" type="button" data-tip="复制路径" aria-label="复制路径" data-track-id="preview.path.copy" data-track-zone="preview" onClick={() => { navigator.clipboard?.writeText(surface.previewPath ?? ""); toast.success("已复制"); }}><Copy /></button>
+              <button className="cfp-ab" type="button" data-tip="打开原文件" aria-label="打开原文件" data-track-id="preview.file.open" data-track-zone="preview"><ExternalLink /></button>
+              <button className="cfp-ab" type="button" data-tip="分享" aria-label="分享" data-track-id="preview.share" data-track-zone="preview" onClick={() => toast("分享：演示版未接入")}><Share2 /></button>
             </div>
-            <button className="cfp-x" type="button" data-tip="收起" aria-label="收起" onClick={() => go(closePreview(surface))}><PanelRightClose /></button>
+            <button className="cfp-x" type="button" data-tip="收起" aria-label="收起" data-track-id="preview.close" data-track-zone="preview" onClick={() => go(closePreview(surface))}><PanelRightClose /></button>
           </div>
           <div className="cfp-tabs">
             <button className="cfp-tab on" type="button" data-tip="查看渲染后的文档"><Eye />预览</button>

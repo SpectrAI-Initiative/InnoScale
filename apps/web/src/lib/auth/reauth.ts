@@ -1,3 +1,5 @@
+import { flushTelemetryBeacon } from "@/lib/telemetry/client";
+
 /**
  * The trip back to sign-in when the app session ends while the user is working.
  * The page is reloaded by the identity provider round trip, so the reason is
@@ -26,6 +28,7 @@ export function takeReauthenticationMark(): boolean {
 
 /** Sends the browser to the login entry, to come back to `next` signed in again. */
 export function beginReauthentication(next: string): void {
+  flushTelemetryBeacon("reauth");
   markReauthentication();
   window.location.replace(`/login?next=${encodeURIComponent(next)}`);
 }

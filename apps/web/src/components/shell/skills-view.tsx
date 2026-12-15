@@ -130,12 +130,25 @@ export function SkillsView({ workspaceId }: { workspaceId: string }) {
                   <div className="sk2-carddesc-in" dangerouslySetInnerHTML={{ __html: hl(cardText(skill)) }} />
                 </div>
                 <div className="sk2-cardft">
-                  <span className={`sk2-toggle${skill.isEnabled ? " on" : ""}`} onClick={async () => {
+                  <span
+                    className={`sk2-toggle${skill.isEnabled ? " on" : ""}`}
+                    data-track-id="skill.toggle"
+                    data-track-zone="skills"
+                    data-track-target-id={skill.id}
+                    onClick={async () => {
                     const res = await fetch(`/api/skills/${skill.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isEnabled: !skill.isEnabled }) });
                     if (!res.ok) { toast.error(t("edit")); return; }
                     mutate();
                   }}>{skill.isEnabled ? "已启用" : "已停用"}</span>
-                  <button type="button" className="sk2-aibtn" disabled={translatingId === skill.id} onClick={() => void toggleTranslate(skill)}>
+                  <button
+                    type="button"
+                    className="sk2-aibtn"
+                    disabled={translatingId === skill.id}
+                    data-track-id="skill.translate"
+                    data-track-zone="skills"
+                    data-track-target-id={skill.id}
+                    onClick={() => void toggleTranslate(skill)}
+                  >
                     <Sparkles />{translatingId === skill.id ? "翻译中…" : translated[skill.id] ? "查看原文" : "AI翻译"}
                   </button>
                 </div>

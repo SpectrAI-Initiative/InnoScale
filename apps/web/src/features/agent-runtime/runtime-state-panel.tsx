@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { AlertCircle, Info, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTranslations } from "@/i18n";
+import type { UiButtonActionId } from "@/lib/telemetry/actions";
 
 export interface RuntimePanelAction {
   label: string;
@@ -11,6 +12,8 @@ export interface RuntimePanelAction {
   linkTo?: string;
   /** Full URL, e.g. the legacy app on another origin. */
   href?: string;
+  trackId?: UiButtonActionId;
+  trackTargetId?: string;
 }
 
 interface RuntimeStatePanelProps {
@@ -71,14 +74,35 @@ export function RuntimeStatePanel({
           <div className="mt-5 flex justify-center">
             {action.linkTo ? (
               <Button asChild variant="outline" size="sm">
-                <Link to={action.linkTo}>{action.label}</Link>
+                <Link
+                  to={action.linkTo}
+                  data-track-id={action.trackId}
+                  data-track-zone={action.trackId ? "runtime" : undefined}
+                  data-track-target-id={action.trackTargetId}
+                >
+                  {action.label}
+                </Link>
               </Button>
             ) : action.href ? (
               <Button asChild variant="outline" size="sm">
-                <a href={action.href}>{action.label}</a>
+                <a
+                  href={action.href}
+                  data-track-id={action.trackId}
+                  data-track-zone={action.trackId ? "runtime" : undefined}
+                  data-track-target-id={action.trackTargetId}
+                >
+                  {action.label}
+                </a>
               </Button>
             ) : (
-              <Button variant="outline" size="sm" onClick={action.onClick}>
+              <Button
+                variant="outline"
+                size="sm"
+                data-track-id={action.trackId}
+                data-track-zone={action.trackId ? "runtime" : undefined}
+                data-track-target-id={action.trackTargetId}
+                onClick={action.onClick}
+              >
                 {action.label}
               </Button>
             )}

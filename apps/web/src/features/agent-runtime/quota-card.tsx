@@ -16,7 +16,7 @@ interface QuotaCardProps {
 /** E3 / F10: the third concurrent sandbox is refused and the copy is readable. */
 export function QuotaCard({ quota, interrupted, onSelectSession, onRetry }: QuotaCardProps) {
   const t = useTranslations("agentRuntime");
-  const actions: RuntimePanelAction[] = [{ label: t("retry"), onClick: onRetry }];
+  const actions: RuntimePanelAction[] = [{ label: t("retry"), onClick: onRetry, trackId: "runtime.retry" }];
 
   return (
     <RuntimeNoticeCard kind="error" title={t("quotaTitle")} body={interrupted ? t("quotaInterruptedBody") : t("quotaBody")} actions={actions}>
@@ -29,6 +29,9 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry }: Quot
                   <button
                     type="button"
                     className="rounded px-1 text-primary underline-offset-2 hover:underline"
+                    data-track-id="runtime.quota.switch_session"
+                    data-track-zone="runtime"
+                    data-track-target-id={session.productSessionId}
                     onClick={() => onSelectSession(session.productSessionId)}
                   >
                     {t("quotaOpenSession", { name: session.name })}
