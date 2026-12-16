@@ -9,7 +9,11 @@
 # internet never does (pre VM security group also only opens 3128 to
 # 172.17.48.0/24).
 #
-#   docker compose --env-file .env.docker.pre -f docker-compose.proxy.pre.yml up -d
+#   COMPOSE_PROJECT_NAME=innoscale-proxy PRE_RELAY_BIND=<pre VM private IP> \
+#     docker compose --env-file .env.docker.pre -f docker-compose.proxy.pre.yml up -d
+#
+# Its own project name on purpose: in the `innoscale` project a later
+# `up --remove-orphans` with the main file list would tear the proxy down.
 #
 # Reload the allow-list without downtime:
 #   docker exec innoscale-proxy squid -k reconfigure
