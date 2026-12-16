@@ -83,6 +83,8 @@ describe("Keycloak mode", () => {
     const url = new URL(keycloakLogoutUrl()!);
     expect(url.origin).toBe("https://pre.innoscale.cn");
     expect(url.pathname).toBe("/auth/realms/innoscale/protocol/openid-connect/logout");
-    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("https://pre.innoscale.cn/login");
+    expect(url.searchParams.get("state")).toBe("innoscale-signed-out");
+    // Not registered on innoscale-prod yet — omit to avoid 无效的跳转链接.
+    expect(url.searchParams.get("post_logout_redirect_uri")).toBeNull();
   });
 });

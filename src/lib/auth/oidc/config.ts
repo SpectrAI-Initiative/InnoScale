@@ -185,6 +185,15 @@ export function keycloakLogoutUrl(): string | null {
   const url = new URL(`${keycloakBrowserRealmBase(config)}/protocol/openid-connect/logout`);
   url.searchParams.set("client_id", config.clientId);
   url.searchParams.set("state", "innoscale-signed-out");
-  url.searchParams.set("post_logout_redirect_uri", `${new URL(config.redirectUri).origin}/login`);
+  const postLogout = `${new URL(config.redirectUri).origin}/login`;
+  // Prod client `innoscale-prod` only whitelists innoscale.cn post-logout URIs.
+  // Pre*/parallel stacks share that client: sending pre*.innoscale.cn/login yields
+  // Keycloak "无效的跳转链接". Omit the param; theme auto-confirms, then the pre
+  // /auth nginx layer (or theme) returns the browser to same-origin /login.
+  const issuerHost = new URL(config.issuer).hostname.toLowerCase();
+  const postHost = new URL(postLogout).hostname.toLowerCase();
+  if (postHost === issuerHost || isLoopbackHostname(postHost)) {
+    url.searchParams.set("post_logout_redirect_uri", postLogout);
+  }
   return url.toString();
 }
