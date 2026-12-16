@@ -128,6 +128,12 @@ class Watch:
     def __init__(self, oc: str, sid: str):
         self.oc, self.sid = oc, sid
         self.text, self.tools, self.perms, self.ends, self.errors = "", [], [], [], []
+        # Child sessions seen, and those that reported an end event. A turn that
+        # finishes with any child still open is the "waiting for the verifier"
+        # stall: the primary ends its turn to wait for an async `subagent`, so
+        # the last main message is a stub and every other signal still says OK.
+        self.child_seen: set[str] = set()
+        self.child_ended: set[str] = set()
         self.started = time.time()
         self.stop = False
         threading.Thread(target=self._run, daemon=True).start()
@@ -141,6 +147,9 @@ class Watch:
         d = ev.get("data") or {}
         t = ev.get("type")
         main = d.get("sessionID") == self.oc
+        child_id = None if main else d.get("sessionID")
+        if child_id:
+            self.child_seen.add(child_id)
         at = round(time.time() - self.started)
         if t == "permission.asked":
             self.perms.append({"asked": d.get("action"), "session": "main" if main else "child"})
@@ -155,6 +164,8 @@ class Watch:
         elif t in ("session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"):
             self.ends.append({"type": t, "session": "main" if main else "child", "at": at,
                               "error": json.dumps(d.get("error"), ensure_ascii=False)[:400] if d.get("error") else None})
+            if child_id:
+                self.child_ended.add(child_id)
 
     def _run(self) -> None:
         while not self.stop:
@@ -181,6 +192,10 @@ class Watch:
 
     def main_ended(self) -> bool:
         return any(e["session"] == "main" for e in self.ends)
+
+    def pending_children(self) -> list[str]:
+        """Child sessions that produced events but never reported an end."""
+        return sorted(self.child_seen - self.child_ended)
 
 
 def workspace_id() -> str:
@@ -224,8 +239,19 @@ def run_session(name: str, prompt: str, timeout_s: int) -> dict:
             last = len(w.tools)
             print(f"[{name}] {round(time.time() - t1)}s tools={last} perms={len(w.perms)} text={len(w.text)} errors={w.errors[-2:]}", flush=True)
     ev["timedOut"] = not w.main_ended()
+    # A child that ends a moment after the primary is normal; one still running
+    # after the grace means the primary never waited for it.
+    if w.main_ended() and w.pending_children():
+        time.sleep(int(os.environ.get("BIO_CHILD_GRACE_S", "20")))
     w.stop = True
+    pending = w.pending_children() if w.main_ended() else []
+    ev["childrenPending"] = pending
+    # Not a pass, whatever the other signals say: the answer in `text` is the
+    # primary's "awaiting the verifier" stub, not a delivered answer.
+    ev["stalled"] = bool(pending)
     ev.update(turn_s=round(time.time() - t1, 1), text=w.text, tools=w.tools, perms=w.perms, ends=w.ends, errors=w.errors[-10:])
+    if pending:
+        print(f"[{name}] STALLED: turn ended with {len(pending)} child session(s) still running: {', '.join(pending)}", flush=True)
     if os.environ.get("BIO_KEEP_SANDBOX") != "1":
         ev["releaseStartedAt"] = time.time()
         ev["release"] = call("POST", f"/api/sandbox/sessions/{sid}/release", {}, timeout=300)[0]

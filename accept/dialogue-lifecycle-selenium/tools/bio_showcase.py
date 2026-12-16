@@ -45,7 +45,7 @@ PROBE_PROMPT = (
 WATCH_JS = r"""
 const [ocSession, productSession] = arguments;
 const done = arguments[arguments.length - 1];
-const w = window.__bio = { text: "", tools: [], perms: [], ends: [], errors: [], events: 0, started: Date.now() };
+const w = window.__bio = { text: "", tools: [], perms: [], ends: [], errors: [], events: 0, started: Date.now(), childSeen: [], childEnded: [] };
 const headers = { "x-innoscale-session": productSession };
 async function reply(id) {
   try {
@@ -61,7 +61,11 @@ function handle(ev) {
   const d = ev.data || {};
   if (ev.type === "server.connected") return;
   w.events += 1;
-  if (d.sessionID && d.sessionID !== ocSession) { w.child = (w.child || 0) + 1; }
+  const childId = d.sessionID && d.sessionID !== ocSession ? d.sessionID : null;
+  // Which child sessions opened and which reported an end: a turn that finishes
+  // with one still open is the "awaiting the verifier" stall, and every other
+  // signal (exit, timedOut, errors, perms) still reads as a clean pass.
+  if (childId) { w.child = (w.child || 0) + 1; if (!w.childSeen.includes(childId)) w.childSeen.push(childId); }
   switch (ev.type) {
     case "permission.asked": w.perms.push({ asked: d.action, res: (d.resources || []).slice(0, 2), session: d.sessionID }); reply(d.id); break;
     case "session.text.delta": if (d.sessionID === ocSession) w.text += d.delta || ""; break;
@@ -71,6 +75,7 @@ function handle(ev) {
       break;
     case "session.execution.succeeded": case "session.execution.failed": case "session.execution.interrupted":
       w.ends.push({ type: ev.type, session: d.sessionID === ocSession ? "main" : "child", at: Math.round((Date.now() - w.started) / 1000), error: d.error ? JSON.stringify(d.error).slice(0, 400) : undefined });
+      if (childId && !w.childEnded.includes(childId)) w.childEnded.push(childId);
       break;
   }
 }
@@ -159,6 +164,24 @@ def release_and_drop_snapshot(api: BrowserApi, sid: str) -> dict:
     return {"status": rel.status, "droppedSnapshots": new}
 
 
+def _mark_stall(ev: dict) -> None:
+    """Flag a turn that ended while a child session was still running.
+
+    OpenCode 2.4.3 runs `subagent` asynchronously, so the primary can end its
+    turn to wait for the blind `verifier` and leave an "awaiting the verifier"
+    stub as the answer. `exit`, `timedOut`, `errors` and `perms` all still read
+    as a clean pass, so this is the only signal that tells the two apart.
+    """
+    w = ev.get("watch") or {}
+    if not any(e.get("session") == "main" for e in (w.get("ends") or [])):
+        return  # the turn has not ended yet; nothing to judge
+    pending = sorted(set(w.get("childSeen") or []) - set(w.get("childEnded") or []))
+    ev["childrenPending"] = pending
+    ev["stalled"] = bool(pending)
+    if pending:
+        print(f"[{ev.get('name', '?')}] STALLED: turn ended with {len(pending)} child session(s) still running: {', '.join(pending)}", flush=True)
+
+
 def run_session(d, api: BrowserApi, wid: str, name: str, prompt: str, timeout_s: int, ev: dict) -> dict:
     t0 = time.time()
     s = api.create_session(wid, name).body
@@ -193,6 +216,7 @@ def run_session(d, api: BrowserApi, wid: str, name: str, prompt: str, timeout_s:
     else:
         ev["timedOut"] = True
     ev["watch"] = d.execute_script("return window.__bio")
+    _mark_stall(ev)
     ev["elapsed_s"] = round(time.time() - t0, 1)
     if os.environ.get("BIO_KEEP_SANDBOX") != "1":
         ev["release"] = release_and_drop_snapshot(api, sid)
@@ -224,6 +248,7 @@ def main() -> int:
         ev["error"] = f"{type(e).__name__}: {e}"[:2000]
         try:
             ev["watch"] = ev.get("watch") or d.execute_script("return window.__bio || null")
+            _mark_stall(ev)
         except Exception:
             pass
     finally:
