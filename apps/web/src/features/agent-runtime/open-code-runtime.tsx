@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { useTheme } from "next-themes";
 import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
@@ -10,7 +10,7 @@ import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bri
 import { ConnectionBanner } from "./connection-banner";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { OpenCodeSlot } from "./open-code-slot";
-import { OpencodeChat } from "./opencode-chat/opencode-chat";
+import { ColdHistoryView, OpencodeChat } from "./opencode-chat/opencode-chat";
 import { appManifestUrl } from "./opencode/load-opencode-app";
 import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtime-reducer";
 import { QuotaCard } from "./quota-card";
@@ -35,6 +35,14 @@ interface OpenCodeRuntimeProps {
   onFirstPrompt?: (text: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
+  /** Override native chat vs official #opencode-slot mount (defaults to USE_NATIVE_CHAT). */
+  useNativeChat?: boolean;
+  /**
+   * The control plane refused this session (403). The usual cause is that it
+   * was deleted in another tab or device, so the shell re-reads the session
+   * list from COS and moves the rail off it (U38).
+   */
+  onSessionGone?: (sessionId: string) => void;
 }
 
 /**
@@ -43,7 +51,7 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
@@ -52,6 +60,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   const activeLocale = useLocale();
   const theme: AppTheme = resolvedTheme === "dark" ? "dark" : "light";
   const locale: AppLocale = isSupportedLocale(activeLocale) ? activeLocale : "en";
+  const [dismissedDegradedKey, setDismissedDegradedKey] = useState<string | null>(null);
   const unauthorized = runtime.status === "unauthorized";
 
   useEffect(() => {
@@ -59,6 +68,18 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
     // The app session ended mid-use: go through the login entry and come back to this session.
     beginReauthentication(location.pathname + location.search);
   }, [unauthorized, location.pathname, location.search]);
+
+  const forbidden = runtime.status === "forbidden";
+  // Held in a ref: the parent passes a fresh closure each render, and the
+  // refresh must fire once per refusal, not on every parent render.
+  const onSessionGoneRef = useRef(onSessionGone);
+  useEffect(() => {
+    onSessionGoneRef.current = onSessionGone;
+  });
+  useEffect(() => {
+    if (!forbidden) return;
+    onSessionGoneRef.current?.(sessionId);
+  }, [forbidden, sessionId]);
 
   if (!config) return null;
 
@@ -111,7 +132,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         // Chat surface: the shell renders the conversation itself against the
         // same Gateway the official App uses. runtime.app / pins / state machine
         // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
-        content = runtime.info?.opencodeSessionId && USE_NATIVE_CHAT ? (
+        content = runtime.info?.opencodeSessionId && useNativeChat ? (
           <OpencodeChat
             // Remount on every product/OpenCode session pair so a rail switch
             // cannot reuse the previous transcript or a half-finished COS seed.
@@ -143,7 +164,18 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         );
         break;
       case "cold":
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            locale={locale}
+            title={t("coldTitle")}
+            body={t(runtime.interrupted ? "coldInterruptedBody" : "coldBody")}
+            actionLabel={t(runtime.interrupted ? "coldRestoreAction" : "coldAction")}
+            onContinue={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="notice"
             title={t("coldTitle")}
@@ -156,7 +188,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         );
         break;
       case "quota_exceeded":
-        content = <QuotaCard quota={runtime.quota} interrupted={runtime.interrupted} onSelectSession={onSelectSession} onRetry={runtime.retry} />;
+        content = <QuotaCard quota={runtime.quota} interrupted={runtime.interrupted} onSelectSession={onSelectSession} onRetry={runtime.continueSession} />;
         break;
       case "billing_rejected":
         content = <BillingCard billing={runtime.billing} interrupted={runtime.interrupted} workspaceId={workspaceId} onRetry={runtime.continueSession} />;
@@ -250,10 +282,41 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
     : runtime.mounted && runtime.unreachable >= UNREACHABLE_CHECK_THRESHOLD
       ? "control-plane"
       : null;
+  const degradedKey =
+    runtime.status === "ready" && runtime.info?.degraded === true
+      ? `${sessionId}:${runtime.info.opencodeSessionId ?? ""}`
+      : null;
+  const showDegradedBanner = degradedKey !== null && dismissedDegradedKey !== degradedKey;
 
   return (
-    <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
+    <div
+      className="flex h-full min-w-0 flex-col overflow-hidden font-sans"
+      data-testid="agent-runtime"
+      data-agent-status={runtime.status}
+      data-session-id={sessionId}
+    >
       {banner && <ConnectionBanner reason={banner} />}
+      {showDegradedBanner && (
+        <div
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+          role="status"
+          data-testid="agent-degraded-banner"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+            <span className="truncate">{t("degradedBanner")}</span>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-amber-500/20"
+            data-testid="agent-degraded-dismiss"
+            aria-label={t("dismissBanner")}
+            onClick={() => setDismissedDegradedKey(degradedKey)}
+          >
+            {t("dismissBanner")}
+          </button>
+        </div>
+      )}
       {content}
       {runtime.mounted && runtime.gatewayFailures >= GATEWAY_FAILURE_THRESHOLD && (
         <GatewayUnavailable

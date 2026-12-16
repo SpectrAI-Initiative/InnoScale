@@ -19,6 +19,8 @@ export type AgentSession = {
   createdAt: string;
   updatedAt?: string;
   messageCount?: number;
+  model?: string;
+  agentMode?: string;
 };
 
 /** L1 OpenCode export written by the control plane before idle/release. */
@@ -79,6 +81,14 @@ export async function renameAgentSession(
   name: string,
 ): Promise<AgentSessionMutation> {
   return apiRequest(sessionPath(workspaceId, sessionId), { method: "PATCH", body: { name } });
+}
+
+export async function updateAgentSessionPreferences(
+  workspaceId: string,
+  sessionId: string,
+  patch: { model?: string; agentMode?: string },
+): Promise<AgentSessionMutation> {
+  return apiRequest(sessionPath(workspaceId, sessionId), { method: "PATCH", body: patch });
 }
 
 export async function deleteAgentSession(

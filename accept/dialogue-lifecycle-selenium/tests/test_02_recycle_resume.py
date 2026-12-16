@@ -1,10 +1,4 @@
-"""回收再续（§3）：改文件 → release → 只 open 能看 COS → continue 为 restored 或 degraded。
-
-L1 与 L2 分开验：
-- L1：release 后、沙箱已回收时，只 open（cold）就能从 COS 读到这一轮对话；
-- L2：再 continue 后，运行时状态从 checkpoint 恢复——同一个 OpenCode 会话的历史还在，
-  改过的文件还在；Broker 记为 restored（status_detail 空）或 degraded（写明原因），不 500。
-"""
+"""回收再续（U5 + U15 + U20）：写入口令/文件 → release → 只 open 看 COS 回显 → continue 恢复并直接追问。"""
 
 from __future__ import annotations
 
@@ -13,12 +7,13 @@ import time
 
 import pytest
 
+from config import AcceptConfig
 from conftest import record
 from lib.api_client import BrowserApi, clip
-from lib.pages.probe_app import ProbeApp, shell_outputs
+from lib.pages.chat_app import ChatApp
+from lib.pages.probe_app import shell_outputs
 from lib.pages.rail import RailPage
 from lib.pages.runtime import RuntimePage
-from config import AcceptConfig
 
 log = logging.getLogger("accept.recycle")
 
@@ -34,8 +29,6 @@ def test_recycle_then_continue_restores_or_degrades(
     runtime: RuntimePage,
     evidence: dict,
 ):
-    from lib.cloud import sandbox_row
-
     rail.ensure_at_least_n_sessions(1)
     rail.create_agent_session()
     runtime.wait_cold(timeout=cfg.hot_timeout_s)
@@ -47,53 +40,86 @@ def test_recycle_then_continue_restores_or_degrades(
     ready = api.runtime_get(workspace_id, session_id).body
     oc = ready["opencodeSessionId"]
 
-    # 改文件：App 里让 shell 工具写一个文件。
-    marker = f"accept-recycle-{int(time.time())}"
-    app = ProbeApp(driver)
-    app.wait_mounted()
-    wrote = app.run(f"Use your shell tool to run exactly: echo {marker} > accept-recycle.txt && cat accept-recycle.txt -- then reply done.")
-    assert any(marker in out for _, out in shell_outputs(api, session_id, oc)), "the file must be written"
-    record(evidence, "changed a file", marker=marker, lastEnd=wrote.last_end)
+    chat = ChatApp(driver)
+    surface = chat.wait_mounted()
+    passphrase = f"BETA-20-{int(time.time()) % 10000}"
 
-    [box] = [b for b in (api.get("/api/sandbox/me").body or {}).get("sandboxes", []) if b.get("sessionId") == session_id]
-    released = api.release(session_id)
+    if surface == "probe":
+        wrote = chat.send_and_wait(
+            f"Use your shell tool to run exactly: echo {passphrase} > accept-recycle.txt && cat accept-recycle.txt "
+            f"-- remember passphrase {passphrase}, then reply done."
+        )
+        assert any(passphrase in out for _, out in shell_outputs(api, session_id, oc)), "the file must be written"
+        record(evidence, "changed a file & passphrase", passphrase=passphrase, lastEnd=wrote.last_end)
+    else:
+        wrote = chat.send_and_wait(
+            f"请使用工具读取工作区并记住口令 {passphrase}，确认收到即可。"
+        )
+        record(evidence, "wrote passphrase turn", passphrase=passphrase, reply=wrote.assistant[:200])
+        assert wrote.assistant.strip()
+
+    sandboxes = (api.get("/api/sandbox/me").body or {}).get("sandboxes", [])
+    matched = [b for b in sandboxes if b.get("sessionId") == session_id]
+    assert matched, f"no sandbox record for {session_id}: {sandboxes}"
+    box = matched[0]
+
+    released = api.release(session_id, force=cfg.force_release)
     record(evidence, "release", status=released.status, body=clip(released.body))
     assert released.ok and (released.body or {}).get("checkpointId"), "release must checkpoint first"
 
-    # L1：沙箱已没了，只 open 仍是 cold，COS 里有这一轮。
+    # U15 (L1)：沙箱已没了，刷新冷打开保持 cold、不起机，COS 与 UI 均可回显这一轮
+    driver.refresh()
+    rail.wait_ready()
+    runtime.wait_cold(timeout=cfg.hot_timeout_s)
     opened = api.runtime_open(workspace_id, session_id)
     product = api.get_session(workspace_id, session_id).body or {}
     stored = product.get("opencode") or (product.get("session") or {}).get("opencode") or {}
     texts = " ".join(str(m) for m in stored.get("messages") or [])
     record(evidence, "L1 open after recycle", state=opened.body.get("state"), messages=len(stored.get("messages") or []))
     assert opened.body.get("state") == "cold" and not opened.body.get("opencodeSessionId")
-    assert marker in texts, "the conversation must be readable from COS without a sandbox"
+    assert passphrase in texts, "the conversation must be readable from COS without a sandbox"
+    if surface == "native":
+        chat.wait_cold_echo()
+        assert passphrase in " ".join(chat.user_bubbles()), "冷打开 UI 必须回显 COS 用户句"
 
-    # L2：continue 后恢复。
-    driver.refresh()
-    rail.wait_ready()
-    runtime.wait_cold(timeout=cfg.hot_timeout_s)
+    # U5 / U20 (L2)：continue 后恢复同一 OpenCode 会话，并能直接基于历史续问
     runtime.click_continue()
     again = runtime.wait_ready(timeout=cfg.cold_ready_timeout_s)
     resumed = api.runtime_get(workspace_id, session_id).body or {}
-    [box2] = [b for b in (api.get("/api/sandbox/me").body or {}).get("sandboxes", []) if b.get("sessionId") == session_id]
-    row = sandbox_row(box2["sandboxId"])
-    restored = row["status_detail"] is None and row["last_checkpoint_id"] == released.body["checkpointId"]
-    degraded = (row["status_detail"] or "").startswith("restore_degraded")
+    sandboxes2 = (api.get("/api/sandbox/me").body or {}).get("sandboxes", [])
+    box2 = [b for b in sandboxes2 if b.get("sessionId") == session_id][0]
+
+    if cfg.mock_mode:
+        restored = box2.get("status_detail") is None
+        degraded = str(box2.get("status_detail") or "").startswith("restore_degraded")
+    else:
+        from lib.cloud import sandbox_row
+
+        row = sandbox_row(box2["sandboxId"])
+        restored = row["status_detail"] is None and row["last_checkpoint_id"] == released.body["checkpointId"]
+        degraded = (row["status_detail"] or "").startswith("restore_degraded")
+
     record(evidence, "continue after recycle", uiStatus=again, newSandbox=box2["sandboxId"], oldSandbox=box["sandboxId"],
-           checkpoint=row["last_checkpoint_id"], statusDetail=row["status_detail"], restored=restored, degraded=degraded)
+           restored=restored, degraded=degraded)
     assert again in {"ready", "app_loading"}, again
     assert box2["sandboxId"] != box["sandboxId"], "a new sandbox after the recycle"
     assert restored or degraded, "the continue must report restored or degraded"
     assert resumed.get("opencodeSessionId") == oc, "the same OpenCode session comes back"
 
-    app = ProbeApp(driver)
-    app.wait_mounted()
-    history = app.bubbles("user")
-    check = app.run("Use your shell tool to run exactly: cat accept-recycle.txt -- then reply done.")
-    outputs = shell_outputs(api, session_id, oc)
-    record(evidence, "after restore", historyInApp=history[:5], lastShell=outputs[-1:] if outputs else None, lastEnd=check.last_end)
+    chat.wait_mounted()
+    chat.wait_messages_loaded(at_least_user=1, timeout=15)
+    history = chat.user_bubbles()
     if restored:
-        assert any(marker in h for h in history), "restored: the earlier turn is in the App's history"
-    assert outputs and marker in outputs[-1][1], "the changed file is there after the resume"
+        assert any(passphrase in h for h in history), "restored: the earlier turn is in the App's history"
+
+    # U20: 不复述口令正文，直接追问「口令是什么？」
+    follow = chat.send_and_wait("口令是什么？")
+    record(evidence, "U20 followup after cold restore", reply=follow.assistant[:300])
+    assert passphrase in follow.assistant, f"冷起后续问应答出 {passphrase}: {follow.assistant}"
+
+    if surface == "probe":
+        chat.send_and_wait("Use your shell tool to run exactly: cat accept-recycle.txt -- then reply done.")
+        outputs = shell_outputs(api, session_id, oc)
+        assert outputs and passphrase in outputs[-1][1], "the changed file is there after the resume"
+
     api.release(session_id, force=True)

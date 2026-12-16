@@ -71,6 +71,11 @@ export interface RuntimeSessionStore {
    * already be released; this only removes the control-plane row.
    */
   deleteByProductSessionId(productSessionId: string): Promise<void>;
+  /**
+   * Drops every runtime binding under a deleted workspace on this control
+   * plane (U42). Sandboxes should already be released before calling this.
+   */
+  deleteByWorkspaceId(workspaceId: string): Promise<void>;
 }
 
 type Row = typeof agentRuntimeSessions.$inferSelect;
@@ -214,12 +219,24 @@ export function createMysqlRuntimeSessions(controlPlane: string = readControlPla
       );
   }
 
+  async function deleteRuntimeSessionsByWorkspace(workspaceId: string): Promise<void> {
+    await db
+      .delete(agentRuntimeSessions)
+      .where(
+        and(
+          eq(agentRuntimeSessions.workspaceId, workspaceId),
+          eq(agentRuntimeSessions.controlPlane, controlPlane),
+        ),
+      );
+  }
+
   return {
     controlPlane,
     findByProductSessionId: findRuntimeSession,
     bind: bindRuntimeSession,
     updateSessionIds: updateRuntimeSessionIds,
     deleteByProductSessionId: deleteRuntimeSession,
+    deleteByWorkspaceId: deleteRuntimeSessionsByWorkspace,
   };
 }
 

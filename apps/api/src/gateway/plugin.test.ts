@@ -1,10 +1,12 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import Fastify from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
 import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
 import { loadConfig } from "../config";
+import { gatewayPlugin } from "./plugin";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
 
@@ -527,6 +529,154 @@ describe("gateway", () => {
 
         await until(() => last().aborted, "the runtime request to be dropped");
       });
+    });
+  });
+
+  describe("turn activity tracking (U32: markBusy / markIdle)", () => {
+    it("marks busy before forwarding /prompt and marks idle once the runtime reports idle", async () => {
+      const events: string[] = [];
+      const app = Fastify();
+      await app.register(gatewayPlugin, {
+        prefix: GATEWAY,
+        authenticate: memory.deps.authenticate,
+        runtimeSessions: memory.deps.runtimeSessions,
+        runtime: memory.deps.runtime,
+        settlePollMs: 10,
+        turnBusyTimeoutMs: 5_000,
+        onTurnStart: async () => {
+          expect(fake.requests.some((r) => r.path.endsWith("/prompt"))).toBe(false);
+          events.push("busy");
+        },
+        onTurnEnd: async () => {
+          events.push("idle");
+        },
+      });
+
+      try {
+        const res = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"parts":[{"type":"text","text":"long turn"}]}',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(events).toEqual(["busy"]);
+
+        fake.sessions.find((s) => s.id === "ses_live")!.idleAt = Date.now() + 100;
+        await until(() => events.includes("idle"), "idle hook after runtime becomes idle");
+        expect(events).toEqual(["busy", "idle"]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("clears busy immediately when /prompt fails upstream or runtime is unreachable", async () => {
+      const onTurnStart = vi.fn(async () => undefined);
+      const onTurnEnd = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = onTurnStart;
+      memory.deps.onTurnEnd = onTurnEnd;
+
+      fake.sessions.find((s) => s.id === "ses_live")!.promptStatus = 500;
+      const app = await buildApp(options);
+      try {
+        const failed = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"fail"}',
+        });
+        expect(failed.statusCode).toBe(500);
+        await until(() => onTurnEnd.mock.calls.length === 1, "onTurnEnd on 500");
+
+        memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
+        const down = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"down"}',
+        });
+        expect(down.statusCode).toBe(502);
+        expect(onTurnStart).toHaveBeenCalledTimes(2);
+        expect(onTurnEnd).toHaveBeenCalledTimes(2);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("clears busy immediately on /interrupt and /abort", async () => {
+      const onTurnStart = vi.fn(async () => undefined);
+      const onTurnEnd = vi.fn(async () => undefined);
+      const app = Fastify();
+      await app.register(gatewayPlugin, {
+        prefix: GATEWAY,
+        authenticate: memory.deps.authenticate,
+        runtimeSessions: memory.deps.runtimeSessions,
+        runtime: memory.deps.runtime,
+        settlePollMs: 5_000,
+        turnBusyTimeoutMs: 5_000,
+        onTurnStart,
+        onTurnEnd,
+      });
+
+      try {
+        await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"slow"}',
+        });
+        expect(onTurnStart).toHaveBeenCalledTimes(1);
+
+        const interrupted = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/interrupt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: "{}",
+        });
+        expect(interrupted.statusCode).toBe(200);
+        await until(() => onTurnEnd.mock.calls.length === 1, "onTurnEnd on interrupt");
+
+        const aborted = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/abort`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: "{}",
+        });
+        expect(aborted.statusCode).toBe(200);
+        await until(() => onTurnEnd.mock.calls.length === 2, "onTurnEnd on abort");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("falls back to idle automatically when a wedged turn hits turnBusyTimeoutMs", async () => {
+      const onTurnStart = vi.fn(async () => undefined);
+      const onTurnEnd = vi.fn(async () => undefined);
+      const app = Fastify();
+      await app.register(gatewayPlugin, {
+        prefix: GATEWAY,
+        authenticate: memory.deps.authenticate,
+        runtimeSessions: memory.deps.runtimeSessions,
+        runtime: memory.deps.runtime,
+        settlePollMs: 20,
+        turnBusyTimeoutMs: 50,
+        onTurnStart,
+        onTurnEnd,
+      });
+
+      try {
+        const res = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"stuck"}',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(onTurnStart).toHaveBeenCalledTimes(1);
+        await until(() => onTurnEnd.mock.calls.length === 1, "fallback timeout marks idle");
+      } finally {
+        await app.close();
+      }
     });
   });
 });

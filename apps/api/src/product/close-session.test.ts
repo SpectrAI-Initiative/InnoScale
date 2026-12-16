@@ -37,6 +37,11 @@ function store() {
     async deleteByProductSessionId(id: string) {
       rows.delete(id);
     },
+    async deleteByWorkspaceId(workspaceId: string) {
+      for (const [key, row] of rows) {
+        if (row.workspaceId === workspaceId) rows.delete(key);
+      }
+    },
   };
 }
 

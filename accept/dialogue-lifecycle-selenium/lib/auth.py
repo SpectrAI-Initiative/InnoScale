@@ -22,7 +22,10 @@ log = logging.getLogger("accept.auth")
 
 def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) -> None:
     driver.get(cfg.base_url + "/")
-    if cfg.has_cookie:
+    if cfg.mock_mode:
+        # Vite mock mode (VITE_API_MOCK=1) starts signed in on ws_demo.
+        pass
+    elif cfg.has_cookie:
         _inject_cookies(driver, cfg)
         driver.get(cfg.base_url + "/")
     elif cfg.has_password_login:
@@ -31,8 +34,9 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
         raise RuntimeError("No ACCEPT_EMAIL/PASSWORD or ACCEPT_COOKIE")
 
     _dismiss_onboarding(driver)
-    _complete_nickname_if_needed(driver, timeout=30)
-    _create_first_workspace_if_needed(driver, timeout=60)
+    if not cfg.mock_mode:
+        _complete_nickname_if_needed(driver, timeout=30)
+        _create_first_workspace_if_needed(driver, timeout=60)
     _wait_workspace(driver, cfg, timeout=timeout)
 
     api = BrowserApi(driver)
@@ -206,7 +210,9 @@ def _dismiss_onboarding(driver: WebDriver) -> None:
 
 
 def _wait_workspace(driver: WebDriver, cfg: AcceptConfig, timeout: float) -> None:
-    deadline = time.time() + timeout
+    started = time.time()
+    deadline = started + timeout
+    last_reload = started
     while time.time() < deadline:
         url = driver.current_url
         if "/workspace/" in url:
@@ -214,15 +220,17 @@ def _wait_workspace(driver: WebDriver, cfg: AcceptConfig, timeout: float) -> Non
             return
         if _has_signed_in_rail(driver) and "/enter" not in url:
             # Signed in on `/` while workspaces load → wait for Navigate
-            time.sleep(0.5)
+            time.sleep(0.2)
             continue
         if "/enter" in url:
             _complete_nickname_if_needed(driver, timeout=10)
-            time.sleep(0.5)
+            time.sleep(0.2)
             continue
-        # Still guest? Cookie may be bad.
-        time.sleep(0.5)
-        driver.get(cfg.base_url + "/")
+        # Wait briefly for SPA hydration before assuming we need a reload.
+        if time.time() - last_reload > 5:
+            driver.get(cfg.base_url + "/")
+            last_reload = time.time()
+        time.sleep(0.25)
     raise TimeoutException(f"did not reach /workspace/* within {timeout}s; url={driver.current_url}")
 
 

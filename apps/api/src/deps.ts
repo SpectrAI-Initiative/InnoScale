@@ -103,8 +103,14 @@ export interface AppDeps {
   runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
   /** Whether a bound session still has a live/resumable sandbox (Broker on). */
   isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
+  /** Whether the session's active/paused sandbox restored in degraded state (U54). */
+  isSandboxDegraded?(productSessionId: string): Promise<boolean>;
   /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
+  /** Gateway feedback when a prompt turn starts (U32: marks sandbox busy). */
+  onTurnStart?(binding: { productSessionId: string }): Promise<void>;
+  /** Gateway feedback when a prompt turn settles, aborts, or fails (U32: marks sandbox idle). */
+  onTurnEnd?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
 }
@@ -151,6 +157,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
+  let isSandboxDegraded: AppDeps["isSandboxDegraded"];
   if (brokerConfig.mode === "remote") {
     const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxProviderError, SandboxQuotaExceededError }] =
       await Promise.all([
@@ -162,6 +169,10 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ]);
     const pool = getPool();
     const store = new MysqlSandboxStore(pool, controlPlane);
+    isSandboxDegraded = async (productSessionId) => {
+      const rec = await store.findLiveBySession(productSessionId);
+      return !!rec?.statusDetail?.startsWith("restore_degraded:");
+    };
     const credentialsModule = await import("./broker/credentials");
     const { LIVE_STATUSES } = await import("./broker/types");
     const credentials = credentialsModule.createSandboxCredentials({
@@ -337,9 +348,20 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ? ({ productSessionId, verifyAlive }) =>
           sandboxBroker!.hasUsableSandbox(productSessionId, { verifyAlive })
       : undefined,
+    isSandboxDegraded,
     onRuntimeUnreachable: sandboxBroker
       ? async ({ productSessionId }) => {
           await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
+        }
+      : undefined,
+    onTurnStart: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.markBusy(productSessionId).catch(() => undefined);
+        }
+      : undefined,
+    onTurnEnd: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.markIdle(productSessionId).catch(() => undefined);
         }
       : undefined,
     sandboxBroker,

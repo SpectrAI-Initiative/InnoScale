@@ -6,6 +6,7 @@ import { useShellRouter } from "@/lib/shell/router";
 import { useTranslations } from "@/i18n";
 import { pathAfterWorkspaceDelete } from "@/lib/workspaces/landing";
 import { toast } from "sonner";
+import { ApiError } from "@/api/http";
 import { mutate as mutateSWR } from "swr";
 import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, Minimize2 } from "lucide-react";
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
@@ -120,15 +121,22 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     if (isAuthDisabled && scope) void seedDeepResearch(scope, workspace.id);
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
+  const sessionsReady = hydrated || sessions.length > 0;
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
+  // Rapid clicks on "new session" create one session, not a burst of empty ones (U40).
+  const creatingSession = useRef(false);
   const newSession = async () => {
+    if (creatingSession.current) return;
+    creatingSession.current = true;
     let createdId: string;
     try {
       createdId = (await createSession()).id;
     } catch {
       toast.error(t("sessionCreateFailed"));
       return;
+    } finally {
+      creatingSession.current = false;
     }
     setActiveSessionId(createdId);
     go({ ...surface, view: "agent", previewPath: null });
@@ -359,8 +367,12 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               await closeSession(session.id);
               go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
-            } catch {
-              toast.error(t("deleteFailed"));
+            } catch (error) {
+              if (error instanceof ApiError && (error.code === "sandbox_checkpoint_failed" || error.status === 409)) {
+                toast.error(t("deleteCheckpointFailed"));
+              } else {
+                toast.error(t("deleteFailed"));
+              }
             }
           })();
         }}
@@ -414,18 +426,29 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         </header>
 
         <div className="viewbody">
-          {surface.view === "agent" && !hydrated && (
+          {surface.view === "agent" && !sessionsReady && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loadSessions")}</div>
           )}
-          {surface.view === "agent" && hydrated && !activeSession && (
+          {surface.view === "agent" && sessionsReady && !activeSession && sessionsError && (
+            // COS could not be read and there is no cached list: say so instead of "no sessions" (U56).
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="sessions-load-error" role="alert">
+              <div className="text-sm font-medium">{t("sessionListUnavailableTitle")}</div>
+              <div className="max-w-md text-sm text-muted-foreground">{t("sessionListUnavailableBody")}</div>
+              <button type="button" className="rounded-md border px-3 py-1.5 text-sm" data-testid="sessions-load-retry" onClick={() => retrySessions()}>
+                {t("retry")}
+              </button>
+            </div>
+          )}
+          {surface.view === "agent" && sessionsReady && !activeSession && !sessionsError && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
           )}
-          {surface.view === "agent" && hydrated && activeSession && (
+          {surface.view === "agent" && sessionsReady && activeSession && (
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
               onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
               onOpenPreview={(path) => go(openPreview(surface, path))}
+              onSessionGone={() => retrySessions()}
               onFirstPrompt={(text) => {
                 // Only default "新对话N" names are replaced by the first question,
                 // mirroring the Deep Research intake behaviour.

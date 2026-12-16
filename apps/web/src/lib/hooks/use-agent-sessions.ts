@@ -190,7 +190,6 @@ export function useAgentSessions(workspaceId: string) {
           setSessionsState,
           setActiveSessionIdState,
         );
-        setHydrated(true);
       }
       try {
         let listed = await fetchAgentSessionList(workspaceId);
@@ -254,10 +253,22 @@ export function useAgentSessions(workspaceId: string) {
     [scope, workspaceId],
   );
 
-  const createSession = useCallback(async (): Promise<AgentSession> => {
-    const created = await createAgentSession(workspaceId);
-    applyList(scope, workspaceId, created.sessions, created.session.id, setSessionsState, setActiveSessionIdState);
-    return created.session;
+  // One create at a time: a second call while the first is in flight gets the
+  // same session instead of making another empty one (U40).
+  const createInFlight = useRef<Promise<AgentSession> | null>(null);
+  const createSession = useCallback((): Promise<AgentSession> => {
+    if (createInFlight.current) return createInFlight.current;
+    const pending = (async () => {
+      const created = await createAgentSession(workspaceId);
+      applyList(scope, workspaceId, created.sessions, created.session.id, setSessionsState, setActiveSessionIdState);
+      return created.session;
+    })();
+    createInFlight.current = pending;
+    const release = () => {
+      if (createInFlight.current === pending) createInFlight.current = null;
+    };
+    pending.then(release, release);
+    return pending;
   }, [scope, workspaceId]);
 
   const closeSession = useCallback(

@@ -25,6 +25,15 @@ export interface ProductRouteOptions {
     workspaceId: string;
     sessionId: string;
   }) => Promise<SessionCloseRefusal | null>;
+  /**
+   * Cascade-release sandboxes, drop runtime bindings, and remove COS history
+   * before a workspace row is deleted (U42).
+   */
+  closeWorkspace?: (input: {
+    userId: string;
+    ownerUserId: string;
+    workspaceId: string;
+  }) => Promise<void>;
 }
 
 export function sendJson(reply: FastifyReply, status: number, body: unknown) {

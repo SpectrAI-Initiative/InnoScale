@@ -37,10 +37,13 @@ def cfg() -> AcceptConfig:
 
 
 @pytest.fixture(autouse=True)
-def _free_case_snapshots():
+def _free_case_snapshots(cfg: AcceptConfig):
     """AGS keeps one snapshot per released session and the account allows 10 in all.
     Delete the snapshots this case created so the next case is not refused with
     LimitExceeded.SandboxSnapshot (reported as a production blocker, not hidden)."""
+    if cfg.mock_mode:
+        yield
+        return
     started = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 5))
     yield
     try:
@@ -69,10 +72,31 @@ def require_auth(cfg: AcceptConfig) -> AcceptConfig:
     return cfg
 
 
-def _start_clean(drv: WebDriver, who: str) -> None:
+def _reset_mock_server(cfg: AcceptConfig) -> None:
+    import urllib.request
+
+    payload = json.dumps({
+        "action": "reset",
+        "newSessionsCold": True,
+        "quotaPolicy": "dynamic",
+        "startMs": 300,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{cfg.base_url}/api/mock/control",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        assert resp.status == 200
+
+
+def _start_clean(drv: WebDriver, who: str, cfg: AcceptConfig | None = None) -> None:
     """Each case owns its sandboxes: a failed case must not leave the 2-per-user cap full for the next."""
     # relay-prep leaves a live sandbox for relay-rotate to find after the api restarts with a new key.
     if os.environ.get("ACCEPT_GATE_ENV") in ("relay-prep", "relay-rotate"):
+        return
+    if cfg and cfg.mock_mode:
         return
     try:
         released = BrowserApi(drv).release_all_sandboxes()
@@ -84,14 +108,16 @@ def _start_clean(drv: WebDriver, who: str) -> None:
 
 @pytest.fixture
 def driver(cfg: AcceptConfig, require_auth: AcceptConfig) -> WebDriver:
+    if cfg.mock_mode:
+        _reset_mock_server(cfg)
     drv = create_driver(cfg)
     drv.set_page_load_timeout(60)
     drv.implicitly_wait(0)
     try:
         ensure_logged_in(drv, cfg)
-        _start_clean(drv, "account 1")
+        _start_clean(drv, "account 1", cfg)
         yield drv
-        _start_clean(drv, "account 1 teardown")
+        _start_clean(drv, "account 1 teardown", cfg)
     finally:
         try:
             drv.quit()

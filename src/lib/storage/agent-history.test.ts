@@ -234,4 +234,55 @@ describe("createAgentHistoryStore", () => {
     await expect(store.listSessions("../other", "ws-1")).rejects.toThrow(/Invalid owner/);
     await expect(store.getSession("user-a", "ws-1", "sess/../x")).rejects.toThrow(/Invalid session/);
   });
+
+  it("U42: deletes workspace index and session objects without recreating defaults when missing", async () => {
+    expect(await store.deleteWorkspaceHistory("user-a", "ws-empty")).toEqual({ deletedSessionIds: [] });
+    expect(cos.objects.has(store.indexKey("user-a", "ws-empty"))).toBe(false);
+
+    const first = await store.listSessions("user-a", "ws-del");
+    const second = await store.createSession("user-a", "ws-del", "Extra");
+    const ids = [first.sessions[0].id, second.session.id];
+    const removed = await store.deleteWorkspaceHistory("user-a", "ws-del");
+    expect(removed.deletedSessionIds.sort()).toEqual(ids.sort());
+    expect(cos.objects.has(store.indexKey("user-a", "ws-del"))).toBe(false);
+    for (const id of ids) {
+      expect(cos.objects.has(store.sessionKey("user-a", "ws-del", id))).toBe(false);
+    }
+  });
+
+  it("U52: persists per-session model and agentMode via updateSession and keeps them across message/snapshot writes", async () => {
+    const created = await store.createSession("user-a", "ws-1", "Model Prefs");
+    const sid = created.session.id;
+
+    await expect(store.updateSession("user-a", "ws-1", sid, {})).rejects.toThrow(/Nothing to update/);
+
+    const patched = await store.updateSession("user-a", "ws-1", sid, {
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+    expect(patched.sessions.find((s) => s.id === sid)).toMatchObject({
+      name: "Model Prefs",
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+
+    await store.putSessionMessages("user-a", "ws-1", sid, [textMessage("m1", "hi")]);
+    await store.putOpenCodeSnapshot("user-a", "ws-1", sid, {
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-16T00:00:00.000Z",
+      messages: [{ id: "msg_1", type: "user", opencodeSessionId: "ses_oc" }],
+    });
+
+    const loaded = await store.getSession("user-a", "ws-1", sid);
+    expect(loaded.session).toMatchObject({
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+    const relisted = await store.listSessions("user-a", "ws-1");
+    expect(relisted.sessions.find((s) => s.id === sid)).toMatchObject({
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+  });
 });

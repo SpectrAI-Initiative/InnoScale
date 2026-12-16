@@ -1230,6 +1230,21 @@ export class SandboxBroker {
     return records.length;
   }
 
+  /**
+   * Releases every live/paused sandbox belonging to a deleted workspace (U42).
+   * Paused ones are retired without failing on missing providers; active ones
+   * fall back to force release / markFailed so no ghost sandbox survives.
+   */
+  async releaseAllForWorkspace(
+    workspaceId: string,
+    reason: ReleaseReason = "session_closed",
+    why = "workspace deleted",
+  ): Promise<number> {
+    const records = (await this.store.list(LIVE_STATUSES)).filter((r) => r.workspaceId === workspaceId);
+    for (const record of records) await this.retire(record, why, reason);
+    return records.length;
+  }
+
   private async retire(record: SandboxRecord, why: string, reason: ReleaseReason = "credentials_expired"): Promise<void> {
     this.log.warn("releasing a sandbox that may no longer run", { sandboxId: record.id, why, reason });
     if (record.status === "paused") {

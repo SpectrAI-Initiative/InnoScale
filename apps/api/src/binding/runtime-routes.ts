@@ -33,6 +33,8 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Checks whether a bound session still has a live/resumable sandbox. */
   isSandboxUsable?: AppDeps["isSandboxUsable"];
+  /** Checks whether the bound sandbox restored in a degraded state (U54). */
+  isSandboxDegraded?: AppDeps["isSandboxDegraded"];
 }
 
 /**
@@ -49,11 +51,12 @@ export interface RuntimeInfoView {
   progress: null;
   error: null;
   billing: null;
+  degraded?: boolean;
 }
 
 export function presentRuntimeInfo(
   session: RuntimeSession | null,
-  input: { productSessionId: string; runtimePin: string },
+  input: { productSessionId: string; runtimePin: string; degraded?: boolean },
 ): RuntimeInfoView {
   return {
     productSessionId: input.productSessionId,
@@ -64,6 +67,7 @@ export function presentRuntimeInfo(
     progress: null,
     error: null,
     billing: null,
+    ...(input.degraded ? { degraded: true } : {}),
   };
 }
 
@@ -190,7 +194,11 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
           return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin });
         }
       }
-      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin });
+      const degraded =
+        session && session.opencodeSessionIds.length > 0
+          ? (await options.isSandboxDegraded?.(input.productSessionId)) === true
+          : false;
+      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, degraded });
     }
 
     // The frontend polls GET every few seconds (DB state check), while open
@@ -257,7 +265,12 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
 
     try {
       const session = await start(bindingSession, request.log);
-      return reply.code(200).send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin }));
+      const degraded =
+        placement?.runtimeStatus === "degraded" ||
+        (await options.isSandboxDegraded?.(productSessionId)) === true;
+      return reply
+        .code(200)
+        .send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, degraded }));
     } catch (error) {
       request.log.error({ err: error, ...input }, "runtime session could not be started");
       return send(reply, RUNTIME_UNAVAILABLE);

@@ -96,8 +96,10 @@ function renderView(options: {
   loader?: OpenCodeAppLoader;
   sessionId?: string;
   onSelectSession?: (sessionId: string) => void;
+  onSessionGone?: (sessionId: string) => void;
   /** Where the router starts; `/` by default. */
   path?: string;
+  useNativeChat?: boolean;
   children?: ReactNode;
 } = {}) {
   const api = options.api ?? runtimeApi();
@@ -114,6 +116,8 @@ function renderView(options: {
             workspaceId="ws-1"
             sessionId={options.sessionId ?? "ses-1"}
             onSelectSession={options.onSelectSession}
+            onSessionGone={options.onSessionGone}
+            useNativeChat={options.useNativeChat ?? false}
           />
         </AgentRuntimeProvider>
       </LocaleProvider>
@@ -172,7 +176,7 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(slot).toHaveAttribute("data-runtime-pin", "v2.4.2");
     expect(slot).toHaveAttribute("data-app-pin", "v2.4.2");
     expect(screen.getByTestId("agent-runtime-bar")).toHaveTextContent("OpenCode · pin v2.4.2");
-    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("沙箱运行中");
+    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("主机运行中");
   });
 
   it("hands the App the shell's dark mode and language, and updates them without remounting", async () => {
@@ -284,7 +288,6 @@ describe("AgentRuntimeView in opencode mode", () => {
   });
 
   it.each([
-    ["quota_exceeded", "已达到并发上限"],
     ["forbidden", "无权访问这个会话的运行环境"],
     ["not_found", "控制面的 Agent 运行时接口尚未就绪"],
     ["timeout", "等待沙箱就绪超时"],
@@ -298,6 +301,35 @@ describe("AgentRuntimeView in opencode mode", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(api.open).toHaveBeenCalledTimes(2));
+  });
+
+  it("U57: retrying from QuotaCard calls continue directly and transitions straight to ready without stopping in cold", async () => {
+    const api = runtimeApi({
+      open: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
+      continue: vi.fn().mockResolvedValue(ready()),
+    });
+    renderView({ api });
+
+    expect(await screen.findByText("已达到并发上限")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+
+    await waitFor(() => expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object)));
+    expect(api.open).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
+    expect(screen.queryByText("这个会话当前没有运行中的沙箱")).toBeNull();
+  });
+
+  it("U38: tells the shell once when the control plane refuses the session (deleted elsewhere)", async () => {
+    const onSessionGone = vi.fn();
+    const api = runtimeApi({ open: vi.fn().mockRejectedValue(refusal("forbidden")) });
+    renderView({ api, onSessionGone });
+
+    expect(await screen.findByText("无权访问这个会话的运行环境")).toBeInTheDocument();
+    expect(screen.getByText(/可能已在别处被删除/)).toBeInTheDocument();
+    await waitFor(() => expect(onSessionGone).toHaveBeenCalledWith("ses-1"));
+    // Fired once per refusal, not on every render.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onSessionGone).toHaveBeenCalledTimes(1);
   });
 
   it("sends a Billing refusal to the settings view without reloading, and offers to try again", async () => {
@@ -397,7 +429,7 @@ describe("AgentRuntimeView in opencode mode", () => {
       <MemoryRouter>
         <LocaleProvider>
           <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={loader}>
-            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-2" />
+            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-2" useNativeChat={false} />
           </AgentRuntimeProvider>
         </LocaleProvider>
       </MemoryRouter>,
@@ -538,10 +570,28 @@ describe("AgentRuntimeView while the App is mounted", () => {
 
     expect(await screen.findByText(/对话进行中沙箱被回收了/)).toBeInTheDocument();
     expect(document.getElementById("opencode-slot")).toBeNull();
-    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("沙箱已回收");
+    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("主机已回收");
 
     fireEvent.click(screen.getByRole("button", { name: "恢复云主机并继续对话" }));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
+  });
+
+  it("U34: re-checks the runtime on visibilitychange (sleep/background resume) and switches to cold if recycled", async () => {
+    const api = runtimeApi({
+      get: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
+    });
+    await mountApp(api);
+
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    try {
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(await screen.findByText(/对话进行中沙箱被回收了/)).toBeInTheDocument();
+      expect(api.get).toHaveBeenCalledWith("ws-1", "ses-1", expect.anything());
+    } finally {
+      if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+      else delete (document as { visibilityState?: unknown }).visibilityState;
+    }
   });
 
   it("keeps the App mounted while the control plane cannot be reached, and says so after a few tries", async () => {
@@ -709,5 +759,137 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(card).toHaveTextContent("正在推理的会话（上限 2 个）");
     fireEvent.click(screen.getByRole("button", { name: "切换到 Agent 2" }));
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
+  });
+});
+
+describe("AgentRuntimeView in default native OpencodeChat mode", () => {
+  it("mounts OpencodeChat by default when runtime is ready", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/event")) {
+          return Promise.resolve(new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+        }
+        return Promise.resolve(new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+
+    const api = runtimeApi();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <LocaleProvider>
+          <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={loaderFor(mockApp("v2.4.2"))}>
+            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-1" />
+          </AgentRuntimeProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    const chat = await screen.findByTestId("opencode-chat");
+    expect(chat).toHaveAttribute("data-session-id", "oc_ses-1");
+    expect(document.getElementById("opencode-slot")).toBeNull();
+  });
+
+  it("keeps empty cold sessions cold without calling continue until user clicks", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ session: { id: "ses-1", name: "Agent 1", createdAt: "" }, messages: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ),
+      ),
+    );
+    const pending = deferred<AgentRuntimeInfo>();
+    const api = runtimeApi({
+      open: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
+      continue: vi.fn().mockReturnValue(pending.promise),
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <LocaleProvider>
+          <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={loaderFor(mockApp("v2.4.2"))}>
+            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-1" />
+          </AgentRuntimeProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("这个会话当前没有运行中的沙箱")).toBeInTheDocument();
+    expect(api.continue).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
+    expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object));
+  });
+
+  it("U15: echoes COS history in cold state without calling continue until requested", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/agent-sessions/ses-1")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                session: { id: "ses-1", name: "Agent 1", createdAt: "" },
+                opencode: {
+                  messages: [
+                    { id: "u1", role: "user", time: 1000, parts: [{ type: "text", text: "冷回显问题 BETA-20" }] },
+                    { id: "a1", role: "assistant", time: 2000, finish: "stop", parts: [{ type: "text", text: "云端历史回答已保留" }] },
+                  ],
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+    const api = runtimeApi({
+      open: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
+      continue: vi.fn().mockResolvedValue(ready()),
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <LocaleProvider>
+          <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={loaderFor(mockApp("v2.4.2"))}>
+            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-1" />
+          </AgentRuntimeProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    const echo = await screen.findByTestId("cold-history-echo");
+    expect(echo).toHaveTextContent("冷回显问题 BETA-20");
+    expect(echo).toHaveTextContent("云端历史回答已保留");
+    expect(screen.getByTestId("cold-continue-banner")).toHaveTextContent("这个会话当前没有运行中的沙箱");
+    expect(api.continue).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("cold-continue-btn"));
+    await waitFor(() => expect(api.continue).toHaveBeenCalledTimes(1));
+  });
+
+  it("U54: shows a dismissible degraded-restore banner only when runtime.info.degraded is true", async () => {
+    const degradedApi = runtimeApi({ open: vi.fn().mockResolvedValue(ready({ degraded: true })) });
+    const first = renderView({ api: degradedApi });
+
+    const banner = await screen.findByTestId("agent-degraded-banner");
+    expect(banner).toHaveTextContent("已从历史恢复对话，部分沙箱临时文件可能已重置，请确认");
+    expect(await screen.findByTestId("opencode-slot")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("agent-degraded-dismiss"));
+    expect(screen.queryByTestId("agent-degraded-banner")).toBeNull();
+    first.unmount();
+
+    const cleanApi = runtimeApi({ open: vi.fn().mockResolvedValue(ready()) });
+    renderView({ api: cleanApi });
+    expect(await screen.findByTestId("opencode-slot")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-degraded-banner")).toBeNull();
   });
 });

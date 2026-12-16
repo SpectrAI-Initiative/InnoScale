@@ -53,6 +53,14 @@ export interface GatewayPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Triggered when forwarding to the runtime fails at the network layer. */
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
+  /** Triggered when a prompt/command turn begins (marks sandbox busy). */
+  onTurnStart?: AppDeps["onTurnStart"];
+  /** Triggered when a prompt/command turn ends, fails, or hits fallback timeout (marks sandbox idle). */
+  onTurnEnd?: AppDeps["onTurnEnd"];
+  /** Poll interval while waiting for idle (default SETTLE_POLL_MS). */
+  settlePollMs?: number;
+  /** Safety timeout before force-clearing busy state if idle never arrives (default SETTLE_MAX_WAIT_MS). */
+  turnBusyTimeoutMs?: number;
 }
 
 type Log = FastifyRequest["log"];
@@ -67,6 +75,54 @@ type Log = FastifyRequest["log"];
  */
 export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (app, options) => {
   const forced = forcedDenyRules(options.runtime.forceDeny);
+  const settlePollMs = options.settlePollMs ?? SETTLE_POLL_MS;
+  const turnBusyTimeoutMs = options.turnBusyTimeoutMs ?? SETTLE_MAX_WAIT_MS;
+  const activeTurns = new Map<string, { turnId: number; timer: NodeJS.Timeout }>();
+  let nextTurnId = 0;
+  let closed = false;
+
+  app.addHook("onClose", async () => {
+    closed = true;
+    for (const entry of activeTurns.values()) clearTimeout(entry.timer);
+    activeTurns.clear();
+  });
+
+  async function finishTurn(
+    binding: RuntimeSession,
+    expectedTurnId: number | undefined,
+    log: Log,
+  ): Promise<void> {
+    const current = activeTurns.get(binding.productSessionId);
+    if (expectedTurnId !== undefined && (!current || current.turnId !== expectedTurnId)) {
+      return;
+    }
+    if (current) {
+      clearTimeout(current.timer);
+      activeTurns.delete(binding.productSessionId);
+    }
+    try {
+      await options.onTurnEnd?.({ productSessionId: binding.productSessionId });
+    } catch (error) {
+      log.warn({ err: error, productSessionId: binding.productSessionId }, "gateway onTurnEnd hook failed");
+    }
+  }
+
+  async function beginTurn(binding: RuntimeSession, log: Log): Promise<number> {
+    const turnId = ++nextTurnId;
+    const previous = activeTurns.get(binding.productSessionId);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => {
+      void finishTurn(binding, turnId, log);
+    }, turnBusyTimeoutMs);
+    timer.unref();
+    activeTurns.set(binding.productSessionId, { turnId, timer });
+    try {
+      await options.onTurnStart?.({ productSessionId: binding.productSessionId });
+    } catch (error) {
+      log.warn({ err: error, productSessionId: binding.productSessionId }, "gateway onTurnStart hook failed");
+    }
+    return turnId;
+  }
 
   // The raw bytes are what gets forwarded; only a few routes have their JSON read.
   const keepRaw = (
@@ -197,10 +253,10 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // retried prompt or two overlapping requests).
     let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
 
-    const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
+    const deadline = Date.now() + Math.min(SETTLE_MAX_WAIT_MS, turnBusyTimeoutMs);
     let finalTotal = beforeTotal;
     let stable = 0;
-    while (Date.now() < deadline) {
+    while (!closed && Date.now() < deadline) {
       const usage = await sessionUsage(sessionId, binding, headers, runtime);
       if (usage) {
         const total = totalTokens(usage.tokens);
@@ -214,8 +270,12 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         // idle reached with a stable counter => the turn is truly complete.
         if (finished && stable >= SETTLE_STABLE_TICKS) break;
       }
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+      await new Promise((resolve) => {
+        const handle = setTimeout(resolve, settlePollMs);
+        handle.unref();
+      });
     }
+    if (closed) return;
 
     finalTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
     const tokens = finalTotal - beforeTotal;
@@ -354,8 +414,15 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // tokens before forwarding, then settle the delta once the runtime has
     // finished the turn. The userId comes from the authenticated caller, never
     // from the browser-supplied body; opencode itself holds no user identity.
+    const lowerPath = path.toLowerCase();
     const isPrompt =
-      method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/prompt");
+      method === "POST" &&
+      decision.kind === "session" &&
+      (lowerPath.endsWith("/prompt") || lowerPath.endsWith("/command"));
+    const isInterrupt =
+      method === "POST" &&
+      decision.kind === "session" &&
+      (lowerPath.endsWith("/interrupt") || lowerPath.endsWith("/abort"));
     const billableSessionId = isPrompt && "sessionId" in decision ? decision.sessionId : null;
     // A turn started now; only idle timestamps at/after this point count as
     // its completion, so an earlier idle cannot settle the turn prematurely.
@@ -367,6 +434,10 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       ? await sessionUsage(billableSessionId, binding, headers, runtime)
       : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
+
+    // Mark the sandbox busy before forwarding so idle-TTL reap or quota yield
+    // cannot reclaim the instance while a turn is starting or running (U32).
+    const activeTurnId = isPrompt ? await beginTurn(binding, request.log) : undefined;
 
     const upstreamRequest = send(
       targetFor(runtime, forwardedPath, binding.directory, incoming.search),
@@ -383,6 +454,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     try {
       response = await arrived(upstreamRequest);
     } catch (error) {
+      if (activeTurnId !== undefined) {
+        await finishTurn(binding, activeTurnId, request.log);
+      }
       return unavailable(path, error, "runtime request failed", binding, reply);
     }
 
@@ -428,6 +502,14 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       );
     }
 
+    if (isInterrupt && isSuccess(status)) {
+      void finishTurn(binding, undefined, request.log);
+    }
+
+    if (activeTurnId !== undefined && !isSuccess(status)) {
+      void finishTurn(binding, activeTurnId, request.log);
+    }
+
     if (billableSessionId && isSuccess(status)) {
       // Settlement is a side channel and never touches the browser response.
       // Start it as soon as the runtime accepts the prompt — NOT on the
@@ -435,16 +517,24 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       // (exactly the turns that still consumed tokens). The task polls the
       // session to completion and charges the full delta once, so long
       // generations are no longer truncated to the first 30s of tokens.
-      void settleTurn({
-        sessionId: billableSessionId,
-        binding,
-        headers,
-        runtime,
-        userId: auth.user.id,
-        startedAt: turnStartedAt,
-        beforeTotal,
-        log: request.log,
-      }).catch((error) => {
+      void (async () => {
+        try {
+          await settleTurn({
+            sessionId: billableSessionId,
+            binding,
+            headers,
+            runtime,
+            userId: auth.user.id,
+            startedAt: turnStartedAt,
+            beforeTotal,
+            log: request.log,
+          });
+        } finally {
+          if (activeTurnId !== undefined) {
+            await finishTurn(binding, activeTurnId, request.log);
+          }
+        }
+      })().catch((error) => {
         request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
       });
     }

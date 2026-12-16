@@ -178,4 +178,91 @@ describe("useAgentSessions", () => {
     expect(result.current.sessions[0].name).toBe("Agent 1");
     expect(result.current.sessions).toHaveLength(2);
   });
+
+  it("U40: concurrent create calls make one session, not a burst of empty ones", async () => {
+    vi.spyOn(history, "fetchAgentSessionList").mockResolvedValue(serverList());
+    const newSession = { id: "ses-c", name: "Agent 3", createdAt: "2026-11-03T00:00:00.000Z" };
+    let resolveCreate: (value: Awaited<ReturnType<typeof history.createAgentSession>>) => void = () => {};
+    const create = vi.spyOn(history, "createAgentSession").mockImplementation(
+      () => new Promise((resolve) => { resolveCreate = resolve; }),
+    );
+
+    const { result } = renderHook(() => useAgentSessions("ws-1"));
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+
+    let first!: Promise<{ id: string }>;
+    let second!: Promise<{ id: string }>;
+    let third!: Promise<{ id: string }>;
+    act(() => {
+      first = result.current.createSession();
+      second = result.current.createSession();
+      third = result.current.createSession();
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCreate({ session: newSession, sessions: [sessionA, sessionB, newSession], activeSessionId: "ses-c" });
+      await Promise.all([first, second, third]);
+    });
+    expect((await first).id).toBe("ses-c");
+    expect((await second).id).toBe("ses-c");
+    expect((await third).id).toBe("ses-c");
+    expect(result.current.sessions).toHaveLength(3);
+
+    // Once the first create settled, the next click creates again.
+    create.mockResolvedValueOnce({
+      session: { id: "ses-d", name: "Agent 4", createdAt: "2026-11-04T00:00:00.000Z" },
+      sessions: [sessionA, sessionB, newSession, { id: "ses-d", name: "Agent 4", createdAt: "2026-11-04T00:00:00.000Z" }],
+      activeSessionId: "ses-d",
+    });
+    await act(async () => {
+      await result.current.createSession();
+    });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("U45: never paints another account's cached sessions in this account's rail", async () => {
+    // Another account used this browser before: its cache sits under its own scope.
+    localStorage.setItem(
+      "ib:u:user-other:agent-sessions:ws-1",
+      JSON.stringify([{ id: "ses-secret", name: "A-SECRET-45", createdAt: "2026-10-01T00:00:00.000Z" }]),
+    );
+    localStorage.setItem("ib:u:user-other:agent-active-session:ws-1", "ses-secret");
+    let resolveList: (value: ReturnType<typeof serverList>) => void = () => {};
+    vi.spyOn(history, "fetchAgentSessionList").mockImplementation(
+      () => new Promise((resolve) => { resolveList = resolve; }),
+    );
+
+    const { result } = renderHook(() => useAgentSessions("ws-1"));
+    // Before the server answers, the rail is empty rather than showing the other account's list.
+    expect(result.current.sessions).toEqual([]);
+    expect(result.current.activeSessionId).not.toBe("ses-secret");
+
+    await act(async () => {
+      resolveList(serverList());
+    });
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    expect(result.current.sessions.map((session) => session.name)).toEqual(["Agent 1", "Agent 2"]);
+    expect(JSON.stringify(result.current.sessions)).not.toContain("A-SECRET-45");
+    // The other account's cache is left where it was, under its own scope.
+    expect(localStorage.getItem("ib:u:user-other:agent-sessions:ws-1")).toContain("A-SECRET-45");
+    expect(localStorage.getItem("ib:u:user-1:agent-sessions:ws-1")).not.toContain("A-SECRET-45");
+  });
+
+  it("U56: with no cached list, a COS failure leaves the rail empty with an error, and retry recovers", async () => {
+    const fetchList = vi.spyOn(history, "fetchAgentSessionList")
+      .mockRejectedValueOnce(new Error("Agent History is unavailable"))
+      .mockResolvedValue(serverList());
+
+    const { result } = renderHook(() => useAgentSessions("ws-1"));
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    expect(result.current.sessions).toEqual([]);
+    expect(result.current.activeSessionId).toBe("");
+    expect(result.current.error).toBe("Agent History is unavailable");
+
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.sessions).toHaveLength(2));
+    expect(result.current.error).toBeNull();
+    expect(fetchList).toHaveBeenCalledTimes(2);
+  });
 });

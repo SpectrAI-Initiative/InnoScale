@@ -46,6 +46,7 @@ def test_clear_local_storage_rail_still_from_cos(
         driver.get(f"{cfg.base_url}/workspace/{workspace_id}")
 
     rail.wait_ready()
+    rail.wait_agent_sessions(1)
     after = rail.agent_session_names()
     listed2 = api.sessions(workspace_id)
     assert listed2.ok

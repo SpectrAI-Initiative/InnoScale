@@ -327,6 +327,22 @@ describe("SandboxBroker.ensure", () => {
     expect((await store.get(first.sandboxId))!.status).toBe("terminated");
   });
 
+  it("U42: releases every live/paused sandbox of a deleted workspace and leaves other workspaces intact", async () => {
+    const checkpoint = vi.fn().mockResolvedValue({ checkpointId: "cp-ws" });
+    const { broker, store } = setup({}, { checkpoints: { checkpoint } });
+    const ws1Active = await broker.ensure(req("u1", "s1", { workspaceId: "ws-drop" }));
+    const ws1Paused = await broker.ensure(req("u1", "s2", { workspaceId: "ws-drop" }));
+    await broker.pause({ sessionId: "s2", reason: "idle_ttl", force: true });
+    const wsKeep = await broker.ensure(req("u1", "s3", { workspaceId: "ws-keep" }));
+
+    expect(await broker.releaseAllForWorkspace("ws-drop")).toBe(2);
+    expect((await store.get(ws1Active.sandboxId))!.status).toBe("terminated");
+    expect((await store.get(ws1Active.sandboxId))!.releaseReason).toBe("session_closed");
+    expect((await store.get(ws1Paused.sandboxId))!.status).toBe("terminated");
+    expect((await store.get(wsKeep.sandboxId))!.status).toBe("bound");
+    expect(await broker.releaseAllForWorkspace("ws-drop")).toBe(0);
+  });
+
   it("replaces a sandbox whose runtime died instead of returning a dead endpoint", async () => {
     const { broker, provider, store } = setup();
     const first = await broker.ensure(req("u1", "s1"));

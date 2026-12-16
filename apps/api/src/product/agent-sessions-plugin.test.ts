@@ -10,6 +10,7 @@ import { cookieFor, createMemoryDeps } from "../testing/memory-deps";
 const history = vi.hoisted(() => ({
   listSessions: vi.fn(),
   deleteSession: vi.fn(),
+  updateSession: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/workspace-access", () => ({
@@ -68,6 +69,7 @@ describe("DELETE agent session", () => {
     release.mockReset();
     history.listSessions.mockReset();
     history.deleteSession.mockReset();
+    history.updateSession.mockReset();
     history.listSessions.mockResolvedValue({
       sessions: [meta("ses_keep"), meta("ses_drop")],
       activeSessionId: "ses_drop",
@@ -172,5 +174,25 @@ describe("DELETE agent session", () => {
     expect(response.json()).toEqual({ error: "Keep at least one session" });
     expect(release).not.toHaveBeenCalled();
     expect(history.deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("U52: PATCH updates model and agentMode preferences independently of name", async () => {
+    history.updateSession.mockResolvedValueOnce({
+      sessions: [{ ...meta("ses_drop"), model: "innoscale/deepseek-v4-pro", agentMode: "plan" }],
+      activeSessionId: "ses_drop",
+    });
+
+    const response = await app.inject({
+      method: "PATCH",
+      url: "/api/workspaces/ws-alice/agent-sessions/ses_drop",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: JSON.stringify({ model: "innoscale/deepseek-v4-pro", agentMode: "plan" }),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(history.updateSession).toHaveBeenCalledWith("alice", "ws-alice", "ses_drop", {
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
   });
 });

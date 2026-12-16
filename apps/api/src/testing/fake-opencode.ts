@@ -5,6 +5,8 @@ export interface FakeSession {
   id: string;
   directory: string;
   parentID?: string;
+  idleAt?: number;
+  promptStatus?: number;
 }
 
 /** One request as the fake runtime received it. */
@@ -196,8 +198,28 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       const rest = session[2] ?? "";
       if (current && method === "GET" && rest === "") {
         json(response, 200, {
-          data: { id: current.id, parentID: current.parentID, location: { directory: current.directory } },
+          data: {
+            id: current.id,
+            parentID: current.parentID,
+            location: { directory: current.directory },
+            ...(current.idleAt !== undefined
+              ? {
+                  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                  time: { idle: current.idleAt },
+                }
+              : {}),
+          },
         });
+        return;
+      }
+      if (current && method === "POST" && (rest === "/prompt" || rest === "/command")) {
+        const promptStatus = current.promptStatus ?? 200;
+        json(response, promptStatus, promptStatus >= 400 ? { error: "prompt failed" } : { data: { id: "msg_1" } });
+        return;
+      }
+      if (current && method === "POST" && (rest === "/interrupt" || rest === "/abort")) {
+        current.idleAt = Date.now();
+        json(response, 200, { interrupted: true });
         return;
       }
       if (current && method === "PATCH" && rest === "") {

@@ -69,6 +69,8 @@ export interface AgentRuntimeInfo {
   error: string | null;
   /** Billing state of the account, when the control plane reports it. */
   billing: AgentBillingInfo | null;
+  /** True when the sandbox restored in degraded state and temporary files may be missing (U54). */
+  degraded?: boolean;
 }
 
 export type AgentRuntimeIntent = "open" | "continue";
@@ -198,6 +200,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     progress: text(entry.progress),
     error: text(entry.error),
     billing: parseAgentBillingInfo(entry.billing),
+    ...(entry.degraded === true ? { degraded: true } : {}),
   };
 }
 

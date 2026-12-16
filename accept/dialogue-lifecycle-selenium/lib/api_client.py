@@ -89,6 +89,9 @@ class BrowserApi:
     def delete(self, path: str) -> ApiResult:
         return self.request("DELETE", path)
 
+    def patch(self, path: str, body: Any | None = None) -> ApiResult:
+        return self.request("PATCH", path, body)
+
     def me(self) -> ApiResult:
         return self.get("/api/auth/me")
 
@@ -109,6 +112,15 @@ class BrowserApi:
 
     def get_session(self, workspace_id: str, session_id: str) -> ApiResult:
         return self.get(f"/api/workspaces/{workspace_id}/agent-sessions/{session_id}")
+
+    def rename_session(self, workspace_id: str, session_id: str, name: str) -> ApiResult:
+        return self.patch(f"/api/workspaces/{workspace_id}/agent-sessions/{session_id}", {"name": name})
+
+    def mock_state(self) -> ApiResult:
+        return self.get("/api/mock/state")
+
+    def mock_control(self, action: str, **payload: Any) -> ApiResult:
+        return self.post("/api/mock/control", {"action": action, **payload})
 
     def runtime_get(self, workspace_id: str, session_id: str) -> ApiResult:
         return self.get(f"/api/workspaces/{workspace_id}/agent-sessions/{session_id}/runtime")

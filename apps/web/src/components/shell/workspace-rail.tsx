@@ -91,9 +91,15 @@ export function WorkspaceRail({
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
+    const closeOnScroll = (event: Event) => {
+      const target = event.target;
+      if (target === document || target === window || (target instanceof Element && target.closest(".rail"))) {
+        setMenu(null);
+      }
+    };
     window.addEventListener("click", close);
-    window.addEventListener("scroll", close, true);
-    return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", close, true); };
+    window.addEventListener("scroll", closeOnScroll, true);
+    return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", closeOnScroll, true); };
   }, [menu]);
 
   useEffect(() => {

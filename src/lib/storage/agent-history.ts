@@ -22,6 +22,8 @@ export type AgentSessionMeta = {
   createdAt: string;
   updatedAt: string;
   messageCount: number;
+  model?: string;
+  agentMode?: string;
 };
 
 export type AgentHistoryIndex = {
@@ -112,6 +114,12 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function trimOptionalField(value: string | undefined, maxLen = 128): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
 function emptyIndex(): AgentHistoryIndex {
   return { version: 1, sessions: [], activeSessionId: "" };
 }
@@ -127,13 +135,19 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
         && HISTORY_ID_RE.test(session.id)
         && typeof session.name === "string"
         && typeof session.createdAt === "string",
-    ).map((session) => ({
-      id: session.id,
-      name: session.name,
-      createdAt: session.createdAt,
-      updatedAt: typeof session.updatedAt === "string" ? session.updatedAt : session.createdAt,
-      messageCount: Number.isFinite(session.messageCount) ? session.messageCount : 0,
-    }));
+    ).map((session) => {
+      const model = trimOptionalField(session.model);
+      const agentMode = trimOptionalField(session.agentMode);
+      return {
+        id: session.id,
+        name: session.name,
+        createdAt: session.createdAt,
+        updatedAt: typeof session.updatedAt === "string" ? session.updatedAt : session.createdAt,
+        messageCount: Number.isFinite(session.messageCount) ? session.messageCount : 0,
+        ...(model ? { model } : {}),
+        ...(agentMode ? { agentMode } : {}),
+      };
+    });
     const active = sessions.some((session) => session.id === parsed.activeSessionId)
       ? parsed.activeSessionId
       : (sessions[0]?.id ?? "");
@@ -167,6 +181,8 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
       return null;
     }
     const opencode = parseOpenCodeSnapshot(parsed.opencode);
+    const model = trimOptionalField(parsed.session.model);
+    const agentMode = trimOptionalField(parsed.session.agentMode);
     return {
       version: 1,
       session: {
@@ -177,6 +193,8 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
         messageCount: Number.isFinite(parsed.session.messageCount)
           ? parsed.session.messageCount
           : 0,
+        ...(model ? { model } : {}),
+        ...(agentMode ? { agentMode } : {}),
       },
       messages: sanitizeStoredMessages(parsed.messages),
       ...(opencode ? { opencode } : {}),
@@ -322,6 +340,8 @@ export function createAgentHistoryStore(options: {
         ? sanitized.messages
         : mergeMessageLists(existing?.messages ?? [], sanitized.messages);
       const opencode = sanitized.opencode ?? existing?.opencode;
+      const model = sanitized.session.model ?? existing?.session.model;
+      const agentMode = sanitized.session.agentMode ?? existing?.session.agentMode;
       const merged: AgentSessionRecord = {
         version: 1,
         session: {
@@ -329,6 +349,8 @@ export function createAgentHistoryStore(options: {
           name: sanitized.session.name || existing?.session.name || "新对话",
           messageCount: mergedMessages.length,
           updatedAt: nowIso(),
+          ...(model ? { model } : {}),
+          ...(agentMode ? { agentMode } : {}),
         },
         messages: mergedMessages,
         ...(opencode ? { opencode } : {}),
@@ -393,6 +415,50 @@ export function createAgentHistoryStore(options: {
       const session = index.sessions.find((item) => item.id === created.id) ?? created;
       return { session, sessions: index.sessions, activeSessionId: index.activeSessionId };
     },
+    async updateSession(
+      ownerUserId: string,
+      workspaceId: string,
+      sessionId: string,
+      patch: { name?: string; model?: string; agentMode?: string },
+    ) {
+      const id = assertHistoryId(sessionId, "session");
+      const trimmedName = patch.name !== undefined ? trimName(patch.name, "") : undefined;
+      if (patch.name !== undefined && !trimmedName) {
+        throw new AgentHistoryRequestError("Session name is required");
+      }
+      const trimmedModel = patch.model !== undefined ? trimOptionalField(patch.model) : undefined;
+      if (patch.model !== undefined && !trimmedModel) {
+        throw new AgentHistoryRequestError("Model is required");
+      }
+      const trimmedAgentMode = patch.agentMode !== undefined ? trimOptionalField(patch.agentMode) : undefined;
+      if (patch.agentMode !== undefined && !trimmedAgentMode) {
+        throw new AgentHistoryRequestError("Agent mode is required");
+      }
+      if (trimmedName === undefined && trimmedModel === undefined && trimmedAgentMode === undefined) {
+        throw new AgentHistoryRequestError("Nothing to update");
+      }
+      const { index } = await mutateIndex(ownerUserId, workspaceId, async (current) => {
+        const session = current.sessions.find((item) => item.id === id);
+        if (!session) throw new AgentHistoryRequestError("Session not found");
+        if (trimmedName !== undefined) session.name = trimmedName;
+        if (trimmedModel !== undefined) session.model = trimmedModel;
+        if (trimmedAgentMode !== undefined) session.agentMode = trimmedAgentMode;
+        session.updatedAt = nowIso();
+        const { record, etag } = await readSessionRecord(ownerUserId, workspaceId, id);
+        if (record) {
+          await writeSessionRecord(ownerUserId, workspaceId, {
+            ...record,
+            session: {
+              ...record.session,
+              ...(trimmedName !== undefined ? { name: trimmedName } : {}),
+              ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
+              ...(trimmedAgentMode !== undefined ? { agentMode: trimmedAgentMode } : {}),
+            },
+          }, etag);
+        }
+      });
+      return { sessions: index.sessions, activeSessionId: index.activeSessionId };
+    },
     async renameSession(
       ownerUserId: string,
       workspaceId: string,
@@ -433,6 +499,17 @@ export function createAgentHistoryStore(options: {
         await cos.deleteObject(config, sessionKey(ownerUserId, workspaceId, id));
       });
       return { sessions: index.sessions, activeSessionId: index.activeSessionId };
+    },
+    async deleteWorkspaceHistory(ownerUserId: string, workspaceId: string) {
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      if (!index) return { deletedSessionIds: [] as string[] };
+      const deletedSessionIds: string[] = [];
+      for (const session of index.sessions) {
+        await cos.deleteObject(config, sessionKey(ownerUserId, workspaceId, session.id));
+        deletedSessionIds.push(session.id);
+      }
+      await cos.deleteObject(config, indexKey(ownerUserId, workspaceId));
+      return { deletedSessionIds };
     },
     async setActiveSession(ownerUserId: string, workspaceId: string, sessionId: string) {
       const id = assertHistoryId(sessionId, "session");

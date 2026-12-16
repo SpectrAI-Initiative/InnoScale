@@ -38,6 +38,7 @@ class AcceptConfig:
     skip_prompt: bool
     workspace_id: str
     force_release: bool
+    mock_mode: bool = False
     email2: str = ""
     password2: str = ""
     chrome_binary: str = ""
@@ -53,7 +54,7 @@ class AcceptConfig:
 
     @property
     def can_auth(self) -> bool:
-        return self.has_password_login or self.has_cookie
+        return self.mock_mode or self.has_password_login or self.has_cookie
 
     @property
     def missing_auth(self) -> list[str]:
@@ -80,6 +81,7 @@ def load_config() -> AcceptConfig:
         skip_prompt=_bool("ACCEPT_SKIP_PROMPT"),
         workspace_id=_env("WORKSPACE_ID") or _env("ACCEPT_WORKSPACE_ID"),
         force_release=checkpoints not in {"", "off"},
+        mock_mode=_bool("ACCEPT_MOCK_MODE"),
         email2=_env("ACCEPT_EMAIL_2"),
         password2=_env("ACCEPT_PASSWORD_2"),
         chrome_binary=_env("ACCEPT_CHROME_BINARY"),

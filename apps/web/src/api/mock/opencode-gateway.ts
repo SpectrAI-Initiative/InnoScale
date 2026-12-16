@@ -67,6 +67,7 @@ export interface MockToolPart {
     status: "pending" | "running" | "completed" | "error";
     input?: Record<string, unknown>;
     output?: string;
+    content?: Array<{ type: "text"; text: string }>;
     title?: string;
     error?: string;
     time: { start: number | null; end: number | null };
@@ -76,12 +77,19 @@ export interface MockToolPart {
 
 export type MockPart = MockTextPart | MockReasoningPart | MockToolPart;
 
+export interface MockAttachedFile {
+  name: string;
+  mime: string;
+  data: string;
+}
+
 export interface MockUserMessage {
   id: string;
   sessionID: string;
   role: "user";
   time: { created: number; completed: number };
   parts: Array<{ id: string; type: "text"; text: string }>;
+  files?: MockAttachedFile[];
 }
 
 export interface MockAssistantMessage {
@@ -89,9 +97,11 @@ export interface MockAssistantMessage {
   sessionID: string;
   role: "assistant";
   time: { created: number; completed: number | null };
+  finish?: string;
+  tokens?: { input: number; output: number; reasoning: number; cache?: { read?: number } };
   modelID: string;
   providerID: string;
-  mode: "build";
+  mode: string;
   agent: string;
   path: { cwd: string; root: string };
   summary: false;
@@ -108,19 +118,29 @@ interface MockSessionInfo {
   title: string;
   version: string;
   time: { created: number; updated: number };
+  model: { providerID: string; id: string };
+  agent: string;
 }
+
+const DEFAULT_MOCK_MODEL = { providerID: "innoscale", id: "deepseek-v4.1-flash" };
+const DEFAULT_MOCK_AGENT = "build";
 
 interface Run {
   sessionId: string;
   message: MockAssistantMessage;
   timers: unknown[];
   cancelled: boolean;
+  steers: string[];
   /** Runs `callback` on the mock clock, unless the run was cancelled first. */
   after(ms: number, callback: () => void): void;
   /** Continues the turn once the user allowed the tool. */
   grant(part: MockToolPart): void;
   /** Continues the turn once the user rejected the tool. */
   deny(part: MockToolPart): void;
+  /** Handles a steer follow-up arriving mid-run. */
+  onSteer?: (text: string) => void;
+  /** True for native OpencodeChat runs so finish/interrupt carry realistic billing tokens (U48). */
+  native?: boolean;
 }
 
 interface PendingPermission {
@@ -175,9 +195,9 @@ function json(status: number, body: unknown): MockResponse {
   return { status, headers: { "Content-Type": "application/json" }, body };
 }
 
-/** Past exchange shown when a session opens, so the App has history to render. "Agent 3" starts empty. */
+/** Past exchange shown when a session opens, so the App has history to render. New sessions start empty. */
 function seededTranscript(sessionId: string, now: () => number): MockMessage[] {
-  if (/_3$/.test(sessionId)) return [];
+  if (sessionId !== "oc_ses_demo_1" && sessionId !== "oc_ses_demo_2") return [];
   const created = now() - 3_600_000;
   const answerId = randomId("msg");
   return [
@@ -232,9 +252,55 @@ function seededTranscript(sessionId: string, now: () => number): MockMessage[] {
 }
 
 function firstText(body: unknown): string | null {
-  const parts = (body as { parts?: Array<{ type?: string; text?: unknown }> } | null)?.parts;
+  const obj = body as { text?: unknown; parts?: Array<{ type?: string; text?: unknown }> } | null;
+  if (typeof obj?.text === "string" && obj.text.trim()) return obj.text.trim();
+  const parts = obj?.parts;
   const text = parts?.find((part) => part.type === "text")?.text;
   return typeof text === "string" && text.trim() ? text.trim() : null;
+}
+
+function extractRememberedTokens(messages: readonly MockMessage[]): string[] {
+  const found: string[] = [];
+  const push = (token: string) => {
+    const clean = token.trim();
+    if (clean && !found.includes(clean)) found.push(clean);
+  };
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    for (const part of msg.parts) {
+      if (part.type !== "text") continue;
+      const t = part.text;
+      for (const m of t.matchAll(/\b(?:ALPHA|BETA|PARA|FACT|TOKEN|SECRET|TTL|CRED)-[A-Za-z0-9_-]+\b/g)) {
+        push(m[0]);
+      }
+      const zh = t.match(/口令[是为：:\s]*([A-Za-z0-9_-]{3,})/);
+      if (zh?.[1]) push(zh[1]);
+    }
+  }
+  return found;
+}
+
+/** Extract attached image files from POST /prompt (`files[].uri` data URL or `files[].data`). */
+function extractPromptFiles(body: unknown): MockAttachedFile[] {
+  if (!body || typeof body !== "object") return [];
+  const raw = (body as { files?: unknown }).files;
+  if (!Array.isArray(raw)) return [];
+  const files: MockAttachedFile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as { uri?: unknown; data?: unknown; mime?: unknown; name?: unknown };
+    const uri = typeof obj.uri === "string" ? obj.uri : typeof obj.data === "string" ? obj.data : "";
+    if (!uri) continue;
+    const match = /^data:([^;]+);base64,(.*)$/.exec(uri);
+    const mime = typeof obj.mime === "string" && obj.mime ? obj.mime : match?.[1] || "image/png";
+    const data = match ? match[2] : uri;
+    files.push({
+      name: typeof obj.name === "string" && obj.name ? obj.name : "image.png",
+      mime,
+      data,
+    });
+  }
+  return files;
 }
 
 /** The `permission.asked` event of a question the user has not answered yet. */
@@ -262,11 +328,15 @@ function answeredEvent(pending: PendingPermission, response: string, at: number)
 export function createMockGateway(options: MockGatewayOptions) {
   const { now, scheduler, access } = options;
   const transcripts = new Map<string, MockMessage[]>();
+  const liveWindowLimits = new Map<string, number>();
   const subscribers = new Set<FrameQueue>();
   const runs = new Map<string, Run>();
   const pendingPermissions = new Map<string, PendingPermission>();
   /** Tools the user answered "always" to, per session. */
   const alwaysAllowed = new Map<string, Set<string>>();
+  /** Selected model & agent mode per OpenCode session (U52). */
+  const sessionModels = new Map<string, { providerID: string; id: string }>();
+  const sessionAgents = new Map<string, string>();
   let partCounter = 0;
 
   function emit(type: string, payload: unknown): void {
@@ -299,6 +369,8 @@ export function createMockGateway(options: MockGatewayOptions) {
       title: "Mock session",
       version: MOCK_RUNTIME_PIN,
       time: { created, updated: created },
+      model: sessionModels.get(sessionId) ?? DEFAULT_MOCK_MODEL,
+      agent: sessionAgents.get(sessionId) ?? DEFAULT_MOCK_AGENT,
     };
   }
 
@@ -325,6 +397,12 @@ export function createMockGateway(options: MockGatewayOptions) {
 
   function finish(run: Run): void {
     run.message.time.completed = now();
+    run.message.finish = "stop";
+    run.message.tokens =
+      run.message.tokens ??
+      (run.native
+        ? { input: 12_000, output: 8_000, reasoning: 0, cache: { read: 5_000 } }
+        : { input: 1200, output: 300, reasoning: 100 });
     emit("message.updated", { info: run.message });
     emit("session.status", { sessionID: run.sessionId, status: { type: "idle" } });
     emit("session.idle", { sessionID: run.sessionId });
@@ -343,6 +421,9 @@ export function createMockGateway(options: MockGatewayOptions) {
     for (const handle of run.timers.splice(0)) scheduler.clearTimeout(handle);
     run.message.error = { name: errorName, data: "The run was aborted" };
     run.message.time.completed = now();
+    if (run.native && !run.message.tokens) {
+      run.message.tokens = { input: 2_000, output: 1_500, reasoning: 0 };
+    }
     runs.delete(run.sessionId);
     for (const [id, pending] of pendingPermissions) {
       if (pending.run !== run) continue;
@@ -364,15 +445,17 @@ export function createMockGateway(options: MockGatewayOptions) {
       time: { created, completed: created },
       parts: [{ id: randomId("msg"), type: "text", text }],
     });
+    const currentModel = sessionModels.get(sessionId) ?? DEFAULT_MOCK_MODEL;
+    const currentAgent = sessionAgents.get(sessionId) ?? DEFAULT_MOCK_AGENT;
     const message: MockAssistantMessage = {
       id: randomId("msg"),
       sessionID: sessionId,
       role: "assistant",
       time: { created, completed: null },
-      modelID: "mock-model",
-      providerID: "innoscale",
-      mode: "build",
-      agent: "build",
+      modelID: currentModel.id,
+      providerID: currentModel.providerID,
+      mode: currentAgent,
+      agent: currentAgent,
       path: { cwd: DIRECTORY, root: DIRECTORY },
       summary: false,
       error: null,
@@ -385,6 +468,7 @@ export function createMockGateway(options: MockGatewayOptions) {
       message,
       timers: [],
       cancelled: false,
+      steers: [],
       after(ms, callback) {
         run.timers.push(
           scheduler.setTimeout(() => {
@@ -472,8 +556,155 @@ export function createMockGateway(options: MockGatewayOptions) {
     return run;
   }
 
+  /** Native OpencodeChat run: streams without permission modal, supports slow mode, memory follow-ups, tools, artifacts, attachments, and mid-turn steer. */
+  function startNativeRun(sessionId: string, text: string, files: MockAttachedFile[] = []): Run {
+    const messages = transcript(sessionId);
+    const priorTokens = extractRememberedTokens(messages);
+    const created = now();
+    messages.push({
+      id: randomId("msg"),
+      sessionID: sessionId,
+      role: "user",
+      time: { created, completed: created },
+      parts: [{ id: randomId("msg"), type: "text", text }],
+      ...(files.length > 0 ? { files } : {}),
+    });
+    const currentModel = sessionModels.get(sessionId) ?? DEFAULT_MOCK_MODEL;
+    const currentAgent = sessionAgents.get(sessionId) ?? DEFAULT_MOCK_AGENT;
+    const message: MockAssistantMessage = {
+      id: randomId("msg"),
+      sessionID: sessionId,
+      role: "assistant",
+      time: { created, completed: null },
+      modelID: currentModel.id,
+      providerID: currentModel.providerID,
+      mode: currentAgent,
+      agent: currentAgent,
+      path: { cwd: DIRECTORY, root: DIRECTORY },
+      summary: false,
+      error: null,
+      parts: [],
+    };
+    messages.push(message);
+
+    const run: Run = {
+      sessionId,
+      message,
+      timers: [],
+      cancelled: false,
+      steers: [],
+      native: true,
+      after(ms, callback) {
+        run.timers.push(
+          scheduler.setTimeout(() => {
+            if (!run.cancelled) callback();
+          }, ms),
+        );
+      },
+      grant() {},
+      deny() {},
+    };
+    runs.set(sessionId, run);
+
+    const isSlow = /SLOW_STREAM|VERY_SLOW|长输出|长任务/i.test(text);
+    // VERY_SLOW keeps the turn running for ~20s: long enough to refresh, delete or switch mid-generation (U31/U37).
+    const isVerySlow = /VERY_SLOW/i.test(text);
+    const wantsTool = /工具|tool|shell|\becho\b|\bcat\b|README|ARTIFACT|report\.md/i.test(text);
+    const wantsArtifact = /ARTIFACT|report\.md|报告文件/i.test(text);
+    const asksMemory = /口令|刚才|之前|passphrase|remembered|what was|what is the/i.test(text);
+
+    const buildReply = () => {
+      const allTokens = extractRememberedTokens(messages);
+      const steerSuffix = run.steers.length
+        ? `\n\n已合并补充提问：${run.steers.join("；")}`
+        : "";
+      if (asksMemory && (priorTokens.length > 0 || allTokens.length > 0)) {
+        const list = (priorTokens.length ? priorTokens : allTokens).join(", ");
+        return `你刚才给出的记录是：${list}。${steerSuffix}`;
+      }
+      if (wantsArtifact) {
+        return `已完成分析并生成产物文件：/research/accept-report-30.md，包含实验摘要与关键结论。${steerSuffix}`;
+      }
+      if (wantsTool) {
+        return `已执行工具读取工作区并验证标记 TOOL_MARK_22（README 已确认）。${steerSuffix}`;
+      }
+      if (isSlow) {
+        const chunks = Array.from({ length: 16 }, (_, idx) => `第${idx + 1}段分析结果正在生成。`).join("\n");
+        return `${chunks}\n任务已完整结束。${steerSuffix}`;
+      }
+      return `已收到你的问题：「${text.slice(0, 80)}」。这是来自同一会话上下文的答复。${steerSuffix}`;
+    };
+
+    const emitToolAndAnswer = () => {
+      if (wantsTool) {
+        const toolOutput = wantsArtifact
+          ? "Generated /research/accept-report-30.md"
+          : "TOOL_MARK_22: README verified";
+        const toolPart: MockToolPart = {
+          id: `prt_${++partCounter}`,
+          sessionID: sessionId,
+          messageID: message.id,
+          type: "tool",
+          callID: randomId("call"),
+          tool: "shell",
+          state: {
+            status: "completed",
+            input: { command: wantsArtifact ? "cat /research/accept-report-30.md" : "cat README.md && echo TOOL_MARK_22" },
+            output: toolOutput,
+            content: [{ type: "text", text: toolOutput }],
+            title: wantsArtifact ? "/research/accept-report-30.md" : "shell",
+            time: { start: now(), end: now() + 50 },
+            metadata: {},
+          },
+        };
+        message.parts.push(toolPart);
+        emit("message.part.updated", { part: toolPart });
+      }
+
+      const part: MockTextPart = {
+        id: `prt_${++partCounter}`,
+        sessionID: sessionId,
+        messageID: message.id,
+        type: "text",
+        text: "",
+      };
+      message.parts.push(part);
+      let baseText = buildReply();
+      run.onSteer = () => {
+        baseText = buildReply();
+      };
+      const chunkLen = isSlow ? 10 : 28;
+      const chunkDelay = isVerySlow ? 1200 : isSlow ? 400 : 40;
+      let shown = 0;
+      const tick = () => {
+        baseText = buildReply();
+        shown = Math.min(baseText.length, shown + chunkLen);
+        part.text = baseText.slice(0, shown);
+        emit("message.part.updated", { part });
+        if (shown < baseText.length) {
+          run.after(chunkDelay, tick);
+        } else {
+          // Ensure any late steer arriving on the last chunk is captured before finish.
+          part.text = buildReply();
+          emit("message.part.updated", { part });
+          run.after(chunkDelay, () => finish(run));
+        }
+      };
+      tick();
+    };
+
+    emit("session.status", { sessionID: sessionId, status: { type: "busy" } });
+    emit("message.updated", { info: message });
+    run.after(isSlow ? 250 : 60, emitToolAndAnswer);
+    return run;
+  }
+
   function handle(request: MockRequest): MockResponse {
-    const path = request.path.replace(/\/+$/, "") || "/";
+    const rawPath = request.path.replace(/\/+$/, "") || "/";
+    const isNativeApiPath = rawPath.startsWith("/api/opencode/api/");
+    const path = isNativeApiPath
+      ? `/api/opencode/${rawPath.slice("/api/opencode/api/".length)}`
+      : rawPath;
     const method = request.method;
 
     if (method === "GET" && /^\/api\/opencode\/(?:global\/event|event)$/.test(path)) {
@@ -509,26 +740,77 @@ export function createMockGateway(options: MockGatewayOptions) {
       return json(200, { healthy: true, version: MOCK_RUNTIME_PIN });
     }
 
-    const sessionMatch = /^\/api\/opencode\/session\/([^/]+)(?:\/(message|prompt|abort))?$/.exec(path);
+    const sessionMatch = /^\/api\/opencode\/session\/([^/]+)(?:\/(message|prompt|abort|interrupt|model|agent))?$/.exec(path);
     if (sessionMatch) {
       const sessionId = decodeLenient(sessionMatch[1]);
       const action = sessionMatch[2];
       const denied = guard(sessionId);
       if (denied) return denied;
       if (method === "GET" && !action) return json(200, sessionInfo(sessionId));
-      if (method === "GET" && action === "message") return json(200, transcript(sessionId));
+      if (method === "POST" && action === "model") {
+        const body = request.body as { model?: { providerID?: unknown; id?: unknown } } | null;
+        const providerID = typeof body?.model?.providerID === "string" ? body.model.providerID.trim() : "";
+        const id = typeof body?.model?.id === "string" ? body.model.id.trim() : "";
+        if (!providerID || !id) {
+          return json(400, { error: "model.providerID and model.id are required", code: "invalid_model" });
+        }
+        sessionModels.set(sessionId, { providerID, id });
+        return { status: 204, headers: {}, body: "" };
+      }
+      if (method === "POST" && action === "agent") {
+        const body = request.body as { agent?: unknown } | null;
+        const agent = typeof body?.agent === "string" ? body.agent.trim() : "";
+        if (!agent) {
+          return json(400, { error: "agent is required", code: "invalid_agent" });
+        }
+        sessionAgents.set(sessionId, agent);
+        return { status: 204, headers: {}, body: "" };
+      }
+      if (method === "GET" && action === "message") {
+        const list = transcript(sessionId);
+        const limit = liveWindowLimits.get(sessionId);
+        const slice = limit !== undefined && limit >= 0 ? list.slice(-limit) : list;
+        return json(200, slice);
+      }
       if (method === "POST" && action === "prompt") {
-        if (runs.has(sessionId)) return json(409, { error: "The session is busy", code: "session_busy" });
         const text = firstText(request.body);
         if (!text) return json(400, { error: "parts must include a text part", code: "invalid_prompt" });
-        const run = startRun(sessionId, text);
+        if (text.length > 100_000) return json(413, { error: "Prompt exceeds maximum size", code: "payload_too_large" });
+        const files = extractPromptFiles(request.body);
+        const existing = runs.get(sessionId);
+        if (existing) {
+          if (!isNativeApiPath) {
+            return json(409, { error: "The session is busy", code: "session_busy" });
+          }
+          const messages = transcript(sessionId);
+          const created = now();
+          const steerUser: MockMessage = {
+            id: randomId("msg"),
+            sessionID: sessionId,
+            role: "user",
+            time: { created, completed: created },
+            parts: [{ id: randomId("msg"), type: "text", text }],
+            ...(files.length > 0 ? { files } : {}),
+          };
+          const activeIdx = messages.indexOf(existing.message);
+          if (activeIdx >= 0) messages.splice(activeIdx, 0, steerUser);
+          else messages.push(steerUser);
+          existing.steers.push(text);
+          existing.onSteer?.(text);
+          return json(200, { info: existing.message, parts: existing.message.parts });
+        }
+        const run = isNativeApiPath ? startNativeRun(sessionId, text, files) : startRun(sessionId, text);
         return json(200, { info: run.message, parts: run.message.parts });
       }
-      if (method === "POST" && action === "abort") {
+      if (method === "POST" && (action === "abort" || action === "interrupt")) {
         const run = runs.get(sessionId);
-        if (!run) return json(404, { error: "The session is not busy", code: "session_not_busy" });
+        if (!run) {
+          return action === "interrupt"
+            ? json(200, { interrupted: false })
+            : json(404, { error: "The session is not busy", code: "session_not_busy" });
+        }
         cancelRun(run, "MessageAbortedError");
-        return json(200, {});
+        return json(200, { interrupted: true });
       }
     }
 
@@ -567,5 +849,35 @@ export function createMockGateway(options: MockGatewayOptions) {
     subscribers.clear();
   }
 
-  return { handle, stopAll };
+  function isBusy(sessionId: string): boolean {
+    return runs.has(sessionId);
+  }
+
+  function snapshot(sessionId: string): MockMessage[] {
+    return structuredClone(transcript(sessionId));
+  }
+
+  function seedTranscript(sessionId: string, messages: MockMessage[], windowLimit?: number): void {
+    transcripts.set(sessionId, structuredClone(messages));
+    if (windowLimit === undefined) liveWindowLimits.delete(sessionId);
+    else liveWindowLimits.set(sessionId, windowLimit);
+  }
+
+  function setLiveWindowLimit(sessionId: string, windowLimit?: number): void {
+    if (windowLimit === undefined) liveWindowLimits.delete(sessionId);
+    else liveWindowLimits.set(sessionId, windowLimit);
+  }
+
+  function resetAll(): void {
+    stopAll();
+    transcripts.clear();
+    liveWindowLimits.clear();
+    pendingPermissions.clear();
+    alwaysAllowed.clear();
+    sessionModels.clear();
+    sessionAgents.clear();
+    partCounter = 0;
+  }
+
+  return { handle, stopAll, isBusy, snapshot, seedTranscript, setLiveWindowLimit, resetAll };
 }

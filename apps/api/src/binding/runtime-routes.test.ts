@@ -386,18 +386,26 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       });
       await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_with_history"]);
       memory.deps.isSandboxUsable = vi.fn(async () => true);
-      memory.deps.acquireSandbox = vi.fn(async () => ({
-        sandboxId: "sbx_degraded",
-        runtimePin: PIN,
-        runtimeStatus: "degraded" as const,
-        checkpointId: "cp_partial",
-      }));
+      let degraded = false;
+      memory.deps.acquireSandbox = vi.fn(async () => {
+        degraded = true;
+        return {
+          sandboxId: "sbx_degraded",
+          runtimePin: PIN,
+          runtimeStatus: "degraded" as const,
+          checkpointId: "cp_partial",
+        };
+      });
+      memory.deps.isSandboxDegraded = vi.fn(async () => degraded);
       await restart();
 
       const continued = await post(app, { intent: "continue" });
 
       expect(continued.statusCode).toBe(200);
-      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_with_history" });
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_with_history", degraded: true });
+      const fetched = await get(app);
+      expect(fetched.statusCode).toBe(200);
+      expect(fetched.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_with_history", degraded: true });
       expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
         sandboxId: "sbx_degraded",
         opencodeSessionIds: ["ses_with_history"],

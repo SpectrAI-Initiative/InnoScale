@@ -40,10 +40,11 @@ import {
   Zap,
 } from "lucide-react";
 import { useLocale, useTranslations } from "@/i18n";
-import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
+import { fetchAgentSessionDetail, updateAgentSessionPreferences } from "@/lib/agent/agent-history-client";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
 import { installGatewayWatch, type GatewaySignal } from "../gateway-watch";
+import { RuntimeStatePanel } from "../runtime-state-panel";
 import { mergeApiMessages, toDisplayOrder } from "./message-order";
 import "./opencode-chat.css";
 
@@ -152,6 +153,37 @@ interface OpencodeChatProps {
 }
 
 const POLL_MS = 2000;
+
+const CHAT_DRAFT_PREFIX = "innoscale:chat-draft:";
+
+/** sessionStorage key of a product session's unsent composer text (per tab, survives reloads). */
+function chatDraftKey(productSessionId: string): string {
+  return `${CHAT_DRAFT_PREFIX}${productSessionId}`;
+}
+
+function readChatDraft(key: string): string {
+  try {
+    return sessionStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeChatDraft(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable (private mode / quota): the draft is a convenience.
+  }
+}
+
+function clearChatDraft(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 const FIRST_POLL_MS = 250;
 const MAX_ERROR_CHARS = 600;
 // Quiet window before freezing an answer. Slightly longer than one poll cycle
@@ -204,7 +236,7 @@ function parseToolPart(part: Record<string, unknown>): { tool: string; state: st
   const detail = text(input.command) || text(input.path) || text(input.url) || text(input.query)
     || text(input.pattern) || text(input.code) || text(input.filePath) || "";
   const content = asArray(state.content);
-  const result = content.map((c) => text(record(c).text)).filter(Boolean).join("\n");
+  const result = content.map((c) => text(record(c).text)).filter(Boolean).join("\n") || text(state.output);
   const time = record(part.time);
   const start = number(time.created) ?? number(time.ran);
   const end = number(time.completed);
@@ -639,7 +671,12 @@ function ToolStep({ block, zh }: { block: ChatBlock; zh: boolean }) {
   const sentence = humanizeToolStep(block, zh);
   const hasRaw = !!(block.result || block.text || block.detail);
   return (
-    <div className={`oc-chat-step oc-chat-step-tool${running ? " is-running" : ""}${failed ? " is-error" : ""}`}>
+    <div
+      className={`oc-chat-step oc-chat-step-tool${running ? " is-running" : ""}${failed ? " is-error" : ""}`}
+      data-testid="oc-tool-step"
+      data-tool={block.tool || "tool"}
+      data-state={block.state || ""}
+    >
       <span className="oc-chat-step-rail" aria-hidden="true"><Icon className="oc-chat-step-icon" /></span>
       <div className="oc-chat-step-main">
         <div className="oc-chat-step-head">
@@ -779,16 +816,41 @@ function fileToAttachment(file: File): Promise<ChatAttachment | null> {
 }
 
 const MODEL_OPTIONS = [
-  { label: "SciReasoner Medium", desc: "科研专用" },
-  { label: "SciReasoner Max", desc: "科研专用" },
-];
+  { id: "innoscale/deepseek-v4.1-flash", providerID: "innoscale", modelID: "deepseek-v4.1-flash", label: "SciReasoner Medium", desc: "科研专用" },
+  { id: "innoscale/deepseek-v4-pro", providerID: "innoscale", modelID: "deepseek-v4-pro", label: "SciReasoner Max", desc: "科研专用" },
+] as const;
 
 const MODE_OPTIONS = [
-  { label: "长交互智能体", desc: "长时间多步骤交互" },
-  { label: "智能体", desc: "读写文件、执行代码" },
-  { label: "规划", desc: "分析代码、制定方案" },
-  { label: "提问", desc: "回答代码相关问题" },
-];
+  { id: "general", label: "长交互智能体", desc: "长时间多步骤交互" },
+  { id: "build", label: "智能体", desc: "读写文件、执行代码" },
+  { id: "plan", label: "规划", desc: "分析代码、制定方案" },
+  { id: "explore", label: "提问", desc: "回答代码相关问题" },
+] as const;
+
+type ModelOption = (typeof MODEL_OPTIONS)[number];
+type ModeOption = (typeof MODE_OPTIONS)[number];
+
+function findModelOption(value: unknown): ModelOption | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return MODEL_OPTIONS.find(
+      (opt) => opt.id === trimmed || opt.modelID === trimmed || opt.label === trimmed,
+    );
+  }
+  const obj = record(value);
+  const id = text(obj.id) || text(obj.modelID);
+  const providerID = text(obj.providerID);
+  if (!id) return undefined;
+  return MODEL_OPTIONS.find(
+    (opt) => opt.modelID === id && (!providerID || opt.providerID === providerID),
+  );
+}
+
+function findModeOption(value: unknown): ModeOption | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return MODE_OPTIONS.find((opt) => opt.id === trimmed || opt.label === trimmed);
+}
 
 function formatClock(ts: number): string {
   if (!ts) return "";
@@ -1015,7 +1077,7 @@ function ArtifactCards({ artifacts, zh, onOpen }: { artifacts: Artifact[]; zh: b
         const Icon = artifactIcon(artifact.kind);
         const rawUrl = `/api/files/raw?path=${encodeURIComponent(artifact.path)}&download=1`;
         return (
-          <div key={artifact.path} className="oc-chat-artifact">
+          <div key={artifact.path} className="oc-chat-artifact" data-testid="oc-artifact-card">
             <button type="button" className="oc-chat-artifact-main" title={artifact.path} onClick={() => onOpen(artifact.path)}>
               <span className={`oc-chat-artifact-icon oc-chat-artifact-${artifact.kind}`}>
                 <Icon className="h-4 w-4" />
@@ -1040,7 +1102,7 @@ function ArtifactCards({ artifacts, zh, onOpen }: { artifacts: Artifact[]; zh: b
   );
 }
 
-function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceSettled }: { message: ChatMessage; streaming: boolean; zh: boolean; onPrompt: (value: string) => void; onOpenPreview?: (path: string) => void; forceSettled?: boolean }) {
+function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceSettled, readOnly }: { message: ChatMessage; streaming: boolean; zh: boolean; onPrompt: (value: string) => void; onOpenPreview?: (path: string) => void; forceSettled?: boolean; readOnly?: boolean }) {
   const t = useTranslations("agentRuntime");
   const isUser = message.role === "user";
   const groups = useMemo(() => groupBlocks(message.blocks), [message.blocks]);
@@ -1056,16 +1118,16 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
   useEffect(() => {
     // Only auto-open for a turn that was live after this view mounted, so
     // revisiting an old session doesn't keep popping the preview open.
-    if (!finishedForAutoOpen || streaming || !onOpenPreview || autoOpenedRef.current || !sawLiveRef.current) return;
+    if (readOnly || !finishedForAutoOpen || streaming || !onOpenPreview || autoOpenedRef.current || !sawLiveRef.current) return;
     const target = artifacts.find((a) => /\.(md|markdown|pptx?|html?)$/i.test(a.name));
     if (!target) return;
     autoOpenedRef.current = true;
     onOpenPreview(target.path);
-  }, [finishedForAutoOpen, streaming, artifacts, onOpenPreview]);
+  }, [readOnly, finishedForAutoOpen, streaming, artifacts, onOpenPreview]);
 
   if (isUser) {
     return (
-      <div className="oc-chat-row oc-chat-row-user">
+      <div className="oc-chat-row oc-chat-row-user" data-testid="oc-message" data-role="user" data-message-id={message.id}>
         <div className="oc-chat-ask">
           {message.attachments && message.attachments.length > 0 && (
             <div className="oc-chat-ask-images">
@@ -1117,7 +1179,13 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
   const bodyLabel = finished ? (zh ? "结论" : "Conclusion") : (zh ? "思考记录" : "Notes");
 
   return (
-    <div className="oc-chat-row oc-chat-row-assistant">
+    <div
+      className="oc-chat-row oc-chat-row-assistant"
+      data-testid="oc-message"
+      data-role="assistant"
+      data-message-id={message.id}
+      data-settled={finished ? "true" : "false"}
+    >
       <div className="oc-chat-avatar oc-chat-avatar-bot" aria-hidden="true">
         <Sparkles className="h-3.5 w-3.5" />
       </div>
@@ -1162,7 +1230,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
             zh={zh}
             t={t}
             onPrompt={onPrompt}
-            enabled
+            enabled={!readOnly}
           />
         )}
       </div>
@@ -1275,21 +1343,31 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // stamp so that turn's last assistant message is shown as a finished answer
   // even though OpenCode never emitted a terminal `finish:"stop"`.
   const [interruptedTurn, setInterruptedTurn] = useState(0);
-  const [input, setInput] = useState("");
+  // The assistant message the user stopped when the page had no local turn for
+  // it (opened or refreshed mid-generation, U31). It no longer counts as in-flight.
+  const [stoppedMessageId, setStoppedMessageId] = useState<string | null>(null);
+  // Unsent composer text survives a refresh, a session switch and a sign-in
+  // round trip (U44/U51). Cleared once the prompt is accepted.
+  const draftKey = chatDraftKey(productSessionId);
+  const [input, setInput] = useState(() => readChatDraft(draftKey));
+  /** Text of the prompt being posted; its draft stays stored until the post succeeds. */
+  const sendingDraftRef = useRef<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
-  // Display choices. The local relay posts with a fixed model; these mirror the
-  // online workspace and are carried as labels only (no runtime call changes).
-  const [model, setModel] = useState("SciReasoner Medium");
-  const [mode, setMode] = useState("智能体");
+  // Real model & agent selection synced to OpenCode (/model, /agent) and persisted in COS (U52).
+  const [model, setModel] = useState<string>(MODEL_OPTIONS[0].label);
+  const [mode, setMode] = useState<string>(MODE_OPTIONS[1].label);
+  const modelRef = useRef<string>(MODEL_OPTIONS[0].label);
+  const modeRef = useRef<string>(MODE_OPTIONS[1].label);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [steerConfirm, setSteerConfirm] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const [paramSkill, setParamSkill] = useState<Skill | null>(null);
   const { skills } = useSkills(workspaceId || null);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const droppedLocalIdsRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
@@ -1357,7 +1435,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // L1 export is order=asc; legacy bodies are chronological. Direction is
       // normalized later by toDisplayOrder (reverse once if newest-first).
       const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
-      return asArray(raw).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+      return asArray(raw)
+        .map(normalizeMessage)
+        .filter((m): m is ChatMessage => m !== null)
+        // COS snapshots store finished/archived turns; mark as stop so restored
+        // assistant messages never look in-flight while waiting for live turns.
+        .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
     } catch {
       return [];
     }
@@ -1378,24 +1461,44 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
       }
 
-      // Keep a prior COS seed when Gateway is still empty (fresh/degraded /
-      // 404 on a kept-but-missing OpenCode id). Once Gateway returns real
-      // messages, they take over.
-      if (list.length === 0 && messagesRef.current.length > 0) {
+      // Seed once from COS L1 so a fresh/degraded sandbox OR a shorter live
+      // Gateway window preserves older historical turns (U15/U21).
+      const filterDropped = (items: ChatMessage[]) =>
+        droppedLocalIdsRef.current.size === 0
+          ? items
+          : items.filter((m) => !droppedLocalIdsRef.current.has(m.id));
+
+      let base = filterDropped(messagesRef.current);
+      if (!cosSeededRef.current) {
+        cosSeededRef.current = true;
+        const seeded = await seedFromCos();
+        const latestBase = filterDropped(messagesRef.current);
+        if (seeded.length > 0) {
+          base = latestBase.length > 0 ? mergeApiMessages(seeded, latestBase) : toDisplayOrder(seeded);
+        } else {
+          base = latestBase;
+        }
+      }
+      base = filterDropped(base);
+
+      if (list.length === 0 && base.length > 0) {
+        if (!sameMessages(messagesRef.current, base)) {
+          setMessages(base);
+        }
         setLoaded(true);
         return;
       }
 
-      if (list.length === 0 && !cosSeededRef.current) {
-        cosSeededRef.current = true;
-        list = await seedFromCos();
-      }
-
-      const next = orderFromApi(list, messagesRef.current);
+      const next = filterDropped(orderFromApi(list, base));
       const changed = !sameMessages(messagesRef.current, next);
-      // Once a turn has settled, freeze the transcript: the action bar and
-      // compute already shown must never be followed by new content. A fresh
-      // send clears `settledTurnRef` and resumes normal updates.
+      // Once a turn has settled, freeze the transcript against late trailing deltas
+      // on that turn — EXCEPT when a genuinely new user turn arrives from another
+      // tab or device on the same session (U36).
+      const prevUserCount = filterDropped(messagesRef.current).filter((m) => m.role === "user").length;
+      const nextUserCount = next.filter((m) => m.role === "user").length;
+      if (nextUserCount > prevUserCount) {
+        settledTurnRef.current = 0;
+      }
       const frozen = settledTurnRef.current > 0 && !turnActiveRef.current;
       if (changed && !frozen) {
         setMessages(next);
@@ -1406,9 +1509,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // the action bar / usage — once opened, no later step can grow the answer.
       if (turnActiveRef.current && turnStartRef.current > 0) {
         const hasStop = list.some((m) =>
-          m.role === "assistant" && m.finish === "stop" && m.time >= turnStartRef.current - 1000);
+          m.role === "assistant" && m.finish === "stop" && (m.completed ?? m.time) >= turnStartRef.current - 1000);
         if (hasStop && Date.now() - lastContentAtRef.current >= QUIET_MS) {
           settledTurnRef.current = turnStartRef.current;
+          lastSentRef.current = 0;
           turnActiveRef.current = false;
           setTurnActive(false);
         }
@@ -1433,6 +1537,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // relative so the browser sends the auth cookie and the host stays the one
     // the user actually visited.
     baseRef.current = `${serverUrl.replace(/\/+$/, "")}/api`;
+    droppedLocalIdsRef.current.clear();
     setMessages([]);
     messagesRef.current = [];
     setLoaded(false);
@@ -1453,6 +1558,74 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       pollRef.current = null;
     };
   }, [serverUrl, sessionId, refresh]);
+
+  // Restore saved per-session model & agent preferences (U52) and sync onto restored/new sandboxes.
+  useEffect(() => {
+    let cancelled = false;
+    const base = `${serverUrl.replace(/\/+$/, "")}/api`;
+    const headers = {
+      Accept: "application/json",
+      "x-innoscale-session": productSessionId,
+    };
+    const syncPreferences = async () => {
+      const [sessionRes, detail] = await Promise.all([
+        fetch(`${base}/session/${encodeURIComponent(sessionId)}`, {
+          headers,
+          credentials: "same-origin",
+        })
+          .then(async (res) => (res.ok ? (await res.json().catch(() => null)) : null))
+          .catch(() => null),
+        workspaceId && productSessionId
+          ? fetchAgentSessionDetail(workspaceId, productSessionId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+
+      const sessionObj = record(record(sessionRes).data ?? sessionRes);
+      const liveModel = findModelOption(sessionObj.model ?? sessionObj.modelID);
+      const liveMode = findModeOption(sessionObj.agent ?? sessionObj.mode);
+
+      const detailRecord = detail as (Record<string, unknown> & { session?: Record<string, unknown> }) | null;
+      const savedModel = findModelOption(detailRecord?.session?.model ?? detailRecord?.model);
+      const savedMode = findModeOption(detailRecord?.session?.agentMode ?? detailRecord?.agentMode);
+
+      if (savedModel) {
+        modelRef.current = savedModel.label;
+        setModel(savedModel.label);
+        if (!liveModel || liveModel.id !== savedModel.id) {
+          void fetch(`${base}/session/${encodeURIComponent(sessionId)}/model`, {
+            method: "POST",
+            headers: { ...headers, "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ model: { providerID: savedModel.providerID, id: savedModel.modelID } }),
+          }).catch(() => undefined);
+        }
+      } else if (liveModel) {
+        modelRef.current = liveModel.label;
+        setModel(liveModel.label);
+      }
+
+      if (savedMode) {
+        modeRef.current = savedMode.label;
+        setMode(savedMode.label);
+        if (!liveMode || liveMode.id !== savedMode.id) {
+          void fetch(`${base}/session/${encodeURIComponent(sessionId)}/agent`, {
+            method: "POST",
+            headers: { ...headers, "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ agent: savedMode.id }),
+          }).catch(() => undefined);
+        }
+      } else if (liveMode) {
+        modeRef.current = liveMode.label;
+        setMode(liveMode.label);
+      }
+    };
+    void syncPreferences();
+    return () => {
+      cancelled = true;
+    };
+  }, [serverUrl, sessionId, productSessionId, workspaceId]);
 
   // Keep the gateway-failure detection that used to live in the iframe slot.
   // Wrapping this window's fetch covers every request this component makes;
@@ -1595,8 +1768,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastMessage.role === "assistant" &&
     !lastMessage.completed &&
     !lastMessage.error &&
+    lastMessage.id !== stoppedMessageId &&
     lastMessage.time > 0 &&
     Date.now() - lastMessage.time < 5 * 60 * 1000;
+
+  useEffect(() => {
+    if (input) writeChatDraft(draftKey, input);
+    else if (sendingDraftRef.current === null) clearChatDraft(draftKey);
+  }, [input, draftKey]);
   // Some relays finish synchronously, so the poll never shows an in-flight
   // Safety valve: if neither SSE `session.idle` nor a terminal poll arrives
   // (dropped stream / wedged sandbox), never leave the UI stuck in "thinking"
@@ -1611,8 +1790,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     return () => window.clearTimeout(id);
   }, [turnActive]);
 
-  // A recent send still counts as a steer window (WorkBuddy behaviour).
-  const recentSend = Date.now() - lastSentRef.current < 12 * 1000;
+  // A recent send counts as a steer window only while the turn is not yet settled/stopped.
+  const recentSend = lastSentRef.current > 0 && settledTurnRef.current === 0 && Date.now() - lastSentRef.current < 12 * 1000;
   // `streaming` drives both the steer confirmation and the "正在思考" indicator.
   // turnActive is set the instant the question is submitted and cleared only on
   // session.idle / terminal poll, so the whole tool-running wait is visible —
@@ -1668,9 +1847,18 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       return;
     }
     setSteerConfirm(false);
+    const sentAttachments = attachments;
+    sendingDraftRef.current = value;
+    if (value) writeChatDraft(draftKey, value);
     setInput("");
     setAttachments([]);
     setNotice(null);
+    // A failed post gives the text back instead of losing it (U44).
+    const restoreComposer = () => {
+      sendingDraftRef.current = null;
+      if (value) setInput((current) => current || value);
+      if (sentAttachments.length > 0) setAttachments((current) => (current.length > 0 ? current : sentAttachments));
+    };
     const posting = !busy;
     if (posting) setBusy(true);
     const stamp = Date.now();
@@ -1690,6 +1878,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastContentAtRef.current = stamp;
     settledTurnRef.current = 0; // unfreeze the transcript for the new turn
     setInterruptedTurn(0);
+    setStoppedMessageId(null);
     turnActiveRef.current = true;
     setTurnActive(true);
 
@@ -1699,6 +1888,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // relay decodes it. Raw base64 is also accepted; data URL renders inline.
       body.files = attachments.map((a) => ({ uri: a.uri, mime: a.mime, name: a.name }));
     }
+    const dropLocalPlaceholder = (id: string) => {
+      droppedLocalIdsRef.current.add(id);
+      messagesRef.current = messagesRef.current.filter((m) => m.id !== id);
+      setMessages((current) => current.filter((m) => m.id !== id));
+    };
     try {
       const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/prompt`, {
         method: "POST",
@@ -1713,10 +1907,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
         setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
-        setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+        dropLocalPlaceholder(placeholder.id);
+        lastSentRef.current = 0;
         turnActiveRef.current = false;
         setTurnActive(false);
+        restoreComposer();
       } else {
+        sendingDraftRef.current = null;
+        clearChatDraft(draftKey);
         // Keep the optimistic user bubble on screen until the poll's real
         // message arrives — orderFromApi retires it by matching text. This
         // removes the ~1s gap where the just-sent question vanished.
@@ -1730,13 +1928,15 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error));
-      setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+      dropLocalPlaceholder(placeholder.id);
+      lastSentRef.current = 0;
       turnActiveRef.current = false;
       setTurnActive(false);
+      restoreComposer();
     } finally {
       if (posting) setBusy(false);
     }
-  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt]);
+  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt, draftKey]);
 
   // Stop the in-flight answer. OpenCode v2.1.4 exposes this as
   // POST /api/session/{id}/interrupt (verified: 200 {"interrupted":...}; the
@@ -1745,8 +1945,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // then freeze the transcript. The message may carry no terminal `finish`, so
   // `interruptedTurn` tells MessageBubble to treat it as a finished answer.
   const stopGeneration = useCallback(async () => {
-    if (!turnActiveRef.current && !busy) return;
-    const turn = turnStartRef.current;
+    // After a refresh the page has no local turn: the poll's unfinished
+    // assistant message is the only sign of a running answer (U31).
+    if (!turnActiveRef.current && !busy && !assistantInFlight) return;
+    const turn = turnStartRef.current || lastMessage?.time || Date.now();
+    const inFlightId = assistantInFlight && lastMessage ? lastMessage.id : null;
     setSteerConfirm(false);
     try {
       await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/interrupt`, {
@@ -1770,11 +1973,13 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // (frozen is still false: turnActiveRef is true until we settle below).
     try { await refresh(); } catch { /* keep going: settle locally regardless */ }
     settledTurnRef.current = turn;
+    lastSentRef.current = 0;
     turnActiveRef.current = false;
     setTurnActive(false);
     setBusy(false);
     setInterruptedTurn(turn);
-  }, [busy, sessionId, productSessionId, refresh]);
+    if (inFlightId) setStoppedMessageId(inFlightId);
+  }, [busy, assistantInFlight, lastMessage, sessionId, productSessionId, refresh]);
 
   // Slash skill autocomplete. Mirrors the production agent panel: only the
   // leading `/query` token is interpreted; once a space is typed the menu
@@ -1803,6 +2008,76 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   }, []);
 
+  const selectModel = useCallback(async (opt: ModelOption) => {
+    const prev = modelRef.current;
+    setModelMenuOpen(false);
+    if (opt.label === prev) return;
+    modelRef.current = opt.label;
+    setModel(opt.label);
+    setNotice(null);
+    try {
+      const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/model`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+        },
+        credentials: "same-origin",
+        body: JSON.stringify({ model: { providerID: opt.providerID, id: opt.modelID } }),
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        modelRef.current = prev;
+        setModel(prev);
+        setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
+        return;
+      }
+      if (workspaceId && productSessionId) {
+        await updateAgentSessionPreferences(workspaceId, productSessionId, { model: opt.id }).catch(() => undefined);
+      }
+    } catch (error) {
+      modelRef.current = prev;
+      setModel(prev);
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionId, productSessionId, workspaceId]);
+
+  const selectMode = useCallback(async (opt: ModeOption) => {
+    const prev = modeRef.current;
+    setAgentMenuOpen(false);
+    if (opt.label === prev) return;
+    modeRef.current = opt.label;
+    setMode(opt.label);
+    setNotice(null);
+    try {
+      const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/agent`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+        },
+        credentials: "same-origin",
+        body: JSON.stringify({ agent: opt.id }),
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        modeRef.current = prev;
+        setMode(prev);
+        setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
+        return;
+      }
+      if (workspaceId && productSessionId) {
+        await updateAgentSessionPreferences(workspaceId, productSessionId, { agentMode: opt.id }).catch(() => undefined);
+      }
+    } catch (error) {
+      modeRef.current = prev;
+      setMode(prev);
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionId, productSessionId, workspaceId]);
+
   const handleSkillSelect = useCallback((skill: Skill) => {
     if (skill.parameters && skill.parameters.length > 0) {
       setParamSkill(skill);
@@ -1823,7 +2098,13 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const isEmptyHero = empty && loaded;
 
   return (
-    <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
+    <div
+      className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`}
+      data-testid="opencode-chat"
+      data-streaming={streaming ? "true" : "false"}
+      data-turn-active={turnActive ? "true" : "false"}
+      data-session-id={sessionId}
+    >
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
           {isEmptyHero ? (
@@ -1838,7 +2119,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             <div className="oc-chat-thread">
               {viewMessages.map((message) => (
                 <MessageBubble key={message.id} message={message}
-                  streaming={message.id === viewLast?.id && (turnActive || busy)} zh={zh}
+                  streaming={message.id === viewLast?.id && (turnActive || busy || (message.role === "assistant" && assistantInFlight))} zh={zh}
                   forceSettled={interruptedTurn > 0 && message.id === viewLast?.id && message.role === "assistant"}
                   onOpenPreview={onOpenPreview}
                   onPrompt={(value) => { setInput(value); setSteerConfirm(false); textareaRef.current?.focus(); }} />
@@ -1850,17 +2131,18 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
 
       <div className="oc-chat-composer">
         {steerConfirm && (
-          <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"}>
+          <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"} data-testid="oc-steer-confirm">
             <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
             <span className="oc-chat-steer-text">
               {zh ? "当前回答还在进行中，要插入这条补充提问吗？" : "The answer is still streaming. Insert this follow-up?"}
             </span>
-            <button type="button" className="oc-chat-steer-btn ghost" onClick={() => setSteerConfirm(false)}>
+            <button type="button" className="oc-chat-steer-btn ghost" data-testid="oc-steer-cancel" onClick={() => setSteerConfirm(false)}>
               {zh ? "取消" : "Cancel"}
             </button>
             <button
               type="button"
               className="oc-chat-steer-btn primary"
+              data-testid="oc-steer-submit"
               onClick={() => void send({ confirmedSteer: true })}
             >
               {zh ? "插入提问" : "Insert"}
@@ -1868,7 +2150,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           </div>
         )}
         {notice && (
-          <div className="oc-chat-notice" role="alert">
+          <div className="oc-chat-notice" role="alert" data-testid="oc-chat-notice">
             <AlertCircle className="h-4 w-4" />
             <span>{notice}</span>
             <button type="button" onClick={() => setNotice(null)} aria-label={zh ? "关闭" : "Dismiss"}>×</button>
@@ -1946,6 +2228,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           )}
           <textarea
             ref={textareaRef}
+            data-testid="oc-composer-input"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -2025,6 +2308,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               <button
                 type="button"
                 className="oc-chat-model"
+                data-testid="oc-model-trigger"
                 onClick={() => { setModelMenuOpen((v) => !v); setAgentMenuOpen(false); }}
                 aria-expanded={modelMenuOpen}
               >
@@ -2038,9 +2322,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                   {MODEL_OPTIONS.map((opt) => (
                     <button
                       type="button"
-                      key={opt.label}
+                      key={opt.id}
                       className={`oc-chat-option ${model === opt.label ? "active" : ""}`}
-                      onClick={() => { setModel(opt.label); setModelMenuOpen(false); }}
+                      data-testid={`oc-model-option-${opt.modelID}`}
+                      onClick={() => void selectModel(opt)}
                     >
                       <span className="oc-chat-option-text">
                         <span className="oc-chat-option-label">{opt.label}</span>
@@ -2057,6 +2342,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               <button
                 type="button"
                 className="oc-chat-agent"
+                data-testid="oc-mode-trigger"
                 onClick={() => { setAgentMenuOpen((v) => !v); setModelMenuOpen(false); }}
                 aria-expanded={agentMenuOpen}
               >
@@ -2069,9 +2355,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                   {MODE_OPTIONS.map((opt) => (
                     <button
                       type="button"
-                      key={opt.label}
+                      key={opt.id}
                       className={`oc-chat-option ${mode === opt.label ? "active" : ""}`}
-                      onClick={() => { setMode(opt.label); setAgentMenuOpen(false); }}
+                      data-testid={`oc-mode-option-${opt.id}`}
+                      onClick={() => void selectMode(opt)}
                     >
                       <span className="oc-chat-option-text">
                         <span className="oc-chat-option-label">{opt.label}</span>
@@ -2098,6 +2385,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                 <button
                   type="button"
                   className="oc-chat-send oc-chat-stop"
+                  data-testid="oc-stop-btn"
                   title={zh ? "终止" : "Stop"}
                   aria-label={zh ? "终止" : "Stop"}
                   onClick={() => void stopGeneration()}
@@ -2108,6 +2396,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                 <button
                   type="submit"
                   className="oc-chat-send"
+                  data-testid="oc-send-btn"
                   disabled={(!input.trim() && attachments.length === 0) || busy}
                   title={zh ? "发送" : "Send"}
                   aria-label={zh ? "发送" : "Send"}
@@ -2133,6 +2422,112 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             onSubmit={(values) => insertSkill(paramSkill, values)}
           />
         )}
+      </div>
+    </div>
+  );
+}
+
+interface ColdHistoryViewProps {
+  workspaceId: string;
+  sessionId: string;
+  locale: "zh" | "en";
+  title: string;
+  body: string;
+  actionLabel: string;
+  onContinue: () => void;
+  onOpenPreview?: (path: string) => void;
+}
+
+/**
+ * U15 cold-open view: echoes COS L1 history read-only without starting a
+ * sandbox or calling Gateway routes, while letting the user explicitly
+ * start/restore a sandbox when ready to continue.
+ */
+export function ColdHistoryView({
+  workspaceId,
+  sessionId,
+  locale,
+  title,
+  body,
+  actionLabel,
+  onContinue,
+  onOpenPreview,
+}: ColdHistoryViewProps) {
+  const activeLocale = useLocale();
+  const zh = (activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale) === "zh";
+  const loadKey = `${workspaceId}:${sessionId}`;
+  const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[] } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAgentSessionDetail(workspaceId, sessionId)
+      .then((detail) => {
+        if (cancelled) return;
+        const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
+        const normalized = asArray(raw)
+          .map(normalizeMessage)
+          .filter((m): m is ChatMessage => m !== null)
+          .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
+        setLoaded({ key: loadKey, messages: mergeTurns(toDisplayOrder(normalized)) });
+      })
+      .catch(() => {
+        if (!cancelled) setLoaded({ key: loadKey, messages: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, sessionId, loadKey]);
+
+  const resolved = loaded?.key === loadKey;
+  const messages = resolved ? loaded.messages : [];
+
+  if (!resolved || messages.length === 0) {
+    return (
+      <RuntimeStatePanel
+        kind="notice"
+        title={title}
+        body={body}
+        action={{ label: actionLabel, onClick: onContinue }}
+      />
+    );
+  }
+
+  return (
+    <div className="oc-chat" data-testid="cold-history-echo" data-session-id={sessionId}>
+      <div className="oc-chat-scroll">
+        <div className="oc-chat-inner">
+          <div className="oc-chat-thread">
+            {messages.map((message) => (
+              <MessageBubble
+                key={message.id}
+                message={message}
+                streaming={false}
+                readOnly
+                zh={zh}
+                onOpenPreview={onOpenPreview}
+                onPrompt={() => onContinue()}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="oc-chat-composer">
+        <div className="oc-chat-steer-confirm" data-testid="cold-continue-banner">
+          <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
+          <span className="oc-chat-steer-text" title={body}>
+            <strong>{title}</strong>
+            {" · "}
+            <span>{body}</span>
+          </span>
+          <button
+            type="button"
+            className="oc-chat-steer-btn primary"
+            data-testid="cold-continue-btn"
+            onClick={onContinue}
+          >
+            {actionLabel}
+          </button>
+        </div>
       </div>
     </div>
   );

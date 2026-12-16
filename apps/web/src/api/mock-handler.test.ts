@@ -171,3 +171,215 @@ describe("mock control plane: Agent runtime scenarios", () => {
     await expect(api("ok").handle(request("GET", "/opencode-app/v9.9.9/manifest.json"))).resolves.toMatchObject({ status: 404 });
   });
 });
+
+describe("mock control plane: lifecycle controls for U33/U38/U44/U45/U56", () => {
+  it("U38: a deleted session's runtime answers 403 forbidden, as the control plane does", async () => {
+    const mock = api("ok");
+    await expect(mock.handle(request("DELETE", `${SESSIONS}/ses_demo_1`))).resolves.toMatchObject({ status: 200 });
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 403, body: { code: "forbidden" } });
+    await expect(mock.handle(request("POST", RUNTIME, { intent: "continue" }))).resolves.toMatchObject({
+      status: 403,
+      body: { code: "forbidden" },
+    });
+    await expect(mock.handle(request("GET", `${SESSIONS}/ses_unknown/runtime`))).resolves.toMatchObject({ status: 403 });
+  });
+
+  it("U33: force_cold recycles the sandbox under an open page; the runtime then reads cold", async () => {
+    const mock = api("ok");
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ body: { state: "ready" } });
+    await mock.handle(request("POST", "/api/mock/control", { action: "force_cold", sessionId: "ses_demo_1", reason: "idle_ttl" }));
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 200, body: { state: "cold", opencodeSessionId: null } });
+    const state = await mock.handle(request("GET", "/api/mock/state"));
+    expect((state.body as { running: string[] }).running).not.toContain("ses_demo_1");
+  });
+
+  it("U56: set_history_down makes the session list answer 503 until it is lifted", async () => {
+    const mock = api("ok");
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_history_down", down: true }));
+    await expect(mock.handle(request("GET", SESSIONS))).resolves.toMatchObject({ status: 503, body: { code: "history_unavailable" } });
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_history_down", down: false }));
+    await expect(mock.handle(request("GET", SESSIONS))).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("U45: another account signing in sees only its own sessions; switching back restores the demo list", async () => {
+    const mock = api("ok");
+    await mock.handle(request("PATCH", `${SESSIONS}/ses_demo_1`, { name: "A-SECRET-45" }));
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_user", id: "user_b" }));
+    await expect(mock.handle(request("GET", "/api/auth/me"))).resolves.toMatchObject({ status: 200, body: { user: { id: "user_b" } } });
+    const listed = await mock.handle(request("GET", SESSIONS));
+    expect(JSON.stringify(listed.body)).not.toContain("A-SECRET-45");
+    expect((listed.body as { sessions: Array<{ id: string }> }).sessions.map((item) => item.id)).toEqual(["ses_user_b_1"]);
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 403 });
+
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_user", id: "user_demo" }));
+    const back = await mock.handle(request("GET", SESSIONS));
+    expect(JSON.stringify(back.body)).toContain("A-SECRET-45");
+  });
+
+  it("U44: expire_session ends the app session; the silent SSO trip signs the user back in", async () => {
+    const mock = api("ok");
+    await mock.handle(request("POST", "/api/mock/control", { action: "expire_session" }));
+    await expect(mock.handle(request("GET", "/api/auth/me"))).resolves.toMatchObject({ status: 401 });
+    await expect(mock.handle(request("GET", SESSIONS))).resolves.toMatchObject({ status: 401 });
+
+    const start = request("GET", "/api/auth/oidc/start");
+    start.query.set("next", "/workspace/ws_demo");
+    await expect(mock.handle(start)).resolves.toEqual({ status: 302, headers: { Location: "/workspace/ws_demo" } });
+    await expect(mock.handle(request("GET", SESSIONS))).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("U41/U43/U46/U47/U53/U55/U58: seed_sessions, workspace reset, suspend, exhaust_billing, set_skills, checkpoint fail 409, and credential rotation", async () => {
+    const mock = api("ok");
+
+    // U41: bulk seed 55 sessions
+    await expect(mock.handle(request("POST", "/api/mock/control", { action: "seed_sessions", count: 55 }))).resolves.toMatchObject({
+      status: 200,
+      body: { ok: true, count: 55 },
+    });
+    const bulk = await mock.handle(request("GET", SESSIONS));
+    expect((bulk.body as { sessions: unknown[] }).sessions).toHaveLength(55);
+
+    // U55: checkpoint fail blocks delete with 409 sandbox_checkpoint_failed, keeping session intact
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_checkpoint_fail", fail: true }));
+    await expect(mock.handle(request("DELETE", `${SESSIONS}/ses_bulk_1`))).resolves.toMatchObject({
+      status: 409,
+      body: { code: "sandbox_checkpoint_failed" },
+    });
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_checkpoint_fail", fail: false }));
+    await expect(mock.handle(request("DELETE", `${SESSIONS}/ses_bulk_1`))).resolves.toMatchObject({ status: 200 });
+
+    // U53: configurable skills feed GET /api/skills
+    const skill = { id: "sk_1", name: "Paper", slug: "paper", parameters: [], isEnabled: true };
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_skills", skills: [skill] }));
+    await expect(mock.handle(request("GET", "/api/skills"))).resolves.toMatchObject({ status: 200, body: [skill] });
+
+    // Reset restores clean workspace list and demo sessions (U43)
+    await mock.handle(request("POST", "/api/workspaces", { name: "ws-extra", folderPath: "/tmp/extra" }));
+    await mock.handle(request("POST", "/api/mock/control", { action: "reset" }));
+    expect((await mock.handle(request("GET", "/api/workspaces"))).body).toHaveLength(1);
+    expect((await mock.handle(request("GET", "/api/skills"))).body).toEqual([]);
+
+    // U58: rotate_credentials updates sandboxId while keeping ready state & transcript
+    await mock.handle(request("GET", RUNTIME));
+    const rotated = await mock.handle(request("POST", "/api/mock/control", { action: "rotate_credentials", sessionId: "ses_demo_1" }));
+    expect(rotated.status).toBe(200);
+    expect((rotated.body as { newSandboxId: string; oldSandboxId: string }).newSandboxId).not.toBe(
+      (rotated.body as { oldSandboxId: string }).oldSandboxId,
+    );
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 200, body: { state: "ready" } });
+
+    // U46: suspend_session yields 402 suspended on runtime GET
+    await mock.handle(request("POST", "/api/mock/control", { action: "suspend_session", sessionId: "ses_demo_1" }));
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 402, body: { code: "billing_rejected" } });
+    await mock.handle(request("POST", RUNTIME, { intent: "continue" }));
+
+    // U47: exhaust_billing blocks both gateway and runtime with 402 insufficient until cleared
+    await mock.handle(request("POST", "/api/mock/control", { action: "exhaust_billing", exhausted: true }));
+    await expect(mock.handle(request("GET", "/api/opencode/api/global/health"))).resolves.toMatchObject({ status: 402 });
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 402, body: { code: "billing_rejected" } });
+    await mock.handle(request("POST", "/api/mock/control", { action: "exhaust_billing", exhausted: false }));
+    await expect(mock.handle(request("GET", "/api/opencode/api/global/health"))).resolves.toMatchObject({ status: 200 });
+
+    // U42: deleting a workspace releases its live sandboxes and drops its sessions while preserving ws_demo
+    const ws2 = await mock.handle(request("POST", "/api/workspaces", { name: "ws-del-42", folderPath: "/tmp/ws-del-42" }));
+    const ws2Id = (ws2.body as { id: string }).id;
+    const ses2 = await mock.handle(request("POST", `/api/workspaces/${ws2Id}/agent-sessions`, { name: "S2" }));
+    const sid2 = (ses2.body as { session: { id: string } }).session.id;
+    await mock.handle(request("GET", `/api/workspaces/${ws2Id}/agent-sessions/${sid2}/runtime`));
+    expect(((await mock.handle(request("GET", "/api/mock/state"))).body as { running: string[] }).running).toContain(sid2);
+
+    await expect(mock.handle(request("DELETE", `/api/workspaces/${ws2Id}`))).resolves.toMatchObject({ status: 200 });
+    const afterDel = await mock.handle(request("GET", "/api/mock/state"));
+    expect((afterDel.body as { running: string[] }).running).not.toContain(sid2);
+    expect(((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: Array<{ sessionId: string; status: string }> }).sandboxes.find((s) => s.sessionId === sid2)?.status).toBe("terminated");
+    expect((await mock.handle(request("GET", SESSIONS))).body).toBeTruthy();
+  });
+
+  it("U54: set_degraded marks ready runtime responses as degraded: true without affecting cold states", async () => {
+    const mock = api("ok");
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_degraded", sessionId: "ses_demo_1", degraded: true }));
+    await expect(mock.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 200, body: { state: "ready", degraded: true } });
+
+    await mock.handle(request("POST", "/api/mock/control", { action: "force_cold", sessionId: "ses_demo_1", reason: "idle_ttl" }));
+    const coldRuntime = await mock.handle(request("GET", RUNTIME));
+    expect(coldRuntime.body).toMatchObject({ state: "cold" });
+    expect((coldRuntime.body as Record<string, unknown>).degraded).toBeUndefined();
+
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_degraded", sessionId: "ses_demo_1", degraded: false }));
+    const mock2 = api("ok");
+    await expect(mock2.handle(request("GET", RUNTIME))).resolves.toMatchObject({ status: 200, body: { state: "ready" } });
+    expect(((await mock2.handle(request("GET", RUNTIME))).body as Record<string, unknown>).degraded).toBeUndefined();
+  });
+
+  it("U52: updates session model & agent on mock gateway, stamps prompt messages, and persists via PATCH", async () => {
+    const mock = api("ok");
+    await mock.handle(request("GET", RUNTIME));
+
+    await expect(
+      mock.handle(
+        request("POST", "/api/opencode/api/session/oc_ses_demo_1/model", {
+          model: { providerID: "innoscale", id: "deepseek-v4-pro" },
+        }),
+      ),
+    ).resolves.toMatchObject({ status: 204 });
+    await expect(
+      mock.handle(request("POST", "/api/opencode/api/session/oc_ses_demo_1/agent", { agent: "plan" })),
+    ).resolves.toMatchObject({ status: 204 });
+
+    await expect(mock.handle(request("GET", "/api/opencode/session/oc_ses_demo_1"))).resolves.toMatchObject({
+      status: 200,
+      body: {
+        id: "oc_ses_demo_1",
+        model: { providerID: "innoscale", id: "deepseek-v4-pro" },
+        agent: "plan",
+      },
+    });
+
+    await expect(
+      mock.handle(
+        request("POST", "/api/opencode/api/session/oc_ses_demo_1/prompt", {
+          parts: [{ type: "text", text: "TEST_U52" }],
+        }),
+      ),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: {
+        info: {
+          modelID: "deepseek-v4-pro",
+          providerID: "innoscale",
+          agent: "plan",
+          mode: "plan",
+        },
+      },
+    });
+
+    const patched = await mock.handle(
+      request("PATCH", `${SESSIONS}/ses_demo_1`, {
+        model: "innoscale/deepseek-v4-pro",
+        agentMode: "plan",
+      }),
+    );
+    expect(patched.status).toBe(200);
+    expect(
+      (patched.body as { sessions: Array<{ id: string; model?: string; agentMode?: string }> }).sessions.find(
+        (s) => s.id === "ses_demo_1",
+      ),
+    ).toMatchObject({
+      id: "ses_demo_1",
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+
+    const listed = await mock.handle(request("GET", SESSIONS));
+    expect(
+      (listed.body as { sessions: Array<{ id: string; model?: string; agentMode?: string }> }).sessions.find(
+        (s) => s.id === "ses_demo_1",
+      ),
+    ).toMatchObject({
+      model: "innoscale/deepseek-v4-pro",
+      agentMode: "plan",
+    });
+
+    await expect(mock.handle(request("PATCH", `${SESSIONS}/ses_demo_1`, {}))).resolves.toMatchObject({ status: 400 });
+  });
+});

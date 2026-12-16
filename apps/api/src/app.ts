@@ -60,6 +60,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       acquireSandbox: deps.acquireSandbox,
       runtimeFor: deps.runtimeFor,
       isSandboxUsable: deps.isSandboxUsable,
+      isSandboxDegraded: deps.isSandboxDegraded,
     });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
@@ -68,6 +69,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtime: deps.runtime,
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
+      onTurnStart: deps.onTurnStart,
+      onTurnEnd: deps.onTurnEnd,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
       authenticate: deps.authenticate,
@@ -78,6 +81,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           broker: deps.sandboxBroker ?? null,
           runtimeSessions: deps.runtimeSessions,
         }),
+      closeWorkspace: async (input) => {
+        if (deps.sandboxBroker) {
+          await deps.sandboxBroker.releaseAllForWorkspace(
+            input.workspaceId,
+            "session_closed",
+            "workspace deleted",
+          );
+        }
+        await deps.runtimeSessions.deleteByWorkspaceId(input.workspaceId);
+        try {
+          const { getAgentHistoryStore } = await import("@/lib/storage/agent-history");
+          await getAgentHistoryStore().deleteWorkspaceHistory(input.ownerUserId, input.workspaceId);
+        } catch (error) {
+          if (!(error instanceof Error && error.message.includes("COS_BUCKET"))) {
+            throw error;
+          }
+        }
+      },
     });
     if (options.withProduct !== false) {
       const ledger = await import("@/lib/billing/ledger");

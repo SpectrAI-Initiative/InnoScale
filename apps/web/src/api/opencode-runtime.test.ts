@@ -46,8 +46,13 @@ describe("runtimePath", () => {
 });
 
 describe("parseAgentRuntimeInfo", () => {
-  it("accepts a ready runtime", () => {
-    expect(parseAgentRuntimeInfo(ready(), PATH)).toEqual(ready());
+  it("accepts a ready runtime and preserves degraded: true only when set (U54)", () => {
+    const parsedNormal = parseAgentRuntimeInfo(ready(), PATH);
+    expect(parsedNormal).toEqual(ready());
+    expect("degraded" in parsedNormal).toBe(false);
+
+    expect(parseAgentRuntimeInfo(ready({ degraded: false }), PATH)).toEqual(ready());
+    expect(parseAgentRuntimeInfo(ready({ degraded: true }), PATH)).toEqual(ready({ degraded: true }));
   });
 
   it("treats a response without a known state as a contract break", () => {

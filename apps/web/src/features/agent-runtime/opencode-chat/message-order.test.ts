@@ -129,4 +129,40 @@ describe("mergeApiMessages", () => {
       "u2",
     ]);
   });
+
+  it("keeps 12-turn (24-message) U/A alternation chronological across order=asc and newest-first feeds (U26)", () => {
+    const asc = Array.from({ length: 12 }, (_, idx) => {
+      const n = idx + 1;
+      return [
+        { id: `u-${n}`, role: "user" as const, time: n * 2 - 1 },
+        { id: `a-${n}`, role: "assistant" as const, time: n * 2 },
+      ];
+    }).flat();
+
+    expect(isNewestFirst(asc)).toBe(false);
+    expect(toDisplayOrder(asc).map((m) => m.id)).toEqual(asc.map((m) => m.id));
+
+    const reversed = [...asc].reverse();
+    expect(isNewestFirst(reversed)).toBe(true);
+    expect(toDisplayOrder(reversed).map((m) => m.id)).toEqual(asc.map((m) => m.id));
+  });
+
+  it("retires multiple local-* placeholders once live API turns arrive (U28)", () => {
+    const previous = [
+      { id: "u1", role: "user" as const, time: 1 },
+      { id: "a1", role: "assistant" as const, time: 2 },
+      { id: "local-100", role: "user" as const, time: 100 },
+      { id: "local-101", role: "assistant" as const, time: 101 },
+    ];
+    const liveOnly = [
+      { id: "u2", role: "user" as const, time: 10 },
+      { id: "a2", role: "assistant" as const, time: 11 },
+    ];
+    expect(mergeApiMessages(previous, liveOnly).map((m) => m.id)).toEqual([
+      "u1",
+      "a1",
+      "u2",
+      "a2",
+    ]);
+  });
 });

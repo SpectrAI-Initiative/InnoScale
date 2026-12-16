@@ -11,6 +11,7 @@ import { db } from "@/lib/db";
 import { isUniqueConstraintError } from "@/lib/db/errors";
 import { notes, sources, workspaces } from "@/lib/db/schema";
 import { isDirectory, pathExists } from "@/lib/files/filesystem";
+import { historyOwnerId } from "@/lib/storage/agent-history";
 import {
   exceptionStatus,
   objectBody,
@@ -199,6 +200,12 @@ export const workspacesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
       if (!auth) return;
       const workspace = await requireWorkspace(auth, workspaceId, reply);
       if (!workspace) return;
+
+      await options.closeWorkspace?.({
+        userId: auth.user.id,
+        ownerUserId: historyOwnerId(workspace),
+        workspaceId,
+      });
 
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
       return reply.send({ success: true });

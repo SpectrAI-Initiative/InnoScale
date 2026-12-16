@@ -85,6 +85,11 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
     async deleteByProductSessionId(productSessionId) {
       this.rows.delete(productSessionId);
     },
+    async deleteByWorkspaceId(workspaceId) {
+      for (const [key, row] of this.rows) {
+        if (row.workspaceId === workspaceId) this.rows.delete(key);
+      }
+    },
   };
 
   const deps: AppDeps = {
