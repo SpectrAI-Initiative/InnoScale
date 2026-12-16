@@ -1,6 +1,9 @@
 /**
  * Browser logout: revoke the app session, then follow Keycloak SSO logout when
  * the API returns logoutUrl.
+ *
+ * The SPA uses apps/web/src/lib/auth/logout-client.ts (adds BroadcastChannel +
+ * the same oneid mark). Keep the confirm mark and signed-out fallback in sync.
  */
 export async function logoutThroughIdentityProvider(fetchImpl: typeof fetch = fetch): Promise<void> {
   const res = await fetchImpl("/api/auth/logout", { method: "POST", credentials: "include" });
@@ -18,5 +21,5 @@ export async function logoutThroughIdentityProvider(fetchImpl: typeof fetch = fe
     window.location.assign(data.logoutUrl);
     return;
   }
-  window.location.assign("/");
+  window.location.assign("/login?state=innoscale-signed-out");
 }

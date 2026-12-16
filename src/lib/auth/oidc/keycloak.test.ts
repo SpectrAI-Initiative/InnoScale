@@ -20,6 +20,7 @@ describe("Keycloak mode", () => {
   it("builds logout only from trusted server configuration", () => {
     vi.stubEnv("AUTH_OIDC_ENABLED", "true");
     vi.stubEnv("AUTH_OIDC_PROVIDER", "keycloak");
+    vi.stubEnv("CONTROL_PLANE_ENV", "daily");
     vi.stubEnv("AUTH_OIDC_ISSUER", "http://localhost:8280/realms/innoscale");
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "innoscale-local");
     vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");
@@ -35,6 +36,7 @@ describe("Keycloak mode", () => {
   it("keeps same-origin /auth issuer for browser logout", () => {
     vi.stubEnv("AUTH_OIDC_ENABLED", "true");
     vi.stubEnv("AUTH_OIDC_PROVIDER", "keycloak");
+    vi.stubEnv("CONTROL_PLANE_ENV", "daily");
     vi.stubEnv("AUTH_OIDC_ISSUER", "http://127.0.0.1:3000/auth/realms/innoscale");
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "innoscale-daily");
     vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");

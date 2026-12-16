@@ -1,5 +1,11 @@
-/** Set after app logout so /login|/register can finish Keycloak SSO logout once. */
+/**
+ * Legacy name kept for smoke scripts. Browser logout confirmation uses
+ * sessionStorage `innoscale:oneid-logout` (same-origin) and/or
+ * `state=innoscale-signed-out` on the Keycloak logout URL (cross-origin pre*).
+ */
 export const KEYCLOAK_LOGOUT_COOKIE = "INNOSCALE_keycloak_logout";
+
+export const PROD_APP_HOSTNAME = "innoscale.cn";
 
 export interface OidcConfig {
   issuer: string;
@@ -11,6 +17,75 @@ export interface OidcConfig {
   requireNonce: boolean;
   requireEmailVerified: boolean;
   endpoints: { authorization: string; token: string; jwks: string; userinfo: string } | null;
+}
+
+/**
+ * Public app hostname that AUTH_OIDC_REDIRECT_URI must use for this control
+ * plane. `daily`/`local` → loopback; `prod` → innoscale.cn; `pre`/`pre2`/… →
+ * matching pre*.innoscale.cn. Returns null when the plane is unrecognized
+ * (caller may still set PUBLIC_APP_HOSTNAME).
+ */
+export function expectedOidcCallbackHostname(
+  controlPlaneEnv: string,
+): "loopback" | string | null {
+  const plane = controlPlaneEnv.trim();
+  if (plane === "daily" || plane === "local") return "loopback";
+  if (plane === "prod") return PROD_APP_HOSTNAME;
+  if (/^pre([0-9]+)?$/.test(plane)) return `${plane}.innoscale.cn`;
+  return null;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+/**
+ * Keep OIDC callbacks on the stack that issued them: local↔local, pre↔pre
+ * (including pre2/pre3…), prod↔prod. Mis-pointing a pre callback at
+ * innoscale.cn silently drops the user onto production after login.
+ */
+export function assertOidcCallbackMatchesControlPlane(
+  redirectUri: string,
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): void {
+  const redirect = new URL(redirectUri);
+  const plane = (env.CONTROL_PLANE_ENV?.trim() || "prod");
+  const override = env.PUBLIC_APP_HOSTNAME?.trim().toLowerCase();
+  const host = redirect.hostname.toLowerCase();
+
+  if (override) {
+    if (host !== override) {
+      throw new Error(
+        `AUTH_OIDC_REDIRECT_URI host must be ${override} (PUBLIC_APP_HOSTNAME) for CONTROL_PLANE_ENV=${plane}, got ${host}`,
+      );
+    }
+    return;
+  }
+
+  const expected = expectedOidcCallbackHostname(plane);
+  if (expected === "loopback") {
+    if (!isLoopbackHostname(host)) {
+      throw new Error(
+        `AUTH_OIDC_REDIRECT_URI must be loopback for CONTROL_PLANE_ENV=${plane}, got ${host}`,
+      );
+    }
+    return;
+  }
+  if (expected) {
+    if (host !== expected) {
+      throw new Error(
+        `AUTH_OIDC_REDIRECT_URI host must be ${expected} for CONTROL_PLANE_ENV=${plane}, got ${host}`,
+      );
+    }
+    return;
+  }
+  // Unknown plane: still refuse the classic mix-up (non-prod plane → prod host).
+  if (plane !== "prod" && host === PROD_APP_HOSTNAME) {
+    throw new Error(
+      `AUTH_OIDC_REDIRECT_URI must not use ${PROD_APP_HOSTNAME} when CONTROL_PLANE_ENV=${plane}`,
+    );
+  }
 }
 
 export function validateEndpoint(value: string, allowHttp: boolean): URL {
@@ -74,6 +149,7 @@ export function getOidcConfig(): OidcConfig | null {
       redirect.pathname !== "/api/auth/oidc/callback") {
     throw new Error("Invalid OIDC issuer or callback URL");
   }
+  assertOidcCallbackMatchesControlPlane(config.redirectUri);
   return { ...config, endpoints };
 }
 

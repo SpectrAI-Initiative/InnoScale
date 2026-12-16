@@ -298,4 +298,25 @@ describe("Keycloak innoscale-auth.js entry and credential recovery flows", () =>
     expect((document.getElementById("email") as HTMLInputElement).value).toBe("user@example.com");
     expect((document.getElementById("username") as HTMLInputElement).value).toBe("user@example.com");
   });
+
+  it("auto-confirms Keycloak logout when state=innoscale-signed-out (cross-origin pre)", () => {
+    const requestSubmit = vi.fn();
+    const proto = HTMLFormElement.prototype as HTMLFormElement & { requestSubmit: (submitter?: HTMLElement) => void };
+    const original = proto.requestSubmit;
+    proto.requestSubmit = requestSubmit as typeof proto.requestSubmit;
+    try {
+      runAuthThemeScript(
+        `
+          <form id="kc-logout-confirm">
+            <input id="kc-logout" type="submit" value="Logout" />
+          </form>
+        `,
+        "https://innoscale.cn/auth/realms/innoscale/protocol/openid-connect/logout?client_id=innoscale-prod&state=innoscale-signed-out&post_logout_redirect_uri=https%3A%2F%2Fpre.innoscale.cn%2Flogin",
+      );
+      expect(document.documentElement.classList.contains("innoscale-signing-out")).toBe(true);
+      expect(requestSubmit).toHaveBeenCalled();
+    } finally {
+      proto.requestSubmit = original;
+    }
+  });
 });
