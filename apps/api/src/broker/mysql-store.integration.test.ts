@@ -82,17 +82,31 @@ describeMysql("MysqlSandboxStore (MySQL)", () => {
   });
 
   it("holds the per-user cap across two app instances racing on the same database", async () => {
-    const a = newBroker();
-    const b = newBroker();
-    a.provider.createDelayMs = 30;
-    b.provider.createDelayMs = 30;
+    // Keep both slots in "creating" until all four quota decisions finish.
+    // A bound, idle session can legitimately yield its slot to a later request.
+    const cloud = new FakeSandboxProvider();
+    const a = newBroker(cloud);
+    const b = newBroker(cloud);
+    const gate = Promise.withResolvers<void>();
+    let decisions = 0;
+    const decided = () => {
+      if (++decisions === 4) gate.resolve();
+    };
+    const create = cloud.create.bind(cloud);
+    vi.spyOn(cloud, "create").mockImplementation(async (...args) => {
+      decided();
+      await gate.promise;
+      return create(...args);
+    });
 
-    const results = await Promise.allSettled([
+    const requests = [
       a.broker.ensure(req("race-user", "r1")),
       b.broker.ensure(req("race-user", "r2")),
       a.broker.ensure(req("race-user", "r3")),
       b.broker.ensure(req("race-user", "r4")),
-    ]);
+    ];
+    for (const request of requests) void request.catch(decided);
+    const results = await Promise.allSettled(requests);
 
     const ok = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");

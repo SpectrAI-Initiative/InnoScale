@@ -242,6 +242,32 @@ describe("AgsSandboxProvider", () => {
     ]);
   });
 
+  it.each([
+    ["pre2", "pre3"],
+    ["pre3", "pre2"],
+  ])("reconciles %s across pages without claiming a restore from %s", async (own, other) => {
+    const restored = (plane: string) => ({
+      InstanceId: "restore-" + plane,
+      Status: "RUNNING",
+      Metadata: [
+        { Name: "innoscale-sandbox-v2", Value: "sbx_" + plane },
+        { Name: "innoscale-tool", Value: "innoscale-opencode-2-4-3-" + plane },
+      ],
+    });
+    const call = vi.fn()
+      .mockResolvedValueOnce({ InstanceSet: [restored(other)], NextToken: "page-2" })
+      .mockResolvedValueOnce({ InstanceSet: [restored(own)] });
+    const provider = new AgsSandboxProvider({
+      config: { ...config, toolName: "innoscale-opencode-2-4-3-" + own },
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+    });
+    await expect(provider.list()).resolves.toEqual([
+      { providerRef: "restore-" + own, sandboxId: "sbx_" + own, running: true },
+    ]);
+    expect(call).toHaveBeenLastCalledWith("DescribeSandboxInstanceList", expect.objectContaining({ NextToken: "page-2" }));
+  });
+
   it("treats stopping a missing instance as done and pauses without memory", async () => {
     const call = vi.fn(async (action: string) => {
       if (action === "StopSandboxInstance") throw new TencentApiError(action, "ResourceNotFound.Instance", "gone");
