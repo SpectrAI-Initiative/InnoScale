@@ -52,6 +52,8 @@ export interface BrokerConfig {
   maxPerUser: number;
   maxInstances: number;
   idleTtlSec: number;
+  /** Second-level TTL: how long a `paused` sandbox is kept before it is released for good. */
+  pausedTtlSec: number;
   checkpointIntervalSec: number;
   createTimeoutSec: number;
   runtime: RuntimeImage;
@@ -74,6 +76,9 @@ const envSchema = z.object({
   SANDBOX_MAX_PER_USER: int(FREE_PERIOD_MAX_PER_USER, 1),
   SANDBOX_MAX_INSTANCES: int(20, 1),
   SANDBOX_IDLE_TTL_SEC: int(1800, 60),
+  // 24h: long enough to resume the next working day, short enough that a week of
+  // abandoned sessions cannot wedge the AGS snapshot quota (10 per account).
+  SANDBOX_PAUSED_TTL_SEC: int(86_400, 300),
   SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
   SANDBOX_CHECKPOINTS: z.enum(["auto", "cos", "off"]).optional().default("auto"),
   SANDBOX_RUNTIME_STATE_PATHS: z.string().trim().optional().default(""),
@@ -210,6 +215,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     maxPerUser: e.SANDBOX_MAX_PER_USER,
     maxInstances: e.SANDBOX_MAX_INSTANCES,
     idleTtlSec: e.SANDBOX_IDLE_TTL_SEC,
+    pausedTtlSec: e.SANDBOX_PAUSED_TTL_SEC,
     checkpointIntervalSec: e.SANDBOX_CHECKPOINT_INTERVAL_SEC,
     createTimeoutSec: e.SANDBOX_CREATE_TIMEOUT_SEC,
     runtime: {

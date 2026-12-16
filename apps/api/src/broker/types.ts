@@ -39,6 +39,12 @@ export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "pau
 export type ReleaseReason =
   | "user"
   | "idle_ttl"
+  /**
+   * A paused sandbox nobody came back for. `idle_ttl` only pauses; without a
+   * second, longer TTL on `paused` the instance and its AGS snapshot sit in the
+   * account's quota forever. This reason is terminal: the checkpoint is freed.
+   */
+  | "paused_ttl"
   | "admin_reclaim"
   | "session_closed"
   | "orphan"

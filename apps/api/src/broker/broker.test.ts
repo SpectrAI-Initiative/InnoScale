@@ -630,6 +630,46 @@ describe("SandboxBroker maintenance", () => {
     expect((await store.get(sandboxId))!.status).toBe("paused");
   });
 
+  it("releases a paused sandbox for good once the paused TTL passes", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+    expect((await store.get(sandboxId))!.status).toBe("paused");
+
+    advance(3_600_000);
+    const summary = await broker.reapIdle();
+
+    expect(summary.pausedReleased).toEqual([sandboxId]);
+    expect((await store.get(sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "paused_ttl" });
+  });
+
+  it("leaves a paused sandbox alone while it is still inside the paused TTL", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+
+    advance(600_000);
+    expect((await broker.reapIdle()).pausedReleased).toEqual([]);
+    expect((await store.get(sandboxId))!.status).toBe("paused");
+  });
+
+  it("frees the checkpoint of a sandbox the paused TTL reaped", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" }, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+    forget.mockClear();
+
+    advance(3_600_000);
+    await broker.reapIdle();
+
+    expect(forget).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", sessionId: "s1" }));
+  });
+
   it("touch pushes the idle deadline out", async () => {
     const { broker, advance } = setup({}, {}, new FakeSandboxProvider("docker", false));
     await broker.ensure(req("u1", "s1"));

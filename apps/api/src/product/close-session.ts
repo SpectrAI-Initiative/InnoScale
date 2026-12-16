@@ -1,6 +1,6 @@
 import type { RuntimeSessionStore } from "../runtime-sessions";
 import { SandboxError, SandboxNotFoundError } from "../broker/errors";
-import type { ReleaseInput } from "../broker/types";
+import type { CheckpointTarget, ReleaseInput } from "../broker/types";
 import type { SessionCloseRefusal } from "./http";
 
 /**
@@ -10,6 +10,8 @@ import type { SessionCloseRefusal } from "./http";
  */
 export interface SessionSandbox {
   release(input: ReleaseInput): Promise<unknown>;
+  /** Free the checkpoint of a session whose sandbox is already gone. */
+  forgetSessionCheckpoint?(target: CheckpointTarget): Promise<void>;
 }
 
 /**
@@ -40,8 +42,33 @@ export async function closeProductSession(input: {
         }
         throw error;
       }
+      // Nothing to release, but the session may still own a checkpoint: a
+      // sandbox released earlier with `user` keeps it so the session can resume.
+      // The session is going away now, so that AGS snapshot has to go with it.
+      await forgetOrphanedCheckpoint(input);
     }
   }
   await input.runtimeSessions.deleteByProductSessionId(input.sessionId);
   return null;
+}
+
+/** Best effort: a checkpoint we fail to free is a quota slot, never a failed close. */
+async function forgetOrphanedCheckpoint(input: {
+  userId: string;
+  sessionId: string;
+  broker: SessionSandbox | null;
+  runtimeSessions: RuntimeSessionStore;
+}): Promise<void> {
+  if (!input.broker?.forgetSessionCheckpoint) return;
+  try {
+    const binding = await input.runtimeSessions.findByProductSessionId(input.sessionId);
+    if (!binding) return;
+    await input.broker.forgetSessionCheckpoint({
+      userId: binding.ownerUserId,
+      workspaceId: binding.workspaceId,
+      sessionId: input.sessionId,
+    });
+  } catch {
+    // The snapshot stays until the paused-TTL reaper or an operator clears it.
+  }
 }
