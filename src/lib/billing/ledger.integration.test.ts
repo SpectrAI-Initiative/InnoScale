@@ -113,7 +113,8 @@ describeMysql("billing transactions", () => {
     await ledger.reconcileReservation(input);
     await ledger.reconcileReservation(input);
     expect(await ledger.getUsage(user)).toMatchObject({
-      balanceCredits: before.balanceCredits - 2, reservedCredits: before.reservedCredits,
+      // round(20001/20000*10)/10 = 1.0
+      balanceCredits: before.balanceCredits - 1, reservedCredits: before.reservedCredits,
     });
   });
   it("grants once per Shanghai month and stops after deadline", async () => {
@@ -151,7 +152,8 @@ describeMysql("billing transactions", () => {
     await ledger.commit(user, "no-hold-call", 20001);
     await ledger.openUsage(user, "no-hold-final-step");
     await ledger.commit(user, "no-hold-final-step", 1);
-    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -2, availableCredits: -2, reservedCredits: 0 });
+    // 1 - 1.0 (20001 tokens) - 0.1 (1 token, MIN_BILLED_CREDITS) = -0.1
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -0.1, availableCredits: -0.1, reservedCredits: 0 });
     const claims = await Promise.all([ledger.consumeAgentContinuation(user, "run"), ledger.consumeAgentContinuation(user, "run")]);
     expect(claims.sort()).toEqual([false, true]);
   });

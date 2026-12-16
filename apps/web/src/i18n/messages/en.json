@@ -974,6 +974,7 @@
     "renamed": "Renamed",
     "deleteFailed": "Could not delete",
     "deleteCheckpointFailed": "Could not save the workspace snapshot; your session and history were kept. Please retry.",
+    "deleteSnapshotQuotaExceeded": "Cloud snapshot quota is full; your session and history were kept. Ask an administrator to clear non-InnoScale snapshots and retry.",
     "deleted": "Deleted",
     "workspaceMissing": "Workspace not found",
     "workspaceListLoadFailed": "Could not load workspaces",

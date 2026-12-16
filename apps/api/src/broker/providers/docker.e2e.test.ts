@@ -79,6 +79,7 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
       SANDBOX_RUNTIME_PIN: "e2e-stand-in",
       SANDBOX_RUNTIME_COMMAND: "httpd -f -p 4096 -h /workspace",
       SANDBOX_DOCKER_NETWORK: process.env.SANDBOX_DOCKER_NETWORK ?? "innoscale-sandbox-e2e",
+      SANDBOX_DOCKER_ENDPOINT: process.env.SANDBOX_DOCKER_ENDPOINT ?? (process.platform === "win32" ? "published" : "network"),
       SANDBOX_DOCKER_ISOLATION: process.env.SANDBOX_DOCKER_ISOLATION ?? "off",
       SANDBOX_DOCKER_PATH_MAP: `/research=${root}/research`,
       SANDBOX_CREATE_TIMEOUT_SEC: "60",
@@ -109,7 +110,12 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     expect(docker("inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.Init}}", name)).toBe("4000000000 8589934592 true");
     const mounts = JSON.parse(docker("inspect", "-f", "{{json .Mounts}}", name));
     expect(mounts).toHaveLength(1);
-    expect(mounts[0]).toMatchObject({ Source: `${root}/research/u1/projA`, Destination: "/workspace" });
+    if (process.platform === "win32") {
+      expect(mounts[0]).toMatchObject({ Destination: "/workspace" });
+      expect(String(mounts[0].Source).replace(/\\/g, "/")).toMatch(/\/research\/u1\/projA$/);
+    } else {
+      expect(mounts[0]).toMatchObject({ Source: `${root}/research/u1/projA`, Destination: "/workspace" });
+    }
     expect((await get(`${s1.endpoint}/a.txt`)).text).toBe("u1 file A");
     expect(docker("exec", name, "ls", "/workspace")).toBe("a.txt");
   }, 120_000);
@@ -126,7 +132,13 @@ describe.skipIf(!enabled)("DockerSandboxProvider end-to-end (real Docker + MySQL
     const other = await broker.ensure(req("u2", "s9", "projC"));
     expect((await get(`${other.endpoint}/c.txt`)).text).toBe("u2 secret");
     // Sandboxes cannot reach each other over the network (icc off).
-    const otherIp = new URL(other.endpoint).hostname;
+    const otherIp = docker(
+      "inspect",
+      "-f",
+      `{{(index .NetworkSettings.Networks "${config.docker.network}").IPAddress}}`,
+      `innoscale-${other.sandboxId}`,
+    );
+    expect(otherIp).toMatch(/^\d{1,3}(\.\d{1,3}){3}$/);
     expect(() =>
       docker("exec", `innoscale-${s1.sandboxId}`, "wget", "-q", "-T", "3", "-O", "-", `http://${otherIp}:4096/c.txt`),
     ).toThrow();

@@ -479,4 +479,91 @@ describe("mock control plane: lifecycle controls for U33/U38/U44/U45/U56", () =>
     expect(afterClear.draft).toBeUndefined();
     expect(afterClear.updatedAt).toBe(before.updatedAt);
   });
+
+  it("U59: enforces AGS snapshot quota with LRU eviction -> degraded restore, session_closed purge, and 409 foreign-full block", async () => {
+    let clock = 10_000;
+    const mock = api("ok", () => ++clock);
+    await mock.handle(
+      request("POST", "/api/mock/control", { action: "reset", newSessionsCold: true, quotaPolicy: "dynamic", startMs: 0 }),
+    );
+    const quota = await mock.handle(
+      request("POST", "/api/mock/control", { action: "set_snapshot_quota", enabled: true, limit: 2, clear: true }),
+    );
+    expect(quota.status).toBe(200);
+
+    // Start & release ses_demo_1 (1/2) then ses_demo_2 (2/2)
+    for (const sid of ["ses_demo_1", "ses_demo_2"]) {
+      await mock.handle(request("POST", `${SESSIONS}/${sid}/runtime`, { intent: "continue" }));
+      await mock.handle(request("GET", `${SESSIONS}/${sid}/runtime`));
+      await expect(mock.handle(request("POST", `/api/sandbox/sessions/${sid}/release`, {}))).resolves.toMatchObject({ status: 200 });
+    }
+    let state = (await mock.handle(request("GET", "/api/mock/state"))).body as {
+      snapshots: Array<{ sessionId: string | null; foreign: boolean }>;
+      auditEvents: Array<{ type: string; sessionId: string; detail?: string }>;
+      running: string[];
+    };
+    expect(state.snapshots.map((s) => s.sessionId)).toEqual(["ses_demo_1", "ses_demo_2"]);
+
+    // Start & release ses_demo_3 -> evicts oldest (ses_demo_1), total stays 2, ses_demo_1 marked degraded
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_3/runtime`, { intent: "continue" }));
+    await mock.handle(request("GET", `${SESSIONS}/ses_demo_3/runtime`));
+    await expect(mock.handle(request("POST", "/api/sandbox/sessions/ses_demo_3/release", {}))).resolves.toMatchObject({ status: 200 });
+
+    state = (await mock.handle(request("GET", "/api/mock/state"))).body as typeof state;
+    expect(state.snapshots.map((s) => s.sessionId)).toEqual(["ses_demo_2", "ses_demo_3"]);
+    expect(state.auditEvents.some((e) => e.type === "snapshot_evicted_lru" && e.sessionId === "ses_demo_1")).toBe(true);
+
+    // Reopen evicted ses_demo_1 -> ready with degraded: true
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }));
+    await expect(mock.handle(request("GET", `${SESSIONS}/ses_demo_1/runtime`))).resolves.toMatchObject({
+      status: 200,
+      body: { state: "ready", degraded: true },
+    });
+
+    // Delete cold ses_demo_2 -> skips creating a new snapshot AND purges its existing snapshot
+    const createdBeforeDelete = state.auditEvents.filter((e) => e.type === "snapshot_created" && e.sessionId === "ses_demo_2").length;
+    await expect(mock.handle(request("DELETE", `${SESSIONS}/ses_demo_2`))).resolves.toMatchObject({ status: 200 });
+    state = (await mock.handle(request("GET", "/api/mock/state"))).body as typeof state;
+    expect(state.snapshots.map((s) => s.sessionId)).toEqual(["ses_demo_3"]);
+    expect(state.auditEvents.some((e) => e.type === "snapshot_purged" && e.sessionId === "ses_demo_2")).toBe(true);
+    expect(state.auditEvents.filter((e) => e.type === "snapshot_created" && e.sessionId === "ses_demo_2")).toHaveLength(
+      createdBeforeDelete,
+    );
+
+    // Deleting a workspace purges snapshots of cold/paused sessions under it without creating new snapshots
+    const extraWs = await mock.handle(request("POST", "/api/workspaces", { name: "U59 WS", folderPath: "/tmp/u59-ws" }));
+    const ws2Id = (extraWs.body as { id: string }).id;
+    const extraSes = await mock.handle(request("POST", `/api/workspaces/${ws2Id}/agent-sessions`, { name: "WS2 S1" }));
+    const ws2Sid = (extraSes.body as { session: { id: string } }).session.id;
+    await mock.handle(request("POST", `/api/workspaces/${ws2Id}/agent-sessions/${ws2Sid}/runtime`, { intent: "continue" }));
+    await mock.handle(request("GET", `/api/workspaces/${ws2Id}/agent-sessions/${ws2Sid}/runtime`));
+    await mock.handle(request("POST", `/api/sandbox/sessions/${ws2Sid}/release`, {}));
+    state = (await mock.handle(request("GET", "/api/mock/state"))).body as typeof state;
+    expect(state.snapshots.some((s) => s.sessionId === ws2Sid)).toBe(true);
+    await expect(mock.handle(request("DELETE", `/api/workspaces/${ws2Id}`))).resolves.toMatchObject({ status: 200 });
+    state = (await mock.handle(request("GET", "/api/mock/state"))).body as typeof state;
+    expect(state.snapshots.some((s) => s.sessionId === ws2Sid)).toBe(false);
+
+    // Foreign snapshots fill the account cap -> release returns 409 sandbox_snapshot_quota_exceeded without destroying ses_demo_1
+    await mock.handle(
+      request("POST", "/api/mock/control", { action: "set_snapshot_quota", enabled: true, limit: 2, foreignCount: 2, clear: true }),
+    );
+    await expect(mock.handle(request("POST", "/api/sandbox/sessions/ses_demo_1/release", {}))).resolves.toMatchObject({
+      status: 409,
+      body: { code: "sandbox_snapshot_quota_exceeded" },
+    });
+    state = (await mock.handle(request("GET", "/api/mock/state"))).body as typeof state;
+    expect(state.running).toContain("ses_demo_1");
+    expect(state.snapshots).toHaveLength(2);
+    expect(state.snapshots.every((s) => s.foreign)).toBe(true);
+
+    // set_checkpoint_fail with code: sandbox_snapshot_quota_exceeded blocks DELETE with 409
+    await mock.handle(
+      request("POST", "/api/mock/control", { action: "set_checkpoint_fail", fail: true, code: "sandbox_snapshot_quota_exceeded" }),
+    );
+    await expect(mock.handle(request("DELETE", `${SESSIONS}/ses_demo_3`))).resolves.toMatchObject({
+      status: 409,
+      body: { code: "sandbox_snapshot_quota_exceeded" },
+    });
+  });
 });

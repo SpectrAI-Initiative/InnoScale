@@ -161,8 +161,14 @@ export function createMockApi(options: MockOptions = {}) {
   let currentUser = MOCK_USER;
   /** Agent History (COS) answers 503 while true (U56). */
   let historyDown = false;
-  /** Checkpoint gate rejects DELETE while true (U55). */
+  /** Checkpoint gate rejects DELETE while true (U55 / U59). */
   let checkpointFail = false;
+  let checkpointFailCode = "sandbox_checkpoint_failed";
+  /** AGS snapshot quota simulation (U59). Off unless enabled via set_snapshot_quota. */
+  let snapshotQuotaEnabled = false;
+  let mockSnapshotLimit = 10;
+  const mockSnapshots: Array<{ id: string; name: string; sessionId: string | null; createdAt: number; foreign: boolean }> = [];
+  let snapshotSeq = 0;
   /** Optional skills exposed via GET /api/skills (U53). */
   let mockSkills: unknown[] = [];
   /** Balance exhausted mid-session (U47). */
@@ -335,10 +341,73 @@ export function createMockApi(options: MockOptions = {}) {
     }
   }
 
-  function releaseSandboxInternal(sessionId: string, reason: string, pause = false): {
-    sandboxId: string;
-    checkpointId: string;
-  } {
+  function purgeOwnedSnapshots(sessionId: string): void {
+    if (!snapshotQuotaEnabled) return;
+    const removedIds: string[] = [];
+    for (let i = mockSnapshots.length - 1; i >= 0; i -= 1) {
+      const snap = mockSnapshots[i];
+      if (!snap.foreign && snap.sessionId === sessionId) {
+        removedIds.push(snap.id);
+        mockSnapshots.splice(i, 1);
+      }
+    }
+    if (removedIds.length > 0) {
+      auditEvents.push({ type: "snapshot_purged", sessionId, detail: removedIds.join(",") });
+    }
+  }
+
+  function releaseSandboxInternal(sessionId: string, reason: string, pause = false):
+    | { ok: true; sandboxId: string; checkpointId: string }
+    | { ok: false; status: 409; code: "sandbox_snapshot_quota_exceeded"; message: string } {
+    if (snapshotQuotaEnabled) {
+      if (reason === "session_closed") {
+        // U59: deleting/closing skips creating a new cloud snapshot and frees any existing owned snapshot.
+        purgeOwnedSnapshots(sessionId);
+      } else {
+        purgeOwnedSnapshots(sessionId);
+        while (mockSnapshots.length >= mockSnapshotLimit) {
+          let oldestIdx = -1;
+          for (let i = 0; i < mockSnapshots.length; i += 1) {
+            if (mockSnapshots[i].foreign) continue;
+            if (oldestIdx === -1 || mockSnapshots[i].createdAt < mockSnapshots[oldestIdx].createdAt) {
+              oldestIdx = i;
+            }
+          }
+          if (oldestIdx === -1) {
+            auditEvents.push({
+              type: "snapshot_quota_exceeded",
+              sessionId,
+              detail: `${mockSnapshots.length}/${mockSnapshotLimit}`,
+            });
+            return {
+              ok: false,
+              status: 409,
+              code: "sandbox_snapshot_quota_exceeded",
+              message: "Account AGS snapshot quota exceeded and no evictable InnoScale snapshots remain",
+            };
+          }
+          const [victim] = mockSnapshots.splice(oldestIdx, 1);
+          auditEvents.push({ type: "snapshot_evicted_lru", sessionId: victim.sessionId ?? "", detail: victim.id });
+          if (victim.sessionId) {
+            degradedSessions.add(victim.sessionId);
+            const victimRec = sandboxRecords.get(victim.sessionId);
+            if (victimRec) {
+              victimRec.status_detail = "restore_degraded: snapshot evicted by LRU";
+            }
+          }
+        }
+        const snap = {
+          id: `snap_${++snapshotSeq}`,
+          name: `innoscale-${sessionId}-${now()}`,
+          sessionId,
+          createdAt: now(),
+          foreign: false,
+        };
+        mockSnapshots.push(snap);
+        auditEvents.push({ type: "snapshot_created", sessionId, detail: snap.id });
+      }
+    }
+
     exportCos(sessionId);
     const existing = sandboxRecords.get(sessionId);
     const sandboxId = existing?.sandboxId ?? `sbx_${++sandboxSeq}`;
@@ -359,7 +428,7 @@ export function createMockApi(options: MockOptions = {}) {
     startingUntil.delete(sessionId);
     coldSessions.add(sessionId);
     auditEvents.push({ type: pause ? "paused" : "released", sessionId, detail: reason });
-    return { sandboxId, checkpointId };
+    return { ok: true, sandboxId, checkpointId };
   }
 
   /** The Gateway checks cookie, Billing and the session mapping before forwarding anything. */
@@ -609,7 +678,8 @@ export function createMockApi(options: MockOptions = {}) {
                 );
               }
               for (const victim of idleIds.slice(0, needed)) {
-                releaseSandboxInternal(victim, "quota_yield", true);
+                const yielded = releaseSandboxInternal(victim, "quota_yield", true);
+                if (!yielded.ok) return error(yielded.status, yielded.message, yielded.code);
               }
             }
           }
@@ -684,6 +754,8 @@ export function createMockApi(options: MockOptions = {}) {
           const rec = sandboxRecords.get(session.id);
           if (running.has(session.id) || startingUntil.has(session.id) || rec?.status === "paused") {
             releaseSandboxInternal(session.id, "session_closed", false);
+          } else {
+            purgeOwnedSnapshots(session.id);
           }
           cosTranscripts.delete(session.id);
         }
@@ -761,10 +833,19 @@ export function createMockApi(options: MockOptions = {}) {
       const value = list(params.workspaceId);
       if (value.sessions.length <= 1) return error(400, "Keep at least one session");
       if (checkpointFail) {
-        return error(409, "Could not save sandbox checkpoint", "sandbox_checkpoint_failed");
+        return error(
+          409,
+          checkpointFailCode === "sandbox_snapshot_quota_exceeded"
+            ? "Account AGS snapshot quota exceeded and no evictable InnoScale snapshots remain"
+            : "Could not save sandbox checkpoint",
+          checkpointFailCode,
+        );
       }
-      if (running.has(params.sessionId) || startingUntil.has(params.sessionId)) {
+      const rec = sandboxRecords.get(params.sessionId);
+      if (running.has(params.sessionId) || startingUntil.has(params.sessionId) || rec?.status === "paused") {
         releaseSandboxInternal(params.sessionId, "session_closed", false);
+      } else {
+        purgeOwnedSnapshots(params.sessionId);
       }
       cosTranscripts.delete(params.sessionId);
       value.sessions = value.sessions.filter((item) => item.id !== params.sessionId);
@@ -791,6 +872,9 @@ export function createMockApi(options: MockOptions = {}) {
         return error(404, "Sandbox not found", "sandbox_not_found");
       }
       const released = releaseSandboxInternal(params.sessionId, "user", false);
+      if (!released.ok) {
+        return error(released.status, released.message, released.code);
+      }
       return json(200, {
         ok: true,
         released: true,
@@ -821,6 +905,9 @@ export function createMockApi(options: MockOptions = {}) {
         relayKeyGeneration,
         auditEvents,
         sandboxes: [...sandboxRecords.values()],
+        snapshotQuotaEnabled,
+        snapshotLimit: mockSnapshotLimit,
+        snapshots: [...mockSnapshots],
       }),
     ),
     compile("POST", "/api/mock/control", (_params, request) => {
@@ -851,6 +938,11 @@ export function createMockApi(options: MockOptions = {}) {
         currentUser = MOCK_USER;
         historyDown = false;
         checkpointFail = false;
+        checkpointFailCode = "sandbox_checkpoint_failed";
+        snapshotQuotaEnabled = false;
+        mockSnapshotLimit = 10;
+        mockSnapshots.length = 0;
+        snapshotSeq = 0;
         mockSkills = [];
         billingExhausted = false;
         ssoAlive = true;
@@ -878,7 +970,8 @@ export function createMockApi(options: MockOptions = {}) {
       if (action === "force_cold") {
         const sid = String(body.sessionId ?? "");
         const rec = releaseSandboxInternal(sid, String(body.reason ?? "idle_ttl"), Boolean(body.pause));
-        return json(200, { ok: true, ...rec });
+        if (!rec.ok) return error(rec.status, rec.message, rec.code);
+        return json(200, { ok: true, sandboxId: rec.sandboxId, checkpointId: rec.checkpointId });
       }
       if (action === "seed_cos") {
         const sid = String(body.sessionId ?? "");
@@ -973,7 +1066,37 @@ export function createMockApi(options: MockOptions = {}) {
       }
       if (action === "set_checkpoint_fail") {
         checkpointFail = Boolean(body.fail);
-        return json(200, { ok: true, checkpointFail });
+        checkpointFailCode = typeof body.code === "string" && body.code.trim()
+          ? body.code.trim()
+          : "sandbox_checkpoint_failed";
+        return json(200, { ok: true, checkpointFail, code: checkpointFailCode });
+      }
+      if (action === "set_snapshot_quota") {
+        if (body.clear) mockSnapshots.length = 0;
+        if (typeof body.limit === "number" && Number.isFinite(body.limit)) {
+          mockSnapshotLimit = Math.max(1, Math.floor(body.limit));
+        }
+        if (typeof body.foreignCount === "number" && Number.isFinite(body.foreignCount) && body.foreignCount > 0) {
+          const count = Math.floor(body.foreignCount);
+          const base = now();
+          for (let i = 0; i < count; i += 1) {
+            const seq = ++snapshotSeq;
+            mockSnapshots.push({
+              id: `snap_foreign_${seq}`,
+              name: `ops-foreign-${seq}`,
+              sessionId: null,
+              createdAt: base - (count - i) * 1000,
+              foreign: true,
+            });
+          }
+        }
+        snapshotQuotaEnabled = body.enabled === undefined ? true : Boolean(body.enabled);
+        return json(200, {
+          ok: true,
+          enabled: snapshotQuotaEnabled,
+          limit: mockSnapshotLimit,
+          snapshots: [...mockSnapshots],
+        });
       }
       if (action === "rotate_credentials") {
         const sid = String(body.sessionId ?? "");

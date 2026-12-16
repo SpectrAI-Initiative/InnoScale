@@ -974,6 +974,7 @@
     "renamed": "已重命名",
     "deleteFailed": "删除失败",
     "deleteCheckpointFailed": "云端快照保存失败，会话与历史已保留，请稍后重试",
+    "deleteSnapshotQuotaExceeded": "云端快照配额已满，操作已安全中止并保留当前会话与历史，请联系管理员清理非平台快照后重试",
     "deleted": "已删除",
     "workspaceMissing": "找不到这个工作空间",
     "workspaceListLoadFailed": "工作空间列表暂时打不开",

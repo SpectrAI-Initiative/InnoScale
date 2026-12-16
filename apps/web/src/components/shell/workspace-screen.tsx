@@ -368,7 +368,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
             } catch (error) {
-              if (error instanceof ApiError && (error.code === "sandbox_checkpoint_failed" || error.status === 409)) {
+              if (error instanceof ApiError && error.code === "sandbox_snapshot_quota_exceeded") {
+                toast.error(t("deleteSnapshotQuotaExceeded"));
+              } else if (error instanceof ApiError && (error.code === "sandbox_checkpoint_failed" || error.status === 409)) {
                 toast.error(t("deleteCheckpointFailed"));
               } else {
                 toast.error(t("deleteFailed"));
