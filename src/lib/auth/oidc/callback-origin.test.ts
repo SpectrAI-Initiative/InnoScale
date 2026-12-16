@@ -82,6 +82,18 @@ describe("getOidcConfig callback isolation", () => {
     expect(getOidcConfig()?.redirectUri).toBe("https://pre.innoscale.cn/api/auth/oidc/callback");
   });
 
+  it.each([
+    ["pre2", "pre3"],
+    ["pre3", "pre2"],
+  ])("loads %s's own callback and rejects a callback from %s", (plane, other) => {
+    const callback = `https://${plane}.innoscale.cn/api/auth/oidc/callback`;
+    stubOidc(callback, plane);
+    expect(getOidcConfig()?.redirectUri).toBe(callback);
+
+    vi.stubEnv("AUTH_OIDC_REDIRECT_URI", `https://${other}.innoscale.cn/api/auth/oidc/callback`);
+    expect(() => getOidcConfig()).toThrow(`host must be ${plane}.innoscale.cn`);
+  });
+
   it("refuses pre env pointed at the production callback", () => {
     stubOidc("https://innoscale.cn/api/auth/oidc/callback", "pre");
     expect(() => getOidcConfig()).toThrow(/pre\.innoscale\.cn/);
