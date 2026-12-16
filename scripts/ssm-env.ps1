@@ -38,6 +38,7 @@ $SecretNames = @{
   WECHAT_CORP_SECRET = $true
   WECHAT_TOKEN = $true
   WECHAT_ENCODING_AES_KEY = $true
+  SSH_OPS_PRIVATE_KEY = $true
 }
 
 function Resolve-RepoPath([string]$Path) {

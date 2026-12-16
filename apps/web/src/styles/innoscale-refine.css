@@ -8,8 +8,7 @@
      2. rail          left navigation
      3. chat          header, message column, empty state, composer
      4. settings      navigation + document column
-     5. home          workspace board
-     6. dark          the same rules inverted
+     5. dark          the same rules inverted
 
    House rules
      - one accent (indigo #4a5cf5); everything else is gray
@@ -1319,167 +1318,13 @@ body {
   border-bottom: 0 !important;
 }
 
-/* ============================ home ====================================== */
-
-.wl-page {
-  background: #fbfbfc;
-}
-.wl-in {
-  max-width: 1040px !important;
-  padding-top: 72px !important;
-}
-/* no haze behind the title: the type carries the page */
-.wl-hero::before {
-  display: none !important;
-}
-.wl-hero {
-  margin-bottom: 34px !important;
-}
-.wl-badge {
-  height: 26px !important;
-  padding: 0 11px !important;
-  border: 1px solid var(--ib-line) !important;
-  background: #fff !important;
-  color: var(--ib-sub) !important;
-  box-shadow: 0 1px 2px rgba(20, 23, 40, 0.04);
-  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important;
-  letter-spacing: 0.01em;
-}
-.wl-title {
-  font-size: calc(34px * var(--ui-font-scale, 1)) !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.035em;
-  color: var(--ib-ink) !important;
-}
-.wl-grad,
+/* First-workspace form gradient title (WelcomeScreen). */
 .ob-grad {
   background-image: linear-gradient(100deg, #4a5cf5 0%, #6f5ce6 100%) !important;
   -webkit-background-clip: text !important;
   background-clip: text !important;
   -webkit-text-fill-color: transparent !important;
   color: transparent !important;
-}
-.wl-sub {
-  margin-top: 12px !important;
-  font-size: calc(13.5px * var(--ui-font-scale, 1)) !important;
-  color: var(--ib-sub) !important;
-}
-.wl-feats {
-  margin-top: 20px !important;
-  gap: 6px !important;
-}
-.wl-feat {
-  height: 28px !important;
-  padding: 0 11px !important;
-  border: 1px solid var(--ib-line) !important;
-  border-radius: 999px !important;
-  background: #fff !important;
-  color: var(--ib-ink2) !important;
-  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important;
-}
-.wl-feat .wl-dot {
-  width: 5px !important;
-  height: 5px !important;
-  background: var(--ib-accent) !important;
-  opacity: 0.55;
-}
-.wl-sec.ws-sec {
-  margin-top: 60px !important;
-}
-.wl-sechd {
-  justify-content: flex-start !important;
-  gap: 14px;
-}
-.wl-sechd .ws-new {
-  margin-left: 4px;
-}
-.wsh-l {
-  gap: 8px !important;
-}
-.wsh-ico {
-  width: 24px !important;
-  height: 24px !important;
-  border-radius: 6px !important;
-  background: transparent !important;
-  color: var(--ib-faint) !important;
-}
-.wsh-ico svg {
-  width: 15px !important;
-  height: 15px !important;
-}
-.wsh-t {
-  font-size: calc(13px * var(--ui-font-scale, 1)) !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.005em;
-}
-.wsh-n {
-  background: #eff0f4 !important;
-  color: var(--ib-sub) !important;
-  font-size: calc(11px * var(--ui-font-scale, 1)) !important;
-}
-.ws-new {
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--ib-line) !important;
-  border-radius: 8px !important;
-  background: #fff !important;
-  color: var(--ib-ink2) !important;
-  font-size: calc(12px * var(--ui-font-scale, 1)) !important;
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-.ws-new:hover {
-  border-color: #d8dbe8 !important;
-  color: var(--ib-ink) !important;
-}
-.ws-list {
-  gap: 12px !important;
-}
-.ws-card {
-  min-height: 152px !important;
-  padding: 20px !important;
-  border: 1px solid var(--ib-line) !important;
-  border-radius: 14px !important;
-  background: #fff !important;
-  box-shadow: 0 1px 2px rgba(20, 23, 40, 0.03);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
-}
-.ws-card:hover {
-  border-color: #d8dbe8 !important;
-  box-shadow: 0 6px 20px -12px rgba(20, 23, 40, 0.22);
-  transform: translateY(-1px);
-}
-.wsc-nm {
-  font-size: calc(14px * var(--ui-font-scale, 1)) !important;
-  font-weight: 600 !important;
-  letter-spacing: -0.008em;
-}
-.wsc-path {
-  margin-top: 10px !important;
-  font-family: var(--ib-mono) !important;
-  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important;
-  color: var(--ib-faint) !important;
-  -webkit-line-clamp: 2 !important;
-}
-.wsc-date {
-  font-size: calc(11.5px * var(--ui-font-scale, 1)) !important;
-  color: var(--ib-faint) !important;
-}
-.wsc-ico {
-  width: 38px !important;
-  height: 38px !important;
-  border-radius: 10px !important;
-  background: #f1f3f9 !important;
-  color: var(--ib-sub) !important;
-}
-.wsc-ico svg {
-  width: 18px !important;
-  height: 18px !important;
-}
-.wsc-cur {
-  background: var(--ib-accent-soft) !important;
-  border-color: var(--ib-accent-line) !important;
-  color: var(--ib-accent-d) !important;
-  font-size: calc(10.5px * var(--ui-font-scale, 1)) !important;
 }
 
 /* ============================ scrollbars ================================ */
@@ -1553,9 +1398,6 @@ body {
 .dark .st-view .us-bar-card,
 .dark .st-view .us-ledger,
 .dark .st-view .sb-addon,
-.dark .ws-card,
-.dark .wl-badge,
-.dark .wl-feat,
 .dark .ibe-sug {
   background: #16181e !important;
   border-color: #2a2d36 !important;

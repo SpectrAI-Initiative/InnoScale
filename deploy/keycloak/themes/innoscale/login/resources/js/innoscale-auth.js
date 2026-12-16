@@ -1,10 +1,15 @@
 // Confirm only logout that this app initiated through its successful logout API.
+// Same-origin stacks (daily local) set sessionStorage before navigating here.
+// Pre / parallel-pre authorize on innoscale.cn while the app origin is
+// pre*.innoscale.cn — sessionStorage does not cross that boundary, so also
+// accept state=innoscale-signed-out from keycloakLogoutUrl().
 if (window.self === window.top && /\/protocol\/openid-connect\/logout$/.test(location.pathname)) {
   try {
     const key = "innoscale:oneid-logout";
     const age = Date.now() - Number(sessionStorage.getItem(key));
     sessionStorage.removeItem(key);
-    if (age >= 0 && age < 30_000) {
+    const fromApp = new URLSearchParams(location.search).get("state") === "innoscale-signed-out";
+    if (fromApp || (age >= 0 && age < 30_000)) {
       document.documentElement.classList.add("innoscale-signing-out");
       document.addEventListener("DOMContentLoaded", () => {
         const submit = document.querySelector("#kc-logout-confirm #kc-logout");

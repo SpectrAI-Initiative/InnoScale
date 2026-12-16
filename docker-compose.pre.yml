@@ -7,6 +7,7 @@ services:
   api:
     container_name: innoscale-api
     env_file:
-      - .env.docker.pre
+      # Parallel pre (pre2/…) sets PRE_ENV_FILE_REL=.env.docker.<slug> in docker-up-pre.sh.
+      - ${PRE_ENV_FILE_REL:-.env.docker.pre}
     ports:
       - "${PRE_RELAY_BIND:?set PRE_RELAY_BIND to the pre CVM private IP}:8787:8787"
