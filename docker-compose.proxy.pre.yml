@@ -1,0 +1,42 @@
+# Sandbox egress for pre: a squid forward proxy on the pre VM.
+#
+# Sandboxes run in VPC mode with no route to the internet, so every outbound
+# request goes through here. Allow-listing and per-domain logging (including the
+# denials) are the reason this beats a NAT gateway or NetworkMode=PUBLIC — see
+# docs/开发说明.md「沙箱出网走预发机上的正向代理」.
+#
+# Bound to the VM's private address only: the sandbox subnet reaches it, the
+# internet never does (pre VM security group also only opens 3128 to
+# 172.17.48.0/24).
+#
+#   docker compose --env-file .env.docker.pre -f docker-compose.proxy.pre.yml up -d
+#
+# Reload the allow-list without downtime:
+#   docker exec innoscale-proxy squid -k reconfigure
+# (never `docker kill -s HUP` — the signal lands on PID 1, not squid.)
+services:
+  proxy:
+    image: ubuntu/squid:latest
+    container_name: innoscale-proxy
+    command: ["-f", "/etc/squid/squid.conf", "-NYC"]
+    ports:
+      - "${PRE_RELAY_BIND:?set PRE_RELAY_BIND to the pre CVM private IP}:3128:3128"
+    volumes:
+      - ./deploy/squid/squid.conf:/etc/squid/squid.conf:ro
+      - ./deploy/squid/allowed-domains.txt:/etc/squid/allowed-domains.txt:ro
+      - proxy-logs:/var/log/squid
+      - proxy-spool:/var/spool/squid
+    healthcheck:
+      # `squid -k check` signals the running instance and fails if it is gone;
+      # without it a wedged squid looks healthy and every sandbox silently
+      # loses the network.
+      test: ["CMD", "squid", "-k", "check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  proxy-logs:
+  proxy-spool:
