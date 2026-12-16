@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useSearchParams } from "react-router";
+import { SIGNED_OUT_OIDC_STATE } from "@/lib/auth/constants";
 import { identityStartHref, resolvePostLoginPath } from "@/lib/auth/login-flow";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 
@@ -10,6 +11,10 @@ const BRAND_LOGO =
  * `/login`: hands the browser to Keycloak through the control plane. The
  * identity provider owns the sign-in page; this page only shows the in-between
  * and recovery states. It is a public path (src/lib/auth/constants.ts).
+ *
+ * After SSO logout Keycloak returns here with `state=innoscale-signed-out`.
+ * Stay signed out — do not immediately open another authorize request (that
+ * would silently recreate the app session while the IdP session still exists).
  */
 export function LoginPage() {
   const [searchParams] = useSearchParams();
@@ -18,6 +23,7 @@ export function LoginPage() {
   const oidcError = searchParams.get("oidc_error");
   const oidcUnavailable = searchParams.get("oidc_unavailable");
   const embedded = searchParams.get("embedded") === "1";
+  const signedOut = searchParams.get("state") === SIGNED_OUT_OIDC_STATE;
 
   useEffect(() => {
     if (redirectingRef.current) return;
@@ -38,13 +44,18 @@ export function LoginPage() {
       replaceLocation(resolvePostLoginPath(searchParams.get("next"), user.role));
       return;
     }
+    if (signedOut) {
+      redirectingRef.current = true;
+      replaceLocation("/");
+      return;
+    }
     if (!oidcError && !oidcUnavailable) {
       redirectingRef.current = true;
       window.location.replace(identityStartHref(searchParams));
     }
-  }, [embedded, isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, user]);
+  }, [embedded, isAuthDisabled, isLoading, oidcError, oidcUnavailable, searchParams, signedOut, user]);
 
-  if (isAuthDisabled || (user && !isLoading)) {
+  if (isAuthDisabled || (user && !isLoading) || signedOut) {
     if (embedded) return null;
     return <main className="ib-auth"><p className="ib-auth-redirect">正在跳转…</p></main>;
   }

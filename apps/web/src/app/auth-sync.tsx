@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { useTranslations } from "@/i18n";
 import { subscribeAuthBroadcast, broadcastAuth } from "@/lib/auth/auth-broadcast";
+import { SIGNED_OUT_OIDC_STATE } from "@/lib/auth/constants";
 import { markReauthentication, takeReauthenticationMark } from "@/lib/auth/reauth";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 
@@ -16,12 +17,15 @@ const PUBLIC_PATHS = new Set(["/", "/login", "/register"]);
  *     is sent to the login entry by `RequireAuth`, with a mark so the user is
  *     told on return;
  *   - when the user signed out or the session ended in another tab, this tab
- *     stops showing a signed-in page right away;
+ *     stops showing a signed-in page right away and goes to the guest shell
+ *     (not `/login`, which would immediately restart OIDC while SSO may still
+ *     be alive);
  *   - back from a sign-in trip that the shell started, it says why.
  */
 export function AuthSync() {
   const { user, expired, isLoading, isAuthDisabled, mutate } = useAuthUser();
   const location = useLocation();
+  const navigate = useNavigate();
   const t = useTranslations("agentRuntime");
   const announcedExpiry = useRef(false);
   /** Whether this tab showed a signed-in page, and whether the user ended that in another tab. */
@@ -59,12 +63,16 @@ export function AuthSync() {
         signedOutElsewhere.current = true;
         // The cookie is gone for every tab: drop the cached user instead of waiting for a refresh.
         void mutate(undefined, { revalidate: false });
+        // Avoid RequireAuth → /login → oidc/start while Keycloak SSO logout is still in flight.
+        if (!PUBLIC_PATHS.has(location.pathname)) {
+          navigate(`/?signed_out=1&state=${SIGNED_OUT_OIDC_STATE}`, { replace: true });
+        }
         return;
       }
       // The session ended elsewhere; this tab shares the cookie, so ask again now.
       void mutate();
     });
-  }, [mutate]);
+  }, [location.pathname, mutate, navigate]);
 
   return null;
 }

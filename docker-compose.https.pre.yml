@@ -1,5 +1,6 @@
 # Pre over HTTPS. Replaces docker-compose.gateway.online.yml when deploy/tls-pre/
-# holds fullchain.pem + privkey.pem (docker-up-pre.sh picks it). Nginx owns 80/443.
+# (or deploy/tls-<slug>/ for parallel pre) holds fullchain.pem + privkey.pem.
+# docker-up-pre.sh exports PRE_NGINX_CONF / PRE_TLS_DIR for parallel stacks.
 services:
   https:
     image: nginx:stable-alpine
@@ -7,9 +8,9 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./deploy/nginx/pre.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${PRE_NGINX_CONF:-./deploy/nginx/pre.conf}:/etc/nginx/conf.d/default.conf:ro
       - ./deploy/nginx/upgrade.conf:/etc/nginx/conf.d/upgrade.conf:ro
-      - ./deploy/tls-pre:/etc/nginx/tls:ro
+      - ${PRE_TLS_DIR:-./deploy/tls-pre}:/etc/nginx/tls:ro
     depends_on:
       - web
       - api
