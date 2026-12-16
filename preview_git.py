@@ -3,7 +3,8 @@ import hashlib, io, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 URL='https://github.com/SpectrAI-Initiative/InnoScale.git'
-ANCHOR='69a0c6c2bd36c91dd8946bd198bedb7f6cf653ab'
+ANCHOR='de2c06b4d4c0470314476f7aded660a4b92581a6'
+AGS_PROVIDER_SHA256='b4aa04fee31372d8432bf08effb0e8291bdb1418c6686262ffde1d382133bcec'
 class PreviewError(ValueError): pass
 
 def expect(ok,detail):
@@ -106,8 +107,15 @@ def changed(repo,tree):
     return [p.decode() for p in files.split(b'\0') if p and not p.startswith(b'.github/')]
 
 def compatible(repo,tree):
+    ags=git(repo,'show',tree+':apps/api/src/broker/providers/ags.ts',allow=True)
+    expect(not ags.returncode and hashlib.sha256(ags.stdout).hexdigest()==AGS_PROVIDER_SHA256,
+           '缺少已审核的 AGS 隔离修复，无法直接预览。请改用安全基准组合预览，重新检查差异并确认。')
     for path in ('apps/web/Dockerfile','apps/api/Dockerfile','apps/web/package.json','apps/api/package.json','drizzle/meta/_journal.json'):
         expect(not git(repo,'cat-file','-e',tree+':'+path,allow=True).returncode,'构建结构不兼容，缺少 '+path)
+    for path in ('package.json','apps/web/package.json','apps/api/package.json'):
+        before=git(repo,'show',ANCHOR+':'+path)
+        candidate=git(repo,'show',tree+':'+path)
+        expect(json.loads(before).get('scripts')==json.loads(candidate).get('scripts'),'构建或启动脚本变更需要专项审核 '+path)
     for path in changed(repo,tree):
         if re.search(r'^(\.gitattributes|drizzle|config/|scripts/|deploy/|docker-compose|Dockerfile|apps/api/src/(index\.ts|db/|config|bootstrap))|(^|/)(Dockerfile|\.env|\.npmrc|\.dockerignore)|billing|migrations?/|control-plane-env|/db/schema|opencode-app|oidc.*config|\.pem$|\.key$|SecretKey\.csv',path,re.I):
             raise PreviewError('需要专项审核，不能自动预览 '+path)
