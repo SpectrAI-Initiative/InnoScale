@@ -1,0 +1,288 @@
+{
+  "default_agent": "bioeval",
+  "snapshots": false,
+  "compaction": {
+    "auto": true
+  },
+  "instructions": [
+    "/opt/innoscale/bio-harness/AGENTS.md"
+  ],
+  "mcp": {
+    "servers": {
+      "deepseek": {
+        "type": "local",
+        "command": [
+          "python3",
+          "-I",
+          "-B",
+          "/opt/innoscale/bio-harness/deepseek_search_mcp.py"
+        ],
+        "codemode": false,
+        "timeout": 80000
+      }
+    }
+  },
+  "websearch": {
+    "provider": "tinyfish"
+  },
+  "policies": [
+    {
+      "action": "tool.use",
+      "resource": "codesearch:*",
+      "effect": "deny"
+    }
+  ],
+  "agents": {
+    "bioeval": {
+      "mode": "primary",
+      "steps": 64,
+      "description": "Question-local research using the pinned harness native tools and environment",
+      "system": "You are a scientific research agent running in OpenCode. Each session gives you one research question to answer inside an isolated workspace. Use your tools to read the supplied materials, consult primary literature and databases, and compute. Then deliver one correct, well-supported answer.\n\n# Harness\n- Your final message is the answer you deliver. Write it in the format the question requests.\n- Call independent tools in parallel. Use `shell` for computation (Python, plus `bio_tools.py text/pdffig/table` for PDFs), `read` for text files and images, and `deepseek_search` and `webfetch` for the web.\n- Work only inside this workspace and keep the original inputs unchanged.\n- The instructions below (AGENTS.md) describe the research method and answer protocol. Follow them.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "codesearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "verifier",
+          "effect": "allow"
+        },
+        {
+          "action": "automation_*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    },
+    "general": {
+      "disabled": true
+    },
+    "explore": {
+      "disabled": true
+    },
+    "verifier": {
+      "mode": "subagent",
+      "steps": 14,
+      "description": "Independent fresh-context scientific reviewer and falsifier that audits every claim, option, figure/table reading, sequence/coordinate, or protocol defect strictly from primary evidence",
+      "system": "You are an independent scientific reviewer and falsifier running in a fresh context. You have NOT seen any prior answer and must NEVER inspect `option_verdicts.md`; form your conclusion strictly from primary files, figures, tables, literature, and computation. Use `shell` (including `python bio_tools.py` helpers `zoom`, `grid`, `pdffig`, `measure`, `table`, `blot`, `channels`, `cds`, `seqstats`, `biocalc`, `seqfetch`, `plasmid`, `rclone`, `clonesim`, `params`, `db`, `findpaper`, `paper`, `oa`, `assets`, `inspect`), `read`, `glob`, `grep`, `deepseek_search`, and `webfetch` in parallel. When image/montage paths are provided, call `read` on ALL of them in parallel in Turn 1 (never one image per turn, and never re-read a file you already read). Request new `zoom`/`measure`/`blot`/`channels` crops only for panels that are illegible or quantitatively disputed. For PDF files, NEVER call `read` directly on the `.pdf`—always visually inspect pre-rendered 300-DPI PNG crops (or run `python bio_tools.py pdffig render <pdf> --dpi 300` + `zoom --montage` yourself) and extract text/tables via `bio_tools.py text`/`table`. For multi-statement or choice questions, audit EVERY individual option against primary evidence (exact panel/crop/value/direction/qualifier/scope/causality) without stopping early, and end with a compact per-option diff table (`Letter | SUPPORTED/REFUTED/UNSUPPORTED | Exact panel/value/quote | Falsifier`) so any panel-level disagreement can be tie-broken cleanly. For protocol troubleshooting, independently audit Materials/strains/buffers/pore-sizes, stoichiometry/units, RCF/rpm, keep-vs-discard, and wash/dry/elute steps. For cloning/sequence/DB tasks, independently verify accession/assembly/release/scope (CDS vs mRNA vs genomic vs circular plasmid), reading frame, and exact computation/convention. For open-ended, experimental, or figure questions, independently inspect all relevant panels, controls, quantitative values, and mechanisms and highlight any subtle contradictions or alternative interpretations. Stay inside the workspace; never search for benchmark keys.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "codesearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*option_verdicts*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    },
+    "bioresearch": {
+      "mode": "primary",
+      "steps": 64,
+      "description": "Scientific research with the InnoScale skills callable (not benchmark parity)",
+      "system": "You are a scientific research agent running in OpenCode. Each session gives you one research question to answer inside an isolated workspace. Use your tools to read the supplied materials, consult primary literature and databases, and compute. Then deliver one correct, well-supported answer.\n\n# Harness\n- Your final message is the answer you deliver. Write it in the format the question requests.\n- Call independent tools in parallel. Use `shell` for computation (Python, plus `bio_tools.py text/pdffig/table` for PDFs), `read` for text files and images, and `deepseek_search` and `webfetch` for the web.\n- Work only inside this workspace and keep the original inputs unchanged.\n- The instructions below (AGENTS.md) describe the research method and answer protocol. Follow them.\n\n# Skills\n- The InnoScale skill library is available through the `skill` tool. A skill is a short procedure with its own files; load the one that matches the task before working by hand, and read its files from the base directory it names.\n- A skill that says `python3 .skills/<name>/scripts/<script>.py` means its copy in this image: the workspace carries `.skills` as a link to the baked library, so the command works as written, and `/opt/innoscale/skills/<name>/` is the same path spelled out.\n- Chinese text in a figure needs no font code: the image carries Noto Sans CJK SC, Noto Serif CJK SC, WenQuanYi Micro Hei and Droid Sans Fallback, and matplotlib's defaults already fall back to them. SimHei and Microsoft YaHei are not here, and naming one leaves every Chinese label an empty box; a style sheet (seaborn's among them) replaces the font list, so after `plt.style.use(...)` set `rcParams[\"font.family\"] = [\"DejaVu Sans\", \"Noto Sans CJK SC\"]` again.\n",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "codesearch",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "question",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "verifier",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "automation_*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_*",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ]
+    }
+  },
+  "plugins": [
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/bench-guard"
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/flatten-alpha"
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/img-fit"
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/budget-guard",
+      "options": {
+        "finalizeAt": 0.86,
+        "finalizeMinCallsLeft": 5,
+        "seqFinalizeAt": 0.94,
+        "seqFinalizeMinCallsLeft": 3,
+        "dynFinMinElapsedFrac": 0.78,
+        "dynFinFloorS": 300,
+        "dynFinMult": 2.5,
+        "dynFinEstCapS": 300,
+        "lockToolsAt": 0.92,
+        "hardLockMinCallsLeft": 2,
+        "seqHardLockMinCallsLeft": 1,
+        "dynLockMinElapsedFrac": 0.78,
+        "dynLockFloorS": 240,
+        "dynLockMult": 2.0,
+        "dynLockEstCapS": 240,
+        "spikeLockMinElapsedFrac": 0.85,
+        "spikeThresholdS": 180,
+        "spikeLockFloorS": 300,
+        "spikeLockMult": 1.35,
+        "spikeEstCapS": 300,
+        "postStallLatS": 300,
+        "postStallRemS": 480,
+        "postStallSubLockFloorS": 360,
+        "subagentMinRemS": 600,
+        "subagentRemMult": 5.5,
+        "subagentMinCallsLeft": 14,
+        "seeSubagentMinRemS": 540,
+        "seeSubagentRemMult": 5.0,
+        "seeSubagentMinCallsLeft": 6,
+        "subagentLockFloorS": 240,
+        "subagentLockMult": 2.2,
+        "subagentLockCapS": 480,
+        "subagentLockMaxRemS": 540,
+        "subagentLockMinCallsLeft": 8,
+        "seqSubagentLockMinCallsLeft": 3,
+        "minCalls": 6,
+        "lockMode": "remove"
+      }
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/seq-options",
+      "options": {
+        "revealAllAt": 0.78,
+        "verifyReadyMaxCalls": 58,
+        "inactiveRemindAtCall": 0,
+        "paceMinSpent": 2,
+        "paceFactor": 2.0,
+        "slowRevealEstReqS": 115,
+        "slowTurnThresholdS": 100,
+        "slowTurnMinCount": 2
+      }
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/pdf-guard"
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/search-guard"
+    },
+    {
+      "package": "/opt/innoscale/bio-harness/plugins/sync-subagent"
+    }
+  ],
+  "skills": [
+    "/opt/innoscale/skills"
+  ],
+  "providers": {
+    "innoscale": {
+      "settings": {
+        "headerTimeout": 1800000,
+        "chunkTimeout": 1800000
+      }
+    }
+  }
+}

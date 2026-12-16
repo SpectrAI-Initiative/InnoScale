@@ -3220,46 +3220,87 @@ def patent_tool(args):
                     out_cands.append(cu)
         return out_cands or [_re.sub(r'[^A-Z0-9]', '', str(raw_num).strip().upper())]
 
+    gp_dead = False
+
+    def _patentsview_biblio_fallback(raw_ucid):
+        """Try PatentsView public JSON API for US patents before touching Google Patents."""
+        if _rem() < 4.0:
+            return None, None, None
+        m_us = _re.fullmatch(r'US(\d+)[A-Z]?\d?', raw_ucid)
+        if not m_us:
+            return None, None, None
+        try:
+            rpv = httpx.get(
+                'https://api.patentsview.org/patents/query',
+                params={'q': json.dumps({'patent_number': m_us.group(1)}), 'f': json.dumps(['patent_number', 'patent_title', 'patent_abstract', 'patent_date'])},
+                headers=_UA, timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(4.0, max(2.0, _rem() - 0.5))),
+                follow_redirects=True,
+            )
+            ctype = (rpv.headers.get('content-type') or '').lower()
+            if rpv.status_code == 200 and 'json' in ctype:
+                jpv = rpv.json() or {}
+                pats = jpv.get('patents') or []
+                if pats:
+                    p0 = pats[0]
+                    synth = f"<html><head><title>{p0.get('patent_title','')}</title></head><body><h1>{p0.get('patent_title','')}</h1><section itemprop='abstract'>{p0.get('patent_abstract','')}</section></body></html>"
+                    return synth, str(rpv.url), 'patentsview_fallback'
+        except Exception:
+            pass
+        return None, None, None
+
+    def _epo_xml_fallback(raw_ucid):
+        """Try EPO Publication Server XML for EP patents before falling back to Google Patents."""
+        if _rem() < 4.0:
+            return None, None, None
+        m_ep = _re.fullmatch(r'EP(\d+)([A-Z]\d?)?', raw_ucid)
+        if not m_ep:
+            return None, None, None
+        num, kind = m_ep.group(1), m_ep.group(2)
+        kinds = ([kind] if kind else []) + [k for k in ('A1', 'A2', 'B1', 'B2', 'A4') if k != kind]
+        for k in kinds:
+            if _rem() < 3.0:
+                break
+            u = f'https://data.epo.org/publication-server/rest/v1.0/patents/EP{num}NW{k}/document.xml'
+            try:
+                r = httpx.get(u, headers=_UA, timeout=httpx.Timeout(min(12.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))), follow_redirects=True)
+                if r.status_code == 200 and r.text and ('<ep-patent-document' in r.text or '<description' in r.text or '<claims' in r.text):
+                    return r.text, u, 'epo_publication_server_xml'
+            except Exception:
+                pass
+        return None, None, None
+
     def _gp_fetch_page(gp_ucid):
-        if _rem() < 3.0:
-            return None, f'https://patents.google.com/patent/{gp_ucid}/en', None
+        nonlocal gp_dead
         gp_url = f'https://patents.google.com/patent/{gp_ucid}/en'
+        if gp_dead or _rem() < 3.0:
+            return None, gp_url, 'google_patents_unreachable' if gp_dead else None
         _check_public_url(gp_url)
         hdrs = {
             'User-Agent': _BROWSER_UA['User-Agent'],
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         }
         try:
-            resp = httpx.get(gp_url, headers=hdrs, timeout=httpx.Timeout(min(10.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))), follow_redirects=True)
+            resp = httpx.get(
+                gp_url, headers=hdrs,
+                timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(3.0, max(1.5, _rem() - 0.5))),
+                follow_redirects=True,
+            )
             final_u = getattr(resp, 'url', None)
             if final_u:
                 _check_public_url(str(final_u))
             if resp.status_code == 200 and (resp.text or '').strip():
                 return resp.text, gp_url, 'google_patents'
-            # v59-oc WP7: Fast fallback to PatentsView / EPO OPS public biblio when Google Patents returns 503/429
-            if resp.status_code in (429, 503) and _rem() >= 5.0:
-                m_us = _re.fullmatch(r'US(\d+)[A-Z]?\d?', gp_ucid)
-                if m_us:
-                    try:
-                        rpv = httpx.get(
-                            'https://api.patentsview.org/patents/query',
-                            params={'q': json.dumps({'patent_number': m_us.group(1)}), 'f': json.dumps(['patent_number', 'patent_title', 'patent_abstract', 'patent_date'])},
-                            headers=_UA, timeout=min(8.0, _rem() - 0.5),
-                        )
-                        if rpv.status_code == 200:
-                            jpv = rpv.json() or {}
-                            pats = jpv.get('patents') or []
-                            if pats:
-                                p0 = pats[0]
-                                synth = f"<html><head><title>{p0.get('patent_title','')}</title></head><body><h1>{p0.get('patent_title','')}</h1><section itemprop='abstract'>{p0.get('patent_abstract','')}</section></body></html>"
-                                return synth, str(rpv.url), 'patentsview_fallback'
-                    except Exception:
-                        pass
-            # Abort cleanly on HTTP 503/429 anti-bot responses or 404 without retrying
-            if resp.status_code in (404, 429, 503):
+            if resp.status_code in (403, 429, 502, 503, 504):
+                gp_dead = True
                 return None, gp_url, f'google_patents_http_{resp.status_code}'
+            if resp.status_code == 404:
+                return None, gp_url, 'google_patents_http_404'
         except ValueError:
             raise
+        except (httpx.TimeoutException, httpx.TransportError, OSError):
+            # Fail fast & circuit-break when Google Patents is unreachable (e.g. proxy TCP_TUNNEL/503 or timeout)
+            gp_dead = True
+            return None, gp_url, 'google_patents_unreachable'
         except Exception:
             pass
         return None, gp_url, None
@@ -3544,8 +3585,9 @@ def patent_tool(args):
         return hits
 
     def _gp_xhr_search_fallback(raw_query, max_n=15):
-        """Secondary best-effort Google Patents XHR fallback if SureChEMBL returns 0 hits or fails; aborts on 503/429."""
-        if _rem() < 4.0:
+        """Secondary best-effort Google Patents XHR fallback if SureChEMBL returns 0 hits or fails; circuit-breaks on 503/429/unreachable."""
+        nonlocal gp_dead
+        if gp_dead or _rem() < 4.0:
             return []
         try:
             q_str = _re.sub(r'\b(AND|OR|NOT)\b', ' ', raw_query)
@@ -3555,10 +3597,13 @@ def patent_tool(args):
             resp = httpx.get(
                 xhr_url, params={'url': inner},
                 headers={'User-Agent': _BROWSER_UA['User-Agent'], 'Accept': 'application/json'},
-                timeout=httpx.Timeout(min(10.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))),
+                timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(3.0, max(1.5, _rem() - 0.5))),
                 follow_redirects=True,
             )
-            if resp.status_code in (429, 503) or resp.status_code != 200:
+            if resp.status_code in (403, 429, 502, 503, 504):
+                gp_dead = True
+                return []
+            if resp.status_code != 200:
                 return []
             j = resp.json()
             out_hits = []
@@ -3580,6 +3625,9 @@ def patent_tool(args):
                     if len(out_hits) >= max_n:
                         return out_hits
             return out_hits
+        except (httpx.TimeoutException, httpx.TransportError, OSError):
+            gp_dead = True
+            return []
         except Exception:
             return []
 
@@ -3733,10 +3781,10 @@ def patent_tool(args):
                     if ep_cu and ep_cu not in gp_cands:
                         gp_cands.append(ep_cu)
                 for gp_ucid in gp_cands:
-                    if _rem() < 4.0:
+                    if gp_dead or _rem() < 4.0:
                         break
                     raw_page, gp_url, gp_src = _gp_fetch_page(gp_ucid)
-                    if gp_src in ('google_patents_http_503', 'google_patents_http_429'):
+                    if gp_dead or (gp_src and gp_src.startswith('google_patents_') and gp_src != 'google_patents_http_404'):
                         break
                     if not raw_page:
                         continue
@@ -3850,13 +3898,50 @@ def patent_tool(args):
         gp_source = None
         gp_pdf_url = None
         gp_tried = []
+        # Before touching Google Patents, prefer official EPO Publication Server XML (EP) or PatentsView (US)
         if (not doc or not claims.strip() or not desc.strip()) and _rem() > 4.0:
+            for cand_ucid in _gp_ucid_candidates(args.number):
+                if _rem() < 4.0:
+                    break
+                epo_xml, epo_url, epo_src = _epo_xml_fallback(cand_ucid)
+                if epo_xml:
+                    m_ttl = _re.search(r'<invention-title[^>]*lang=["\']en["\'][^>]*>(.*?)</invention-title>', epo_xml, _re.I | _re.S) or _re.search(r'<invention-title[^>]*>(.*?)</invention-title>', epo_xml, _re.I | _re.S)
+                    m_abs = _re.search(r'<abstract[^>]*lang=["\']en["\'][^>]*>(.*?)</abstract>', epo_xml, _re.I | _re.S) or _re.search(r'<abstract[^>]*>(.*?)</abstract>', epo_xml, _re.I | _re.S)
+                    m_clm = _re.search(r'<claims[^>]*lang=["\']en["\'][^>]*>(.*?)</claims>', epo_xml, _re.I | _re.S) or _re.search(r'<claims[^>]*>(.*?)</claims>', epo_xml, _re.I | _re.S)
+                    m_dsc = _re.search(r'<description[^>]*lang=["\']en["\'][^>]*>(.*?)</description>', epo_xml, _re.I | _re.S) or _re.search(r'<description[^>]*>(.*?)</description>', epo_xml, _re.I | _re.S)
+                    epo_claims = _xml_text(m_clm.group(1)) if m_clm else ''
+                    epo_desc = _xml_text(m_dsc.group(1)) if m_dsc else ''
+                    if epo_claims or epo_desc or m_abs:
+                        ucid = ucid or cand_ucid
+                        title = title or (_xml_text(m_ttl.group(1)) if m_ttl else '')
+                        abstract = abstract or (_xml_text(m_abs.group(1)) if m_abs else '')
+                        claims = claims if claims.strip() else epo_claims
+                        desc = desc if desc.strip() else epo_desc
+                        gp_used = True
+                        gp_url = epo_url
+                        gp_source = epo_src
+                        fallback_note = (fallback_note + ' ' if fallback_note else '') + f'Retrieved from EPO Publication Server XML ({epo_url}).'
+                        break
+                pv_html, pv_url, pv_src = _patentsview_biblio_fallback(cand_ucid)
+                if pv_html:
+                    pv_data = _gp_parse_page(pv_html, cand_ucid)
+                    if pv_data.get('has_data'):
+                        ucid = ucid or pv_data['ucid']
+                        title = title or pv_data['title']
+                        abstract = abstract or pv_data['abstract']
+                        gp_used = True
+                        gp_url = pv_url
+                        gp_source = pv_src
+                        fallback_note = (fallback_note + ' ' if fallback_note else '') + f'Retrieved biblio/abstract from PatentsView ({pv_src}).'
+                        break
+
+        if (not doc or not claims.strip() or not desc.strip()) and _rem() > 4.0 and not gp_dead:
             for gp_ucid in _gp_ucid_candidates(args.number):
-                if _rem() < 3.0:
+                if gp_dead or _rem() < 3.0:
                     break
                 gp_tried.append(gp_ucid)
                 raw_page, cand_url, cand_src = _gp_fetch_page(gp_ucid)
-                if cand_src in ('google_patents_http_503', 'google_patents_http_429'):
+                if gp_dead or (cand_src and cand_src.startswith('google_patents_') and cand_src != 'google_patents_http_404'):
                     break
                 if not raw_page:
                     continue

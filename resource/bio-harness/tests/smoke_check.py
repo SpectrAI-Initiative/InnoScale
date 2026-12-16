@@ -14,6 +14,7 @@ PY_FILES = [
     HARNESS_DIR / "deepseek_search_mcp.py",
     HARNESS_DIR / "sitecustomize.py",
     HARNESS_DIR / "pylib" / "imgfit.py",
+    HARNESS_DIR / "stage-case.py",
 ]
 
 FORBIDDEN_EXTS = {".so", ".pyc", ".pyd", ".whl", ".dll", ".exe", ".gz", ".zip"}
@@ -66,7 +67,7 @@ def main() -> int:
     print(f"[CHECK] py_compile verified {len(PY_FILES)} Python modules")
 
     # 2. Validate JSON configs & all 4 showcase cases (inputs, outputs, assets, trajectories)
-    for jf in [HARNESS_DIR / "opencode.json", HARNESS_DIR / "variant.json"]:
+    for jf in [HARNESS_DIR / "opencode.json", HARNESS_DIR / "harness-config.json", HARNESS_DIR / "variant.json"]:
         try:
             json.loads(jf.read_text(encoding="utf-8"))
         except Exception as e:

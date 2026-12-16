@@ -34,7 +34,10 @@
 resource/bio-harness/
 ├── README.md                    # 本说明文档
 ├── AGENTS.md                    # 领域中立科研协议与研究方法论（0 基准泄露词）
-├── opencode.json                # 多模型 OpenCode 配置（DeepSeek / Qwen4 / Qwen3.6 + bioeval/verifier + 7 插件）
+├── opencode.json                # 多模型 OpenCode 便携模板（DeepSeek / Qwen4 / Qwen3.6 + bioeval/verifier + 8 插件 + websearch: tinyfish）
+├── harness-config.json          # 运行时镜像主配置模板（/opt/innoscale/bio-harness/harness-config.json，与 v2.4.3-bio14 一致）
+├── search-note.md               # 容器启动时注入的通用检索说明
+├── stage-case.py                # 展示案例只读 input/ 部署脚本
 ├── variant.json                 # Harness 文件映射与环境变量元数据
 ├── requirements.txt             # Python 依赖清单（替代原 30MB 预编译轮子）
 ├── bio_tools.py                 # 科研工具集（克隆仿真/引物核验/PDF渲染/图像放大/条带增强/OA文献/专利/数据库）
@@ -43,13 +46,14 @@ resource/bio-harness/
 ├── pylib/
 │   └── imgfit.py                # 自研高分辨率图像自适应缩放工具
 ├── plugins/                     # 7 个 OpenCode Server 插件
-│   ├── bench-guard/index.js     # 防基准检索与安全隔离
+│   ├── bench-guard/index.js     # 路径规范化答案目录防护 + 公开 benchmark 裸查拦截 + TLS 安全隔离
 │   ├── budget-guard/index.js    # 两阶段动态预算护航（finalize/lock/subagent 门控 + sawSubagentSinceLastPrimary 防误锁）
 │   ├── flatten-alpha/index.js   # RGBA 透明通道扁平化（防止视觉模型误读透明图）
 │   ├── img-fit/index.js         # 大图分辨率自动适配
 │   ├── pdf-guard/index.js       # 禁止盲读 PDF，强制 300-DPI 渲染与结构化提取
 │   ├── search-guard/index.js    # 检索结果清洗与长度截断保护
-│   └── seq-options/index.js     # 复杂多选逐项锁定 + 三层盲审隔离（防主代理结论串味 verifier）
+│   ├── seq-options/index.js     # 复杂多选逐项锁定 + 三层盲审隔离（防主代理结论串味 verifier）
+│   └── sync-subagent/index.js   # 同步阻塞 subagent 包装（确保主代理等待 verifier 返回后再收尾）
 ├── tests/
 │   ├── test_plugins.mjs         # Node.js 插件行为单测（6 套测试，含防误锁与零泄露审计）
 │   └── smoke_check.py           # Python 语法、JSON Schema、轨迹完整性与脱敏自检
@@ -101,6 +105,16 @@ if isinstance(payload.get("tools"), list) and len(payload["tools"]) == 0:
     payload.pop("tools", None)
     payload.pop("tool_choice", None)
 ```
+
+---
+
+### 镜像同步说明（`v2.4.3-bio14`）
+
+本目录当前与运行时镜像 `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio14` 保持同步：
+- **P0 收尾同步与兜底**：新增 `plugins/sync-subagent/index.js` 同步阻塞等待 `verifier` 子会话返回，并在 `AGENTS.md` 补充 `verifier` 超时/被拒时的主代理自检提交兜底条款。
+- **P1 路径规范化答案防护**：`plugins/bench-guard/index.js` 对工具路径与复合 shell `cd` 命令做 POSIX 绝对路径规范化，仅放行 `input/` 前缀。
+- **P2 检索策略与依赖**：采用方案 A 保留 `websearch: {"provider": "tinyfish"}` 并拦截裸公开 benchmark 关键词检索；容器启动时 `innoscale-opencode-entrypoint` 由 `harness-config.json` 渲染 `/etc/opencode/opencode.json`，并在未配置 `DEEPSEEK_SEARCH_API_KEY` 时移除 `mcp.servers.deepseek`（因此运行时 `/etc/opencode/opencode.json` 为 `websearch: {"provider": "tinyfish"}` 且 `mcp.servers` 为空）；`requirements.txt` 与镜像均预装 `pydna==5.5.16`。
+- **P3 专利检索顺序与熔断**：`bio_tools.py` 外部检索优先使用 `SureChEMBL` → `data.epo.org` / `api.patentsview.org` → Google，并增加 3s 连接超时与 503/超时单命令熔断。
 
 ---
 
