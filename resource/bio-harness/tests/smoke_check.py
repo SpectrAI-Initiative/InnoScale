@@ -29,19 +29,19 @@ FORBIDDEN_PATTERNS = [
     ("internal_cluster", re.compile(r"\b(?:sensecore|pjlab|bio-smg)\b", re.I)),
     ("secret_sk_key", re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b")),
     ("inline_base64_img", re.compile(r"data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]{64,}")),
-    ("raw_case_uuid", re.compile(
-        r"61e4b666-1ee5-4046-b304-d57e183c8593|"
-        r"42c84f01-44e3-49bc-b0e0-e1c5c6a4971d|"
-        r"2d43e3f1-245e-45f1-a46d-94f7655ebc00|"
-        r"65443aa5-dbf7-4d12-9f41-9f23b16783e0"
-    )),
 ]
 
 EXPECTED_CASES = [
-    "case-01-cloning",
-    "case-02-protocol",
-    "case-03-multimodal-see",
-    "case-04-patent",
+    "T01_lab_seqqa2_gibson_retrieve",
+    "T02_lab_seqqa2_complexity_inject",
+    "T03_lab_cloning_goldengate_file",
+    "T04_lab_protocolqa2_pdf_file",
+    "T05_lab_patentqa_inject",
+    "T06_lab_litqa3_inject",
+    "T07_see_biophysics_single",
+    "T08_see_molcell_rgba_multi",
+    "T09_see_immunology_5opt_rgba",
+    "T10_see_structbio_blot_multi",
 ]
 
 
@@ -49,7 +49,11 @@ def is_allowed_case_input_binary(rel_posix: str, suffix: str) -> bool:
     if suffix.lower() not in ALLOWED_INPUT_BINARY_EXTS:
         return False
     parts = rel_posix.split("/")
-    return len(parts) == 4 and parts[0] == "cases" and parts[1] in EXPECTED_CASES and parts[2] == "input"
+    if len(parts) == 4 and parts[0] == "cases" and parts[1] in EXPECTED_CASES and parts[2] == "input":
+        return True
+    if len(parts) == 5 and parts[0] == "cases" and parts[1] in EXPECTED_CASES and parts[2] == "input" and parts[3] == "images":
+        return True
+    return False
 
 
 def main() -> int:
@@ -66,67 +70,74 @@ def main() -> int:
             errors.append(f"py_compile failed for {pf.name}: {e}")
     print(f"[CHECK] py_compile verified {len(PY_FILES)} Python modules")
 
-    # 2. Validate JSON configs & all 4 showcase cases (inputs, outputs, assets, trajectories)
-    for jf in [HARNESS_DIR / "opencode.json", HARNESS_DIR / "harness-config.json", HARNESS_DIR / "variant.json"]:
+    # 2. Validate JSON configs & all 10 representative cases
+    for jf in [
+        HARNESS_DIR / "opencode.json",
+        HARNESS_DIR / "harness-config.json",
+        HARNESS_DIR / "variant.json",
+        HARNESS_DIR / "cases" / "cases_manifest.json",
+    ]:
         try:
             json.loads(jf.read_text(encoding="utf-8"))
         except Exception as e:
             errors.append(f"Invalid JSON in {jf.name}: {e}")
 
+    for meta_md in ("README.md", "eval_10_samples.md"):
+        mp = HARNESS_DIR / "cases" / meta_md
+        if not mp.exists() or mp.stat().st_size == 0:
+            errors.append(f"Missing or empty cases/{meta_md}")
+
+    manifest_path = HARNESS_DIR / "cases" / "cases_manifest.json"
+    manifest_by_id = {}
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_ids = [item.get("case_id") for item in manifest if isinstance(item, dict)]
+        if manifest_ids != EXPECTED_CASES:
+            errors.append(f"cases_manifest.json case_ids mismatch: got {manifest_ids}")
+        for item in manifest:
+            if isinstance(item, dict) and item.get("case_id"):
+                manifest_by_id[item["case_id"]] = item
+
     for cid in EXPECTED_CASES:
         cdir = HARNESS_DIR / "cases" / cid
         for req_rel in (
-            "README.md",
-            "trajectory.md",
-            "trajectory.json",
             "input/prompt.txt",
-            "output/v65_answer.md",
-            "output/v0_baseline_answer.md",
+            "eval_only/ground_truth.json",
+            "eval_only/v0_baseline_answer.md",
+            "eval_only/v65_answer.md",
         ):
             fp = cdir / req_rel
             if not fp.exists() or fp.stat().st_size == 0:
                 errors.append(f"Missing or empty case file: cases/{cid}/{req_rel}")
 
-        tpath = cdir / "trajectory.json"
-        if tpath.exists():
+        gt_path = cdir / "eval_only" / "ground_truth.json"
+        if gt_path.exists():
             try:
-                t = json.loads(tpath.read_text(encoding="utf-8"))
-                turns = t.get("turns") or []
-                prompt_s = t.get("prompt") or ""
-                if len(turns) < 10:
-                    errors.append(f"{cid}: expected long-horizon >=10 turns, got {len(turns)}")
-                if "[truncated" in prompt_s:
-                    errors.append(f"{cid}: trajectory.json prompt MUST NOT be truncated")
-                if not t.get("final_answer"):
-                    errors.append(f"{cid}: missing final_answer")
-                if not any(x.get("tool_calls") for x in turns):
-                    errors.append(f"{cid}: no tool_calls found in turns")
-                if not any(x.get("reasoning") for x in turns):
-                    errors.append(f"{cid}: no reasoning trace found in turns")
-                for rel_in in t.get("input_files") or []:
-                    if not (cdir / rel_in).exists():
-                        errors.append(f"{cid}: declared input_file missing: {rel_in}")
-                print(
-                    f"[CHECK] {cid}: {len(turns)} turns "
-                    f"(pri={t['metrics']['primary_requests']}, ver={t['metrics']['verifier_requests']}), "
-                    f"prompt={len(prompt_s)} chars, inputs={len(t.get('input_files') or [])}, "
-                    f"traj={tpath.stat().st_size / 1024:.1f} KB"
-                )
+                json.loads(gt_path.read_text(encoding="utf-8"))
             except Exception as e:
-                errors.append(f"Invalid trajectory JSON in {cid}: {e}")
+                errors.append(f"Invalid ground_truth.json in {cid}: {e}")
 
-    # Verify specific required showcase input assets & magic bytes
-    c1_prompt = HARNESS_DIR / "cases" / "case-01-cloning" / "input" / "prompt.txt"
-    if c1_prompt.exists() and c1_prompt.stat().st_size < 70_000:
-        errors.append(f"case-01-cloning/input/prompt.txt expected >70KB untruncated, got {c1_prompt.stat().st_size}")
+        item = manifest_by_id.get(cid, {})
+        input_files = item.get("input_files") or []
+        for rel_in in input_files:
+            fp = cdir / "input" / rel_in
+            if not fp.exists() or fp.stat().st_size == 0:
+                errors.append(f"{cid}: declared input_file missing or empty: input/{rel_in}")
+        prompt_sz = (cdir / "input" / "prompt.txt").stat().st_size if (cdir / "input" / "prompt.txt").exists() else 0
+        print(f"[CHECK] {cid}: prompt={prompt_sz} B, inputs={len(input_files)}")
 
-    c2_pdf = HARNESS_DIR / "cases" / "case-02-protocol" / "input" / "protocol.pdf"
-    if not c2_pdf.exists() or c2_pdf.stat().st_size < 1_000_000 or not c2_pdf.read_bytes().startswith(b"%PDF-"):
-        errors.append("case-02-protocol/input/protocol.pdf missing, too small, or invalid PDF header")
+    # Verify required PDF/PNG magic bytes
+    t04_pdf = HARNESS_DIR / "cases" / "T04_lab_protocolqa2_pdf_file" / "input" / "protocol.pdf"
+    if not t04_pdf.exists() or not t04_pdf.read_bytes().startswith(b"%PDF-"):
+        errors.append("T04_lab_protocolqa2_pdf_file/input/protocol.pdf missing or invalid PDF header")
 
-    c3_png = HARNESS_DIR / "cases" / "case-03-multimodal-see" / "input" / "figure.png"
-    if not c3_png.exists() or c3_png.stat().st_size < 1_000_000 or not c3_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
-        errors.append("case-03-multimodal-see/input/figure.png missing, too small, or invalid PNG header")
+    for cid in EXPECTED_CASES[6:]:
+        pngs = list((HARNESS_DIR / "cases" / cid / "input" / "images").glob("*.png"))
+        if not pngs:
+            errors.append(f"{cid}: missing PNG under input/images/")
+        for png in pngs:
+            if not png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+                errors.append(f"{cid}: invalid PNG header in {png.name}")
 
     # 3. Recursive binary, size, and sanitization audit
     total_files = 0

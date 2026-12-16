@@ -1,0 +1,23 @@
+{
+  "case_id": "T05_lab_patentqa_inject",
+  "official_key": "labbench2/patentqa/inject/d121e564-e6e5-491d-a0fb-320644f6a034",
+  "bench": "labbench2",
+  "tag": "patentqa",
+  "mode": "inject",
+  "type": "",
+  "expected_output": "Amber",
+  "metadata": {
+    "id": "d121e564-e6e5-491d-a0fb-320644f6a034",
+    "tag": "patentqa",
+    "type": "",
+    "sources": [
+      "https://patents.google.com/patent/US11608503B2"
+    ],
+    "validator_params": {},
+    "answer_regex": ""
+  },
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

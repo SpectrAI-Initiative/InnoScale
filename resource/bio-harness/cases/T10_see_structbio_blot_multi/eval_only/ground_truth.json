@@ -1,0 +1,21 @@
+{
+  "case_id": "T10_see_structbio_blot_multi",
+  "official_key": "see/3952e917-3b54-4877-b239-d4baf37a9b70",
+  "bench": "see",
+  "id": "3952e917-3b54-4877-b239-d4baf37a9b70",
+  "subject_tags": [
+    "结构生物学",
+    "生物物理学"
+  ],
+  "answer": "ABC",
+  "options": [
+    "A. 结合配体的脱敏态跨膜段，展现出比开放态更为显著的螺旋扭曲与构象收紧。",
+    "B. 绿色的拮抗剂主要结合于受体亚基间的二聚化界面以维持孔道的稳定闭合。",
+    "C. 门控是由深蓝色分子进入$D1$与$D2$结构域深处裂口所产生的物理位移牵引导致的。",
+    "D. 激活态的复合物除了在结合域内侧裂隙包裹配体外，二聚体外围接触面上同样附着了调节分子。"
+  ],
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

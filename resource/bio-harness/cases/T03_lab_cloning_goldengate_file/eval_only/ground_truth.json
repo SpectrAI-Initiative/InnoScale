@@ -1,0 +1,26 @@
+{
+  "case_id": "T03_lab_cloning_goldengate_file",
+  "official_key": "labbench2/cloning/file/21e4def0-1c9f-4628-8724-81db65cdb7f8",
+  "bench": "labbench2",
+  "tag": "cloning",
+  "mode": "file",
+  "type": "golden-gate",
+  "expected_output": "",
+  "metadata": {
+    "id": "21e4def0-1c9f-4628-8724-81db65cdb7f8",
+    "tag": "cloning",
+    "type": "golden-gate",
+    "sources": [],
+    "validator_params": {},
+    "answer_regex": ""
+  },
+  "grading_mode": "cloning_simulation_sequence_match",
+  "target_sequence_file": "21e4def0-1c9f-4628-8724-81db65cdb7f8_assembled.fa",
+  "target_sequence_bytes": 4295,
+  "target_sequence_bp": 4166,
+  "reference_passing_protocol_file": "v65_answer.md",
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

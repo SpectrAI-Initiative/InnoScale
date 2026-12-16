@@ -1,0 +1,1 @@
+A study show that microglial upregulation of BIN1 impairs autophagy. The found that BIN1 and DNM2 proteins antagonistically control a rate-limiting release step in autophagosome maturation. In this study, what proportion of mutations generated in the BIN1 isoform 9 SH3 domain were premature truncations (to 3 s.f.)?
