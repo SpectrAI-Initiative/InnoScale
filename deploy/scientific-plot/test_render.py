@@ -2,9 +2,10 @@ import csv
 import unittest
 from pathlib import Path
 
+from matplotlib.figure import Figure
 from pydantic import ValidationError
 
-from render import MAX_ROWS, PlotRequest, render
+from render import MAX_ROWS, PlotRequest, draw_hr, render
 
 
 SAMPLE = Path(__file__).with_name("sample-request.json")
@@ -58,6 +59,27 @@ class PlotRenderTests(unittest.TestCase):
         data = "time,value\n" + "\n".join(f"group-{index},1" for index in range(7))
         with self.assertRaisesRegex(ValueError, "groups are supported"):
             render(numeric_plot(data, kind="box"), "png")
+
+    def test_hr_uses_astronomical_axes_and_draws_tracks_in_input_order(self) -> None:
+        plot = numeric_plot(
+            "time,value,path\n8000,12,\n5800,1,example\n4700,56,example\n5200,20,example\n",
+            kind="hr", track="path",
+        )
+        axis = Figure().subplots()
+        draw_hr(axis, plot)
+        self.assertTrue(axis.xaxis_inverted())
+        self.assertEqual(axis.get_yscale(), "log")
+        self.assertEqual(list(axis.lines[0].get_xdata()), [5800, 4700, 5200])
+        svg = render(plot, "svg")
+        self.assertIn(b"Observed stars", svg)
+        self.assertIn(b">10</text>", svg)
+        self.assertNotIn(b"mathdefault", svg)
+
+    def test_hr_rejects_invalid_log_data(self) -> None:
+        with self.assertRaisesRegex(ValueError, "luminosity"):
+            render(numeric_plot("time,value\n5600,0\n", kind="hr"), "png")
+        with self.assertRaisesRegex(ValidationError, "tracks"):
+            numeric_plot("time,value\n1,2\n", track="value")
 
 
 if __name__ == "__main__":
