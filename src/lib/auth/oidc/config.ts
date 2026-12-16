@@ -164,11 +164,25 @@ export function isKeycloakMode(): boolean {
   return provider === "keycloak";
 }
 
+/**
+ * Browser-facing Keycloak realm base for logout / authorize.
+ * Prefer AUTH_OIDC_AUTHORIZE_URL so pre* can keep logout on the same origin as
+ * the SPA (/auth proxy) while AUTH_OIDC_ISSUER stays the token `iss`
+ * (https://innoscale.cn/auth/realms/...).
+ */
+export function keycloakBrowserRealmBase(config: OidcConfig): string {
+  const authorize = config.endpoints?.authorization?.trim();
+  if (authorize) {
+    return authorize.replace(/\/protocol\/openid-connect\/auth\/?$/, "");
+  }
+  return config.issuer.replace(/\/$/, "");
+}
+
 export function keycloakLogoutUrl(): string | null {
   if (!isKeycloakMode()) return null;
   const config = getOidcConfig();
   if (!config) return null;
-  const url = new URL(`${config.issuer.replace(/\/$/, "")}/protocol/openid-connect/logout`);
+  const url = new URL(`${keycloakBrowserRealmBase(config)}/protocol/openid-connect/logout`);
   url.searchParams.set("client_id", config.clientId);
   url.searchParams.set("state", "innoscale-signed-out");
   url.searchParams.set("post_logout_redirect_uri", `${new URL(config.redirectUri).origin}/login`);
