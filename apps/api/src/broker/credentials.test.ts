@@ -48,6 +48,17 @@ describe("sandbox credentials", () => {
     expect(env.OPENCODE_PASSWORD).toBe(sandboxPassword("pw-secret", "sbx_a"));
   });
 
+  it("isolates the same sandbox and user IDs under separate pre-release keys", () => {
+    const sandbox = { id: "sbx_shared", userId: "u1", createdAt: new Date(NOW).toISOString() };
+    const pre2 = createSandboxCredentials({ relayKey: "r2", opencodePassword: "p2" })!.envFor(sandbox);
+    const pre3 = createSandboxCredentials({ relayKey: "r3", opencodePassword: "p3" })!.envFor(sandbox);
+    expect(verifyRelayToken("r2", pre2.INNOSCALE_RELAY_KEY, NOW)?.sid).toBe(sandbox.id);
+    expect(verifyRelayToken("r3", pre3.INNOSCALE_RELAY_KEY, NOW)?.sid).toBe(sandbox.id);
+    expect(verifyRelayToken("r3", pre2.INNOSCALE_RELAY_KEY, NOW)).toBeNull();
+    expect(verifyRelayToken("r2", pre3.INNOSCALE_RELAY_KEY, NOW)).toBeNull();
+    expect(pre2.OPENCODE_SERVER_PASSWORD).not.toBe(pre3.OPENCODE_SERVER_PASSWORD);
+  });
+
   it("is absent without keys and defaults to a one-day lifetime", () => {
     expect(createSandboxCredentials({})).toBeUndefined();
     expect(createSandboxCredentials({ relayKey: "k" })!.ttlSec).toBe(86400);
