@@ -46,6 +46,20 @@ describe("MemorySandboxStore control plane scope", () => {
     expect(await pre.countByStatus(["bound"], "u1")).toBe(1);
   });
 
+  it("only lists quota candidates in the requesting pre-release environment", async () => {
+    const shared = new Map<string, SandboxRecord>();
+    const pre2 = new MemorySandboxStore("pre2", shared);
+    const pre3 = new MemorySandboxStore("pre3", shared);
+    await pre2.insert(record({ id: "sbx_2", sessionId: "same", controlPlane: "pre2" }));
+    await pre3.insert(record({ id: "sbx_3", sessionId: "same", controlPlane: "pre3" }));
+
+    expect(await pre2.listByUser("u1")).toMatchObject([{ id: "sbx_2" }]);
+    expect(await pre3.listByUser("u1")).toMatchObject([{ id: "sbx_3" }]);
+    await pre2.update("sbx_2", { status: "paused" });
+    expect(await pre2.listByUser("u1")).toEqual([]);
+    expect(await pre3.listByUser("u1")).toMatchObject([{ id: "sbx_3" }]);
+  });
+
   it("does not update or reclaim another control plane's row by id", async () => {
     const shared = new Map<string, SandboxRecord>();
     const prod = new MemorySandboxStore("prod", shared);
