@@ -19,6 +19,7 @@ import {
   ACTIVE_STATUSES,
   LIVE_STATUSES,
   type CheckpointHooks,
+  type CheckpointTarget,
   type EnsureInput,
   type EnsureResult,
   type LoadedCheckpoint,
@@ -798,7 +799,27 @@ export class SandboxBroker {
       updatedAt: nowIso,
     });
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
+    if (input.reason === "session_closed" && checkpointId === null) {
+      await this.purgeSessionSnapshot({
+        userId: record.userId,
+        workspaceId: record.workspaceId,
+        sessionId: record.sessionId,
+      });
+    }
     return { sandboxId: record.id, status: "terminated", checkpointId };
+  }
+
+  /** Free any provider-native snapshot held for a closed/deleted session (best-effort, never blocks delete). */
+  async purgeSessionSnapshot(target: CheckpointTarget): Promise<void> {
+    if (!this.checkpoints?.purgeProviderState) return;
+    try {
+      await this.checkpoints.purgeProviderState(target);
+    } catch (error) {
+      this.log.warn("failed to purge session snapshot", {
+        sessionId: target.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Checkpoint, then stop the instance but keep its disk for a quick resume. */
@@ -1007,7 +1028,11 @@ export class SandboxBroker {
       return null;
     }
     try {
-      const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "pre_reclaim" });
+      const { checkpointId } = await this.checkpoints.checkpoint({
+        record,
+        reason: "pre_reclaim",
+        skipProviderSnapshot: reason === "session_closed",
+      });
       await this.event("checkpoint_ok", record.id, record.userId, record.sessionId, { checkpointId, reason });
       return checkpointId;
     } catch (error) {
@@ -1020,6 +1045,7 @@ export class SandboxBroker {
       });
       this.log.error("checkpoint before reclaim failed", { sandboxId: record.id, reason, force, message });
       if (!force) {
+        if (error instanceof SandboxCheckpointError) throw error;
         throw new SandboxCheckpointError(
           "The sandbox was kept because its checkpoint failed. Retry, or force the release.",
           error,
@@ -1259,6 +1285,13 @@ export class SandboxBroker {
         releaseReason: reason,
         updatedAt: nowIso,
       });
+      if (reason === "session_closed") {
+        await this.purgeSessionSnapshot({
+          userId: record.userId,
+          workspaceId: record.workspaceId,
+          sessionId: record.sessionId,
+        });
+      }
       await this.event("released", record.id, record.userId, record.sessionId, { reason, why });
       return;
     }

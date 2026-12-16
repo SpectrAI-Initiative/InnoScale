@@ -11,6 +11,7 @@ import {
   SandboxOwnershipError,
   SandboxProviderError,
   SandboxQuotaExceededError,
+  SandboxSnapshotQuotaError,
 } from "./errors";
 import { createSandboxCredentials, verifyRelayToken } from "./credentials";
 import { FakeSandboxProvider } from "./providers/fake";
@@ -753,5 +754,46 @@ describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
     await expect(store.get(ensured.sandboxId)).resolves.toMatchObject({ status: "failed" });
     await expect(store.listByUser("u1")).resolves.toEqual([]);
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(false);
+  });
+});
+
+describe("U59 snapshot savings & quota preservation", () => {
+  it("passes skipProviderSnapshot=true when releasing for session_closed and purges paused snapshots", async () => {
+    const checkpoint = vi.fn(async () => ({ checkpointId: "cp_1" }));
+    const purgeProviderState = vi.fn(async () => {});
+    const checkpoints: CheckpointHooks = { checkpoint, purgeProviderState };
+    const { broker } = setup({}, { checkpoints });
+
+    await broker.ensure(req("u1", "s-live"));
+    await broker.release({ sessionId: "s-live", reason: "session_closed" });
+    expect(checkpoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: "pre_reclaim",
+        skipProviderSnapshot: true,
+      }),
+    );
+
+    await broker.ensure(req("u1", "s-paused"));
+    await broker.pause({ sessionId: "s-paused", reason: "idle_ttl" });
+    await broker.release({ sessionId: "s-paused", reason: "session_closed" });
+    expect(purgeProviderState).toHaveBeenCalledWith({
+      userId: "u1",
+      workspaceId: "ws-u1",
+      sessionId: "s-paused",
+    });
+  });
+
+  it("preserves SandboxSnapshotQuotaError (sandbox_snapshot_quota_exceeded) through checkpointGate", async () => {
+    const checkpoints: CheckpointHooks = {
+      checkpoint: vi.fn(async () => {
+        throw new SandboxSnapshotQuotaError();
+      }),
+    };
+    const { broker } = setup({}, { checkpoints });
+    await broker.ensure(req("u1", "s-quota"));
+
+    const err = await broker.release({ sessionId: "s-quota", reason: "idle_ttl" }).catch((e) => e);
+    expect(err).toBeInstanceOf(SandboxSnapshotQuotaError);
+    expect(err).toMatchObject({ code: "sandbox_snapshot_quota_exceeded", httpStatus: 409 });
   });
 });

@@ -7,7 +7,7 @@ import { ColdHistoryView, OpencodeChat } from "./opencode-chat";
 
 const fetchAgentSessionDetailMock = vi.fn<(workspaceId: string, sessionId: string) => Promise<AgentSessionDetail>>();
 const updateAgentSessionPreferencesMock = vi.fn<
-  (workspaceId: string, sessionId: string, prefs: { model?: string; agentMode?: string }) => Promise<unknown>
+  (workspaceId: string, sessionId: string, prefs: { model?: string; agentMode?: string; draft?: string }) => Promise<unknown>
 >();
 const useSkillsMock = vi.fn<() => { skills: Skill[]; isLoading: boolean; error: unknown; mutate: ReturnType<typeof vi.fn> }>(() => ({
   skills: [],
@@ -22,7 +22,7 @@ vi.mock("@/lib/agent/agent-history-client", () => ({
   updateAgentSessionPreferences: (
     workspaceId: string,
     sessionId: string,
-    prefs: { model?: string; agentMode?: string },
+    prefs: { model?: string; agentMode?: string; draft?: string },
   ) => updateAgentSessionPreferencesMock(workspaceId, sessionId, prefs),
 }));
 
@@ -84,6 +84,7 @@ beforeEach(() => {
     mutate: vi.fn(),
   });
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 afterEach(() => {
@@ -1269,5 +1270,149 @@ describe("OpencodeChat lifecycle edges (U31, U44)", () => {
         ]),
       );
     });
+  });
+
+  it("U50: auto-converts >=20k paste into a text attachment and sends it as a file attachment", async () => {
+    fetchAgentSessionDetailMock.mockResolvedValue(emptyDetail("prod_u50_paste"));
+    const promptBodies: Array<{ text?: string; files?: Array<{ uri?: string; mime?: string; name?: string }> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/prompt")) {
+          const parsed = JSON.parse(String(init?.body ?? "{}"));
+          promptBodies.push(parsed);
+          return new Response(JSON.stringify({ id: "u_paste" }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/message")) {
+          return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }),
+    );
+
+    renderChat("prod_u50_paste", "oc_u50_paste");
+    await screen.findByTestId("opencode-chat");
+    const box = screen.getByTestId("oc-composer-input") as HTMLTextAreaElement;
+
+    const pasted22k = "P".repeat(22_000);
+    fireEvent.paste(box, {
+      clipboardData: {
+        items: [],
+        getData: (type: string) => (type === "text/plain" ? pasted22k : ""),
+      },
+    });
+
+    const att = await screen.findByTestId("oc-text-attachment");
+    expect(att.textContent).toContain("22,000");
+    expect(box.value).toBe("");
+
+    fireEvent.click(screen.getByTestId("oc-send-btn"));
+    await waitFor(() => expect(promptBodies).toHaveLength(1));
+    expect(promptBodies[0].text).toBe("请阅读并分析附件内容");
+    expect(promptBodies[0].files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          mime: "text/plain",
+          name: expect.stringMatching(/\.txt$/),
+          uri: expect.stringMatching(/^data:text\/plain;charset=utf-8;base64,/),
+        }),
+      ]),
+    );
+    expect(screen.getByTestId("oc-message-file")).toBeTruthy();
+  });
+
+  it("U50: shows length warning at >=20k chars, over-limit state >100k, and converts via button", async () => {
+    fetchAgentSessionDetailMock.mockResolvedValue(emptyDetail("prod_u50_hint"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/message")) {
+          return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }),
+    );
+
+    renderChat("prod_u50_hint", "oc_u50_hint");
+    await screen.findByTestId("opencode-chat");
+    const box = screen.getByTestId("oc-composer-input") as HTMLTextAreaElement;
+
+    fireEvent.change(box, { target: { value: "L".repeat(25_000) } });
+    const warnHint = await screen.findByTestId("oc-length-hint");
+    expect(warnHint.getAttribute("data-over-limit")).toBe("false");
+
+    fireEvent.change(box, { target: { value: "X".repeat(105_000) } });
+    expect(screen.getByTestId("oc-length-hint").getAttribute("data-over-limit")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("oc-convert-attachment-btn"));
+    expect((screen.getByTestId("oc-composer-input") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByTestId("oc-length-hint")).toBeNull();
+    expect(screen.getByTestId("oc-text-attachment").textContent).toContain("105,000");
+  });
+
+  it("U51: restores COS draft when local storage is empty, syncs storage events across tabs, and debounces/clears COS draft", async () => {
+    fetchAgentSessionDetailMock.mockResolvedValue({
+      ...emptyDetail("prod_u51_cos"),
+      draft: "COS_REMOTE_DRAFT",
+    });
+    const promptBodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/prompt")) {
+          promptBodies.push(String(init?.body ?? ""));
+          return new Response(JSON.stringify({ id: "u_draft_send" }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/message")) {
+          return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }),
+    );
+
+    renderChat("prod_u51_cos", "oc_u51_cos");
+    await screen.findByTestId("opencode-chat");
+    const box = screen.getByTestId("oc-composer-input") as HTMLTextAreaElement;
+
+    await waitFor(() => {
+      expect(box.value).toBe("COS_REMOTE_DRAFT");
+    });
+
+    // Simulate receiving an external storage event without echoing back into localStorage.
+    localStorage.removeItem("innoscale:chat-draft:prod_u51_cos");
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "innoscale:chat-draft:prod_u51_cos",
+          newValue: "TAB_B_DRAFT",
+        }),
+      );
+    });
+    expect(box.value).toBe("TAB_B_DRAFT");
+    expect(sessionStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBe("TAB_B_DRAFT");
+    expect(localStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBeNull();
+
+    fireEvent.change(box, { target: { value: "TYPED_SYNC_DRAFT" } });
+    await waitFor(
+      () => {
+        expect(updateAgentSessionPreferencesMock).toHaveBeenCalledWith("ws_1", "prod_u51_cos", {
+          draft: "TYPED_SYNC_DRAFT",
+        });
+      },
+      { timeout: 2500 },
+    );
+
+    fireEvent.click(screen.getByTestId("oc-send-btn"));
+    await waitFor(() => expect(promptBodies).toHaveLength(1));
+    await waitFor(() => {
+      expect(updateAgentSessionPreferencesMock).toHaveBeenCalledWith("ws_1", "prod_u51_cos", {
+        draft: "",
+      });
+    });
+    expect(localStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBeNull();
+    expect(sessionStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBeNull();
   });
 });

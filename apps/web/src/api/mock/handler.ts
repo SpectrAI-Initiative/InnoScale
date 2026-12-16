@@ -194,10 +194,12 @@ export function createMockApi(options: MockOptions = {}) {
   const degradedSessions = new Set<string>();
   /** COS L1 transcript backups (updated on release / quota_yield / mock control). */
   const cosTranscripts = new Map<string, MockMessage[]>();
-  /** Sandbox metadata per session for GET /api/sandbox/me and U2/U5/U7 assertions. */
+  /** Sandbox metadata per session for GET /api/sandbox/me and U2/U5/U7/U10/U12/U14 assertions. */
   const sandboxRecords = new Map<string, {
     sandboxId: string;
     sessionId: string;
+    userId: string;
+    credentialKeyId: string;
     status: "bound" | "busy" | "paused" | "terminated";
     status_detail: string | null;
     last_checkpoint_id: string | null;
@@ -209,6 +211,8 @@ export function createMockApi(options: MockOptions = {}) {
   let newSessionsCold = false;
   let quotaPolicy: "legacy" | "dynamic" = "legacy";
   let startMsOverride: number | null = null;
+  let platformRefusal: "capacity" | "circuit_open" | "disabled" | "timeout" | null = null;
+  let relayKeyGeneration = 1;
   let sandboxSeq = 0;
   /** Timers the running scenario has not fired yet, so a switch can cancel them. */
   const storyTimers = new Set<unknown>();
@@ -311,6 +315,15 @@ export function createMockApi(options: MockOptions = {}) {
     return sessionId;
   }
 
+  function ownerForSession(sessionId: string): string {
+    for (const [key, entry] of agentLists.entries()) {
+      if (!entry.sessions.some((s) => s.id === sessionId)) continue;
+      const sep = key.indexOf(":");
+      return sep >= 0 ? key.slice(0, sep) : MOCK_USER.id;
+    }
+    return currentUser.id;
+  }
+
   function isSessionBusy(sessionId: string): boolean {
     return forcedBusy.has(sessionId) || gateway.isBusy(`oc_${sessionId}`);
   }
@@ -333,6 +346,8 @@ export function createMockApi(options: MockOptions = {}) {
     sandboxRecords.set(sessionId, {
       sandboxId,
       sessionId,
+      userId: existing?.userId ?? ownerForSession(sessionId),
+      credentialKeyId: existing?.credentialKeyId ?? `rk_v${relayKeyGeneration}`,
       status: pause ? "paused" : "terminated",
       status_detail: existing?.status_detail ?? null,
       last_checkpoint_id: checkpointId,
@@ -447,6 +462,8 @@ export function createMockApi(options: MockOptions = {}) {
       sandboxRecords.set(sessionId, {
         sandboxId: `sbx_${++sandboxSeq}`,
         sessionId,
+        userId: existing?.userId ?? ownerForSession(sessionId),
+        credentialKeyId: `rk_v${relayKeyGeneration}`,
         status: "bound",
         status_detail: existing?.status_detail ?? null,
         last_checkpoint_id: existing?.last_checkpoint_id ?? null,
@@ -555,6 +572,27 @@ export function createMockApi(options: MockOptions = {}) {
       default:
         if (isCold(sessionId)) {
           if (!wantsSandbox) return json(200, runtimeBody(sessionId, { state: "cold", opencodeSessionId: null }));
+          if (platformRefusal === "capacity") {
+            auditEvents.push({ type: "platform_refused", sessionId, detail: "sandbox_capacity" });
+            return error(503, "No sandbox capacity is available right now. Try again shortly.", "sandbox_capacity");
+          }
+          if (platformRefusal === "circuit_open") {
+            auditEvents.push({ type: "platform_refused", sessionId, detail: "sandbox_circuit_open" });
+            return error(
+              503,
+              "Sandbox creation is temporarily paused after repeated failures. Try again shortly.",
+              "sandbox_circuit_open",
+              { retryAfterSec: 30 },
+            );
+          }
+          if (platformRefusal === "disabled") {
+            auditEvents.push({ type: "platform_refused", sessionId, detail: "sandbox_disabled" });
+            return error(503, "Agent sandboxes are disabled on this deployment", "sandbox_disabled");
+          }
+          if (platformRefusal === "timeout") {
+            auditEvents.push({ type: "platform_refused", sessionId, detail: "timeout" });
+            return error(504, "Sandbox creation timed out before becoming ready", "timeout");
+          }
           if (quotaPolicy === "dynamic") {
             const activeIds = [...new Set([...running, ...startingUntil.keys()])].filter((id) => id !== sessionId);
             if (activeIds.length >= 2) {
@@ -691,22 +729,32 @@ export function createMockApi(options: MockOptions = {}) {
       const value = list(params.workspaceId);
       const target = value.sessions.find((item) => item.id === params.sessionId);
       if (!target) return error(404, "Session not found");
-      const body = (request.body ?? {}) as { name?: string; model?: string; agentMode?: string };
+      const body = (request.body ?? {}) as { name?: string; model?: string; agentMode?: string; draft?: string };
       let changed = false;
+      let touchedOrder = false;
       if (typeof body.name === "string" && body.name.trim()) {
         target.name = body.name.trim();
         changed = true;
+        touchedOrder = true;
       }
       if (typeof body.model === "string" && body.model.trim()) {
         target.model = body.model.trim();
         changed = true;
+        touchedOrder = true;
       }
       if (typeof body.agentMode === "string" && body.agentMode.trim()) {
         target.agentMode = body.agentMode.trim();
         changed = true;
+        touchedOrder = true;
+      }
+      if (typeof body.draft === "string") {
+        const clipped = body.draft.slice(0, 16_000);
+        if (clipped.trim()) target.draft = clipped;
+        else delete target.draft;
+        changed = true;
       }
       if (!changed) return error(400, "Nothing to update");
-      target.updatedAt = new Date(now()).toISOString();
+      if (touchedOrder) target.updatedAt = new Date(now()).toISOString();
       return json(200, { sessions: value.sessions, activeSessionId: value.activeSessionId });
     }),
     compile("DELETE", `${collection}/:sessionId`, (params) => {
@@ -738,6 +786,10 @@ export function createMockApi(options: MockOptions = {}) {
       });
     }),
     compile("POST", "/api/sandbox/sessions/:sessionId/release", (params) => {
+      const existing = sandboxRecords.get(params.sessionId);
+      if (!existing || existing.userId !== currentUser.id) {
+        return error(404, "Sandbox not found", "sandbox_not_found");
+      }
       const released = releaseSandboxInternal(params.sessionId, "user", false);
       return json(200, {
         ok: true,
@@ -748,10 +800,12 @@ export function createMockApi(options: MockOptions = {}) {
       });
     }),
     compile("GET", "/api/sandbox/me", () => {
-      const listOut = [...sandboxRecords.values()].map((rec) => ({
-        ...rec,
-        status: isSessionBusy(rec.sessionId) && rec.status === "bound" ? "busy" : rec.status,
-      }));
+      const listOut = [...sandboxRecords.values()]
+        .filter((rec) => rec.userId === currentUser.id)
+        .map((rec) => ({
+          ...rec,
+          status: isSessionBusy(rec.sessionId) && rec.status === "bound" ? "busy" : rec.status,
+        }));
       return json(200, { sandboxes: listOut });
     }),
     compile("GET", "/api/mock/state", () =>
@@ -763,6 +817,8 @@ export function createMockApi(options: MockOptions = {}) {
         forcedBusy: [...forcedBusy],
         quotaPolicy,
         newSessionsCold,
+        platformRefusal,
+        relayKeyGeneration,
         auditEvents,
         sandboxes: [...sandboxRecords.values()],
       }),
@@ -787,6 +843,8 @@ export function createMockApi(options: MockOptions = {}) {
         sandboxRecords.clear();
         auditEvents.length = 0;
         ensureCount = 0;
+        platformRefusal = null;
+        relayKeyGeneration = 1;
         sandboxSeq = 0;
         overrideScenario = null;
         gateway.resetAll();
@@ -833,6 +891,8 @@ export function createMockApi(options: MockOptions = {}) {
           sandboxRecords.set(sid, {
             sandboxId: existing?.sandboxId ?? `sbx_${++sandboxSeq}`,
             sessionId: sid,
+            userId: existing?.userId ?? ownerForSession(sid),
+            credentialKeyId: existing?.credentialKeyId ?? `rk_v${relayKeyGeneration}`,
             status: existing?.status ?? "paused",
             status_detail: "restore_degraded: mock corrupted checkpoint",
             last_checkpoint_id: existing?.last_checkpoint_id ?? null,
@@ -924,6 +984,8 @@ export function createMockApi(options: MockOptions = {}) {
         sandboxRecords.set(sid, {
           sandboxId: newSandboxId,
           sessionId: sid,
+          userId: existing?.userId ?? ownerForSession(sid),
+          credentialKeyId: existing?.credentialKeyId ?? `rk_v${relayKeyGeneration}`,
           status: "bound",
           status_detail: existing?.status_detail ?? null,
           last_checkpoint_id: existing?.last_checkpoint_id ?? `chk_${sid}_${sandboxSeq}`,
@@ -931,6 +993,59 @@ export function createMockApi(options: MockOptions = {}) {
         });
         auditEvents.push({ type: "credentials_rotated", sessionId: sid, detail: `${oldSandboxId}->${newSandboxId}` });
         return json(200, { ok: true, oldSandboxId, newSandboxId });
+      }
+      if (action === "kill_sandbox") {
+        const sid = String(body.sessionId ?? "");
+        if (!sid) return error(400, "sessionId is required");
+        exportCos(sid);
+        const existing = sandboxRecords.get(sid);
+        const oldSandboxId = existing?.sandboxId ?? null;
+        if (existing) {
+          existing.status = "terminated";
+          existing.status_detail = "provider_drift: container killed";
+          existing.releaseReason = "provider_drift";
+        } else {
+          sandboxRecords.set(sid, {
+            sandboxId: `sbx_${++sandboxSeq}`,
+            sessionId: sid,
+            userId: ownerForSession(sid),
+            credentialKeyId: `rk_v${relayKeyGeneration}`,
+            status: "terminated",
+            status_detail: "provider_drift: container killed",
+            last_checkpoint_id: null,
+            releaseReason: "provider_drift",
+          });
+        }
+        forcedBusy.delete(sid);
+        running.delete(sid);
+        continued.delete(sid);
+        startingUntil.delete(sid);
+        coldSessions.add(sid);
+        gateway.stopAll();
+        auditEvents.push({ type: "sandbox_killed", sessionId: sid, detail: oldSandboxId ?? undefined });
+        return json(200, { ok: true, sessionId: sid, oldSandboxId });
+      }
+      if (action === "set_platform_refusal") {
+        const mode = body.mode;
+        platformRefusal =
+          mode === "capacity" || mode === "circuit_open" || mode === "disabled" || mode === "timeout"
+            ? mode
+            : null;
+        return json(200, { ok: true, mode: platformRefusal });
+      }
+      if (action === "rotate_relay_key") {
+        const prevKeyId = `rk_v${relayKeyGeneration}`;
+        relayKeyGeneration += 1;
+        const nextKeyId = `rk_v${relayKeyGeneration}`;
+        const liveIds = [...new Set([...running, ...startingUntil.keys()])];
+        const recycled: string[] = [];
+        for (const sid of liveIds) {
+          releaseSandboxInternal(sid, "relay_key_rotated", false);
+          auditEvents.push({ type: "relay_key_rotated", sessionId: sid, detail: `${prevKeyId}->${nextKeyId}` });
+          recycled.push(sid);
+        }
+        gateway.stopAll();
+        return json(200, { ok: true, relayKeyGeneration, credentialKeyId: nextKeyId, recycled });
       }
       if (action === "set_degraded") {
         const sid = String(body.sessionId ?? "");

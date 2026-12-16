@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   order: [] as string[],
   deleteWorkspaceHistory: vi.fn(async (ownerUserId: string, workspaceId: string) => {
     mocks.order.push(`cos:${ownerUserId}:${workspaceId}`);
-    return { deletedSessionIds: [] };
+    return { deletedSessionIds: [] as string[] };
   }),
 }));
 
@@ -198,7 +198,14 @@ describe("product workspace routes", () => {
       mocks.order.push(`broker:${workspaceId}`);
       return 1;
     });
-    memory.deps.sandboxBroker = { releaseAllForWorkspace } as unknown as SandboxBroker;
+    const purgeSessionSnapshot = vi.fn(async (target: { sessionId: string }) => {
+      mocks.order.push(`purge:${target.sessionId}`);
+    });
+    mocks.deleteWorkspaceHistory.mockImplementationOnce(async (ownerUserId: string, workspaceId: string) => {
+      mocks.order.push(`cos:${ownerUserId}:${workspaceId}`);
+      return { deletedSessionIds: ["ses_cold_1"] };
+    });
+    memory.deps.sandboxBroker = { releaseAllForWorkspace, purgeSessionSnapshot } as unknown as SandboxBroker;
 
     const server = await buildApp({
       config: loadConfig({
@@ -219,9 +226,14 @@ describe("product workspace routes", () => {
       expect(response.json()).toEqual({ success: true });
       expect(releaseAllForWorkspace).toHaveBeenCalledWith("ws-drop", "session_closed", "workspace deleted");
       expect(mocks.deleteWorkspaceHistory).toHaveBeenCalledWith("alice", "ws-drop");
+      expect(purgeSessionSnapshot).toHaveBeenCalledWith({
+        userId: "alice",
+        workspaceId: "ws-drop",
+        sessionId: "ses_cold_1",
+      });
       expect(memory.runtimeSessions.rows.has("ses_in_ws")).toBe(false);
       expect(memory.runtimeSessions.rows.has("ses_other_ws")).toBe(true);
-      expect(mocks.order).toEqual(["broker:ws-drop", "cos:alice:ws-drop", "db:delete"]);
+      expect(mocks.order).toEqual(["broker:ws-drop", "cos:alice:ws-drop", "purge:ses_cold_1", "db:delete"]);
     } finally {
       await server.close();
     }

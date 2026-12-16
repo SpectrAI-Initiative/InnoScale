@@ -230,17 +230,36 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
           />
         );
         break;
-      case "failed":
+      case "failed": {
+        const failedTitle =
+          runtime.code === "sandbox_capacity"
+            ? t("platformCapacityTitle")
+            : runtime.code === "sandbox_circuit_open"
+              ? t("platformCircuitOpenTitle")
+              : runtime.code === "sandbox_disabled"
+                ? t("platformDisabledTitle")
+                : t(runtime.interrupted ? "failedInterruptedTitle" : "failedTitle");
+        const failedBody =
+          runtime.code === "sandbox_capacity"
+            ? t("platformCapacityBody")
+            : runtime.code === "sandbox_circuit_open"
+              ? t("platformCircuitOpenBody")
+              : runtime.code === "sandbox_disabled"
+                ? t("platformDisabledBody")
+                : runtime.interrupted
+                  ? t("failedInterruptedBody")
+                  : undefined;
         content = (
           <RuntimeStatePanel
             kind="error"
-            title={t(runtime.interrupted ? "failedInterruptedTitle" : "failedTitle")}
-            body={runtime.interrupted ? t("failedInterruptedBody") : undefined}
+            title={failedTitle}
+            body={failedBody}
             detail={runtime.detail}
             action={retryAction()}
           />
         );
         break;
+      }
       case "app_loading":
         content = <RuntimeStatePanel kind="busy" title={t("appLoadingTitle", { pin: runtimePin ?? "—" })} />;
         break;
@@ -293,6 +312,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
       className="flex h-full min-w-0 flex-col overflow-hidden font-sans"
       data-testid="agent-runtime"
       data-agent-status={runtime.status}
+      data-runtime-code={runtime.code ?? ""}
       data-session-id={sessionId}
     >
       {banner && <ConnectionBanner reason={banner} />}

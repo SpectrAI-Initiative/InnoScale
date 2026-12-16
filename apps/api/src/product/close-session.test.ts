@@ -109,4 +109,27 @@ describe("closeProductSession", () => {
     ).resolves.toBeNull();
     expect(sessions.rows.has("ses_drop")).toBe(false);
   });
+
+  it("U59: purges leftover cloud snapshots when closing an already-cold session", async () => {
+    const sessions = store();
+    const release = vi.fn(async () => {
+      throw new SandboxNotFoundError();
+    });
+    const purgeSessionSnapshot = vi.fn(async () => {});
+    await expect(
+      closeProductSession({
+        userId: "alice",
+        workspaceId: "ws-1",
+        sessionId: "ses_drop",
+        broker: { release, purgeSessionSnapshot },
+        runtimeSessions: sessions,
+      }),
+    ).resolves.toBeNull();
+    expect(purgeSessionSnapshot).toHaveBeenCalledWith({
+      userId: "alice",
+      workspaceId: "ws-1",
+      sessionId: "ses_drop",
+    });
+    expect(sessions.rows.has("ses_drop")).toBe(false);
+  });
 });

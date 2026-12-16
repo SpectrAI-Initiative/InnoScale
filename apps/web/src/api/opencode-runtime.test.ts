@@ -290,5 +290,15 @@ describe("Billing and quota details", () => {
     expect(isRuntimeRefusal("failed")).toBe(false);
     expect(isRuntimeRefusal("timeout")).toBe(false);
     expect(isRuntimeRefusal("not_found")).toBe(false);
+    expect(isRuntimeRefusal("sandbox_capacity")).toBe(false);
+    expect(isRuntimeRefusal("sandbox_circuit_open")).toBe(false);
+    expect(isRuntimeRefusal("sandbox_disabled")).toBe(false);
+  });
+
+  it("U13: preserves platform refusal codes on 503 responses without misclassifying as user refusal", () => {
+    for (const code of ["sandbox_capacity", "sandbox_circuit_open", "sandbox_disabled"] as const) {
+      expect(classifyRuntimeError(new ApiError(503, "platform busy", { code }))).toBe(code);
+      expect(isRuntimeRefusal(code)).toBe(false);
+    }
   });
 });

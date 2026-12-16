@@ -1,4 +1,4 @@
-import { SandboxConfigError, SandboxProviderError } from "../errors";
+import { SandboxConfigError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
 import type {
   LiveProviderInstance,
   ProviderCreateInput,
@@ -41,6 +41,13 @@ export interface AgsProviderConfig {
   /** Optional full mount definitions, needed when restoring from a snapshot. */
   workspaceStorage?: AgsStorage;
   dataStorage?: AgsStorage;
+  /** Account-wide AGS snapshot cap used for proactive/reactive LRU eviction (default 10). */
+  maxSnapshots?: number;
+}
+
+export interface AgsLogger {
+  warn(message: string, detail?: Record<string, unknown>): void;
+  error(message: string, detail?: Record<string, unknown>): void;
 }
 
 /** The one API method the provider needs; injectable for tests. */
@@ -55,7 +62,9 @@ export interface AgsProviderOptions {
   probe?: (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<boolean>;
   fetchImpl?: typeof fetch;
   healthIntervalMs?: number;
+  snapshotPollIntervalMs?: number;
   now?: () => number;
+  logger?: AgsLogger;
   /**
    * Makes the session's directory exist in the workspace bucket before an
    * instance mounts it. AGS mounts a COS SubPath only if the prefix exists;
@@ -71,9 +80,45 @@ interface AgsInstance {
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
+interface AgsSnapshotSummary {
+  SnapshotId?: string;
+  SnapshotName?: string;
+  Status?: string;
+  CreateTime?: string;
+}
+
 const SANDBOX_ID_KEY = "innoscale-sandbox-id";
+const AGS_SNAPSHOT_PREFIX = "innoscale-";
+const DEFAULT_MAX_SNAPSHOTS = 10;
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+const defaultLogger: AgsLogger = {
+  warn: (message, detail) => console.warn(message, detail ?? ""),
+  error: (message, detail) => console.error(message, detail ?? ""),
+};
+
+function isNotFoundError(error: unknown): boolean {
+  return error instanceof TencentApiError && /NotFound|NotExist/i.test(error.code);
+}
+
+function isSnapshotQuotaError(error: unknown): boolean {
+  if (!(error instanceof TencentApiError)) return false;
+  return (
+    /LimitExceeded\.SandboxSnapshot|LimitExceeded.*Snapshot/i.test(error.code) ||
+    error.message.includes("LimitExceeded.SandboxSnapshot")
+  );
+}
+
+function snapshotCreatedMs(item: AgsSnapshotSummary): number {
+  if (item.CreateTime) {
+    const ms = Date.parse(item.CreateTime);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const suffix = /-(\d{10,})$/.exec(item.SnapshotName ?? "");
+  if (suffix) return Number(suffix[1]);
+  return 0;
+}
 
 const CONNECT_COMPRESSED_FLAG = 0x01;
 const CONNECT_END_STREAM_FLAG = 0x02;
@@ -148,7 +193,9 @@ export class AgsSandboxProvider implements SandboxProvider {
   private readonly probe: NonNullable<AgsProviderOptions["probe"]>;
   private readonly fetchImpl: typeof fetch;
   private readonly healthIntervalMs: number;
+  private readonly snapshotPollIntervalMs: number;
   private readonly now: () => number;
+  private readonly log: AgsLogger;
   private readonly prepareWorkspace?: AgsProviderOptions["prepareWorkspace"];
   private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly envdTokens = new Map<string, { token: string; expiresAt: number }>();
@@ -163,7 +210,9 @@ export class AgsSandboxProvider implements SandboxProvider {
     this.probe = options.probe ?? probeWithHeaders;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.healthIntervalMs = options.healthIntervalMs ?? 1000;
+    this.snapshotPollIntervalMs = options.snapshotPollIntervalMs ?? 1000;
     this.now = options.now ?? Date.now;
+    this.log = options.logger ?? defaultLogger;
     this.prepareWorkspace = options.prepareWorkspace;
   }
 
@@ -331,20 +380,129 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
-  /** Delete the AGS snapshot of a checkpoint that a newer one replaced. */
+  /** Delete the AGS snapshot of a checkpoint that a newer one replaced or whose session closed. */
   async dropState(state: unknown): Promise<void> {
     const snapshot = state as { kind?: string; snapshotId?: string } | null;
     if (snapshot?.kind !== "ags-snapshot" || !snapshot.snapshotId) return;
-    await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshot.snapshotId });
+    try {
+      await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshot.snapshotId });
+    } catch (error) {
+      if (isNotFoundError(error)) return;
+      throw error;
+    }
   }
 
-  /** Create an AGS snapshot of the running instance for restore. */
-  async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
-    const created = await this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {
-      InstanceId: providerRef,
-      SnapshotName: `innoscale-${providerRef.slice(0, 24)}-${Date.now()}`,
-      Memory: false,
+  private async listOwnedSnapshots(): Promise<AgsSnapshotSummary[]> {
+    const page = await this.api<{ SnapshotSet?: AgsSnapshotSummary[] }>("DescribeSandboxSnapshotList", {
+      Limit: 100,
     });
+    return (page.SnapshotSet ?? []).filter(
+      (item) =>
+        Boolean(item.SnapshotId) &&
+        (item.SnapshotName ?? "").startsWith(AGS_SNAPSHOT_PREFIX) &&
+        item.Status !== "DELETED" &&
+        item.Status !== "DELETING",
+    );
+  }
+
+  /**
+   * Keep at most `keepAtMost` InnoScale-owned snapshots (or delete at least
+   * `minEvict` oldest ones when reactive quota recovery runs). Snapshots not
+   * prefixed with `innoscale-` are never touched.
+   */
+  private async evictOldestSnapshots(keepAtMost: number, minEvict = 0): Promise<number> {
+    const mine = await this.listOwnedSnapshots();
+    const toEvict = Math.min(mine.length, Math.max(mine.length - Math.max(0, keepAtMost), minEvict));
+    if (toEvict <= 0) return 0;
+
+    mine.sort((a, b) => {
+      const diff = snapshotCreatedMs(a) - snapshotCreatedMs(b);
+      if (diff !== 0) return diff;
+      return `${a.SnapshotName ?? ""}:${a.SnapshotId ?? ""}`.localeCompare(
+        `${b.SnapshotName ?? ""}:${b.SnapshotId ?? ""}`,
+      );
+    });
+
+    let evicted = 0;
+    for (const target of mine.slice(0, toEvict)) {
+      const snapshotId = target.SnapshotId!;
+      try {
+        await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshotId });
+        evicted += 1;
+        this.log.warn("[ags-snapshot] evicted oldest InnoScale snapshot to preserve AGS quota", {
+          snapshotId,
+          snapshotName: target.SnapshotName,
+          createTime: target.CreateTime,
+          ownedBefore: mine.length,
+          keepAtMost,
+        });
+      } catch (error) {
+        if (isNotFoundError(error)) {
+          evicted += 1;
+          continue;
+        }
+        this.log.warn("[ags-snapshot] failed to evict oldest InnoScale snapshot", {
+          snapshotId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return evicted;
+  }
+
+  /** Create an AGS snapshot of the running instance for restore, evicting oldest LRU snapshots when near/at quota. */
+  async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
+    const maxSnapshots = Math.max(1, this.config.maxSnapshots ?? DEFAULT_MAX_SNAPSHOTS);
+    await this.evictOldestSnapshots(maxSnapshots - 1).catch((error: unknown) => {
+      this.log.warn("[ags-snapshot] proactive snapshot trim failed; continuing to create", {
+        providerRef,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
+
+    const createOnce = () =>
+      this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {
+        InstanceId: providerRef,
+        SnapshotName: `${AGS_SNAPSHOT_PREFIX}${providerRef.slice(0, 24)}-${this.now()}`,
+        Memory: false,
+      });
+
+    let created: { Snapshot?: { SnapshotId?: string; Status?: string } };
+    try {
+      created = await createOnce();
+    } catch (error) {
+      if (!isSnapshotQuotaError(error)) throw error;
+      this.log.error(
+        "[ags-snapshot] AGS snapshot quota exceeded (LimitExceeded.SandboxSnapshot); attempting LRU eviction and retry",
+        {
+          providerRef,
+          code: error instanceof TencentApiError ? error.code : undefined,
+          maxSnapshots,
+        },
+      );
+      const evicted = await this.evictOldestSnapshots(maxSnapshots - 1, 1).catch(() => 0);
+      if (evicted <= 0) {
+        this.log.error("[ags-snapshot] no reclaimable InnoScale snapshots could be evicted after LimitExceeded.SandboxSnapshot", {
+          providerRef,
+          maxSnapshots,
+        });
+        throw new SandboxSnapshotQuotaError(undefined, error);
+      }
+      try {
+        created = await createOnce();
+      } catch (retryError) {
+        if (isSnapshotQuotaError(retryError)) {
+          this.log.error("[ags-snapshot] AGS snapshot quota remains exhausted after LRU eviction", {
+            providerRef,
+            evicted,
+            code: retryError instanceof TencentApiError ? retryError.code : undefined,
+          });
+          throw new SandboxSnapshotQuotaError(undefined, retryError);
+        }
+        throw retryError;
+      }
+    }
+
     const snapshotId = created.Snapshot?.SnapshotId;
     if (!snapshotId) throw new SandboxProviderError("CreateSandboxSnapshot returned no SnapshotId");
     for (let i = 0; i < 300; i++) {
@@ -357,7 +515,7 @@ export class AgsSandboxProvider implements SandboxProvider {
       if (status === "FAILED" || status === "ERROR" || status === "DELETED") {
         throw new SandboxProviderError(`AGS snapshot ${snapshotId} is ${status}`);
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, this.snapshotPollIntervalMs));
     }
     throw new SandboxProviderError(`AGS snapshot ${snapshotId} did not become ACTIVE`);
   }

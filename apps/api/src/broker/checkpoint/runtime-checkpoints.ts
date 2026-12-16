@@ -125,7 +125,7 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     ].join("/");
   }
 
-  async checkpoint({ record, reason }: CheckpointContext): Promise<{ checkpointId: string }> {
+  async checkpoint({ record, reason, skipProviderSnapshot }: CheckpointContext): Promise<{ checkpointId: string }> {
     if (!record.providerRef) throw new Error("sandbox has no instance to checkpoint");
     const createdAt = this.options.now();
     const checkpointId = `cp_${createdAt.toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}_${crypto.randomBytes(4).toString("hex")}`;
@@ -135,9 +135,10 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     const lockfiles = await this.hashLockfiles(record.providerRef, files.files.map((f) => f.path));
     const pythonPackages = await this.pythonPackages(record.providerRef);
     const state = await this.exportState(record.providerRef);
-    const providerState = this.options.provider.snapshotState
-      ? await this.options.provider.snapshotState(record.providerRef)
-      : null;
+    const providerState =
+      !skipProviderSnapshot && this.options.provider.snapshotState
+        ? await this.options.provider.snapshotState(record.providerRef)
+        : null;
     const described = (await this.options.describeSession?.(record)) ?? {};
 
     const manifest: CheckpointManifest = {
@@ -180,6 +181,19 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       });
     }
     return { checkpointId };
+  }
+
+  /** Free any provider-native snapshot held for a closed/deleted session (U59). */
+  async purgeProviderState(target: CheckpointTarget): Promise<void> {
+    if (!this.options.provider.dropState) return;
+    const existing = await this.latestProviderState(target);
+    if (!existing) return;
+    await this.options.provider.dropState(existing).catch((error: unknown) => {
+      console.warn("[sandbox-broker] could not purge provider state for closed session", {
+        sessionId: target.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   /** Provider state of the session's current latest checkpoint; null when there is none or it cannot be read. */

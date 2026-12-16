@@ -39,6 +39,8 @@ export interface AgsConfig {
   /** Needed when restoring from a snapshot, which has no tool storage mounts. */
   workspaceStorage?: AgsStorageConfig;
   dataStorage?: AgsStorageConfig;
+  /** Account-wide AGS snapshot cap used for LRU trimming (default 10). */
+  maxSnapshots?: number;
 }
 
 export interface BrokerConfig {
@@ -100,6 +102,7 @@ const envSchema = z.object({
   SANDBOX_AGS_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_AGS_WORKSPACE_STORAGE: z.string().trim().optional(),
   SANDBOX_AGS_DATA_STORAGE: z.string().trim().optional(),
+  SANDBOX_AGS_MAX_SNAPSHOTS: int(10, 1),
 });
 
 function isMappedPath(value: string | undefined): boolean {
@@ -243,6 +246,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       pathMap: parsePathMap(e.SANDBOX_AGS_PATH_MAP, "SANDBOX_AGS_PATH_MAP"),
       workspaceStorage: parseAgsStorage(e.SANDBOX_AGS_WORKSPACE_STORAGE, "SANDBOX_AGS_WORKSPACE_STORAGE"),
       dataStorage: dataStorageOrNone(parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE")),
+      maxSnapshots: e.SANDBOX_AGS_MAX_SNAPSHOTS,
     },
   };
 }

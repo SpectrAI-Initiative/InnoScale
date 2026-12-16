@@ -139,6 +139,29 @@ describe("RuntimeCheckpoints", () => {
     const provider = new FakeSandboxProvider();
     expect(() => new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] })).toThrow(/cannot run commands/);
   });
+
+  it("U59: skipProviderSnapshot skips snapshotState while still freeing superseded snapshot, and purgeProviderState drops leftover snapshot", async () => {
+    const { provider } = sandboxShell();
+    let n = 0;
+    const snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: `snap-${++n}` }));
+    const dropState = vi.fn(async () => {});
+    provider.snapshotState = snapshotState;
+    provider.dropState = dropState;
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    expect(snapshotState).toHaveBeenCalledTimes(1);
+
+    await cps.checkpoint({ record, reason: "pre_reclaim", skipProviderSnapshot: true });
+    expect(snapshotState).toHaveBeenCalledTimes(1);
+    expect(dropState).toHaveBeenCalledWith({ kind: "ags-snapshot", snapshotId: "snap-1" });
+    expect((await cps.load(record))?.providerState).toBeNull();
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    expect(snapshotState).toHaveBeenCalledTimes(2);
+    await cps.purgeProviderState(record);
+    expect(dropState).toHaveBeenCalledWith({ kind: "ags-snapshot", snapshotId: "snap-2" });
+  });
 });
 
 describe("createCheckpoints", () => {

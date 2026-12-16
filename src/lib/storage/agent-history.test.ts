@@ -285,4 +285,25 @@ describe("createAgentHistoryStore", () => {
       agentMode: "plan",
     });
   });
+
+  it("U51: persists and clears cross-device draft via updateSession without bumping updatedAt", async () => {
+    const created = await store.createSession("user-a", "ws-1", "Draft Session");
+    const sid = created.session.id;
+    const initialUpdatedAt = created.session.updatedAt;
+
+    const saved = await store.updateSession("user-a", "ws-1", sid, {
+      draft: "Cross-device draft line 1\nLine 2",
+    });
+    const savedMeta = saved.sessions.find((s) => s.id === sid);
+    expect(savedMeta?.draft).toBe("Cross-device draft line 1\nLine 2");
+    expect(savedMeta?.updatedAt).toBe(initialUpdatedAt);
+
+    const detail = await store.getSession("user-a", "ws-1", sid);
+    expect(detail.session.draft).toBe("Cross-device draft line 1\nLine 2");
+
+    const cleared = await store.updateSession("user-a", "ws-1", sid, { draft: "" });
+    expect(cleared.sessions.find((s) => s.id === sid)?.draft).toBeUndefined();
+    const afterClear = await store.getSession("user-a", "ws-1", sid);
+    expect(afterClear.session.draft).toBeUndefined();
+  });
 });

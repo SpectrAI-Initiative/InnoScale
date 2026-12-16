@@ -235,8 +235,29 @@ def test_u41_many_sessions_55_rail_renders_and_active_visible(
     driver.execute_script("arguments[0].scrollIntoView({block:'center'}); arguments[0].click();", items[0])
     runtime.wait_present(session_id="ses_bulk_1")
     active = rail.active_agent_session_name()
-    record(evidence, "U41 55 sessions", count=55, hydrateMs=hydrate_ms, active=active)
     assert active == "Batch Session 1"
+
+    # 关键词过滤 55 条会话，再点清除恢复全部
+    search = WebDriverWait(driver, 10).until(
+        lambda d: d.find_element(By.CSS_SELECTOR, "[data-testid='rail-session-search']")
+    )
+    search.click()
+    search.send_keys("Session 55")
+    WebDriverWait(driver, 10).until(lambda d: rail.agent_session_count() == 1)
+    assert rail.agent_session_names() == ["Batch Session 55"]
+
+    driver.find_element(By.CSS_SELECTOR, "[data-testid='rail-session-search-clear']").click()
+    WebDriverWait(driver, 10).until(lambda d: rail.agent_session_count() == 55)
+
+    # 重命名第 55 条更新 updatedAt，刷新等待服务端列表返回后稳定排到第 1 位
+    ren = api.rename_session(workspace_id, "ses_bulk_55", "Pinned Top 55")
+    assert ren.ok, ren.text
+    driver.refresh()
+    rail.wait_ready()
+    WebDriverWait(driver, 25).until(lambda d: "Pinned Top 55" in rail.agent_session_names())
+    top_name = rail.agent_session_names()[0]
+    record(evidence, "U41 55 sessions", count=55, hydrateMs=hydrate_ms, active=active, topAfterRename=top_name)
+    assert top_name == "Pinned Top 55"
 
 
 def test_u43_workspace_switch_isolates_rail_and_chat(
@@ -413,21 +434,42 @@ def test_u50_large_paste_responsive_and_413_restores_input(
     chat = ChatApp(driver)
     _ready_fresh(cfg, api, workspace_id, rail, runtime, chat)
 
-    # 1) 粘贴 50,000 字保持响应且值完整
+    # 1) 输入 50,000 字保持响应，且出现 >=20k 长度建议条
     text_50k = "P50_" * 12_500
     _set_composer_js(driver, text_50k)
     assert len(_composer_value(driver)) == len(text_50k)
+    hint_50k = WebDriverWait(driver, 10).until(
+        lambda d: d.find_element(By.CSS_SELECTOR, "[data-testid='oc-length-hint']")
+    )
+    assert hint_50k.get_attribute("data-over-limit") == "false"
 
-    # 2) 提交超限 105,000 字触发 413：出错误提示且完整文本还原到输入框不丢失
+    # 2) 直接提交超限 105,000 字先显示超限红条，发送触发 413 并完整还原文本
     text_105k = "L105_" * 21_000
     _set_composer_js(driver, text_105k)
+    assert (
+        driver.find_element(By.CSS_SELECTOR, "[data-testid='oc-length-hint']").get_attribute("data-over-limit")
+        == "true"
+    )
     driver.execute_script("arguments[0].click()", driver.find_element(*ChatApp.OC_SEND))
 
     WebDriverWait(driver, 20).until(lambda d: d.find_elements(*ChatApp.OC_NOTICE))
     WebDriverWait(driver, 10).until(lambda d: len(_composer_value(d)) == len(text_105k))
     notice = driver.find_element(*ChatApp.OC_NOTICE).text.strip()
-    record(evidence, "U50 413 restored", notice=notice, restoredLen=len(_composer_value(driver)))
     assert len(chat.user_bubbles()) == 0
+
+    # 3) 点击「转为文本附件」一键转存，不再触发 413 且消息带上文本附件徽标
+    convert_btn = WebDriverWait(driver, 10).until(
+        lambda d: d.find_element(By.CSS_SELECTOR, "[data-testid='oc-convert-attachment-btn']")
+    )
+    driver.execute_script("arguments[0].click()", convert_btn)
+    WebDriverWait(driver, 10).until(lambda d: d.find_elements(By.CSS_SELECTOR, "[data-testid='oc-text-attachment']"))
+    assert _composer_value(driver) == ""
+
+    driver.execute_script("arguments[0].click()", driver.find_element(*ChatApp.OC_SEND))
+    chat.wait_turn_settled(min_users=1, min_assistants=1, timeout=60)
+    file_badges = driver.find_elements(By.CSS_SELECTOR, "[data-testid='oc-message-file']")
+    assert file_badges, "转为文本附件发送后用户气泡应展示文本附件徽标"
+    record(evidence, "U50 413 + convert attachment", notice=notice, fileBadge=file_badges[0].text.strip())
 
 
 def test_u51_unsent_draft_isolated_per_session_and_survives_refresh(
@@ -467,6 +509,44 @@ def test_u51_unsent_draft_isolated_per_session_and_survives_refresh(
     chat.wait_mounted()
     assert _composer_value(driver) == draft_a
 
+    if cfg.mock_mode:
+        # 跨标签页实时同步 + 清空本地存储后从 COS L1 跨端恢复
+        tab_a = driver.current_window_handle
+        draft_b = "DRAFT-U51-FROM-TAB-B"
+        driver.switch_to.new_window("tab")
+        try:
+            driver.get(cfg.base_url)
+            rail.wait_ready()
+            rail.wait_agent_sessions(2)
+            if (api.sessions(workspace_id).body or {}).get("activeSessionId") != sid_a:
+                rail.select_agent_session_by_index(0)
+            runtime.wait_present(session_id=sid_a)
+            chat.wait_mounted()
+            WebDriverWait(driver, 10).until(lambda d: _composer_value(d) == draft_a)
+
+            _set_composer_js(driver, draft_b)
+            WebDriverWait(driver, 10).until(
+                lambda d: ((api.get_session(workspace_id, sid_a).body or {}).get("session") or {}).get("draft")
+                == draft_b
+            )
+            driver.close()
+        finally:
+            if driver.window_handles:
+                driver.switch_to.window(tab_a)
+
+        WebDriverWait(driver, 10).until(lambda d: _composer_value(d) == draft_b)
+
+        # 清空当前浏览器的 localStorage & sessionStorage 草稿，刷新应从 COS 恢复
+        driver.execute_script(
+            "const k = arguments[0]; localStorage.removeItem(k); sessionStorage.removeItem(k);",
+            f"innoscale:chat-draft:{sid_a}",
+        )
+        driver.refresh()
+        rail.wait_ready()
+        runtime.wait_present(session_id=sid_a)
+        chat.wait_mounted()
+        WebDriverWait(driver, 10).until(lambda d: _composer_value(d) == draft_b)
+
     before_u = len(chat.user_bubbles())
     driver.execute_script("arguments[0].click()", driver.find_element(*ChatApp.OC_SEND))
     chat.wait_turn_settled(min_users=before_u + 1, min_assistants=1, timeout=60)
@@ -476,6 +556,8 @@ def test_u51_unsent_draft_isolated_per_session_and_survives_refresh(
     chat.wait_mounted()
     record(evidence, "U51 draft after send and refresh", composer=_composer_value(driver))
     assert _composer_value(driver) == ""
+    if cfg.mock_mode:
+        assert not ((api.get_session(workspace_id, sid_a).body or {}).get("session") or {}).get("draft")
 
 
 def test_u53_skill_param_dialog_cancel_and_refresh_no_half_state(

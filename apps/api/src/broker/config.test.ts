@@ -18,7 +18,9 @@ describe("readBrokerConfig", () => {
       maxPerUser: 2,
       defaultTier: "general",
       idleTtlSec: 1800,
+      ags: { maxSnapshots: 10 },
     });
+    expect(readBrokerConfig({ SANDBOX_AGS_MAX_SNAPSHOTS: "9" }).ags.maxSnapshots).toBe(9);
   });
 
   it("never allows more than two sandboxes per user during the free period", () => {

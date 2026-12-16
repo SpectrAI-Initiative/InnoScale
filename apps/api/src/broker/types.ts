@@ -261,6 +261,8 @@ export interface SandboxProvider {
 export interface CheckpointContext {
   record: SandboxRecord;
   reason: "pre_reclaim" | "user" | "periodic" | "crash_best_effort";
+  /** Skip taking a new provider-native snapshot while still syncing L2/freeing old state (e.g. session_closed). */
+  skipProviderSnapshot?: boolean;
 }
 
 export interface CheckpointTarget {
@@ -295,4 +297,6 @@ export interface CheckpointHooks {
   load?(target: CheckpointTarget): Promise<LoadedCheckpoint | null>;
   /** After the new sandbox is ready: is the restored working state usable? */
   verify?(ctx: { record: SandboxRecord; checkpoint: LoadedCheckpoint }): Promise<RestoreCheck>;
+  /** Free any provider-native snapshot held for a closed/deleted session. */
+  purgeProviderState?(target: CheckpointTarget): Promise<void>;
 }

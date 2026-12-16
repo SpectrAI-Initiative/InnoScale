@@ -382,4 +382,101 @@ describe("mock control plane: lifecycle controls for U33/U38/U44/U45/U56", () =>
 
     await expect(mock.handle(request("PATCH", `${SESSIONS}/ses_demo_1`, {}))).resolves.toMatchObject({ status: 400 });
   });
+
+  it("U10/U12/U13/U14: drift kill, cross-user sandbox ownership, platform refusals, and relay key rotation", async () => {
+    const mock = api("ok");
+    await mock.handle(request("POST", "/api/mock/control", { action: "reset", newSessionsCold: true, quotaPolicy: "dynamic", startMs: 0 }));
+
+    // U13: 4 platform refusal modes keep ensureCount unchanged and emit no creating leak.
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "open" }));
+    for (const [mode, status, code] of [
+      ["capacity", 503, "sandbox_capacity"],
+      ["circuit_open", 503, "sandbox_circuit_open"],
+      ["disabled", 503, "sandbox_disabled"],
+      ["timeout", 504, "timeout"],
+    ] as const) {
+      await mock.handle(request("POST", "/api/mock/control", { action: "set_platform_refusal", mode }));
+      await expect(mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }))).resolves.toMatchObject({
+        status,
+        body: { code },
+      });
+    }
+    expect(((await mock.handle(request("GET", "/api/mock/state"))).body as { ensureCount: number }).ensureCount).toBe(0);
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_platform_refusal", mode: null }));
+
+    // Start ses_demo_1 cleanly (ensureCount === 1).
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }));
+    await mock.handle(request("GET", `${SESSIONS}/ses_demo_1/runtime`));
+    const beforeMe = await mock.handle(request("GET", "/api/sandbox/me"));
+    const firstSbx = (beforeMe.body as { sandboxes: Array<{ sandboxId: string; credentialKeyId: string }> }).sandboxes[0];
+    expect(firstSbx.credentialKeyId).toBe("rk_v1");
+
+    // U12: another user cannot inspect, release, or continue User A's sandbox/session.
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_user", id: "usr_intruder" }));
+    expect(((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: unknown[] }).sandboxes).toHaveLength(0);
+    await expect(mock.handle(request("GET", `${SESSIONS}/ses_demo_1/runtime`))).resolves.toMatchObject({
+      status: 403,
+      body: { code: "forbidden" },
+    });
+    await expect(mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }))).resolves.toMatchObject({
+      status: 403,
+      body: { code: "forbidden" },
+    });
+    await expect(mock.handle(request("POST", "/api/sandbox/sessions/ses_demo_1/release", { force: true }))).resolves.toMatchObject({
+      status: 404,
+      body: { code: "sandbox_not_found" },
+    });
+
+    // Switch back to demo user: User A's sandbox remained bound untouched.
+    await mock.handle(request("POST", "/api/mock/control", { action: "set_user", id: "user_demo" }));
+    expect(((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: Array<{ status: string }> }).sandboxes[0].status).toBe("bound");
+
+    // U10: kill_sandbox transitions to cold + provider_drift, then continue assigns a fresh sandboxId.
+    const killed = await mock.handle(request("POST", "/api/mock/control", { action: "kill_sandbox", sessionId: "ses_demo_1" }));
+    expect(killed.body).toMatchObject({ ok: true, oldSandboxId: firstSbx.sandboxId });
+    await expect(mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "open" }))).resolves.toMatchObject({
+      status: 200,
+      body: { state: "cold" },
+    });
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }));
+    await mock.handle(request("GET", `${SESSIONS}/ses_demo_1/runtime`));
+    const afterDriftSbx = ((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: Array<{ sandboxId: string }> }).sandboxes[0];
+    expect(afterDriftSbx.sandboxId).not.toBe(firstSbx.sandboxId);
+
+    // U14: rotate_relay_key checkpoints & terminates live sandboxes and rotates credentialKeyId on recovery.
+    const rotated = await mock.handle(request("POST", "/api/mock/control", { action: "rotate_relay_key" }));
+    expect(rotated.body).toMatchObject({ ok: true, relayKeyGeneration: 2, credentialKeyId: "rk_v2", recycled: ["ses_demo_1"] });
+    const afterRotateMe = ((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: Array<{ status: string; releaseReason: string; last_checkpoint_id: string }> }).sandboxes[0];
+    expect(afterRotateMe).toMatchObject({ status: "terminated", releaseReason: "relay_key_rotated" });
+    expect(afterRotateMe.last_checkpoint_id).toBeTruthy();
+
+    await mock.handle(request("POST", `${SESSIONS}/ses_demo_1/runtime`, { intent: "continue" }));
+    await mock.handle(request("GET", `${SESSIONS}/ses_demo_1/runtime`));
+    const recoveredSbx = ((await mock.handle(request("GET", "/api/sandbox/me"))).body as { sandboxes: Array<{ sandboxId: string; credentialKeyId: string }> }).sandboxes[0];
+    expect(recoveredSbx.sandboxId).not.toBe(afterDriftSbx.sandboxId);
+    expect(recoveredSbx.credentialKeyId).toBe("rk_v2");
+  });
+
+  it("U51: PATCH persists cross-device draft without updating updatedAt and clears on empty string", async () => {
+    const mock = api("ok", () => 99_999_999);
+    const before = ((await mock.handle(request("GET", `${SESSIONS}/ses_demo_1`))).body as {
+      session: { updatedAt?: string; draft?: string };
+    }).session;
+
+    const saved = await mock.handle(request("PATCH", `${SESSIONS}/ses_demo_1`, { draft: "cross-device draft" }));
+    expect(saved.status).toBe(200);
+    const afterSave = ((await mock.handle(request("GET", `${SESSIONS}/ses_demo_1`))).body as {
+      session: { updatedAt?: string; draft?: string };
+    }).session;
+    expect(afterSave.draft).toBe("cross-device draft");
+    expect(afterSave.updatedAt).toBe(before.updatedAt);
+
+    const cleared = await mock.handle(request("PATCH", `${SESSIONS}/ses_demo_1`, { draft: "" }));
+    expect(cleared.status).toBe(200);
+    const afterClear = ((await mock.handle(request("GET", `${SESSIONS}/ses_demo_1`))).body as {
+      session: { updatedAt?: string; draft?: string };
+    }).session;
+    expect(afterClear.draft).toBeUndefined();
+    expect(afterClear.updatedAt).toBe(before.updatedAt);
+  });
 });

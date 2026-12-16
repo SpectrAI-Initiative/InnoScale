@@ -80,6 +80,9 @@ describe("agentRuntimeReducer", () => {
     ["unauthorized", "unauthorized"],
     ["not_found", "unavailable"],
     ["timeout", "timeout"],
+    ["sandbox_capacity", "failed"],
+    ["sandbox_circuit_open", "failed"],
+    ["sandbox_disabled", "failed"],
     ["failed", "failed"],
   ] as const)("maps a %s refusal to the %s status", (code, status) => {
     const state = agentRuntimeReducer(initialAgentRuntimeState, {

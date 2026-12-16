@@ -10,6 +10,7 @@ import type { SessionCloseRefusal } from "./http";
  */
 export interface SessionSandbox {
   release(input: ReleaseInput): Promise<unknown>;
+  purgeSessionSnapshot?(target: { userId: string; workspaceId: string; sessionId: string }): Promise<void>;
 }
 
 /**
@@ -22,6 +23,7 @@ export interface SessionSandbox {
  */
 export async function closeProductSession(input: {
   userId: string;
+  workspaceId?: string;
   sessionId: string;
   broker: SessionSandbox | null;
   runtimeSessions: RuntimeSessionStore;
@@ -40,6 +42,13 @@ export async function closeProductSession(input: {
         }
         throw error;
       }
+    }
+    if (input.workspaceId && input.broker.purgeSessionSnapshot) {
+      await input.broker.purgeSessionSnapshot({
+        userId: input.userId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+      });
     }
   }
   await input.runtimeSessions.deleteByProductSessionId(input.sessionId);

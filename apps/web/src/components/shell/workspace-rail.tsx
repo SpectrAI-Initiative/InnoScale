@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
 import {
   ArrowLeftRight, ChevronDown, ChevronRight, ChevronUp, Folder, Plus, Sun,
   MoreHorizontal, Pencil, Trash2, LogOut, UserRound, UsersRound, Check, Shield,
-  MessagesSquare, FlaskConical, MessageSquareText, FileText,
+  MessagesSquare, FlaskConical, MessageSquareText, FileText, Search, X,
 } from "lucide-react";
 import type { AgentSession } from "@/lib/hooks/use-agent-sessions";
 import type { DeepResearchSession } from "@/lib/deep-research/types";
@@ -60,8 +60,41 @@ export function WorkspaceRail({
   const [switchSubOpen, setSwitchSubOpen] = useState(false);
   const [scope, setScope] = useState<"personal" | "team">("personal");
   const [logoutPending, setLogoutPending] = useState(false);
+  const [sessionQuery, setSessionQuery] = useState("");
   const acctRef = useRef<HTMLDivElement | null>(null);
   const scopeRef = useRef<HTMLDivElement | null>(null);
+  const activeSessionRef = useRef<HTMLDivElement | null>(null);
+
+  const sortedSessions = useMemo(() => {
+    const parseTime = (value?: string) => {
+      if (!value) return Number.NaN;
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) ? ms : Number.NaN;
+    };
+    return sessions
+      .map((session, index) => ({ session, index, stamp: parseTime(session.updatedAt ?? session.createdAt) }))
+      .sort((a, b) => {
+        if (Number.isFinite(a.stamp) && Number.isFinite(b.stamp) && b.stamp !== a.stamp) {
+          return b.stamp - a.stamp;
+        }
+        return a.index - b.index;
+      })
+      .map((entry) => entry.session);
+  }, [sessions]);
+
+  const normalizedQuery = sessionQuery.trim().toLowerCase();
+  const filteredSessions = useMemo(() => {
+    if (!normalizedQuery) return sortedSessions;
+    return sortedSessions.filter((session) => session.name.toLowerCase().includes(normalizedQuery));
+  }, [sortedSessions, normalizedQuery]);
+
+  useEffect(() => {
+    if (normalizedQuery) return;
+    const node = activeSessionRef.current;
+    if (node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeSessionId, normalizedQuery, filteredSessions.length]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -256,23 +289,65 @@ export function WorkspaceRail({
                   <Plus />
                 </button>
               </div>
+              {sessions.length >= 6 && (
+                <div className="mb-1.5 flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={sessionQuery}
+                    onChange={(event) => setSessionQuery(event.target.value)}
+                    placeholder="搜索对话…"
+                    aria-label="搜索对话"
+                    data-testid="rail-session-search"
+                    className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+                  />
+                  {sessionQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSessionQuery("")}
+                      aria-label="清除搜索"
+                      data-testid="rail-session-search-clear"
+                      className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="pspace-list rail-section-list">
-                {sessions.map((session) => {
-                  const selected = !researchActive && session.id === activeSessionId;
-                  return (
-                    <div key={session.id} className={`p21-t${selected ? " cur" : ""}`} role="button" tabIndex={0}
-                      onClick={() => onSelectSession(session.id)}
-                      onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}>
-                      <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
-                      <span className="p21-tn">{session.name}</span>
-                      <button type="button" className="p21-more" data-act="menu" data-tip="更多"
-                        onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
-                        aria-label="任务更多操作">
-                        <MoreHorizontal className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
+                {filteredSessions.length === 0 ? (
+                  <div className="px-2 py-1.5 text-xs text-muted-foreground" data-testid="rail-session-empty">
+                    无匹配对话
+                  </div>
+                ) : (
+                  filteredSessions.map((session) => {
+                    const selected = !researchActive && session.id === activeSessionId;
+                    return (
+                      <div
+                        key={session.id}
+                        ref={selected ? activeSessionRef : undefined}
+                        className={`p21-t${selected ? " cur" : ""}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSelectSession(session.id)}
+                        onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}
+                      >
+                        <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
+                        <span className="p21-tn">{session.name}</span>
+                        <button
+                          type="button"
+                          className="p21-more"
+                          data-act="menu"
+                          data-tip="更多"
+                          onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
+                          aria-label="任务更多操作"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
 

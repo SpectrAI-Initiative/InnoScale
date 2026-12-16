@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readBrokerConfig } from "../config";
-import { SandboxConfigError, SandboxProviderError } from "../errors";
+import { SandboxCheckpointError, SandboxConfigError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
 import { createCheckpoints, createProvider } from "../index";
 import { GENERAL_TIER } from "../tiers";
 import type { ProviderCreateInput } from "../types";
@@ -233,6 +233,125 @@ describe("AgsSandboxProvider", () => {
     await expect(provider.destroy("ins-x")).resolves.toBeUndefined();
     await provider.pause("ins-1");
     expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-1", Memory: false });
+  });
+
+  it("U59: dropState ignores already-deleted snapshots", async () => {
+    const call = vi.fn(async (action: string) => {
+      if (action === "DeleteSandboxSnapshot") throw new TencentApiError(action, "ResourceNotFound.Snapshot", "gone");
+      return {};
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await expect(provider.dropState({ kind: "ags-snapshot", snapshotId: "snap-missing" })).resolves.toBeUndefined();
+  });
+
+  it("U59: evicts oldest innoscale- snapshots proactively to stay below maxSnapshots without touching foreign snapshots", async () => {
+    const snapshots = [
+      { SnapshotId: "snap-foreign", SnapshotName: "manual-ops-backup", Status: "ACTIVE", CreateTime: "2026-12-01T00:00:00Z" },
+      { SnapshotId: "snap-old-1", SnapshotName: "innoscale-ins-a-1000", Status: "ACTIVE", CreateTime: "2026-12-02T00:00:00Z" },
+      { SnapshotId: "snap-old-2", SnapshotName: "innoscale-ins-b-2000", Status: "ACTIVE", CreateTime: "2026-12-03T00:00:00Z" },
+      { SnapshotId: "snap-new-3", SnapshotName: "innoscale-ins-c-3000", Status: "ACTIVE", CreateTime: "2026-12-04T00:00:00Z" },
+    ];
+    const order: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      order.push(action);
+      if (action === "DescribeSandboxSnapshotList") {
+        if (params.SnapshotIds) return { SnapshotSet: [{ SnapshotId: "snap-fresh", Status: "ACTIVE" }] };
+        return { SnapshotSet: snapshots };
+      }
+      if (action === "CreateSandboxSnapshot") {
+        return { Snapshot: { SnapshotId: "snap-fresh", Status: "CREATING" } };
+      }
+      return {};
+    });
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const provider = new AgsSandboxProvider({
+      config: { ...config, maxSnapshots: 3 },
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      snapshotPollIntervalMs: 1,
+      now: () => Date.parse("2026-12-05T00:00:00Z"),
+      logger,
+    });
+
+    const state = await provider.snapshotState("ins-live");
+    expect(state).toEqual({ kind: "ags-snapshot", snapshotId: "snap-fresh" });
+    const deletedIds = call.mock.calls.filter((c) => c[0] === "DeleteSandboxSnapshot").map((c) => (c[1] as { SnapshotId: string }).SnapshotId);
+    expect(deletedIds).toEqual(["snap-old-1"]);
+    expect(deletedIds).not.toContain("snap-foreign");
+    expect(order.indexOf("DeleteSandboxSnapshot")).toBeLessThan(order.indexOf("CreateSandboxSnapshot"));
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("evicted oldest InnoScale snapshot"),
+      expect.objectContaining({ snapshotId: "snap-old-1" }),
+    );
+  });
+
+  it("U59: evicts oldest LRU snapshot, alerts error, and retries when LimitExceeded.SandboxSnapshot hits", async () => {
+    let listCount = 0;
+    let createCalls = 0;
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        if (params.SnapshotIds) return { SnapshotSet: [{ SnapshotId: "snap-retry", Status: "ACTIVE" }] };
+        listCount += 1;
+        return {
+          SnapshotSet: [
+            { SnapshotId: "snap-1", SnapshotName: "innoscale-1", Status: "ACTIVE", CreateTime: "2026-12-01T00:00:00Z" },
+            { SnapshotId: "snap-2", SnapshotName: "innoscale-2", Status: "ACTIVE", CreateTime: "2026-12-02T00:00:00Z" },
+          ],
+        };
+      }
+      if (action === "CreateSandboxSnapshot") {
+        createCalls += 1;
+        if (createCalls === 1) {
+          throw new TencentApiError(action, "LimitExceeded.SandboxSnapshot", "account snapshot quota reached");
+        }
+        return { Snapshot: { SnapshotId: "snap-retry", Status: "CREATING" } };
+      }
+      return {};
+    });
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const provider = new AgsSandboxProvider({
+      config: { ...config, maxSnapshots: 10 },
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      snapshotPollIntervalMs: 1,
+      logger,
+    });
+
+    await expect(provider.snapshotState("ins-9")).resolves.toEqual({ kind: "ags-snapshot", snapshotId: "snap-retry" });
+    expect(listCount).toBe(2);
+    expect(createCalls).toBe(2);
+    expect(call).toHaveBeenCalledWith("DeleteSandboxSnapshot", { SnapshotId: "snap-1" });
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("LimitExceeded.SandboxSnapshot"),
+      expect.objectContaining({ providerRef: "ins-9" }),
+    );
+  });
+
+  it("U59: throws SandboxSnapshotQuotaError and logs error when quota is full and nothing can be evicted", async () => {
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        return {
+          SnapshotSet: [{ SnapshotId: "snap-foreign-only", SnapshotName: "other-project", Status: "ACTIVE" }],
+        };
+      }
+      if (action === "CreateSandboxSnapshot") {
+        throw new TencentApiError(action, "LimitExceeded.SandboxSnapshot", "quota reached");
+      }
+      return {};
+    });
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      logger,
+    });
+
+    const err = await provider.snapshotState("ins-blocked").catch((e) => e);
+    expect(err).toBeInstanceOf(SandboxSnapshotQuotaError);
+    expect(err).toBeInstanceOf(SandboxCheckpointError);
+    expect(err).toMatchObject({ code: "sandbox_snapshot_quota_exceeded", httpStatus: 409 });
+    expect(logger.error).toHaveBeenCalled();
   });
 });
 

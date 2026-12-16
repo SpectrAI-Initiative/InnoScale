@@ -892,4 +892,23 @@ describe("AgentRuntimeView in default native OpencodeChat mode", () => {
     expect(await screen.findByTestId("opencode-slot")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-degraded-banner")).toBeNull();
   });
+
+  it.each([
+    ["sandbox_capacity", "平台算力容量暂时已满"],
+    ["sandbox_circuit_open", "沙箱创建已触发熔断保护"],
+    ["sandbox_disabled", "Agent 沙箱功能当前已关闭"],
+  ] as const)("U13: shows localized platform refusal copy and data-runtime-code for %s", async (code, title) => {
+    const refusedApi = runtimeApi({
+      open: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
+      continue: vi.fn().mockRejectedValue(new AgentRuntimeError(code, `server ${code}`, 503)),
+    });
+    renderView({ api: refusedApi });
+
+    fireEvent.click(await screen.findByRole("button", { name: "启动沙箱并继续对话" }));
+
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    const root = screen.getByTestId("agent-runtime");
+    expect(root.getAttribute("data-agent-status")).toBe("failed");
+    expect(root.getAttribute("data-runtime-code")).toBe(code);
+  });
 });

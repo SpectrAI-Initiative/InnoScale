@@ -80,6 +80,9 @@ export type AgentRuntimeErrorCode =
   | "billing_rejected"
   | "forbidden"
   | "unauthorized"
+  | "sandbox_capacity"
+  | "sandbox_circuit_open"
+  | "sandbox_disabled"
   | "not_found"
   | "timeout"
   | "failed";
@@ -89,6 +92,9 @@ const KNOWN_CODES: readonly AgentRuntimeErrorCode[] = [
   "billing_rejected",
   "forbidden",
   "unauthorized",
+  "sandbox_capacity",
+  "sandbox_circuit_open",
+  "sandbox_disabled",
   "not_found",
   "timeout",
   "failed",

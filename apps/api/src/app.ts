@@ -77,6 +77,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       closeProductSession: (input) =>
         closeProductSession({
           userId: input.userId,
+          workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           broker: deps.sandboxBroker ?? null,
           runtimeSessions: deps.runtimeSessions,
@@ -92,7 +93,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         await deps.runtimeSessions.deleteByWorkspaceId(input.workspaceId);
         try {
           const { getAgentHistoryStore } = await import("@/lib/storage/agent-history");
-          await getAgentHistoryStore().deleteWorkspaceHistory(input.ownerUserId, input.workspaceId);
+          const removed = await getAgentHistoryStore().deleteWorkspaceHistory(input.ownerUserId, input.workspaceId);
+          for (const sessionId of removed.deletedSessionIds) {
+            await deps.sandboxBroker?.purgeSessionSnapshot?.({
+              userId: input.userId,
+              workspaceId: input.workspaceId,
+              sessionId,
+            });
+          }
         } catch (error) {
           if (!(error instanceof Error && error.message.includes("COS_BUCKET"))) {
             throw error;

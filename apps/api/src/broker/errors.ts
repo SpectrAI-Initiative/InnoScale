@@ -60,8 +60,18 @@ export class SandboxOwnershipError extends SandboxError {
 
 /** Release refused because the L2 checkpoint failed (pass force to override). */
 export class SandboxCheckpointError extends SandboxError {
-  constructor(message: string, readonly cause?: unknown) {
-    super(message, "sandbox_checkpoint_failed", 409);
+  constructor(message: string, readonly cause?: unknown, code = "sandbox_checkpoint_failed") {
+    super(message, code, 409);
+  }
+}
+
+/** AGS account snapshot quota exhausted even after LRU eviction (U59). */
+export class SandboxSnapshotQuotaError extends SandboxCheckpointError {
+  constructor(
+    message = "Cloud snapshot quota is full and no reclaimable InnoScale snapshots could be evicted. Free snapshots or raise the AGS snapshot quota.",
+    cause?: unknown,
+  ) {
+    super(message, cause, "sandbox_snapshot_quota_exceeded");
   }
 }
 

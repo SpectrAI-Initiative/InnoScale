@@ -195,4 +195,38 @@ describe("DELETE agent session", () => {
       agentMode: "plan",
     });
   });
+
+  it("U51: PATCH forwards draft save and clear without falling back to rename", async () => {
+    history.updateSession.mockResolvedValueOnce({
+      sessions: [{ ...meta("ses_drop"), draft: "cross-device draft" }],
+      activeSessionId: "ses_drop",
+    });
+
+    const saveRes = await app.inject({
+      method: "PATCH",
+      url: "/api/workspaces/ws-alice/agent-sessions/ses_drop",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: JSON.stringify({ draft: "cross-device draft" }),
+    });
+    expect(saveRes.statusCode).toBe(200);
+    expect(history.updateSession).toHaveBeenCalledWith("alice", "ws-alice", "ses_drop", {
+      draft: "cross-device draft",
+    });
+
+    history.updateSession.mockResolvedValueOnce({
+      sessions: [meta("ses_drop")],
+      activeSessionId: "ses_drop",
+    });
+
+    const clearRes = await app.inject({
+      method: "PATCH",
+      url: "/api/workspaces/ws-alice/agent-sessions/ses_drop",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: JSON.stringify({ draft: "" }),
+    });
+    expect(clearRes.statusCode).toBe(200);
+    expect(history.updateSession).toHaveBeenLastCalledWith("alice", "ws-alice", "ses_drop", {
+      draft: "",
+    });
+  });
 });

@@ -87,6 +87,8 @@ interface ChatAttachment {
   mime: string;
   /** data URL for local preview; stripped to raw base64 when posted via files[].uri */
   uri: string;
+  /** Original character count when created from long pasted text (U50). */
+  charCount?: number;
 }
 
 interface ChatMessage {
@@ -155,13 +157,38 @@ interface OpencodeChatProps {
 const POLL_MS = 2000;
 
 const CHAT_DRAFT_PREFIX = "innoscale:chat-draft:";
+const LONG_TEXT_WARN_CHARS = 20_000;
+const LONG_TEXT_LIMIT_CHARS = 100_000;
+const PASTE_AUTO_ATTACH_CHARS = 20_000;
+const MAX_REMOTE_DRAFT_CHARS = 16_000;
 
-/** sessionStorage key of a product session's unsent composer text (per tab, survives reloads). */
+function textToAttachment(content: string, index: number): ChatAttachment {
+  const bytes = new TextEncoder().encode(content);
+  let binary = "";
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return {
+    name: `pasted-text-${index}.txt`,
+    mime: "text/plain",
+    uri: `data:text/plain;charset=utf-8;base64,${btoa(binary)}`,
+    charCount: content.length,
+  };
+}
+
+/** Persistent key of a product session's unsent composer text (shared across tabs + mirrored to sessionStorage). */
 function chatDraftKey(productSessionId: string): string {
   return `${CHAT_DRAFT_PREFIX}${productSessionId}`;
 }
 
 function readChatDraft(key: string): string {
+  try {
+    const local = localStorage.getItem(key);
+    if (local !== null) return local;
+  } catch {
+    // Storage unavailable (private mode / blocked): fall back to sessionStorage.
+  }
   try {
     return sessionStorage.getItem(key) ?? "";
   } catch {
@@ -169,9 +196,21 @@ function readChatDraft(key: string): string {
   }
 }
 
-function writeChatDraft(key: string, value: string): void {
+function syncSessionDraftOnly(key: string, value: string): void {
   try {
-    sessionStorage.setItem(key, value);
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function writeChatDraft(key: string, value: string): void {
+  syncSessionDraftOnly(key, value);
+  try {
+    if (localStorage.getItem(key) !== value) {
+      localStorage.setItem(key, value);
+    }
   } catch {
     // Storage unavailable (private mode / quota): the draft is a convenience.
   }
@@ -180,6 +219,13 @@ function writeChatDraft(key: string, value: string): void {
 function clearChatDraft(key: string): void {
   try {
     sessionStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+  try {
+    if (localStorage.getItem(key) !== null) {
+      localStorage.removeItem(key);
+    }
   } catch {
     // ignore
   }
@@ -1132,7 +1178,18 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
           {message.attachments && message.attachments.length > 0 && (
             <div className="oc-chat-ask-images">
               {message.attachments.map((att, i) => (
-                <img key={i} src={att.uri} alt={att.name} className="oc-chat-ask-image" />
+                att.mime.startsWith("image/") ? (
+                  <img key={i} src={att.uri} alt={att.name} className="oc-chat-ask-image" />
+                ) : (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1 rounded border border-border/60 bg-background/80 px-2 py-1 text-xs"
+                    data-testid="oc-message-file"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span>{att.name}</span>
+                  </span>
+                )
               ))}
             </div>
           )}
@@ -1352,6 +1409,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const [input, setInput] = useState(() => readChatDraft(draftKey));
   /** Text of the prompt being posted; its draft stays stored until the post succeeds. */
   const sendingDraftRef = useRef<string | null>(null);
+  const lastSyncedDraftRef = useRef<string>("");
+  const appliedRemoteDraftRef = useRef<string | null>(null);
+  const draftTimerRef = useRef<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -1559,9 +1619,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     };
   }, [serverUrl, sessionId, refresh]);
 
-  // Restore saved per-session model & agent preferences (U52) and sync onto restored/new sandboxes.
+  // Restore saved per-session model & agent preferences (U52) and COS draft (U51), syncing onto restored/new sandboxes.
   useEffect(() => {
     let cancelled = false;
+    lastSyncedDraftRef.current = "";
     const base = `${serverUrl.replace(/\/+$/, "")}/api`;
     const headers = {
       Accept: "application/json",
@@ -1588,6 +1649,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       const detailRecord = detail as (Record<string, unknown> & { session?: Record<string, unknown> }) | null;
       const savedModel = findModelOption(detailRecord?.session?.model ?? detailRecord?.model);
       const savedMode = findModeOption(detailRecord?.session?.agentMode ?? detailRecord?.agentMode);
+      const rawDraft = detailRecord?.session?.draft ?? detailRecord?.draft;
+      const remoteDraft = typeof rawDraft === "string" ? rawDraft : "";
+      lastSyncedDraftRef.current = remoteDraft.slice(0, MAX_REMOTE_DRAFT_CHARS);
+      if (remoteDraft && !readChatDraft(draftKey)) {
+        appliedRemoteDraftRef.current = remoteDraft;
+        writeChatDraft(draftKey, remoteDraft);
+        setInput((current) => current || remoteDraft);
+      }
 
       if (savedModel) {
         modelRef.current = savedModel.label;
@@ -1625,7 +1694,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     return () => {
       cancelled = true;
     };
-  }, [serverUrl, sessionId, productSessionId, workspaceId]);
+  }, [serverUrl, sessionId, productSessionId, workspaceId, draftKey]);
 
   // Keep the gateway-failure detection that used to live in the iframe slot.
   // Wrapping this window's fetch covers every request this component makes;
@@ -1773,9 +1842,48 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     Date.now() - lastMessage.time < 5 * 60 * 1000;
 
   useEffect(() => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (sendingDraftRef.current !== null) return;
+    if (appliedRemoteDraftRef.current !== null && appliedRemoteDraftRef.current === input) {
+      appliedRemoteDraftRef.current = null;
+      return;
+    }
+    appliedRemoteDraftRef.current = null;
     if (input) writeChatDraft(draftKey, input);
-    else if (sendingDraftRef.current === null) clearChatDraft(draftKey);
-  }, [input, draftKey]);
+    else clearChatDraft(draftKey);
+    const nextRemote = input.slice(0, MAX_REMOTE_DRAFT_CHARS);
+    const normalized = nextRemote.trim() ? nextRemote : "";
+    if (!workspaceId || !productSessionId || normalized === lastSyncedDraftRef.current) return;
+    draftTimerRef.current = window.setTimeout(() => {
+      draftTimerRef.current = null;
+      if (sendingDraftRef.current !== null) return;
+      lastSyncedDraftRef.current = normalized;
+      void updateAgentSessionPreferences?.(workspaceId, productSessionId, { draft: normalized })?.catch?.(() => undefined);
+    }, 400);
+    return () => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [input, draftKey, workspaceId, productSessionId]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== draftKey) return;
+      if (sendingDraftRef.current !== null) return;
+      const next = event.newValue ?? "";
+      lastSyncedDraftRef.current = next.slice(0, MAX_REMOTE_DRAFT_CHARS);
+      appliedRemoteDraftRef.current = next;
+      syncSessionDraftOnly(draftKey, next);
+      setInput((current) => (current === next ? current : next));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [draftKey]);
   // Some relays finish synchronously, so the poll never shows an in-flight
   // Safety valve: if neither SSE `session.idle` nor a terminal poll arrives
   // (dropped stream / wedged sandbox), never leave the UI stuck in "thinking"
@@ -1882,7 +1990,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     turnActiveRef.current = true;
     setTurnActive(true);
 
-    const body: Record<string, unknown> = { text: value || (zh ? "请分析这张图片" : "Please analyze this image") };
+    const hasNonImage = attachments.some((a) => !a.mime.startsWith("image/"));
+    const fallbackPrompt = hasNonImage
+      ? (zh ? "请阅读并分析附件内容" : "Please read and analyze the attached file")
+      : (zh ? "请分析这张图片" : "Please analyze this image");
+    const body: Record<string, unknown> = { text: value || fallbackPrompt };
     if (hasImages) {
       // Verified against opencode v2.1.4: files[].uri accepts a data URL and the
       // relay decodes it. Raw base64 is also accepted; data URL renders inline.
@@ -1915,6 +2027,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       } else {
         sendingDraftRef.current = null;
         clearChatDraft(draftKey);
+        if (draftTimerRef.current !== null) {
+          window.clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        if (workspaceId && productSessionId && lastSyncedDraftRef.current) {
+          lastSyncedDraftRef.current = "";
+          void updateAgentSessionPreferences?.(workspaceId, productSessionId, { draft: "" })?.catch?.(() => undefined);
+        }
         // Keep the optimistic user bubble on screen until the poll's real
         // message arrives — orderFromApi retires it by matching text. This
         // removes the ~1s gap where the just-sent question vanished.
@@ -1936,7 +2056,17 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     } finally {
       if (posting) setBusy(false);
     }
-  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt, draftKey]);
+  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, workspaceId, refresh, onFirstPrompt, draftKey]);
+
+  const convertInputToAttachment = useCallback(() => {
+    if (!input.trim()) return;
+    setAttachments((current) => [
+      ...current,
+      textToAttachment(input, current.length + 1),
+    ].slice(0, 5));
+    setInput("");
+    setNotice(null);
+  }, [input]);
 
   // Stop the in-flight answer. OpenCode v2.1.4 exposes this as
   // POST /api/session/{id}/interrupt (verified: 200 {"interrupted":...}; the
@@ -2213,17 +2343,55 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             <div className="oc-chat-previews">
               {attachments.map((att, i) => (
                 <div className="oc-chat-preview" key={i}>
-                  <img src={att.uri} alt={att.name} />
+                  {att.mime.startsWith("image/") ? (
+                    <img src={att.uri} alt={att.name} />
+                  ) : (
+                    <span
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs"
+                      data-testid="oc-text-attachment"
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0" />
+                      <span className="max-w-[140px] truncate">{att.name}</span>
+                      {att.charCount !== undefined && (
+                        <span className="text-muted-foreground">({att.charCount.toLocaleString()})</span>
+                      )}
+                    </span>
+                  )}
                   <button
                     type="button"
                     className="oc-chat-preview-remove"
-                    aria-label={zh ? "移除图片" : "Remove image"}
+                    aria-label={zh ? "移除附件" : "Remove attachment"}
                     onClick={() => setAttachments((current) => current.filter((_, j) => j !== i))}
                   >
                     ×
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+          {input.length >= LONG_TEXT_WARN_CHARS && (
+            <div
+              className={`mx-2 mt-1 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-xs ${
+                input.length > LONG_TEXT_LIMIT_CHARS
+                  ? "border-destructive/50 bg-destructive/10 text-destructive"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+              }`}
+              data-testid="oc-length-hint"
+              data-over-limit={input.length > LONG_TEXT_LIMIT_CHARS ? "true" : "false"}
+            >
+              <span>
+                {zh
+                  ? `文本较长（${input.length.toLocaleString()} / ${LONG_TEXT_LIMIT_CHARS.toLocaleString()} 字），建议转为文本附件避免超限`
+                  : `Long text (${input.length.toLocaleString()} / ${LONG_TEXT_LIMIT_CHARS.toLocaleString()} chars); convert to a file attachment to avoid limits`}
+              </span>
+              <button
+                type="button"
+                onClick={convertInputToAttachment}
+                data-testid="oc-convert-attachment-btn"
+                className="shrink-0 rounded border border-current/30 px-2 py-0.5 font-medium hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                {zh ? "转为文本附件" : "Convert to attachment"}
+              </button>
             </div>
           )}
           <textarea
@@ -2272,9 +2440,17 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                 });
                 return;
               }
-              // Plain text paste with caret insertion.
+              // Plain text paste: auto-attach oversized pastes to keep the composer responsive (U50).
               event.preventDefault();
               const pasted = event.clipboardData.getData("text/plain");
+              if (pasted.length >= PASTE_AUTO_ATTACH_CHARS) {
+                setAttachments((current) => [
+                  ...current,
+                  textToAttachment(pasted, current.length + 1),
+                ].slice(0, 5));
+                setNotice(null);
+                return;
+              }
               const el = event.currentTarget;
               const start = el.selectionStart ?? input.length;
               const end = el.selectionEnd ?? input.length;

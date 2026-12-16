@@ -193,8 +193,9 @@ export const agentSessionsPlugin: FastifyPluginAsync<ProductRouteOptions> = asyn
         const name = typeof body.name === "string" ? body.name : undefined;
         const model = typeof body.model === "string" ? body.model : undefined;
         const agentMode = typeof body.agentMode === "string" ? body.agentMode : undefined;
+        const draft = typeof body.draft === "string" ? body.draft : undefined;
         const store = getAgentHistoryStore();
-        if (model === undefined && agentMode === undefined && typeof store.updateSession !== "function") {
+        if (model === undefined && agentMode === undefined && draft === undefined && typeof store.updateSession !== "function") {
           const updated = await store.renameSession(
             historyOwnerId(workspace),
             workspaceId,
@@ -211,6 +212,7 @@ export const agentSessionsPlugin: FastifyPluginAsync<ProductRouteOptions> = asyn
             ...(name !== undefined ? { name } : {}),
             ...(model !== undefined ? { model } : {}),
             ...(agentMode !== undefined ? { agentMode } : {}),
+            ...(draft !== undefined ? { draft } : {}),
           },
         );
         return reply.send(updated);

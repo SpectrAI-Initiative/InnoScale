@@ -15,6 +15,7 @@ import { requireCosConfig, type CosConfig } from "./cos-config";
 export const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const INDEX_RETRIES = 8;
 const ANONYMOUS_OWNER = "anonymous";
+const MAX_DRAFT_CHARS = 16_000;
 
 export type AgentSessionMeta = {
   id: string;
@@ -24,6 +25,7 @@ export type AgentSessionMeta = {
   messageCount: number;
   model?: string;
   agentMode?: string;
+  draft?: string;
 };
 
 export type AgentHistoryIndex = {
@@ -120,6 +122,12 @@ function trimOptionalField(value: string | undefined, maxLen = 128): string | un
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
 }
 
+function trimDraftField(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clipped = value.slice(0, MAX_DRAFT_CHARS);
+  return clipped.trim() ? clipped : undefined;
+}
+
 function emptyIndex(): AgentHistoryIndex {
   return { version: 1, sessions: [], activeSessionId: "" };
 }
@@ -138,6 +146,7 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
     ).map((session) => {
       const model = trimOptionalField(session.model);
       const agentMode = trimOptionalField(session.agentMode);
+      const draft = trimDraftField(session.draft);
       return {
         id: session.id,
         name: session.name,
@@ -146,6 +155,7 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
         messageCount: Number.isFinite(session.messageCount) ? session.messageCount : 0,
         ...(model ? { model } : {}),
         ...(agentMode ? { agentMode } : {}),
+        ...(draft ? { draft } : {}),
       };
     });
     const active = sessions.some((session) => session.id === parsed.activeSessionId)
@@ -183,6 +193,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
     const opencode = parseOpenCodeSnapshot(parsed.opencode);
     const model = trimOptionalField(parsed.session.model);
     const agentMode = trimOptionalField(parsed.session.agentMode);
+    const draft = trimDraftField(parsed.session.draft);
     return {
       version: 1,
       session: {
@@ -195,6 +206,7 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
           : 0,
         ...(model ? { model } : {}),
         ...(agentMode ? { agentMode } : {}),
+        ...(draft ? { draft } : {}),
       },
       messages: sanitizeStoredMessages(parsed.messages),
       ...(opencode ? { opencode } : {}),
@@ -342,6 +354,7 @@ export function createAgentHistoryStore(options: {
       const opencode = sanitized.opencode ?? existing?.opencode;
       const model = sanitized.session.model ?? existing?.session.model;
       const agentMode = sanitized.session.agentMode ?? existing?.session.agentMode;
+      const draft = sanitized.session.draft ?? existing?.session.draft;
       const merged: AgentSessionRecord = {
         version: 1,
         session: {
@@ -351,6 +364,7 @@ export function createAgentHistoryStore(options: {
           updatedAt: nowIso(),
           ...(model ? { model } : {}),
           ...(agentMode ? { agentMode } : {}),
+          ...(draft ? { draft } : {}),
         },
         messages: mergedMessages,
         ...(opencode ? { opencode } : {}),
@@ -419,7 +433,7 @@ export function createAgentHistoryStore(options: {
       ownerUserId: string,
       workspaceId: string,
       sessionId: string,
-      patch: { name?: string; model?: string; agentMode?: string },
+      patch: { name?: string; model?: string; agentMode?: string; draft?: string },
     ) {
       const id = assertHistoryId(sessionId, "session");
       const trimmedName = patch.name !== undefined ? trimName(patch.name, "") : undefined;
@@ -434,26 +448,39 @@ export function createAgentHistoryStore(options: {
       if (patch.agentMode !== undefined && !trimmedAgentMode) {
         throw new AgentHistoryRequestError("Agent mode is required");
       }
-      if (trimmedName === undefined && trimmedModel === undefined && trimmedAgentMode === undefined) {
+      const hasDraft = patch.draft !== undefined;
+      const nextDraft = hasDraft ? trimDraftField(patch.draft) : undefined;
+      if (trimmedName === undefined && trimmedModel === undefined && trimmedAgentMode === undefined && !hasDraft) {
         throw new AgentHistoryRequestError("Nothing to update");
       }
+      const touchedOrder = trimmedName !== undefined || trimmedModel !== undefined || trimmedAgentMode !== undefined;
       const { index } = await mutateIndex(ownerUserId, workspaceId, async (current) => {
         const session = current.sessions.find((item) => item.id === id);
         if (!session) throw new AgentHistoryRequestError("Session not found");
         if (trimmedName !== undefined) session.name = trimmedName;
         if (trimmedModel !== undefined) session.model = trimmedModel;
         if (trimmedAgentMode !== undefined) session.agentMode = trimmedAgentMode;
-        session.updatedAt = nowIso();
+        if (hasDraft) {
+          if (nextDraft) session.draft = nextDraft;
+          else delete session.draft;
+        }
+        if (touchedOrder) session.updatedAt = nowIso();
         const { record, etag } = await readSessionRecord(ownerUserId, workspaceId, id);
         if (record) {
+          const updatedSession: AgentSessionMeta = {
+            ...record.session,
+            ...(trimmedName !== undefined ? { name: trimmedName } : {}),
+            ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
+            ...(trimmedAgentMode !== undefined ? { agentMode: trimmedAgentMode } : {}),
+            ...(touchedOrder ? { updatedAt: session.updatedAt } : {}),
+          };
+          if (hasDraft) {
+            if (nextDraft) updatedSession.draft = nextDraft;
+            else delete updatedSession.draft;
+          }
           await writeSessionRecord(ownerUserId, workspaceId, {
             ...record,
-            session: {
-              ...record.session,
-              ...(trimmedName !== undefined ? { name: trimmedName } : {}),
-              ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
-              ...(trimmedAgentMode !== undefined ? { agentMode: trimmedAgentMode } : {}),
-            },
+            session: updatedSession,
           }, etag);
         }
       });
