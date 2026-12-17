@@ -8,12 +8,15 @@ the runtime, the prompt through /api/opencode, the runtime's event stream to fol
 and answer each permission request with "once".
 
     ACCEPT_EMAIL=... ACCEPT_PASSWORD=... python3 bio_showcase_http.py login
+    # Prefer a browser session over a shared password file:
+    ACCEPT_COOKIE='INNOSCALE_session=...; INNOSCALE_session_sig=...' python3 bio_showcase_http.py login-cookie
     python3 bio_showcase_http.py setup case-02-protocol      # stage the case in the workspace
     python3 bio_showcase_http.py case case-02-protocol       # ask it in a fresh session
     python3 bio_showcase_http.py probe "<shell commands>"
 
 The session cookie is kept in ~/.bio-showcase-cookies (0600). Evidence is printed as one
-JSON line starting with EVIDENCE.
+JSON line starting with EVIDENCE. Prefer login-cookie / an existing jar over committing
+or SSHing around ACCEPT_EMAIL/PASSWORD.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.cookiejar import Cookie
 from pathlib import Path
 
 BASE = os.environ.get("ACCEPT_BASE_URL", "https://pre.innoscale.cn").rstrip("/")
@@ -112,7 +116,62 @@ def _back_at_app(url: str) -> bool:
     return not urllib.parse.urlsplit(url).path.startswith(IDP_PATH_PREFIX)
 
 
+def _host() -> str:
+    return urllib.parse.urlsplit(BASE).hostname or "pre.innoscale.cn"
+
+
+def _set_cookie(name: str, value: str) -> None:
+    # HttpOnly product cookies; Secure on https pre.
+    secure = BASE.startswith("https://")
+    jar.set_cookie(
+        Cookie(
+            version=0,
+            name=name,
+            value=value,
+            port=None,
+            port_specified=False,
+            domain=_host(),
+            domain_specified=True,
+            domain_initial_dot=False,
+            path="/",
+            path_specified=True,
+            secure=secure,
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={"HttpOnly": True},
+            rfc2109=False,
+        )
+    )
+
+
+def login_cookie(header: str | None = None) -> None:
+    """Install a browser Cookie header (or ACCEPT_COOKIE) into the jar and verify /api/auth/me."""
+    raw = (header if header is not None else os.environ.get("ACCEPT_COOKIE", "")).strip()
+    if not raw:
+        raise RuntimeError("ACCEPT_COOKIE empty; paste INNOSCALE_session=...; INNOSCALE_session_sig=...")
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name, value = name.strip(), value.strip()
+        if name:
+            _set_cookie(name, value)
+    status, me, _ = call("GET", "/api/auth/me")
+    if status != 200:
+        raise RuntimeError(f"/api/auth/me answered {status} after cookie inject")
+    save()
+    # Never print email — only the opaque user id.
+    print("login ok", (me or {}).get("user", {}).get("id", "?"))
+
+
 def login() -> None:
+    # Cookie from the browser wins when present; avoids shipping shared passwords.
+    if os.environ.get("ACCEPT_COOKIE", "").strip():
+        login_cookie()
+        return
     email, password = os.environ["ACCEPT_EMAIL"], os.environ["ACCEPT_PASSWORD"]
     with opener.open(BASE + "/api/auth/oidc/start?returnTo=/", timeout=60) as r:
         url, page = r.geturl(), r.read().decode(errors="replace")
@@ -349,6 +408,10 @@ def main() -> int:
     cmd = sys.argv[1]
     if cmd == "login":
         login()
+        return 0
+    if cmd == "login-cookie":
+        # Optional argv[2] is the raw Cookie header; otherwise ACCEPT_COOKIE.
+        login_cookie(sys.argv[2] if len(sys.argv) > 2 else None)
         return 0
     if cmd == "cases":
         # The chain script used to hardcode the case names, so every new image needed
