@@ -386,6 +386,11 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       return unavailable(path, error, "runtime request failed", binding, reply);
     }
 
+    const subscription = method === "GET" && response.headers["content-type"]?.startsWith("text/event-stream");
+    if (subscription && (reply.raw.destroyed || reply.raw.writableEnded)) {
+      response.destroy();
+      return;
+    }
     const status = response.statusCode ?? 502;
     reply.hijack();
     reply.raw.writeHead(status, response.statusMessage, carryOver(response.headers, []));
@@ -449,6 +454,10 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       });
     }
 
+    // A deployment can finish the browser's subscription while the runtime keeps streaming.
+    if (subscription) reply.raw.once("finish", () => {
+      if (!response.complete) response.destroy();
+    });
     response.pipe(reply.raw);
     return reply;
   });

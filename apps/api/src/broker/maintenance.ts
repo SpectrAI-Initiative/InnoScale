@@ -1,3 +1,4 @@
+import { beginMaintenance, endMaintenance } from "../drain";
 import type { SandboxBroker } from "./broker";
 
 export interface MaintenanceOptions {
@@ -32,12 +33,13 @@ export function startBrokerMaintenance(broker: SandboxBroker, options: Maintenan
   let stopped = false;
 
   const tick = () => {
-    if (stopped || running) return; // never overlap passes
+    if (stopped || running || !beginMaintenance()) return; // never overlap passes
     pass += 1;
     running = broker
       .runMaintenance({ reconcile: pass % reconcileEvery === 1 || reconcileEvery === 1 })
       .then(() => undefined, onError)
       .finally(() => {
+        endMaintenance();
         running = null;
       });
   };

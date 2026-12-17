@@ -5,6 +5,7 @@ import { runtimeRoutesPlugin } from "./binding/runtime-routes";
 import { sandboxRoutesPlugin } from "./broker/routes";
 import type { Config } from "./config";
 import type { AppDeps } from "./deps";
+import { installDrain } from "./drain";
 import { gatewayPlugin } from "./gateway/plugin";
 import { closeProductSession } from "./product/close-session";
 import { productPlugin } from "./product/plugin";
@@ -31,6 +32,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     bodyLimit: 32 * 1024 * 1024,
   });
 
+  installDrain(app, ["pre2", "pre3"].includes(process.env.CONTROL_PLANE_ENV ?? ""));
   app.get("/health", async () => ({ ok: true }));
 
   await app.register(relayPlugin, {
