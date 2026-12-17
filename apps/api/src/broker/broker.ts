@@ -19,6 +19,7 @@ import {
   ACTIVE_STATUSES,
   LIVE_STATUSES,
   type CheckpointHooks,
+  type CheckpointTarget,
   type EnsureInput,
   type EnsureResult,
   type LoadedCheckpoint,
@@ -76,6 +77,8 @@ export interface ReapSummary {
   released: string[];
   failed: Array<{ sandboxId: string; error: string }>;
   staleCreatesFailed: string[];
+  /** Paused sandboxes released for good because nobody resumed them in time. */
+  pausedReleased: string[];
 }
 
 export interface ReconcileSummary {
@@ -798,7 +801,46 @@ export class SandboxBroker {
       updatedAt: nowIso,
     });
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
+    await this.forgetCheckpoints(record, input.reason);
     return { sandboxId: record.id, status: "terminated", checkpointId };
+  }
+
+  /**
+   * After a release the session can never resume from: hand the checkpoint
+   * implementation its own cleanup. Without this the checkpoint taken by the
+   * very last release keeps its AGS snapshot forever, because `dropState` only
+   * fires when a newer checkpoint supersedes an older one — and the quota is 10
+   * per account, so a few dozen closed sessions wedge every new sandbox.
+   * Never fails the release: the sandbox is already gone by now.
+   */
+  /**
+   * Free the provider state a session's newest checkpoint still holds, without
+   * going through a release. Session deletion needs this: a sandbox released
+   * earlier with `user` keeps its checkpoint on purpose (the session can resume
+   * from it), so when the session itself goes away there is no sandbox left for
+   * `release` to find — and nothing would ever free the AGS snapshot.
+   */
+  async forgetSessionCheckpoint(target: CheckpointTarget): Promise<void> {
+    if (!this.checkpoints?.forget) return;
+    await this.checkpoints.forget(target);
+  }
+
+  private async forgetCheckpoints(record: SandboxRecord, reason: ReleaseReason): Promise<void> {
+    if (reason !== "session_closed" && reason !== "orphan" && reason !== "paused_ttl") return;
+    if (!this.checkpoints?.forget) return;
+    try {
+      await this.checkpoints.forget({
+        userId: record.userId,
+        workspaceId: record.workspaceId,
+        sessionId: record.sessionId,
+      });
+    } catch (error) {
+      this.log.warn("could not free the closed session's checkpoint state", {
+        sandboxId: record.id,
+        sessionId: record.sessionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** Checkpoint, then stop the instance but keep its disk for a quick resume. */
@@ -1060,12 +1102,13 @@ export class SandboxBroker {
    * finished (e.g. the creating process died). Call on a timer.
    */
   async reapIdle(): Promise<ReapSummary> {
-    const summary: ReapSummary = { released: [], failed: [], staleCreatesFailed: [] };
+    const summary: ReapSummary = { released: [], failed: [], staleCreatesFailed: [], pausedReleased: [] };
     const now = this.now().getTime();
     const idleCutoff = now - this.config.idleTtlSec * 1000;
     // A turn should not run for hours; treat a long-silent busy sandbox as idle.
     const busyCutoff = now - this.config.idleTtlSec * 4 * 1000;
     const createCutoff = now - this.config.createTimeoutSec * 2 * 1000;
+    const pausedCutoff = now - this.config.pausedTtlSec * 1000;
 
     for (const record of await this.store.list(ACTIVE_STATUSES)) {
       const lastActive = Date.parse(record.lastActiveAt);
@@ -1082,6 +1125,20 @@ export class SandboxBroker {
         if (this.provider.pause) await this.pause({ sandboxId: record.id, reason: "idle_ttl" });
         else await this.release({ sandboxId: record.id, reason: "idle_ttl" });
         summary.released.push(record.id);
+      } catch (error) {
+        summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+
+    // Second level: a paused sandbox still holds an AGS instance *and* the
+    // snapshot its checkpoint points at. `idle_ttl` only moves a sandbox into
+    // `paused`, so without this nothing ever reclaims it and the per-account
+    // quotas (20 instances / 10 snapshots) fill up with abandoned sessions.
+    for (const record of await this.store.list(["paused"])) {
+      if (Date.parse(record.lastActiveAt) >= pausedCutoff) continue;
+      try {
+        await this.release({ sandboxId: record.id, reason: "paused_ttl" });
+        summary.pausedReleased.push(record.id);
       } catch (error) {
         summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
       }

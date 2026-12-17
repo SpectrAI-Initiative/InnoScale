@@ -387,6 +387,38 @@ describe("SandboxBroker.release and pause", () => {
     expect((await store.get(sandboxId))!.lastCheckpointId).toBe("cp-1");
   });
 
+  it("frees the last checkpoint's provider state once the session is closed for good", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await broker.release({ sessionId: "s1", reason: "session_closed" });
+    expect(forget).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", sessionId: "s1" }));
+  });
+
+  it("keeps the checkpoint when the release is only a reclaim the session can resume from", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await broker.release({ sessionId: "s1", reason: "idle_ttl" });
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("releases even when freeing the closed session's checkpoint state throws", async () => {
+    const hooks: CheckpointHooks = {
+      checkpoint: async () => ({ checkpointId: "cp-1" }),
+      forget: vi.fn(async () => { throw new Error("ags down"); }),
+    };
+    const { broker, store } = setup({}, { checkpoints: hooks });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.release({ sessionId: "s1", reason: "session_closed" })).resolves.toMatchObject({ status: "terminated" });
+    expect((await store.get(sandboxId))!.status).toBe("terminated");
+  });
+
   it("keeps the sandbox when the checkpoint fails, unless forced", async () => {
     const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => { throw new Error("cos down"); }) };
     const { broker, provider, store } = setup({}, { checkpoints: hooks });
@@ -596,6 +628,46 @@ describe("SandboxBroker maintenance", () => {
     advance(601_000);
     await broker.reapIdle();
     expect((await store.get(sandboxId))!.status).toBe("paused");
+  });
+
+  it("releases a paused sandbox for good once the paused TTL passes", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+    expect((await store.get(sandboxId))!.status).toBe("paused");
+
+    advance(3_600_000);
+    const summary = await broker.reapIdle();
+
+    expect(summary.pausedReleased).toEqual([sandboxId]);
+    expect((await store.get(sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "paused_ttl" });
+  });
+
+  it("leaves a paused sandbox alone while it is still inside the paused TTL", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+
+    advance(600_000);
+    expect((await broker.reapIdle()).pausedReleased).toEqual([]);
+    expect((await store.get(sandboxId))!.status).toBe("paused");
+  });
+
+  it("frees the checkpoint of a sandbox the paused TTL reaped", async () => {
+    const forget = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint: async () => ({ checkpointId: "cp-1" }), forget };
+    const { broker, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "3600" }, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+    advance(601_000);
+    await broker.reapIdle();
+    forget.mockClear();
+
+    advance(3_600_000);
+    await broker.reapIdle();
+
+    expect(forget).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", sessionId: "s1" }));
   });
 
   it("touch pushes the idle deadline out", async () => {

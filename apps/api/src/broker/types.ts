@@ -39,6 +39,12 @@ export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "pau
 export type ReleaseReason =
   | "user"
   | "idle_ttl"
+  /**
+   * A paused sandbox nobody came back for. `idle_ttl` only pauses; without a
+   * second, longer TTL on `paused` the instance and its AGS snapshot sit in the
+   * account's quota forever. This reason is terminal: the checkpoint is freed.
+   */
+  | "paused_ttl"
   | "admin_reclaim"
   | "session_closed"
   | "orphan"
@@ -295,4 +301,12 @@ export interface CheckpointHooks {
   load?(target: CheckpointTarget): Promise<LoadedCheckpoint | null>;
   /** After the new sandbox is ready: is the restored working state usable? */
   verify?(ctx: { record: SandboxRecord; checkpoint: LoadedCheckpoint }): Promise<RestoreCheck>;
+  /**
+   * The session is gone for good: free whatever its newest checkpoint still
+   * holds. `dropState` only runs when a *newer* checkpoint supersedes an older
+   * one, so the checkpoint taken by the final release would otherwise keep its
+   * AGS snapshot forever — and those count against a per-account quota of 10.
+   * Best effort: the release already succeeded by the time this runs.
+   */
+  forget?(target: CheckpointTarget): Promise<void>;
 }
