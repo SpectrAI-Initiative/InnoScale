@@ -31,7 +31,9 @@ import urllib.request
 from pathlib import Path
 
 BASE = os.environ.get("ACCEPT_BASE_URL", "https://pre.innoscale.cn").rstrip("/")
-COOKIES = Path.home() / ".bio-showcase-cookies"
+# One jar per concurrent runner: LWPCookieJar rewrites the whole file on save, so two
+# processes sharing a path lose each other's session and re-login in a loop.
+COOKIES = Path(os.environ.get("BIO_COOKIE_JAR") or Path.home() / ".bio-showcase-cookies")
 CASES = Path(os.environ.get("BIO_CASES_DIR", Path(__file__).resolve().parents[3] / "resource" / "bio-harness" / "cases"))
 IMAGE_CASES = "/opt/innoscale/bio-cases"
 RECORDED = re.compile(r"/opt/dshopt/ws/q-[A-Za-z0-9]+/(?P<rest>[^\s)\"']+)")
@@ -206,6 +208,49 @@ def workspace_id() -> str:
     return ws[0]["id"]
 
 
+USAGE_KEYS = ("tokens", "credits")
+
+
+def usage_snapshot() -> dict:
+    """The signed-in user's billing counters, for a before/after delta.
+
+    The server settles a turn into its own `gateway turn settled` log line, which no
+    client can read. /api/billing/usage aggregates the same ledger, so sampling it
+    around the turn is the only way a run can record what it cost.
+    """
+    try:
+        status, body, _ = call("GET", "/api/billing/usage")
+    except Exception as error:  # never fail a run over accounting
+        return {"error": f"{type(error).__name__}: {error}"[:200]}
+    if status != 200:
+        return {"error": f"HTTP {status}"}
+    return body if isinstance(body, dict) else {"body": body}
+
+
+def usage_delta(before: dict, after: dict) -> dict:
+    """`tokens`/`credits` leaves that moved, by dotted path.
+
+    The response shape belongs to the billing view, not to us, so the leaves are
+    picked by name rather than by position. Lists are skipped on purpose: the view
+    carries per-day trend buckets whose indices shift between two samples, and the
+    numbers worth recording are the aggregates. Both raw snapshots are kept, so an
+    empty delta can still be read by hand.
+    """
+    def walk(node: object, path: str = "") -> dict:
+        out: dict = {}
+        if isinstance(node, dict):
+            for key, value in node.items():
+                here = f"{path}.{key}" if path else key
+                if key in USAGE_KEYS and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    out[here] = value
+                else:
+                    out.update(walk(value, here))
+        return out
+
+    a, b = walk(before), walk(after)
+    return {k: round(b[k] - a.get(k, 0), 3) for k in sorted(b) if b[k] != a.get(k, 0)}
+
+
 def run_session(name: str, prompt: str, timeout_s: int) -> dict:
     ev: dict = {"name": name, "promptChars": len(prompt)}
     t0 = time.time()
@@ -226,6 +271,7 @@ def run_session(name: str, prompt: str, timeout_s: int) -> dict:
         ev["error"] = f"runtime not ready: {json.dumps(g)[:400]}"
         return ev
     oc = g["opencodeSessionId"]
+    ev["usageBefore"] = usage_snapshot()
     w = Watch(oc, sid)
     time.sleep(2)
     st, _, txt = call("POST", f"/api/opencode/api/session/{oc}/prompt", {"text": prompt, "delivery": "queue"},
@@ -250,6 +296,9 @@ def run_session(name: str, prompt: str, timeout_s: int) -> dict:
     # primary's "awaiting the verifier" stub, not a delivered answer.
     ev["stalled"] = bool(pending)
     ev.update(turn_s=round(time.time() - t1, 1), text=w.text, tools=w.tools, perms=w.perms, ends=w.ends, errors=w.errors[-10:])
+    ev["usageAfter"] = usage_snapshot()
+    ev["usage"] = usage_delta(ev["usageBefore"], ev["usageAfter"])
+    print(f"[{name}] usage {json.dumps(ev['usage'], ensure_ascii=False)}", flush=True)
     if pending:
         print(f"[{name}] STALLED: turn ended with {len(pending)} child session(s) still running: {', '.join(pending)}", flush=True)
     if os.environ.get("BIO_KEEP_SANDBOX") != "1":
@@ -283,6 +332,17 @@ def main() -> int:
     cmd = sys.argv[1]
     if cmd == "login":
         login()
+        return 0
+    if cmd == "cases":
+        # The chain script used to hardcode the case names, so every new image needed
+        # it hand-edited. The cases are whatever BIO_CASES_DIR holds a prompt for.
+        if not CASES.is_dir():
+            # The usual cause: a new image replaced the cases and the prompts were
+            # never extracted to BIO_CASES_DIR. See docs/开发说明.md for the recipe.
+            print(f"no case directory at {CASES} (set BIO_CASES_DIR)", file=sys.stderr)
+            return 2
+        for case in sorted(d.name for d in CASES.iterdir() if (d / "input" / "prompt.txt").is_file()):
+            print(case)
         return 0
     if cmd == "release-all":
         _, me, _ = call("GET", "/api/sandbox/me")

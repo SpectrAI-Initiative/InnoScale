@@ -1,3 +1,18 @@
+> **⚠️ 这四个案例是 `v2.4.3-bio10` 时期的快照，已经过期。**
+>
+> `v2.4.3-bio15` 把案例整套换掉了：4 题 → 10 题，命名也变了
+> （`T01_lab_seqqa2_gibson_retrieve` … `T10_see_structbio_blot_multi`，6 道 LAB + 4 道 SEE，
+> LAB 题改为要求 `<answer>…</answer>` 包裹答案）。**镜像才是唯一事实来源**，
+> 案例在 `/opt/innoscale/bio-cases/<case>/input/`。
+>
+> 下面这张表记录的是 bio10 时期的前后对比，作为历史参考保留，**不要当成当前题目**。
+>
+> **怎么拿到当前案例**：跑批只需要题干（附件由 `setup` 在沙箱里调镜像自带的
+> `stage-case.py` 铺进 `/workspace`）。起一个探针沙箱执行
+> `cd /opt/innoscale/bio-cases && tar czf - */input/prompt.txt | base64 -w0`，
+> 解到任意目录后用 `BIO_CASES_DIR` 指过去；`bio_showcase_http.py cases` 会列出该目录下
+> 所有带 `input/prompt.txt` 的案例，`bio_chain.sh` 据此跑，不再硬编码案例名。
+
 # 长程科研任务前后对比展示案例（含完整输入附件、前后输出与 DeepSeek `v65-oc` 轨迹）
 
 本目录收录 **4 个来自不同科研任务领域** 的代表性长程案例。所有案例均满足：
