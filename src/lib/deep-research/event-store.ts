@@ -248,7 +248,18 @@ export async function listSessions(workspaceId: string): Promise<DeepResearchSes
     // 新任务追加在列表最下方，符合左栏按创建顺序排列的预期。
     .orderBy(asc(deepResearchSessions.createdAt))
     .limit(50);
-  return rows.map(parseSession);
+  if (rows.length > 0) return rows.map(parseSession);
+
+  // 2026-12-17：与 Agent 侧对齐——新建空间时左栏 Agent 下会自动出现「新对话」，
+  // Deep Research 下也应自动有一个「新研究」占位。createSession 只写一行 intake
+  // 状态记录 + session_created 事件，不触发 LLM、不计费。失败时静默返回空列表，
+  // 不影响主流程（用户仍可手动「+」新建）。
+  try {
+    const seeded = await createSession(workspaceId, "新研究");
+    return [seeded];
+  } catch {
+    return [];
+  }
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

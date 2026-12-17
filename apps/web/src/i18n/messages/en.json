@@ -1012,7 +1012,7 @@
     "configWarning": "Runtime config: the control plane config was not usable; build-time values are active",
     "debugTitle": "Runtime pin: {runtimePin}\nApp pin: {appPin}\nGateway: {gateway}\nOpenCode session: {session}",
     "resolvingTitle": "Connecting to the Agent runtime…",
-    "startingTitle": "Starting the host…",
+    "startingTitle": "Creating your conversation, please wait…",
     "startingBody": "Just a moment, please.",
     "restoringTitle": "Restoring the host…",
     "elapsed": "Waited {seconds} s",

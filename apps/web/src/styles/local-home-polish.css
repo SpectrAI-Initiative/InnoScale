@@ -1,0 +1,567 @@
+/*
+ * local-home-polish.css
+ * 首页样式优化集中覆盖层（依据 InnoScale首页现有问题.pdf，2026-12-15 方案）
+ *
+ * 落地分支：local/pre-opt-1214（pre 环境）
+ * 加载顺序：main.tsx 中置于 local-compat.css 之后，最后加载。
+ *
+ * 设计决策（已与用户确认）：
+ *  - 交互色统一品牌蓝 #4F7CFF；取消独立的紫色"深度研究"语义色，改用同色深浅区分。
+ *  - 侧栏层级仅做 CSS 视觉调整，不改 DOM 结构。
+ *  - 技能库/文献库入口就地强化为可点样式（方案 A）。
+ *
+ * 回退：删除 main.tsx 中本文件的 import 即可，不触碰任何线上权威样式。
+ *
+ * 覆盖策略：原样式大量使用 !important，本文件对同一属性同样使用 !important，
+ * 并依赖"后加载者胜"的级联规则生效；选择器权重不低于原规则。
+ */
+
+/* ==========================================================================
+   ① 配色统一 —— 品牌蓝 #4F7CFF，紫系语义收敛
+   ========================================================================== */
+
+/* 设计层变量（light）
+   注意：不要把 `.app` 放进这组浅色变量里。`.app` 在深色主题下同样匹配，
+   带 !important 的 --is-canvas/--is-paper 会压掉 .dark 的深值，导致
+   「白底 + 黑卡 + 浅字」的错乱（设置页暗色模式失真）。浅色变量只挂 :root/.light。 */
+:root,
+.light {
+  --is-accent: #4F7CFF !important;
+  --is-accent-ink: #3358D4 !important;
+  --is-accent-soft: #EEF3FF !important;
+  --is-accent-line: #C7D6FF !important;
+  --is-rail: #f6f7f4 !important;
+  --is-canvas: #f6f7f4 !important;
+}
+
+/* 设计层变量（dark）：蓝调深浅，不另起紫 */
+.dark {
+  --is-accent: #6B91FF !important;
+  --is-accent-ink: #A9C2FF !important;
+  --is-accent-soft: #1B2942 !important;
+  --is-accent-line: #2C4470 !important;
+}
+
+/* 全局 shadcn/对话组件变量：把紫(hue 265/290)收敛到品牌蓝区(hue ~258) */
+:root {
+  --primary: oklch(0.60 0.19 258) !important;
+  --primary-foreground: oklch(0.98 0 0) !important;
+  --accent: oklch(0.92 0.035 255) !important;
+  --ring: oklch(0.60 0.19 258) !important;
+}
+.dark {
+  --primary: oklch(0.70 0.16 258) !important;
+  --accent: oklch(0.27 0.05 255) !important;
+  --ring: oklch(0.70 0.16 258) !important;
+}
+
+/* 散落在权威样式层里的杂紫，逐处收敛为品牌蓝 */
+.app .rail-sec-ico.research,
+.guest-app .rail-sec-ico.research {
+  color: #4F7CFF !important;
+}
+.app .pspace-tabdot.research {
+  background: #4F7CFF !important;
+}
+.app .pspace-folder,
+.app .pspace-head .pspace-folder {
+  color: #4F7CFF !important;
+}
+.bl2-hero-perks svg {
+  color: #4F7CFF !important;
+}
+
+/* 深度研究模式：与"对话"同色系，用背景深浅区分，不再用紫 */
+.app .rail-mode-tab.on,
+.guest-app .rail-mode-tab.on {
+  color: #3358D4 !important;
+}
+
+/* ==========================================================================
+   ② 字体层级 —— 标题/副文案跨度从 2.6× 收到约 1.9×
+   ========================================================================== */
+
+.viewbody .ib-shell-empty .ibe-title,
+.guest-view .ibe-title,
+.guest-app .guest-stage .ibe-title {
+  font-size: 28px !important;
+  letter-spacing: -0.035em !important;
+}
+.ibe-title {
+  font-size: 28px !important;
+}
+.viewbody .ib-shell-empty .ibe-sub,
+.guest-view .ibe-sub,
+.guest-app .guest-stage .ibe-sub {
+  font-size: 15px !important;
+}
+.ibe-sub {
+  font-size: 15px !important;
+}
+
+/* ==========================================================================
+   ③ 视觉重心 —— 压缩底部留白，空间让给任务模板卡
+   ========================================================================== */
+
+.guest-stage,
+.guest-app .guest-stage {
+  padding-bottom: 24px !important;
+}
+
+/* ==========================================================================
+   ④ 侧栏层级 —— 纯 CSS 区分"空间选择器"与"分组标题"
+   ========================================================================== */
+
+/* 项目空间：容器选择器语义 —— 轻边框、缩小、弱化背景权重 */
+.app .pspace-caption {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em !important;
+  color: var(--is-muted) !important;
+  padding-bottom: 2px !important;
+}
+
+/* 科研任务：内容分组标题语义 —— 与 p21-gt 统一字重/字号/字距 */
+.rail-group-label,
+.app .rail-group-label {
+  font-size: 10.5px !important;
+  font-weight: 650 !important;
+  letter-spacing: 0.09em !important;
+  text-transform: uppercase !important;
+  color: var(--is-faint) !important;
+}
+
+/* 条目缩进，建立明确父子关系 */
+.app .rail-group-label + * {
+  margin-top: 2px !important;
+}
+
+/* ==========================================================================
+   ⑤ icon 描边 —— 全局统一 1.7，size 收敛
+   ========================================================================== */
+
+.app svg,
+.guest-app svg {
+  stroke-width: 1.7 !important;
+}
+.app .pspace-folder,
+.app .pspace-head .pspace-folder,
+.bl2-hero-perks svg {
+  stroke-width: 1.7 !important;
+}
+/* 选中/强强调允许略粗 */
+.app .rail-mode-tab.on svg {
+  stroke-width: 1.9 !important;
+}
+
+/* ==========================================================================
+   ⑦ 技能库/文献库入口 —— 方案 A：原地强化为可点样式
+   ========================================================================== */
+
+.guest-app .midhd .tabs .pill {
+  border: 1px solid var(--is-accent-line) !important;
+  background: var(--is-accent-soft) !important;
+  color: #3358D4 !important;
+  font-weight: 600 !important;
+  padding: 6px 12px !important;
+  border-radius: 8px !important;
+  transition: background 0.15s ease, border-color 0.15s ease !important;
+}
+.guest-app .midhd .tabs .pill svg {
+  color: #4F7CFF !important;
+  width: 15px !important;
+  height: 15px !important;
+}
+.guest-app .midhd .tabs .pill:hover {
+  background: #DEE9FF !important;
+  border-color: #4F7CFF !important;
+}
+
+/* ==========================================================================
+   ⑧ 阴影与聚焦框 —— 减弱阴影，halo 由紫改蓝
+   ========================================================================== */
+
+.mid .viewbody .ib-agent-composer,
+.guest-app .guest-composer {
+  box-shadow: 0 2px 8px rgba(28, 30, 27, 0.06) !important;
+}
+.mid .viewbody .ib-agent-composer:focus-within,
+.guest-app .guest-composer:focus-within {
+  box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.12), 0 2px 8px rgba(28, 30, 27, 0.06) !important;
+}
+
+/* ==========================================================================
+   ⑥ 任务模板卡 —— 两处快捷词升级为「标题 + 说明」卡片
+   访客页 .ib-empty-chip / 登录页 .oc-chat-suggestions button
+   （DOM 结构改动见 guest-home.tsx 与 opencode-chat.tsx）
+   ========================================================================== */
+
+.ib-empty-chips {
+  gap: 10px !important;
+}
+.ib-empty-chip {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 3px !important;
+  min-width: 0 !important;
+  flex: 1 1 0 !important;
+  max-width: 240px !important;
+  padding: 12px 14px !important;
+  border: 1px solid var(--is-line) !important;
+  border-radius: var(--is-r) !important;
+  background: var(--is-paper) !important;
+  text-align: left !important;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease !important;
+}
+.ib-empty-chip:hover {
+  border-color: #4F7CFF !important;
+  background: var(--is-accent-soft) !important;
+  transform: translateY(-1px) !important;
+}
+.ib-empty-chip .tmpl-top {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: 100% !important;
+}
+.ib-empty-chip .tmpl-icon {
+  color: #4F7CFF !important;
+  width: 15px !important;
+  height: 15px !important;
+  flex: 0 0 auto !important;
+}
+.ib-empty-chip .tmpl-title {
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  color: var(--is-ink) !important;
+  line-height: 1.3 !important;
+}
+.ib-empty-chip .tmpl-desc {
+  font-size: 12px !important;
+  color: var(--is-muted) !important;
+  line-height: 1.45 !important;
+  padding-left: 22px !important;
+}
+
+/* 登录页：真实对话页的建议卡，点击填入完整 prompt */
+.app .oc-chat-suggestions {
+  gap: 10px !important;
+  margin-top: 20px !important;
+}
+.app .oc-chat-suggestions button {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 3px !important;
+  min-width: 0 !important;
+  max-width: 240px !important;
+  flex: 1 1 0 !important;
+  padding: 12px 14px !important;
+  border: 1px solid var(--oc-line) !important;
+  border-radius: 10px !important;
+  background: var(--oc-canvas) !important;
+  text-align: left !important;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease !important;
+}
+.app .oc-chat-suggestions button:hover {
+  border-color: #4F7CFF !important;
+  background: color-mix(in oklch, #4F7CFF 6%, var(--oc-canvas)) !important;
+  transform: translateY(-1px) !important;
+}
+.app .oc-chat-suggestions button .tmpl-top {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  width: 100% !important;
+}
+.app .oc-chat-suggestions button .tmpl-icon {
+  color: #4F7CFF !important;
+  width: 15px !important;
+  height: 15px !important;
+  flex: 0 0 auto !important;
+}
+.app .oc-chat-suggestions button .tmpl-title {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  color: var(--oc-ink) !important;
+  line-height: 1.3 !important;
+}
+.app .oc-chat-suggestions button .tmpl-desc {
+  font-size: 12px !important;
+  color: var(--oc-ink-2) !important;
+  line-height: 1.4 !important;
+  padding-left: 22px !important;
+}
+
+/* ==========================================================================
+   ⑦ 2026-12-15 二轮修复：模板卡位置 / 弹出菜单被侧栏裁切
+   ========================================================================== */
+
+/* 问题1：未登录首页三个模板卡紧贴输入框下缘。拉开呼吸间距，
+   并让卡片行与输入框同宽对齐（输入框 margin 0 24px）。 */
+.guest-app .guest-stage .ib-empty-chips {
+  margin-top: 20px !important;
+  width: calc(100% - 48px) !important;
+  max-width: 900px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+/* 问题3/4：弹出菜单从按钮处向右展开会越过侧栏边界、被主内容区遮挡
+   或裁切。提到最高层级，并改用组件注入的视口坐标（CSS 变量）定位。 */
+.app .p21-menu {
+  z-index: 2147483000 !important;
+}
+.app .pspace.pspace-scope-open {
+  overflow: visible !important;
+}
+.app .pspace-headrow .pspace-scope .sp-drop {
+  position: fixed !important;
+  left: var(--sp-left, 12px) !important;
+  top: var(--sp-top, 120px) !important;
+  right: auto !important;
+  width: auto !important;
+  min-width: 196px !important;
+  max-width: calc(100vw - 24px) !important;
+  z-index: 2147483000 !important;
+}
+
+/* 空态标题前的图标只保留线性图标，去掉灰色方块底。 */
+.oc-chat-empty-icon,
+.ib-agent-empty .ibe-mark,
+.guest-view .ibe-mark,
+.viewbody .ib-shell-empty .ibe-mark {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+/* ==========================================================================
+   2026-12-17 三轮修复：切空间子菜单 / 设置页暗色 / 对话色块 / 总结滚动
+   ========================================================================== */
+
+/* 问题1：项目空间右键菜单里的「切换空间」二级菜单向右展开，被 .pspace 的
+   overflow:auto 裁切，在主体区看不到。菜单打开时放开容器 overflow 并提到最高层。 */
+.app .pspace:has(.p21-drop) {
+  overflow: visible !important;
+}
+/* 真正的裁切点是外层 .rail：workspace-resizable 给侧栏加了 overflow:hidden +
+   will-change:transform（形成独立层叠上下文），只放开 .pspace 不够。
+   菜单打开期间放开侧栏裁切，并把整条侧栏提到主区之上；菜单关闭即恢复原状。 */
+.app.workspace-resizable:has(.p21-drop) > .rail {
+  overflow: visible !important;
+  position: relative !important;
+  z-index: 1200 !important;
+}
+.app .p21-drop,
+.app .p21-subdrop {
+  z-index: 2147483000 !important;
+}
+
+/* 问题6：设置页暗色模式。根因见顶部浅色变量注释——.app 不再强制浅色变量，
+   这里再补齐各 tab 里仍写死浅色/未被 design 层覆盖的元素。 */
+html.dark .app.app-settings .st-view,
+html.dark .app.app-settings .st-mainin {
+  background: var(--is-canvas, #141713) !important;
+  color: var(--is-ink, #eceee9) !important;
+}
+html.dark .app.app-settings .st-nav {
+  background: var(--is-rail, #111410) !important;
+  border-right-color: var(--is-line, #2e332d) !important;
+}
+html.dark .app.app-settings .st-navitem {
+  color: var(--is-muted, #a0a69c) !important;
+}
+html.dark .app.app-settings .st-navitem.on {
+  background: var(--is-accent-soft, #1B2942) !important;
+  color: var(--is-accent, #6B91FF) !important;
+}
+html.dark .app.app-settings .st-navttl,
+html.dark .app.app-settings .st-navhd .st-navttl,
+html.dark .app.app-settings .st-backbtn,
+html.dark .app.app-settings .st-backbtn svg {
+  color: var(--is-ink, #eceee9) !important;
+}
+html.dark .app.app-settings .st-ptitle,
+html.dark .app.app-settings .st-gen-card h3,
+html.dark .app.app-settings .st-gen-ctl,
+html.dark .app.app-settings .st-gen-card,
+html.dark .app.app-settings .cs-tip,
+html.dark .app.app-settings .st-psub,
+html.dark .app.app-settings .st-srclink {
+  color: var(--is-ink, #eceee9) !important;
+}
+html.dark .app.app-settings .st-gen-desc,
+html.dark .app.app-settings .st-psub,
+html.dark .app.app-settings .ac-k,
+html.dark .app.app-settings .st-gen-ctl span {
+  color: var(--is-muted, #a0a69c) !important;
+}
+html.dark .app.app-settings .st-phead {
+  border-bottom-color: var(--is-line, #2e332d) !important;
+}
+html.dark .app.app-settings .st-gen-card,
+html.dark .app.app-settings .st-card,
+html.dark .app.app-settings .cs-card {
+  background: var(--is-paper, #1a1e19) !important;
+  border-color: var(--is-line, #2e332d) !important;
+}
+html.dark .app.app-settings input,
+html.dark .app.app-settings select,
+html.dark .app.app-settings .st-gen-sel {
+  background: var(--is-paper, #1a1e19) !important;
+  color: var(--is-ink, #eceee9) !important;
+  border-color: var(--is-line, #2e332d) !important;
+}
+
+/* 问题4：订阅页底部的在线支付/发票说明整行删除（绿框）。 */
+.app.app-settings .bl2-footnote,
+.app.app-settings .bl2-disclaimer,
+.app.app-settings .st-view .bl2-note {
+  display: none !important;
+}
+
+/* 问题7：主对话/研究页里过于抢眼的色块收敛为克制的描边/淡底。
+   ① 阶段步骤条：当前步骤 .dr-phase.current 的实心蓝字块 + .dr-phase-num 实心圆 → 淡底/描边/蓝字
+   ② 研究对话 tab：Tailwind bg-primary 实心蓝 → 淡底 + 蓝色下划线 + 蓝字
+   ③ 侧栏当前「新研究」条目：亮白/实心高亮 → 透明底 + 左侧细条 */
+.app .dr-phase.current,
+.dark .app .dr-phase.current {
+  background: var(--is-accent-soft, #EEF3FF) !important;
+  border-color: var(--is-accent-line, #C7D6FF) !important;
+  color: var(--is-accent-ink, #3358D4) !important;
+  box-shadow: none !important;
+}
+.app .dr-phase.current .dr-phase-num,
+.dark .app .dr-phase.current .dr-phase-num {
+  background: var(--is-accent, #4F7CFF) !important;
+  color: #fff !important;
+}
+.app .dr-phase.done,
+.dark .app .dr-phase.done {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+/* 研究对话 tab —— 覆盖 Tailwind 的 bg-primary / text-primary-foreground，
+   只作用于 dr-view-tabs 容器内，不误伤「开始研究」等实心主按钮 */
+.app .dr-view-tabs button.bg-primary,
+.app .dr-view-tabs button.text-primary-foreground {
+  background: var(--is-accent-soft, #EEF3FF) !important;
+  color: var(--is-accent-ink, #3358D4) !important;
+  box-shadow: inset 0 -2px 0 var(--is-accent, #4F7CFF) !important;
+}
+.dark .app .dr-view-tabs button.bg-primary,
+.dark .app .dr-view-tabs button.text-primary-foreground {
+  background: var(--is-accent-soft, #1B2942) !important;
+  color: var(--is-accent, #6B91FF) !important;
+}
+/* 侧栏当前条目 .p21-t.cur（含研究项 .dr-item.cur）：亮白/实心高亮 → 透明底 + 左侧细条 */
+.app .rail .p21-t.cur,
+.dark .app .rail .p21-t.cur {
+  background: transparent !important;
+  box-shadow: inset 2px 0 0 var(--is-accent, #4F7CFF) !important;
+}
+.app .rail .rail-item-ico.cur {
+  color: var(--is-accent, #4F7CFF) !important;
+}
+
+/* 补充（用户反馈）：右栏 AI 总结正文被截断且无法滚动查看更多。
+   根因：design.css 给 .ps-summary-side .ps-summary-text 设了 max-height:240px
+   + overflow-y:auto，但展开态 / 主区规则互相覆盖，导致内容被裁剪又不能滚。
+   统一：正文限高 + 强制可滚动 + 显式显示滚动条，展开态给更大高度。 */
+.ps-app .ps-summary-side .ps-summary-text,
+.ps-app .ps-side-summary .ps-summary-text {
+  max-height: 320px !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  scrollbar-width: thin !important;
+}
+.ps-app .ps-summary-side .ps-summary-panel.ps-summary-expanded .ps-summary-text,
+.ps-app .ps-summary-panel.ps-summary-expanded .ps-summary-text {
+  max-height: 70vh !important;
+  overflow-y: auto !important;
+}
+/* 让滚动条始终可见，用户才知道能滚 */
+.ps-app .ps-summary-text::-webkit-scrollbar { width: 7px !important; display: block !important; }
+.ps-app .ps-summary-text::-webkit-scrollbar-thumb { background: #b9bdd0 !important; border-radius: 4px !important; }
+
+/* 二次加固：右栏总结的滚动容器必须是正文 div 本身。
+   外层 .ps-side-summary / .ps-summary-side 只负责布局，不能限高裁切，
+   否则正文就算设置了 overflow 也滚不动。 */
+.ps-app .ps-side-summary,
+.ps-app .ps-summary-side {
+  max-height: none !important;
+  overflow: visible !important;
+}
+.ps-app .ps-side-summary .ps-summary-text,
+.ps-app .ps-summary-side .ps-summary-text {
+  display: block !important;
+  max-height: clamp(180px, 32vh, 420px) !important;
+  min-height: 0 !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  touch-action: pan-y !important;
+}
+.ps-app .ps-side-summary .ps-summary-panel.ps-summary-expanded .ps-summary-text {
+  max-height: 72vh !important;
+  overflow-y: auto !important;
+}
+html.dark .ps-app .ps-summary-text::-webkit-scrollbar-thumb {
+  background: #5b6172 !important;
+}
+
+/* ==========================================================================
+   2026-12-17 四轮修复：暗色任务项高亮 / 数据源选中态 / 流式生成光标
+   ========================================================================== */
+
+/* 问题1：暗色下侧栏任务项 hover 继承了浅色层的 rgba(255,255,255,.75)，
+   出现"浅灰底 + 浅灰字"的错乱。改为暗色语义的淡蓝底 + 正常文字色。 */
+html.dark .app .p21-t:hover {
+  background: var(--is-accent-soft, #1B2942) !important;
+}
+html.dark .app .p21-t:hover .p21-tn {
+  color: var(--is-ink, #eceee9) !important;
+}
+
+/* 问题3：暗色下数据源 chip 选中/未选中对比不足。选中态加勾号并强化描边，
+   未选中态保持空心 + 灰字，一眼可辨。 */
+.ps-app .ps-srcrow .ps-srcchip::before {
+  content: "✓ " !important;
+  font-weight: 800 !important;
+}
+.ps-app .ps-srcrow .ps-srcchip.off::before {
+  content: "" !important;
+}
+html.dark .ps-app .ps-srcrow .ps-srcchip {
+  background: #233253 !important;
+  border-color: #6B91FF !important;
+  color: #dbe7ff !important;
+}
+html.dark .ps-app .ps-srcrow .ps-srcchip::before { color: #8fb0ff !important; }
+html.dark .ps-app .ps-srcrow .ps-srcchip.off {
+  background: transparent !important;
+  border-color: #4a5148 !important;
+  color: #9aa0a6 !important;
+}
+
+/* 研究构思/讨论：流式输出时的打字光标，让用户看到内容在持续产出。 */
+.ps-gen-caret {
+  display: inline-block !important;
+  width: 6px !important;
+  height: 1em !important;
+  margin-left: 2px !important;
+  vertical-align: -2px !important;
+  background: var(--is-accent, #4F7CFF) !important;
+  border-radius: 1px !important;
+  animation: ps-gen-blink 1s steps(2, start) infinite !important;
+}
+@keyframes ps-gen-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+
+/* ==========================================================================
+   2026-12-17 五轮修复：切设置页研究构思结果消失/重复构思
+   ========================================================================== */
+/* 文献库改为常驻挂载（切页不卸载，后台构思继续跑完），非激活视图用 hidden 隐藏。
+   .ps-app 自带 display:grid 会覆盖 UA 的 [hidden]{display:none}，这里强制隐藏。 */
+.ps-app[hidden] { display: none !important; }

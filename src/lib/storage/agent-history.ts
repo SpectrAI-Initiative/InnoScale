@@ -82,19 +82,25 @@ export class AgentHistoryRequestError extends Error {
 }
 
 export function nextAgentName(sessions: AgentSessionMeta[]): string {
+  // 2026-12-17：用户期望「从 1 开始按顺序排」，不再延续历史最大编号。
+  // 旧算法取 max(新对话N)+1，历史里有过「新对话11」时新建会从 12/13 起，
+  // 看起来像跳号。改为收集已占用编号，从 1 起找第一个空位。
+  // 兼容历史：无编号的「新对话」占用 1 号位；「任务N」也计入占用以免重名。
+  const used = new Set<number>();
   let hasBase = false;
-  let max = 0;
   for (const session of sessions) {
-    // 新命名从「新对话」开始，兼容历史「任务N」但不再延续其序号。
-    if (session.name === "新对话") {
-      hasBase = true;
-      continue;
-    }
-    const match = session.name.match(/^新对话(\d+)$/);
-    if (match) max = Math.max(max, Number.parseInt(match[1], 10));
+    const trimmed = session.name.trim();
+    if (trimmed === "新对话") { hasBase = true; continue; }
+    const match = trimmed.match(/^新对话(\d+)$/);
+    if (match) used.add(Number.parseInt(match[1], 10));
+    const legacy = trimmed.match(/^任务(\d+)$/);
+    if (legacy) used.add(Number.parseInt(legacy[1], 10));
   }
-  if (!hasBase) return "新对话";
-  return `新对话${max + 1}`;
+  let n = 1;
+  while (used.has(n)) n += 1;
+  // 列表里完全没有默认名会话时，用无编号的「新对话」作为第一个。
+  if (!hasBase && used.size === 0) return "新对话";
+  return `新对话${n}`;
 }
 
 export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {

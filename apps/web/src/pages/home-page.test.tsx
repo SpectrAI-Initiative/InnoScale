@@ -110,7 +110,7 @@ describe("HomePage", () => {
   it("keeps a signed-out visitor on the conversation page", () => {
     auth.user = null;
     renderHome();
-    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+    expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "登录后开启科研会话与研究成果会保存在这里" })).toBeInTheDocument();
     expect(screen.queryByTestId("location")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /创建你的/ })).not.toBeInTheDocument();
@@ -126,11 +126,11 @@ describe("HomePage", () => {
       "src",
       "/api/auth/oidc/start?next=%2Flogin%3Fembedded%3D1%26next%3D%252Fenter",
     );
-    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+    expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
     expect(screen.queryByTestId("location")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "关闭账号弹窗" }));
     expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
-    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+    expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
   });
 
   it("keeps the account dialog open when the frame takes focus, and Escape still closes it", () => {
@@ -154,14 +154,14 @@ describe("HomePage", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "关闭账号弹窗" }));
     expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
-    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+    expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
   });
 
   it("ignores oneid=continue when key is missing", () => {
     auth.user = null;
     renderHome("/?oneid=continue");
     expect(screen.queryByRole("dialog", { name: "InnoScale 账号" })).not.toBeInTheDocument();
-    expect(screen.getByText("今天想研究什么？")).toBeInTheDocument();
+    expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
   });
 
   it("opens the most recently used workspace", () => {

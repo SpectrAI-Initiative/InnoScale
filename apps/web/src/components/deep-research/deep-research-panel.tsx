@@ -488,7 +488,7 @@ export function DeepResearchPanel({
             <FinalReportView session={session} artifacts={artifacts} />
           ) : (
             <>
-              <div className="flex gap-0.5 px-2 py-1 border-b border-border/50 bg-muted/20 shrink-0">
+              <div className="dr-view-tabs flex gap-0.5 px-2 py-1 border-b border-border/50 bg-muted/20 shrink-0">
                 {TAB_ORDER.map((tab) => (
                   <button
                     key={tab}

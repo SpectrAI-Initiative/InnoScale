@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
@@ -57,6 +57,7 @@ export function WorkspaceRail({
   const [menu, setMenu] = useState<RailMenu | null>(null);
   const [acctOpen, setAcctOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
+  const [scopeAnchor, setScopeAnchor] = useState<{ left: number; top: number } | null>(null);
   const [switchSubOpen, setSwitchSubOpen] = useState(false);
   const [scope, setScope] = useState<"personal" | "team">("personal");
   const [logoutPending, setLogoutPending] = useState(false);
@@ -138,13 +139,23 @@ export function WorkspaceRail({
               type="button"
               className={`pspace-scope-btn${scopeOpen ? " on" : ""}`}
               aria-expanded={scopeOpen}
-              onClick={() => setScopeOpen((open) => !open)}
+              onClick={() => {
+                if (!scopeOpen) {
+                  const btn = scopeRef.current?.querySelector<HTMLElement>(".pspace-scope-btn");
+                  const r = btn?.getBoundingClientRect();
+                  if (r) setScopeAnchor({ left: Math.max(12, r.right - 204), top: r.bottom + 6 });
+                }
+                setScopeOpen((open) => !open);
+              }}
             >
               {scope === "personal" ? "个人" : "团队"}
               <ChevronDown className="pspace-scope-arw" />
             </button>
             {scopeOpen && (
-              <div className="sp-drop">
+              <div
+                className="sp-drop"
+                style={scopeAnchor ? ({ "--sp-left": `${scopeAnchor.left}px`, "--sp-top": `${scopeAnchor.top}px` } as CSSProperties) : undefined}
+              >
                 <div className="sp-drop-hd">空间类型</div>
                 <button
                   type="button"
@@ -372,7 +383,7 @@ export function WorkspaceRail({
       </div>
 
       {menu && (
-        <div className="p21-menu on" style={{ left: Math.min(menu.x, (typeof window !== "undefined" ? window.innerWidth : 9999) - 140), top: menu.y + 8 }}
+        <div className="p21-menu on" style={{ left: Math.max(12, menu.x - 148), top: Math.min(menu.y + 8, (typeof window !== "undefined" ? window.innerHeight : 9999) - 96) }}
           onClick={(event) => event.stopPropagation()} role="menu">
           <button type="button" className="p21-mi" role="menuitem" onClick={() => {
             if (menu.kind === "agent") onRenameSession(menu.session); else onRenameResearch(menu.session);
