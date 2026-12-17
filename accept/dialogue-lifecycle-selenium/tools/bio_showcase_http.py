@@ -97,12 +97,29 @@ def _post_form(url: str, fields: dict) -> tuple[str, str]:
         return r.geturl(), r.read().decode(errors="replace")
 
 
+# Keycloak used to answer on its own host, so "the URL is back on the app" meant the
+# login was finished. The pre deployment now proxies it under the app's own origin at
+# /auth/, which made that test true on the very first redirect: the loop broke before
+# submitting anything and the only reason runs kept working was a session cookie from
+# a login made before the move.
+IDP_PATH_PREFIX = os.environ.get("ACCEPT_IDP_PATH_PREFIX", "/auth/")
+
+
+def _back_at_app(url: str) -> bool:
+    """True once the redirect chain has left the identity provider for the app."""
+    if not url.startswith(BASE):
+        return False
+    return not urllib.parse.urlsplit(url).path.startswith(IDP_PATH_PREFIX)
+
+
 def login() -> None:
     email, password = os.environ["ACCEPT_EMAIL"], os.environ["ACCEPT_PASSWORD"]
     with opener.open(BASE + "/api/auth/oidc/start?returnTo=/", timeout=60) as r:
         url, page = r.geturl(), r.read().decode(errors="replace")
+    # Identity-first: one step for the email, another for the password, then the
+    # callback. Four leaves room for a consent screen.
     for _ in range(4):
-        if url.startswith(BASE):
+        if _back_at_app(url):
             break
         action, fields = _form(page)
         if not action:
