@@ -1,0 +1,84 @@
+# 本地身份栈（Keycloak 26.8.2 + 主题 + 插件）。
+#
+# 数据库：默认连环境里给的 KC_DB_URL（daily 的 MySQL）。想完全自包含时叠加
+# compose.local-db.yml 起一个一次性 MySQL：
+#
+#   docker compose -f deploy/keycloak/compose.dev.yml \
+#                  -f deploy/keycloak/compose.local-db.yml up -d
+#
+# 应用（3000）的网关把 /auth 反代到本服务的 8080；浏览器看到的 issuer 是
+# http://127.0.0.1:3000/auth/realms/innoscale。
+name: innoscale-identity
+
+services:
+  keycloak:
+    image: ${KC_IMAGE:?set KC_IMAGE, e.g. innoscale-keycloak:<git-sha>}
+    command:
+      - start
+      - --optimized
+      - --http-port=8080
+      # 本地短信：验证码打到容器日志（docker compose logs keycloak | grep code）。
+      - --spi-phone-default-service=${SMS_SERVICE:-dummy}
+      - --spi-phone-default-otp-expires=300
+      - --spi-phone-default-duplicate-phone=false
+      - --spi-phone-default-canonicalize-phone-numbers=E164
+      - --spi-phone-default-phone-default-region=CN
+      - --log-level=INFO,cc.coopersoft.keycloak.phone:INFO
+    ports:
+      - "127.0.0.1:8280:8080"
+    environment:
+      KC_DB: mysql
+      KC_DB_URL: ${KC_DB_URL:?set KC_DB_URL}
+      KC_DB_USERNAME: ${KC_DB_USERNAME:?set KC_DB_USERNAME}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?set KC_DB_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?set KC_ADMIN_PASSWORD}
+      # 浏览器入口经应用网关的同域 /auth。
+      KC_HOSTNAME: ${KC_HOSTNAME:-http://127.0.0.1:3000/auth}
+      KC_HOSTNAME_STRICT: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # 本地改主题时用挂载覆盖镜像内容（发布环境绝不挂载）。
+      KC_SPI_THEME_CACHE_THEMES: ${KC_THEME_CACHE:-false}
+      KC_SPI_THEME_CACHE_TEMPLATES: ${KC_THEME_CACHE:-false}
+      KC_SPI_THEME_STATIC_MAX_AGE: "-1"
+    volumes:
+      # 仅开发：改 FTL/CSS 后刷新即见，不用重建镜像。
+      - ./themes:/opt/keycloak/themes:ro
+
+  # 幂等应用 realm.yaml。手动跑：
+  #   docker compose -f deploy/keycloak/compose.dev.yml run --rm realm-apply
+  realm-apply:
+    image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+    profiles: ["tools"]
+    depends_on:
+      - keycloak
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_USER: ${KC_ADMIN_USER:-admin}
+      KEYCLOAK_PASSWORD: ${KC_ADMIN_PASSWORD:?set KC_ADMIN_PASSWORD}
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      IMPORT_FILES_LOCATIONS: "/config/realm.yaml"
+      IMPORT_VAR_SUBSTITUTION_ENABLED: "true"
+      # Reconcile realm settings when switching email and phone profiles.
+      IMPORT_CACHE_ENABLED: "false"
+      IMPORT_REMOTE_STATE_ENABLED: "true"
+      IS_LOGIN_THEME: innoscale-email
+      IS_EMAIL_ONLY: "true"
+      IS_PHONE_ENABLED: "false"
+      IS_WECHAT_ENABLED: "false"
+      IMPORT_VALIDATE: "true"
+      # realm.yaml 里的 $(env:...) 占位
+      KC_SMTP_HOST: ${KC_SMTP_HOST:-}
+      KC_SMTP_PORT: ${KC_SMTP_PORT:-465}
+      KC_SMTP_SSL: ${KC_SMTP_SSL:-true}
+      KC_SMTP_STARTTLS: ${KC_SMTP_STARTTLS:-false}
+      KC_SMTP_FROM: ${KC_SMTP_FROM:-}
+      KC_SMTP_USER: ${KC_SMTP_USER:-}
+      KC_SMTP_PASSWORD: ${KC_SMTP_PASSWORD:-}
+      OIDC_DAILY_SECRET: ${OIDC_DAILY_SECRET:-}
+      OIDC_PROD_SECRET: ${OIDC_PROD_SECRET:-}
+      WEIXIN_CLIENT_ID: ${WEIXIN_CLIENT_ID:-}
+      WEIXIN_CLIENT_SECRET: ${WEIXIN_CLIENT_SECRET:-}
+    volumes:
+      - ./realm:/config:ro

@@ -1,3 +1,7 @@
+<#assign resetSent = message?has_content && (message.summary == msg("emailSentMessage") || message.summary == msg("resetPasswordMessage") || message.summary == msg("emailSent"))>
+<#if resetSent>
+    <#include "reset-email-sent.ftl">
+<#else>
 <#import "template.ftl" as layout>
 <#import "field.ftl" as field>
 <#import "social-providers.ftl" as identityProviders>
@@ -16,7 +20,7 @@
                 </svg>
             </span>
             <b id="is-who-value"><#if login.username?has_content>${login.username}</#if></b>
-            <a href="${url.loginRestartFlowUrl}">修改</a>
+            <a href="${url.loginRestartFlowUrl}" data-edit-email>${msg("innoscaleEditEmail")}</a>
         </div>
 
         <div id="kc-form">
@@ -51,3 +55,5 @@
     </#if>
 
 </@layout.registrationLayout>
+
+</#if>

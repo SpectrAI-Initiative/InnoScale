@@ -1,33 +1,21 @@
 <#import "template.ftl" as layout>
 <#import "buttons.ftl" as buttons>
 <#assign duplicateNotice = message?has_content && message.summary == msg("verifyEmailMessage")>
-<@layout.registrationLayout displayInfo=!isAppInitiatedAction?? displayMessage=!duplicateNotice; section>
+<@layout.registrationLayout displayInfo=false displayMessage=!duplicateNotice; section>
     <#if section = "header">
         ${msg("emailVerifyTitle")}
     <#elseif section = "form">
-        <p class="instruction">
-            <#if verifyEmail??>
-                ${msg("emailVerifyInstruction1", verifyEmail)}
+        <div class="is-mail-sent" id="is-registration-email-sent">
+            <p class="instruction">${msg("innoscaleVerifySent")}</p>
+            <p class="instruction">${msg("innoscaleVerifyNext")}</p>
+            <#if isAppInitiatedAction??>
+                <form id="kc-verify-email-form" action="${url.loginAction}" method="post">
+                    <@buttons.button id="kc-resend" label="emailVerifyResend" type="secondary"/>
+                </form>
             <#else>
-                ${msg("emailVerifyInstruction4", user.email)}
+                <p class="is-mail-action"><a id="kc-resend" href="${url.loginAction}">${msg("emailVerifyResend")}</a></p>
             </#if>
-        </p>
-        <#if isAppInitiatedAction??>
-            <form id="kc-verify-email-form" class="${properties.kcFormClass!}" action="${url.loginAction}" method="post">
-                <@buttons.actionGroup horizontal=true>
-                    <#if verifyEmail??>
-                        <@buttons.button id="kc-resend" label="emailVerifyResend" type="secondary"/>
-                    <#else>
-                        <@buttons.button id="kc-send" label="emailVerifySend"/>
-                    </#if>
-                    <@buttons.button id="kc-cancel" label="doCancel" type="secondary" name="cancel-aia" value="true"/>
-                </@buttons.actionGroup>
-            </form>
-        </#if>
-    <#elseif section = "info" && !isAppInitiatedAction??>
-        <p class="instruction">
-            ${msg("emailVerifyInstruction2")}
-            <a href="${url.loginAction}">${msg("emailVerifyResend")}</a>
-        </p>
+            <div class="is-mail-back"><a class="is-back-login" href="${url.loginRestartFlowUrl}" data-edit-email>${msg("backToLogin")}</a></div>
+        </div>
     </#if>
 </@layout.registrationLayout>

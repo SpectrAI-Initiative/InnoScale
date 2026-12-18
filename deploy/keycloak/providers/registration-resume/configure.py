@@ -1,8 +1,7 @@
 import urllib.parse
 
-def configure_flow(admin,p,source):
+def configure_flow(admin,p,source,alias='innoscale-registration'):
  flows=p+'/authentication/flows'
- alias='innoscale-registration'
  encode=lambda value:urllib.parse.quote(value,safe='')
  admin(flows+'/'+encode(source)+'/copy',{'newName':alias},'POST')
  target=flows+'/'+encode(alias)

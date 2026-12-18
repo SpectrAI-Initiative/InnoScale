@@ -1,0 +1,57 @@
+{
+  "keycloakVersion": "26.8.2",
+  "providers": [
+    {
+      "name": "keycloak-phone-provider",
+      "version": "2.4.1",
+      "license": "MIT",
+      "upstream": "https://github.com/cooperlyt/keycloak-phone-provider",
+      "purpose": "手机号注册、手机号+验证码登录、短信二次认证、手机号重置密码",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-phone-provider/2.4.1/keycloak-phone-provider-2.4.1.jar",
+      "sha256": "c3ce2034c8c726621f927e9df606bdfe3188a1b7b27522ac706247a5750596b1"
+    },
+    {
+      "name": "keycloak-phone-provider.resources",
+      "version": "2.4.1",
+      "license": "MIT",
+      "upstream": "https://github.com/cooperlyt/keycloak-phone-provider",
+      "purpose": "手机号相关登录页模板（phone 主题）",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-phone-provider.resources/2.4.1/keycloak-phone-provider.resources-2.4.1.jar",
+      "sha256": "c233bb385f98d8b7070d2fe8159ebd2f7706ac8a95a23e836588cd8d2345b97c"
+    },
+    {
+      "name": "keycloak-sms-provider-dummy",
+      "version": "2.4.1",
+      "license": "MIT",
+      "upstream": "https://github.com/cooperlyt/keycloak-phone-provider",
+      "purpose": "本地/联调短信实现：验证码写日志，不真发短信",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-sms-provider-dummy/2.4.1/keycloak-sms-provider-dummy-2.4.1.jar",
+      "sha256": "c4f3d2006a253d91ed4dc23a0a73c7a3a15bd514d34ffb822272415f61620159"
+    },
+    {
+      "name": "keycloak-services-social-weixin",
+      "version": "0.7.6",
+      "license": "MIT",
+      "upstream": "https://github.com/jeff-tian/keycloak-services-social-weixin",
+      "purpose": "微信登录（开放平台扫码、公众号、小程序、unionid 归一）",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-services-social-weixin/0.7.6/keycloak-services-social-weixin-0.7.6.jar",
+      "sha256": "6c940cc8257231768e36248e85364eab429967ae2831b138b5f8c0c91ae83340"
+    }
+  ],
+  "productionSmsProviders": [
+    {
+      "name": "keycloak-sms-provider-tencent",
+      "version": "2.4.1",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-sms-provider-tencent/2.4.1/keycloak-sms-provider-tencent-2.4.1.jar",
+      "sha256": "91c59e1989b24d7bc12dbd8147fe2b8b6dfeef7b75a1c86bb1ab72c31a97a55a",
+      "note": "46MB，内含腾讯云 SDK；与 Keycloak 自带依赖无冲突，可直接加入 providers/"
+    },
+    {
+      "name": "keycloak-sms-provider-aliyun",
+      "version": "2.4.1",
+      "url": "https://repo.maven.apache.org/maven2/io/github/jeff-tian/keycloak-sms-provider-aliyun/2.4.1/keycloak-sms-provider-aliyun-2.4.1.jar",
+      "sha256": "77bc14360c779fece1831ba3fcbe7d4bef7174bca310d0dd2030f133358e58b8",
+      "note": "内置 commons-lang3 3.12 + BouncyCastle，会与 Keycloak 26.8 冲突；加入前必须先剔除 org/apache/commons/lang3/ 与 org/bouncycastle/"
+    }
+  ]
+}

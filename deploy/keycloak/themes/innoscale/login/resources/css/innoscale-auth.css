@@ -1,3 +1,4 @@
+@charset "UTF-8";
 /* InnoScale · Keycloak 登录主题
  * ==========================================================================
  * 版式对齐已评审的设计稿 docs/design/auth-ui.html：
@@ -862,43 +863,90 @@ body#keycloak-bg .pf-v5-c-login__main-body.is-mock-open > .is-terms { display: n
   font-size: 12px;
 }
 
-/* ----------------------------------------------------- credential recovery -- */
 
-.is-recovery-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 12px;
-  margin-top: 18px;
+/* Email-only flow; provider availability is configured in the realm. */
+.is-social, .is-divider, .is-terms { display: none; }
+body#keycloak-bg .is-email-field { position: relative; }
+body#keycloak-bg .is-mail-sent,
+body#keycloak-bg .is-mail-sent .instruction { text-align: center; }
+body#keycloak-bg .is-mail-sent .instruction { margin: 8px 0; }
+body#keycloak-bg .is-mail-action { margin: 22px 0 0; text-align: center; }
+body#keycloak-bg .is-mail-back { margin: 22px 0 0; text-align: center; font-size: 12px; }
+body#keycloak-bg .is-mail-back a { color: var(--is-muted); }
+body#keycloak-bg .is-session-option {
+  display: flex; align-items: center; gap: 9px; margin: 16px 0 4px;
+  color: var(--is-muted); font-size: 12px; font-weight: 400; cursor: pointer;
+}
+body#keycloak-bg .is-session-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--is-accent); }
+
+/* Only the "mail sent" notices are centered. Form screens (reset password,
+   update password, sign-in) keep the same left-aligned heading as the entry
+   card so every input page shares one visual rhythm. */
+body#keycloak-bg:has(.is-mail-sent) #kc-page-title { text-align: center; }
+body#keycloak-bg .is-mail-back { margin-top: 24px; }
+/* Return actions are quiet text links; the primary button stays the only
+   filled control on these screens. */
+body#keycloak-bg a.is-back-login {
+  display: inline-block; color: var(--is-muted);
+  font-size: 12px; font-weight: 500; text-decoration: none;
+}
+body#keycloak-bg a.is-back-login:hover { color: var(--is-accent); text-decoration: underline; }
+body#keycloak-bg .is-back-login-row { margin: 16px 0 0; text-align: center; font-size: 12px; }
+body#keycloak-bg:has(#is-registration-transition),
+body#keycloak-bg:has(#is-resume-password) { visibility: hidden; }
+
+html.innoscale-resuming-registration body#keycloak-bg { visibility: hidden; }
+
+/* 卡片由 innoscale-email.js 组装（品牌栏、eyebrow、标题位置）。在脚本跑完之前
+   不要画卡片，否则浏览器会先画一张没有品牌栏和标题的半成品，表现为「跳一下」。 */
+html.is-booting body#keycloak-bg .pf-v5-c-login__container { opacity: 0; }
+html:not(.is-booting) body#keycloak-bg .pf-v5-c-login__container {
+  animation: is-card-reveal 160ms ease-out both;
+}
+@keyframes is-card-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
-.is-recovery-note {
-  margin: 0;
+/* 待注册账号续接时，服务器要先把确认邮件发出去（几百毫秒），这段时间显示
+   一句状态，而不是马上要被提交掉的表单。 */
+html.innoscale-resuming-registration::after {
+  content: "正在发送确认邮件…";
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 500 13px/1.6 var(--is-font);
   color: var(--is-muted);
-  font-size: 13px;
-  line-height: 1.65;
+  pointer-events: none;
 }
 
-body#keycloak-bg a.is-recovery-primary {
+.innoscale-confirmation-hidden {display:none!important}
+
+.is-code-row {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 14.5px;
-  font-weight: 600;
-  text-decoration: none;
+  gap: 8px;
+  align-items: stretch;
 }
-
-body#keycloak-bg a.is-recovery-primary:hover {
-  color: #fff;
-  text-decoration: none;
+.is-code-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
-
-body#keycloak-bg a.is-recovery-secondary {
-  align-self: center;
-  margin-top: 2px;
-  color: var(--is-accent);
-  font-size: 12.5px;
-  font-weight: 550;
-  text-decoration: none;
+.is-code-btn {
+  flex: 0 0 auto;
+  min-width: 104px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(21, 28, 47, .16);
+  background: #fff;
+  color: #151c2f;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
 }
+.is-code-btn:hover { background: #f5f7fb; border-color: rgba(21, 28, 47, .28); }
+.is-code-btn:disabled { opacity: .55; cursor: default; }
+.is-back { margin-top: 14px; text-align: center; font-size: 13px; }
+.is-back a { color: #4a5568; text-decoration: none; }
+.is-back a:hover { text-decoration: underline; }

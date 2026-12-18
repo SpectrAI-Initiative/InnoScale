@@ -1,0 +1,210 @@
+# InnoScale realm —— 除用户数据外的全部 Keycloak 配置。
+#
+# 由 keycloak-config-cli 应用（幂等，只改差量）：见 ./apply.sh。
+# 约定：
+#   * 这里只写「配置」：realm 设置、认证流程、required action、client、IdP、user profile。
+#   * 绝不写 users —— 用户、凭证、会话永远只存在 Keycloak 的数据库里。
+#   * 敏感值用 $(env:VAR) 占位，真实值放 env 文件（不入库）。
+#
+# 手机号是唯一凭证：
+#   * 注册必须填手机号 + 短信验证码；username 由主题填成手机号。
+#   * 邮箱/微信进入的账号若没有手机号，browser 流程末尾的
+#     innoscale-require-phone 会挂上 UPDATE_PHONE_NUMBER，绑定后才能进应用。
+realm: innoscale
+displayName: InnoScale
+enabled: true
+
+# 登录界面：主题随镜像发布（deploy/keycloak/themes），不再是服务器上的散文件。
+loginTheme: "$(env:IS_LOGIN_THEME)"
+internationalizationEnabled: true
+supportedLocales:
+  - zh-CN
+  - en
+defaultLocale: zh-CN
+
+# 注册与登录策略
+registrationAllowed: true
+registrationEmailAsUsername: $(env:IS_EMAIL_ONLY)
+loginWithEmailAllowed: true
+duplicateEmailsAllowed: false
+resetPasswordAllowed: true
+rememberMe: true
+verifyEmail: $(env:IS_EMAIL_ONLY)
+editUsernameAllowed: false
+sslRequired: none
+
+passwordPolicy: "length(12)"
+bruteForceProtected: true
+permanentLockout: false
+failureFactor: 30
+waitIncrementSeconds: 60
+quickLoginCheckMilliSeconds: 1000
+minimumQuickLoginWaitSeconds: 60
+maxFailureWaitSeconds: 900
+maxDeltaTimeSeconds: 43200
+maxSecondaryAuthFailures: 3
+
+# 令牌与会话
+accessTokenLifespan: 300
+ssoSessionIdleTimeout: 1800
+ssoSessionMaxLifespan: 36000
+refreshTokenMaxReuse: 0
+revokeRefreshToken: false
+
+# 真实 SMTP（不再用 Mailpit）。密码只从 env 读。
+smtpServer:
+  host: "$(env:KC_SMTP_HOST)"
+  port: "$(env:KC_SMTP_PORT)"
+  from: "$(env:KC_SMTP_FROM)"
+  fromDisplayName: "InnoScale"
+  replyTo: "$(env:KC_SMTP_FROM)"
+  replyToDisplayName: "InnoScale"
+  envelopeFrom: "$(env:KC_SMTP_FROM)"
+  auth: "true"
+  user: "$(env:KC_SMTP_USER)"
+  password: "$(env:KC_SMTP_PASSWORD)"
+  ssl: "$(env:KC_SMTP_SSL)"
+  starttls: "$(env:KC_SMTP_STARTTLS)"
+
+# 认证流程由 realm/bootstrap-flows.py 构建（Keycloak 的 flow 导入没有稳定的
+# 子流程/优先级语义）。realm.yaml 只管设置、client、IdP、user profile。
+# 见 ./bootstrap-flows.py 与 ../README.md。
+
+# ---------------------------------------------------------------------------
+# Required actions（手机号补绑 / 密码 / MFA）
+# ---------------------------------------------------------------------------
+requiredActions:
+  - alias: UPDATE_PHONE_NUMBER
+    name: "Update Phone Number"
+    providerId: UPDATE_PHONE_NUMBER
+    enabled: $(env:IS_PHONE_ENABLED)
+    defaultAction: false
+    priority: 10
+  - alias: UPDATE_PASSWORD
+    name: "Update Password"
+    providerId: UPDATE_PASSWORD
+    enabled: true
+    defaultAction: $(env:IS_EMAIL_ONLY)
+    priority: 20
+  - alias: VERIFY_EMAIL
+    name: "Verify Email"
+    providerId: VERIFY_EMAIL
+    enabled: $(env:IS_EMAIL_ONLY)
+    defaultAction: false
+    priority: 10
+  - alias: CONFIGURE_TOTP
+    name: "Configure OTP"
+    providerId: CONFIGURE_TOTP
+    enabled: true
+    defaultAction: false
+    priority: 40
+  - alias: webauthn-register
+    name: "Webauthn Register"
+    providerId: webauthn-register
+    enabled: true
+    defaultAction: false
+    priority: 50
+  - alias: CONFIGURE_RECOVERY_AUTHN_CODES
+    name: "Recovery Authentication Codes"
+    providerId: CONFIGURE_RECOVERY_AUTHN_CODES
+    enabled: true
+    defaultAction: false
+    priority: 60
+  - alias: UPDATE_PROFILE
+    name: "Update Profile"
+    providerId: UPDATE_PROFILE
+    enabled: true
+    defaultAction: false
+    priority: 70
+
+# ---------------------------------------------------------------------------
+# 客户端（secret 从 env 读）
+# ---------------------------------------------------------------------------
+clients:
+  - clientId: innoscale-daily
+    name: InnoScale local (3000)
+    enabled: true
+    protocol: openid-connect
+    publicClient: false
+    clientAuthenticatorType: client-secret
+    secret: "$(env:OIDC_DAILY_SECRET)"
+    standardFlowEnabled: true
+    implicitFlowEnabled: false
+    directAccessGrantsEnabled: false
+    serviceAccountsEnabled: false
+    rootUrl: "http://127.0.0.1:3000"
+    baseUrl: "http://127.0.0.1:3000"
+    redirectUris:
+      - "http://127.0.0.1:3000/api/auth/oidc/callback"
+    webOrigins:
+      - "http://127.0.0.1:3000"
+    attributes:
+      "post.logout.redirect.uris": "http://127.0.0.1:3000/login"
+      "pkce.code.challenge.method": "S256"
+      "backchannel.logout.session.required": "false"
+    defaultClientScopes:
+      - web-origins
+      - acr
+      - profile
+      - email
+      - phone
+
+  - clientId: innoscale-prod
+    name: InnoScale production
+    enabled: true
+    protocol: openid-connect
+    publicClient: false
+    clientAuthenticatorType: client-secret
+    secret: "$(env:OIDC_PROD_SECRET)"
+    standardFlowEnabled: true
+    implicitFlowEnabled: false
+    directAccessGrantsEnabled: false
+    serviceAccountsEnabled: false
+    rootUrl: "https://innoscale.cn"
+    baseUrl: "https://innoscale.cn"
+    redirectUris:
+      - "https://innoscale.cn/api/auth/oidc/callback"
+      - "https://pre.innoscale.cn/api/auth/oidc/callback"
+    webOrigins:
+      - "https://innoscale.cn"
+      - "https://pre.innoscale.cn"
+    attributes:
+      "post.logout.redirect.uris": "https://innoscale.cn/login##https://pre.innoscale.cn/login"
+      "pkce.code.challenge.method": "S256"
+      "backchannel.logout.session.required": "false"
+    defaultClientScopes:
+      - web-origins
+      - acr
+      - profile
+      - email
+      - phone
+
+# ---------------------------------------------------------------------------
+# 微信登录（真实入口；没有手机号的微信新账号会被要求绑定手机号）
+# ---------------------------------------------------------------------------
+identityProviders:
+  - alias: weixin
+    displayName: 微信
+    providerId: weixin
+    enabled: $(env:IS_WECHAT_ENABLED)
+    trustEmail: false
+    storeToken: false
+    linkOnly: false
+    firstBrokerLoginFlowAlias: first broker login
+    config:
+      clientId: "$(env:WEIXIN_CLIENT_ID)"
+      clientSecret: "$(env:WEIXIN_CLIENT_SECRET)"
+      openClientId: "$(env:WEIXIN_CLIENT_ID)"
+      openClientSecret: "$(env:WEIXIN_CLIENT_SECRET)"
+      pcLoginType: QR_CODE
+
+# ---------------------------------------------------------------------------
+# 用户档案：邮箱必填（业务库 users.email 非空，且用于找回），姓名对用户不可见
+# ---------------------------------------------------------------------------
+components:
+  org.keycloak.userprofile.UserProfileProvider:
+    - providerId: declarative-user-profile
+      subComponents: {}
+      config:
+        kc.user.profile.config:
+          - '{"attributes":[{"name":"username","displayName":"${username}","validations":{"length":{"min":3,"max":255},"username-prohibited-characters":{}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},{"name":"email","displayName":"${email}","validations":{"email":{},"length":{"max":255}},"required":{"roles":["user"]},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},{"name":"phoneNumber","displayName":"${phoneNumber}","validations":{"length":{"max":40}},"permissions":{"view":["admin","user"],"edit":["admin","user"]},"multivalued":false},{"name":"firstName","displayName":"${firstName}","validations":{"length":{"max":255}},"permissions":{"view":["admin"],"edit":["admin"]},"multivalued":false},{"name":"lastName","displayName":"${lastName}","validations":{"length":{"max":255}},"permissions":{"view":["admin"],"edit":["admin"]},"multivalued":false}],"groups":[{"name":"user-metadata","displayHeader":"User metadata","displayDescription":"Attributes, which refer to user metadata"}]}'

@@ -1,0 +1,24 @@
+# 一次性本地 MySQL：只用于「完全自包含」的自测，不与 daily 争同一个库。
+name: innoscale-identity
+
+services:
+  mysql:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+    environment:
+      MYSQL_ROOT_PASSWORD: ${KC_DB_ROOT_PASSWORD:-local-root}
+      MYSQL_DATABASE: keycloak
+      MYSQL_USER: keycloak
+      MYSQL_PASSWORD: ${KC_DB_PASSWORD:-keycloak-local}
+    volumes:
+      - identity-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  identity-db:

@@ -1,0 +1,9 @@
+# Add only after Tencent confirms both signature and template are usable.
+services:
+  keycloak:
+    secrets:
+      - source: tencent_sms
+        target: tencent-sms.json
+secrets:
+  tencent_sms:
+    file: ${TENCENT_SMS_FILE:?provide a private SMS-only credentials file outside the repository}

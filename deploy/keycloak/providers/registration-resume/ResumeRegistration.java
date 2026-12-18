@@ -72,6 +72,14 @@ public final class ResumeRegistration extends RegistrationUserCreation {
                     Errors.INVALID_REGISTRATION, Messages.EXPIRED_ACTION);
         }
 
+        // A verified account that never finished password setup has no
+        // VERIFY_EMAIL queued, and Keycloak's Verify Email action short-circuits
+        // for verified users. Clear the flag so this resumption still mails an
+        // ownership link: without it, knowing an address would be enough to set a
+        // password. Clicking the link restores the flag and continues to
+        // UPDATE_PASSWORD.
+        if (user.isEmailVerified()) user.setEmailVerified(false);
+
         // The native Verify Email action guards this session even if a different
         // session verifies the same account concurrently.
         auth.setAuthNote(NEW_USER_REGISTERED, "true");
@@ -85,12 +93,22 @@ public final class ResumeRegistration extends RegistrationUserCreation {
     }
 
     private static boolean canResume(FormContext context, UserModel user) {
-        return user != null && user.isEnabled() && !user.isEmailVerified()
-                && user.getFederationLink() == null && user.getServiceAccountClientLink() == null
-                && user.getUsername().equalsIgnoreCase(user.getEmail())
-                && user.getRequiredActionsStream().anyMatch(UserModel.RequiredAction.VERIFY_EMAIL.name()::equals)
-                && user.getRequiredActionsStream().anyMatch(UserModel.RequiredAction.UPDATE_PASSWORD.name()::equals)
-                && user.credentialManager().getStoredCredentialsStream().findAny().isEmpty()
-                && context.getSession().users().getFederatedIdentitiesStream(context.getRealm(), user).findAny().isEmpty();
+        if (user == null || !user.isEnabled() || user.getFederationLink() != null
+                || user.getServiceAccountClientLink() != null) {
+            return false;
+        }
+        if (user.getEmail() == null || !user.getUsername().equalsIgnoreCase(user.getEmail())) return false;
+        if (user.credentialManager().getStoredCredentialsStream().findAny().isPresent()) return false;
+        if (context.getSession().users().getFederatedIdentitiesStream(context.getRealm(), user).findAny().isPresent()) {
+            return false;
+        }
+        if (user.getRequiredActionsStream().noneMatch(UserModel.RequiredAction.UPDATE_PASSWORD.name()::equals)) {
+            return false;
+        }
+        boolean owesVerification = user.getRequiredActionsStream()
+                .anyMatch(UserModel.RequiredAction.VERIFY_EMAIL.name()::equals);
+        // Unverified signup keeps both actions; a verified signup that never set a
+        // password only owes UPDATE_PASSWORD and is resumed by the same mail proof.
+        return user.isEmailVerified() != owesVerification;
     }
 }

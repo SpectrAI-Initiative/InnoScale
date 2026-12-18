@@ -1,0 +1,14 @@
+{
+  "smsRuntimeMappingVerified": false,
+  "smsAccountApproved": false,
+  "smsSignApproved": false,
+  "smsTemplateApproved": false,
+  "smsDeliveryVerified": false,
+  "smsFailureVisible": false,
+  "smsRateLimitsVerified": false,
+  "smsReplayRejected": false,
+  "wechatWebsiteApproved": false,
+  "wechatCallbackDomainVerified": false,
+  "wechatCallbackVerified": false,
+  "wechatBindingVerified": false
+}

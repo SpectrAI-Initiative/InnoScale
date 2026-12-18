@@ -1,0 +1,10 @@
+# 验证/部署镜像内容时叠加：取消开发主题挂载，主题和插件只来自镜像。
+# 云上端口、安全组与网关仍按目标环境单独配置；不要直接套用本地数据库。
+services:
+  keycloak:
+    volumes: !reset []
+    environment:
+      KC_HOSTNAME: ${KC_HOSTNAME:?set the explicit public Keycloak URL}
+      KC_HOSTNAME_STRICT: "true"
+      KC_SPI_THEME_CACHE_THEMES: "true"
+      KC_SPI_THEME_CACHE_TEMPLATES: "true"

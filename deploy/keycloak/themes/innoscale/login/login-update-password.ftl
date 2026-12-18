@@ -11,10 +11,10 @@
     <#elseif section = "form">
         <form id="kc-passwd-update-form" class="${properties.kcFormClass!}" onsubmit="login.disabled = true; return true;" action="${url.loginAction}" method="post" novalidate="novalidate">
             <@field.password name="password-new" label=msg("passwordNew") fieldName="password" autocomplete="new-password" autofocus=true />
-            <@field.password name="password-confirm" label=msg("passwordConfirm") autocomplete="new-password" />
+            <input type="hidden" id="password-confirm" name="password-confirm" value="" />
 
             <div class="${properties.kcFormGroupClass!}">
-                <@passwordCommons.logoutOtherSessions/>
+                <label class="is-session-option" for="logout-sessions"><input type="checkbox" id="logout-sessions" name="logout-sessions" value="on" /><span>${msg("innoscaleLogoutOtherDevices")}</span></label>
             </div>
 
             <@buttons.actionGroup horizontal=true>

@@ -1,14 +1,22 @@
+<#assign resetSent = message?has_content && (message.summary == msg("emailSentMessage") || message.summary == msg("resetPasswordMessage") || message.summary == msg("emailSent"))>
+<#if resetSent>
+    <#include "reset-email-sent.ftl">
+<#else>
 <#import "template.ftl" as layout>
 <#import "field.ftl" as field>
 <#import "social-providers.ftl" as identityProviders>
 <#import "passkeys.ftl" as passkeys>
-<#-- 统一入口：仅邮箱 + 继续。首屏不出现密码框。 -->
-<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username') displayInfo=realm.registrationAllowed && !registrationDisabled??; section>
+<#-- 统一入口：手机号或邮箱 + 继续。首屏不出现密码框，也不出现「创建账号」。 -->
+<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username') displayInfo=false; section>
 <!-- template: login-username.ftl -->
 
     <#if section = "header">
         ${msg("innoscaleEntryTitle")}
     <#elseif section = "form">
+        <#assign pendingRegistration = message?has_content && message.summary == msg("innoscalePendingEmailRegistration")>
+        <#if pendingRegistration || (realm.registrationAllowed && messagesPerField.existsError('username') && (messagesPerField.getFirstError('username') == msg("invalidUser") || messagesPerField.getFirstError('username') == msg("invalidUserMessage") || messagesPerField.getFirstError('username') == msg("invalidUsernameOrEmailMessage")) && (login.username!'')?contains('@'))>
+            <span id="is-registration-transition" data-resume="${pendingRegistration?c}" hidden></span>
+        </#if>
         <div id="kc-form">
           <div id="kc-form-wrapper">
             <#if realm.password>
@@ -44,18 +52,17 @@
 
         <@passkeys.conditionalUIData />
 
-        <#-- 保留当前登录流地址供脚本跳转或兜底返回 -->
+        <#-- 注册入口不展示，账号不存在时由脚本读取后自动跳转 -->
         <a id="is-login-url" href="${url.loginUrl}" hidden aria-hidden="true" tabindex="-1"></a>
+        <#if realm.registrationAllowed && !registrationDisabled??>
+            <a id="is-register-url" href="${url.registrationUrl}" hidden aria-hidden="true" tabindex="-1">${msg("doRegister")}</a>
+        </#if>
     <#elseif section = "socialProviders" >
         <#-- 已在表单区渲染 -->
     <#elseif section = "info" >
-        <#if realm.registrationAllowed && !registrationDisabled??>
-            <div id="kc-registration-container">
-                <div id="kc-registration">
-                    <span>${msg("innoscaleEntryRegisterHint")} <a id="is-register-url" href="${url.registrationUrl}">${msg("doRegister")}</a></span>
-                </div>
-            </div>
-        </#if>
+        <#-- 设计稿不展示注册链接 -->
     </#if>
 
 </@layout.registrationLayout>
+
+</#if>

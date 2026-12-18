@@ -1,0 +1,7 @@
+services:
+  realm-apply:
+    environment:
+      IS_LOGIN_THEME: innoscale-email
+      IS_EMAIL_ONLY: "true"
+      IS_PHONE_ENABLED: "false"
+      IS_WECHAT_ENABLED: "false"

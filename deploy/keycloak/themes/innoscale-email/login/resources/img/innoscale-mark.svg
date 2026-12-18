@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-label="InnoScale">
+  <rect x="0" y="0" width="24" height="24" rx="6.72" ry="6.72" fill="#151C2F"/>
+  <rect x="7.05" y="6.55" width="2.62" height="10.9" rx="1.31" fill="#FFFFFF"/>
+  <path d="M10.3 6.55h3.5a3.05 3.05 0 0 1 0 5.9H10.3z" fill="#FFFFFF"/>
+  <path d="M10.3 12.9h3.2a2.9 2.9 0 0 1 0 5.6h-3.2z" fill="#FFFFFF"/>
+  <circle cx="10.6" cy="10.15" r="1.6" fill="#4A9CF5"/>
+</svg>
