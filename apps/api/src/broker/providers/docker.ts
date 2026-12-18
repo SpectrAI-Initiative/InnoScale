@@ -1,4 +1,5 @@
 import { execFile, spawn } from "child_process";
+import { chmod } from "fs/promises";
 import path from "path";
 import type { DockerProviderConfig } from "../config";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
@@ -131,6 +132,10 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!input.runtime.image) throw new SandboxConfigError("SANDBOX_RUNTIME_IMAGE is not set");
     const hostPath = this.hostPathFor(input.workspacePath);
     await this.ensureNetwork(signal);
+    // The runtime image drops to uid 1000. A local workspace owned by the
+    // control-plane uid (often 700/755) makes that entrypoint exit before it
+    // listens, and create then times out. Opening the mount is local-dev only.
+    if (this.config.isolation === "off") await loosenMountForRuntimeUser(hostPath, this.config.pathMap);
 
     const name = this.containerName(input.sandboxId);
     const args = [
@@ -337,6 +342,38 @@ export class DockerSandboxProvider implements SandboxProvider {
       if (await this.probe(url, signal)) return;
       await new Promise((r) => setTimeout(r, this.healthIntervalMs));
     }
+  }
+}
+
+/**
+ * Host path of a bind mount, as seen from inside the control plane.
+ * `pathMap` is `{ from: container prefix, to: host prefix }`.
+ */
+export function controlPlanePathForHost(
+  hostPath: string,
+  pathMap: ReadonlyArray<{ from: string; to: string }>,
+): string | null {
+  const normalized = hostPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const { from, to } of pathMap) {
+    const prefix = to.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+      return `${from}${normalized.slice(prefix.length)}`;
+    }
+  }
+  return null;
+}
+
+/** Let the runtime uid write a local bind-mounted workspace. Missing paths are ignored. */
+export async function loosenMountForRuntimeUser(
+  hostPath: string,
+  pathMap: ReadonlyArray<{ from: string; to: string }>,
+): Promise<void> {
+  const inside = controlPlanePathForHost(hostPath, pathMap);
+  if (!inside) return;
+  try {
+    await chmod(inside, 0o777);
+  } catch {
+    // Unit tests and hosts where this process cannot see the mount.
   }
 }
 

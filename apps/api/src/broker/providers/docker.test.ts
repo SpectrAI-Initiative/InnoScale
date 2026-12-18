@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
 import { GENERAL_TIER } from "../tiers";
 import type { ProviderCreateInput } from "../types";
-import { DockerSandboxProvider, envValueFromContainerEnv, passwordFromContainerEnv, type DockerRunner } from "./docker";
+import { chmod, mkdtemp, stat } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import { DockerSandboxProvider, controlPlanePathForHost, envValueFromContainerEnv, loosenMountForRuntimeUser, passwordFromContainerEnv, type DockerRunner } from "./docker";
 
 const baseConfig = {
   network: "innoscale-sandbox",
@@ -255,5 +258,17 @@ describe("DockerSandboxProvider", () => {
     });
     await strictProvider.create(input());
     expect(strictDocker.calls.find((c) => c[0] === "create")!).not.toContain("--user");
+  });
+
+  it("maps a host workspace back to the control-plane mount and opens it for the runtime uid", async () => {
+    expect(controlPlanePathForHost("D:/InnoScale/workspace/users/u1", [{ from: "/research", to: "D:/InnoScale/workspace" }])).toBe("/research/users/u1");
+    expect(controlPlanePathForHost("/data/other", [{ from: "/research", to: "/data/innoscale/research" }])).toBeNull();
+    const dir = await mkdtemp(join(tmpdir(), "sandbox-mount-"));
+    await chmod(dir, 0o700);
+    await loosenMountForRuntimeUser(dir, [{ from: dir, to: dir }]);
+    const mode = (await stat(dir)).mode & 0o777;
+    // Windows reports a chmod 0777 directory as 0666. Inside the Linux api container it is 0777.
+    expect(mode & 0o200).toBe(0o200);
+    if (process.platform !== "win32") expect(mode).toBe(0o777);
   });
 });

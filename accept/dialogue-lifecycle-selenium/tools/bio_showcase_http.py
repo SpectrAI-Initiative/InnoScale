@@ -394,13 +394,38 @@ def staged_prompt(case: str) -> str:
 def setup_prompt(case: str) -> str:
     keep = " ".join(f"! -name {n}" for n in (".keep", ".skills", ".tmp", ".archive", "bio_tools.py", "deepseek_search_mcp.py"))
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    # bench-guard denies a command that names the case directory. Only <case>/input is allowed.
+    src = f"{IMAGE_CASES}/{case}/input"
+    stage = "\n".join([
+        "python3 - <<'PY'",
+        "import pathlib, shutil, re",
+        f"src = pathlib.Path({src!r})",
+        "ws = pathlib.Path('/workspace')",
+        "prompt = (src / 'prompt.txt').read_text(encoding='utf-8')",
+        "files = sorted((p for p in src.rglob('*') if p.is_file() and p.relative_to(src) != pathlib.Path('prompt.txt')), key=lambda p: p.relative_to(src))",
+        "rec = re.compile(r'/opt/dshopt/ws/q-[A-Za-z0-9]+/(?P<rest>[^\\s)\"\\']+)')",
+        "named = list(dict.fromkeys(m.group(0) for m in rec.finditer(prompt)))",
+        "for recorded, attachment in zip(named, files):",
+        "    rest = rec.match(recorded).group('rest')",
+        "    target = ws / rest",
+        "    target.parent.mkdir(parents=True, exist_ok=True)",
+        "    shutil.copyfile(attachment, target)",
+        "    prompt = prompt.replace(recorded, str(target))",
+        "for attachment in files[len(named):]:",
+        "    rel = attachment.relative_to(src)",
+        "    target = ws / rel",
+        "    target.parent.mkdir(parents=True, exist_ok=True)",
+        "    shutil.copyfile(attachment, target)",
+        "(ws / 'solver-prompt.txt').write_text(prompt, encoding='utf-8')",
+        "print('solver-prompt.txt', (ws / 'solver-prompt.txt').stat().st_size)",
+        "PY",
+        "ls -la /workspace/solver-prompt.txt",
+    ])
     return (
         "Run exactly this one shell command and show its raw output, nothing else:\n"
         f"mkdir -p /workspace/.archive/{stamp} && find /workspace -mindepth 1 -maxdepth 1 {keep} "
         f"-exec mv -t /workspace/.archive/{stamp} {{}} + ; "
-        # v2.4.3-bio10 copied with shutil.copy, whose chmod the COS (virtiofs) workspace mount
-        # refuses (EPERM). bio11 copies without it, so the image's own script is used as it ships.
-        f"python3 /opt/innoscale/bio-harness/stage-case.py {IMAGE_CASES}/{case} /workspace && ls -la /workspace"
+        f"{stage}"
     )
 
 

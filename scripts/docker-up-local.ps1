@@ -314,13 +314,20 @@ if ($wantedRuntime -eq "opencode") {
     $workspaceRoot = Join-Path $Root $workspaceRoot
   }
   $workspaceRoot = ((Resolve-Path $workspaceRoot).Path) -replace '\\', '/'
+  # Keep a runtime image already chosen for this machine (bio15's entrypoint
+  # rejects a `serve` command). INNOSCALE_SANDBOX_IMAGE still overrides it.
+  $sandboxImage = "innoscale-opencode:latest"
+  if ($env:INNOSCALE_SANDBOX_IMAGE) { $sandboxImage = $env:INNOSCALE_SANDBOX_IMAGE }
+  elseif ($sandboxMap["SANDBOX_RUNTIME_IMAGE"]) { $sandboxImage = $sandboxMap["SANDBOX_RUNTIME_IMAGE"] }
+  $sandboxCommand = "serve --hostname 0.0.0.0 --port 4096"
+  if ($sandboxImage -match "opencode-runtime") { $sandboxCommand = "" }
   $sandboxWanted = [ordered]@{
     SANDBOX_MODE = "remote"
     SANDBOX_PROVIDER = "docker"
     SANDBOX_DOCKER_ALLOWED = "true"
-    SANDBOX_RUNTIME_IMAGE = "innoscale-opencode:latest"
+    SANDBOX_RUNTIME_IMAGE = $sandboxImage
     SANDBOX_RUNTIME_PIN = "2.4.3"
-    SANDBOX_RUNTIME_COMMAND = "serve --hostname 0.0.0.0 --port 4096"
+    SANDBOX_RUNTIME_COMMAND = $sandboxCommand
     SANDBOX_DOCKER_NETWORK = "innoscale_default"
     SANDBOX_DOCKER_ENDPOINT = "network"
     SANDBOX_DOCKER_ISOLATION = "off"
