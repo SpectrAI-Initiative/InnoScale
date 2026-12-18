@@ -1,6 +1,6 @@
 # OneID P2 登录注册与 Keycloak 合并、验收
 
-适用于 `codex/oneid-p2-delivery` 的邮箱版。维护人先从目标分支开集成分支，按下面的范围提取改动。普通开发者合入后只启动应用，共用 Daily。只有身份服务维护人执行[共享 Daily 发布与回滚](../deploy/keycloak/README.md)。
+适用于 `jinglin/oneid-p2-nophone` 的邮箱版。本版不开放手机号登录或注册，保留相关插件构建依赖。维护人先从目标分支开集成分支，按下面的范围提取改动。普通开发者合入后只启动应用，共用 Daily。只有身份服务维护人执行[共享 Daily 发布与回滚](../deploy/keycloak/README.md)。
 
 ## 1. 用什么证据验收
 
@@ -62,14 +62,14 @@ Daily 发布 `d90252177b56e423`，镜像 ID `sha256:e651a76294424285929e0d003955
 ```bash
 git fetch origin
 git switch -c codex/review-oneid-email
-SOURCE=origin/codex/oneid-p2-delivery
+SOURCE=origin/jinglin/oneid-p2-nophone
 git log --reverse --oneline eb4d82db.."$SOURCE"
-# 确认依次为镜像、登录、接线文档、权限四条提交后执行
-git cherry-pick -x 381431ee 9108c996 "$SOURCE~1"
-git diff --stat HEAD~3 HEAD
+# 确认依次为镜像、登录、接线文档、权限及本次更名说明五条提交后执行
+git cherry-pick -x 381431ee 9108c996 9d53fba2 "$SOURCE"
+git diff --stat HEAD~4 HEAD
 ```
 
-如有冲突，保留目标分支已有功能并逐项核对第 2 节，解决后 git add 对应文件并执行 git cherry-pick --continue。需要撤销本轮摘取时用 git cherry-pick --abort。最后一条工作空间隔离修复请单开评审，确认管理员访问范围后单独执行 git cherry-pick -x "$SOURCE"。合并代码不会自动切换共享 Daily。
+如有冲突，保留目标分支已有功能并逐项核对第 2 节，解决后 git add 对应文件并执行 git cherry-pick --continue。需要撤销本轮摘取时用 git cherry-pick --abort。第四条工作空间隔离修复请单开评审，确认管理员访问范围后单独执行 git cherry-pick -x 773837fb。合并代码不会自动切换共享 Daily。
 
 ## 4. 合并后验证
 
