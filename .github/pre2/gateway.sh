@@ -8,6 +8,11 @@ sed -e 's/web:80;/127.0.0.1:38480;/' -e 's/api:8787;/127.0.0.1:38787;/' \
   -e 's/listen 443 /listen 127.0.0.1:38443 /' -e 's/listen 80;/listen 127.0.0.1:38481;/' \
   -e 's/server_name .*;/server_name localhost;/' deploy/nginx/pre.conf > "$tmp/default.conf"
 cp deploy/nginx/upgrade.conf "$tmp/"
+# Render the optional relay include for the isolated HTTPS test.
+if [[ -f deploy/nginx/00-relay-ext.conf.template ]]; then
+  sed -e 's/${RELAY_EXT_ALLOW}//g' -e 's/${RELAY_EXT_KEY}/ci-disabled/g' -e 's/${RELAY_KEY}/ci-placeholder/g' \
+    deploy/nginx/00-relay-ext.conf.template > "$tmp/00-relay-ext.conf"
+fi
 python3 -m http.server --directory apps/web/dist --bind 127.0.0.1 38480 >"$tmp/web.log" 2>&1 &
 web=$!
 apps/api/node_modules/.bin/tsx .github/pre2/auth.ts &
