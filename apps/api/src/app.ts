@@ -8,6 +8,7 @@ import type { AppDeps } from "./deps";
 import { gatewayPlugin } from "./gateway/plugin";
 import { closeProductSession } from "./product/close-session";
 import { productPlugin } from "./product/plugin";
+import { publicHttpError } from "./public-error";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 
 export interface AppOptions {
@@ -99,8 +100,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     request.log.error({ err: error }, "unhandled error");
-    const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
-    return reply.code(status).send({ error: status >= 500 ? "Internal error" : error.message });
+    const { status, body } = publicHttpError(error);
+    return reply.code(status).send(body);
   });
 
   return app;

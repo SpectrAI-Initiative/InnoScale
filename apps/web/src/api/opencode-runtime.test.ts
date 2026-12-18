@@ -277,6 +277,21 @@ describe("Billing and quota details", () => {
     expect(toRuntimeError(new TypeError("Failed to fetch"), PATH)).toMatchObject({ code: "failed", status: 0, billing: null });
   });
 
+  it("keeps a broker code the runtime UI has no card for in the detail", () => {
+    const error = toRuntimeError(
+      new ApiError(409, "The sandbox was kept because its checkpoint failed.", {
+        code: "sandbox_checkpoint_failed",
+        body: { error: "The sandbox was kept because its checkpoint failed.", code: "sandbox_checkpoint_failed" },
+      }),
+      PATH,
+    );
+    expect(error).toMatchObject({
+      code: "failed",
+      status: 409,
+      message: "sandbox_checkpoint_failed: The sandbox was kept because its checkpoint failed.",
+    });
+  });
+
   it("separates decisions from transport problems", () => {
     expect(isRuntimeRefusal("billing_rejected")).toBe(true);
     expect(isRuntimeRefusal("unauthorized")).toBe(true);

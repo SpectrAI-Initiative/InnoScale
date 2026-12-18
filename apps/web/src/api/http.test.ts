@@ -82,4 +82,17 @@ describe("readApiResponse", () => {
   it("keeps an empty error message meaningful", async () => {
     await expect(readApiResponse(jsonResponse(500, {}), "/api/x")).rejects.toThrow("Request failed: /api/x 500");
   });
+
+  it("shows the server explanation when the error field is only the status phrase", async () => {
+    const error = await readApiResponse(jsonResponse(500, {
+      error: "Internal Server Error",
+      message: "CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10",
+      code: "sandbox_checkpoint_failed",
+    }), "/api/runtime").catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      status: 500,
+      code: "sandbox_checkpoint_failed",
+      message: "CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10",
+    });
+  });
 });

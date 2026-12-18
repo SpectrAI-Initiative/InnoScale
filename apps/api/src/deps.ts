@@ -1,3 +1,4 @@
+import { SandboxError } from "./broker/errors";
 import type { ProviderName } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
@@ -272,8 +273,8 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
             },
           };
         }
-        const retryLater = retryLaterRefusal(error);
-        if (retryLater) return { refusal: retryLater };
+        const refusal = sandboxErrorRefusal(error);
+        if (refusal) return { refusal };
         throw error;
       }
     };
@@ -422,10 +423,21 @@ export function l1SyncLimits(env: NodeJS.ProcessEnv): { pageLimit?: number; maxP
  * (gate S5: "平台上限 503 可读"). Other broker errors keep failing loudly.
  */
 export function retryLaterRefusal(error: unknown): { status: 503; body: { error: string; code: string } } | null {
-  if (!(error instanceof Error)) return null;
-  const { httpStatus, code } = error as Error & { httpStatus?: unknown; code?: unknown };
-  if (httpStatus !== 503 || typeof code !== "string") return null;
-  return { status: 503, body: { error: error.message, code } };
+  const refusal = sandboxErrorRefusal(error);
+  return refusal?.status === 503 ? refusal as { status: 503; body: { error: string; code: string } } : null;
+}
+
+/**
+ * A broker failure the continue path can show as-is. The Fastify handler only
+ * reads `statusCode`, so a SandboxError's `httpStatus` otherwise became a 500
+ * whose body said "Internal Server Error" and hid `code`.
+ */
+export function sandboxErrorRefusal(error: unknown): { status: number; body: { error: string; code: string } } | null {
+  if (!(error instanceof SandboxError)) return null;
+  const cause = (error as { cause?: unknown }).cause;
+  const detail = cause instanceof Error ? cause.message.trim() : "";
+  const message = detail && !error.message.includes(detail) ? `${error.message}: ${detail}` : error.message;
+  return { status: error.httpStatus, body: { error: message.slice(0, 500), code: error.code } };
 }
 
 /**

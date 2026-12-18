@@ -237,7 +237,11 @@ export function toRuntimeError(error: unknown, path: string): AgentRuntimeError 
   if (error instanceof AgentRuntimeError) return error;
   const body = error instanceof ApiError ? record(error.body) : {};
   const status = error instanceof ApiError ? error.status : 0;
-  return new AgentRuntimeError(classifyRuntimeError(error), describeRuntimeError(error), status, path, {
+  const classified = classifyRuntimeError(error);
+  const serverCode = error instanceof ApiError && error.code && error.code !== classified ? error.code : "";
+  const message = describeRuntimeError(error);
+  const detail = serverCode && !message.includes(serverCode) ? `${serverCode}: ${message}` : message;
+  return new AgentRuntimeError(classified, detail, status, path, {
     billing: parseAgentBillingInfo(body.billing),
     quota: parseAgentQuotaInfo(body.quota),
   });
