@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { retryDelay } from "./event-retry";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -1519,7 +1520,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       noteTurnActivity();
     };
 
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
     const run = async () => {
+      let status = 0;
+      const since = Date.now();
       try {
         const response = await fetch(url, {
           headers: {
@@ -1529,7 +1534,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           credentials: "same-origin",
           signal: controller.signal,
         });
+        status = response.status;
         if (!response.ok || !response.body) return;
+        if (attempt > 0 && !controller.signal.aborted) void refresh();
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -1569,12 +1576,18 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           }
         }
       } catch {
-        // Aborted on session change/unmount, or the stream is unavailable —
-        // either way the message poll keeps the UI correct.
+        // Polling continues while the event feed reconnects.
+      } finally {
+        if (!controller.signal.aborted) {
+          if (Date.now() - since > 30000) attempt = 0;
+          const delay = retryDelay(attempt++, status);
+          if (delay !== null) retry = setTimeout(() => void run(), delay);
+        }
       }
     };
     void run();
     return () => {
+      clearTimeout(retry);
       controller.abort();
       liveAbortRef.current = null;
       liveRef.current = null;
