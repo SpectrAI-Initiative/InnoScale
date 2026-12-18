@@ -121,6 +121,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
 
+  // The chat remounts on session / runtime changes; its `onFirstPrompt` callback
+  // must read the freshest session list, not the render snapshot it captured.
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const autoRenamedRef = useRef<Set<string>>(new Set());
+
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
   const newSession = async () => {
     let createdId: string;
@@ -428,20 +436,30 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               onOpenPreview={(path) => go(openPreview(surface, path))}
               onFirstPrompt={(text) => {
                 // Only default "新对话N" names are replaced by the first question,
-                // mirroring the Deep Research intake behaviour.
-                const current = sessions.find((s) => s.id === activeSession.id) ?? activeSession;
-                if (!isDefaultSessionName(current.name)) return;
+                // mirroring the Deep Research intake behaviour. Read the freshest
+                // sessions/active id from refs: the chat remounts on runtime changes
+                // and a captured render snapshot can still hold the pre-rename name.
+                const latest = sessionsRef.current;
+                const id = activeSessionIdRef.current || latest[0]?.id;
+                const current = latest.find((s) => s.id === id) ?? activeSession;
+                if (!current || !isDefaultSessionName(current.name)) return;
+                if (autoRenamedRef.current.has(current.id)) return;
                 const next = deriveSessionTitle(text);
                 if (!next || next === current.name) return;
-                void renameSession(current.id, next).catch(() => { /* keep default name on failure */ });
+                autoRenamedRef.current.add(current.id);
+                void renameSession(current.id, next).catch(() => {
+                  // Allow a retry on a later turn if the first rename failed.
+                  autoRenamedRef.current.delete(current.id);
+                });
               }}
             />
           )}
           <Suspense fallback={<ViewFallback />}>
             {surface.view === "skills" && <SkillsView workspaceId={workspace.id} />}
-            {surface.view === "library" && (
-              <LibraryView />
-            )}
+            {/* 文献库常驻挂载：切到设置页/其他视图时不卸载。进行中的研究构思/讨论
+                在后台继续跑完并写回状态与 localStorage，回来原样保留结果，
+                不重跑、不重复扣算力。用 active 控制显隐，避免条件渲染导致组件卸载。 */}
+            <LibraryView active={surface.view === "library"} />
             {surface.view === "research" && (
               <DeepResearchPanel
                 workspaceId={workspace.id}

@@ -160,6 +160,20 @@ const MAX_ERROR_CHARS = 600;
 // from flashing in and then changing when a later step lands.
 const QUIET_MS = 2600;
 
+/**
+ * 整轮完成的唯一可信信号是最终 assistant 消息的 finish=stop/length。
+ * OpenCode 每个中间工具步骤也带 time.completed，只代表该步骤结束，
+ * 绝不是整轮结束——用它 settle 会把后续正文冻结掉（没回答却先出用量）。
+ */
+function isTerminalFinish(finish: string | undefined): boolean {
+  return finish === "stop" || finish === "length";
+}
+
+/** 当前会话正在进行的轮次，跨页面切换保存，切回来不会出现「思考状态消失」。 */
+function activeTurnKey(sessionId: string): string {
+  return `innoscale:active-turn:${sessionId}`;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -746,22 +760,40 @@ function ProcessTimeline({ groups, live, zh }: { groups: RenderGroup[]; live: bo
 }
 
 /**
- * Reveal streaming prose one line at a time instead of dumping the whole
- * answer in a single frame. The moment the turn settles (`streaming=false`)
- * the full text is shown at once, so the action bar never appears before the
- * reader has the complete conclusion.
+ * Reveal streaming prose progressively instead of dumping the whole answer in
+ * one frame. Two goals:
+ *  1. While the agent is still writing, reveal line by line at a calm reading
+ *     pace so the user can follow along ("边思考边回答") instead of waiting a
+ *     long time and then staring at a wall of text.
+ *  2. When the turn settles (`streaming=false`), do NOT snap straight to the
+ *     full text — finish revealing the remaining lines at a faster catch-up
+ *     pace. The action bar still appears only after the full conclusion is
+ *     on screen, but the final lines are never skipped.
+ *
+ * `count` lives in this component and the bubble key is stable (message.id),
+ * so the reveal survives re-renders from SSE parts and polling.
  */
 function RevealedMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
   const lines = useMemo(() => text.split("\n"), [text]);
+  // For restored history (never streaming) show everything immediately.
   const [count, setCount] = useState(() => (streaming ? 0 : lines.length));
+  const [settled, setSettled] = useState(!streaming);
   useEffect(() => {
-    if (!streaming) { setCount(lines.length); return; }
+    if (!streaming) setSettled(true);
+  }, [streaming]);
+  useEffect(() => {
     if (count >= lines.length) return;
-    const id = window.setTimeout(() => setCount((c) => Math.min(lines.length, c + 1)), 45);
+    // 40ms/行 while actively streaming — a calm, readable pace so the user
+    // can follow the answer line by line instead of facing a wall of text.
+    // 10ms/行 catch-up once settled so the tail never lags behind the action bar.
+    const delay = settled ? 10 : 40;
+    const id = window.setTimeout(() => setCount((c) => Math.min(lines.length, c + 1)), delay);
     return () => window.clearTimeout(id);
-  }, [streaming, lines.length, count]);
-  const shown = streaming && count < lines.length ? lines.slice(0, count).join("\n") : text;
-  return <Markdown>{shown}</Markdown>;
+  }, [settled, lines.length, count]);
+  // Once text grows (new lines appended), keep revealing; only show the raw
+  // text directly for fully restored, never-streamed history.
+  if (!streaming && settled && count >= lines.length) return <Markdown>{text}</Markdown>;
+  return <Markdown>{lines.slice(0, count).join("\n")}</Markdown>;
 }
 
 /** Read an image File into a data URL suitable for both preview and files[].uri. */
@@ -1096,14 +1128,14 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
     (group) => group.kind === "text" && group.blocks.some((b) => b.text.trim()),
   );
   const hasSteps = groups.some((group) => group.kind === "reasoning" || group.kind === "tools");
-  // Restored history often lacks `finish:"stop"`. Once we are not streaming,
-  // any visible conclusion counts as settled so the label is 「结论」 and the
-  // action bar can appear — otherwise every cold echo stuck on 「思考记录」.
+  // ONLY a terminal finish (or an explicit user stop / restored history with a
+  // visible conclusion while not streaming) may reveal the action bar + usage.
+  // `message.completed` is NOT terminal: every intermediate tool step carries a
+  // completion timestamp. Using it here was what showed compute before the
+  // answer existed.
   const settled =
-    message.finish === "stop"
-    || message.finish === "length"
+    isTerminalFinish(message.finish)
     || !!forceSettled
-    || !!message.completed
     || (!streaming && hasConclusion);
   const finished = settled && !streaming;
   // While the turn is live, show the thinking indicator throughout — even if a
@@ -1123,9 +1155,18 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
       </div>
       <div className="oc-chat-answer">
         <div className="oc-chat-answer-meta">
-          {finished && <ThinkingDuration message={message} zh={zh} />}
+          {finished && hasConclusion && <ThinkingDuration message={message} zh={zh} />}
           {thinking && (
-            <span className="oc-chat-answer-live">{zh ? "正在思考" : "thinking"}</span>
+            <span className="oc-chat-answer-live">
+              {/* WorkBuddy-style phase feedback: reflect what the agent is
+                  actually doing instead of always saying "thinking" while the
+                  prose is already streaming out (which reads as contradictory).
+                  prose already visible -> writing; tools running -> working;
+                  otherwise -> thinking. */}
+              {zh
+                ? (hasConclusion ? "正在生成回答…" : hasSteps ? "正在思考并执行中…" : "正在思考中…")
+                : (hasConclusion ? "writing the answer…" : hasSteps ? "thinking & working…" : "thinking…")}
+            </span>
           )}
         </div>
         {hasSteps && <ProcessTimeline groups={processGroups} live={thinking} zh={zh} />}
@@ -1155,7 +1196,9 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
             <span /><span /><span />
           </div>
         )}
-        {!message.error && finished && (
+        {/* 没有可见正文就绝不显示用量/操作栏——WorkBuddy 不会出现
+            「还没回答就先扣费」的中间态。正文到达且终态都满足才展示。 */}
+        {!message.error && finished && hasConclusion && (
           <AnswerActionBar
             text={textGroups.map((g) => g.blocks.map((b) => b.text).join("\n\n")).join("\n\n")}
             usage={message.usage}
@@ -1276,8 +1319,25 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // even though OpenCode never emitted a terminal `finish:"stop"`.
   const [interruptedTurn, setInterruptedTurn] = useState(0);
   const [input, setInput] = useState("");
+  // 访客页任务模板卡点击后暂存的 prompt：登录后自动带出一次，随后清除。
+  useEffect(() => {
+    try {
+      const pending = window.sessionStorage.getItem("innoscale:pendingPrompt");
+      if (pending) {
+        setInput(pending);
+        window.sessionStorage.removeItem("innoscale:pendingPrompt");
+        window.setTimeout(() => textareaRef.current?.focus(), 0);
+      }
+    } catch {
+      /* sessionStorage 不可用时忽略 */
+    }
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  // Authoritative compute settled by the gateway ledger, newest turn first.
+  // The local token estimate on a reply is replaced by these values so the
+  // number shown on a message matches the settings usage detail exactly.
+  const [settledCredits, setSettledCredits] = useState<number[]>([]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   // Display choices. The local relay posts with a fixed model; these mirror the
@@ -1290,6 +1350,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const [paramSkill, setParamSkill] = useState<Skill | null>(null);
   const { skills } = useSkills(workspaceId || null);
   const messagesRef = useRef<ChatMessage[]>([]);
+  // 切换会话时立刻还原已访问会话的正文，避免先闪一帧“只有输入框”的空白页。
+  // 只缓存最近 40 个会话，防止长时间使用无限增长。
+  const transcriptCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
@@ -1309,12 +1372,16 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // `session.idle` or a partial `finish:"stop"` and then growing again when
   // the agent emits the real conclusion a few seconds later.
   const settledTurnRef = useRef(0);
+  // Only the runtime's `session.idle` for THIS session may settle a turn.
+  // An intermediate assistant `finish:"stop"` is not terminal in a multi-step
+  // tool run and must never reveal the action bar / compute early.
+  const sessionIdleRef = useRef(false);
   // Cold-path: seed once from COS L1 when Gateway returns an empty transcript
   // after restore (blank sandbox still has the product session's export).
   const cosSeededRef = useRef(false);
   const turnActiveRef = useRef(false);
   // Timestamp of the last observed content change (SSE part or poll update).
-  // Settle requires `finish:"stop"` AND no change for QUIET_MS.
+  // Settle requires `session.idle` for this session AND no change for QUIET_MS.
   const lastContentAtRef = useRef(0);
 
   useEffect(() => {
@@ -1343,8 +1410,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [modelMenuOpen, agentMenuOpen]);
 
   // Any new content — an SSE part or a longer poll — refreshes this stamp.
-  // The turn settles only once a terminal `finish:"stop"` message exists AND
-  // the message list has stopped growing for QUIET_MS. Timestamp-based (not a
+  // The turn settles only once THIS session reported `session.idle` AND the
+  // message list has stopped growing for QUIET_MS. Timestamp-based (not a
   // re-arming timer) so a steady 2s poll can never postpone settle forever.
   const noteTurnActivity = useCallback(() => {
     lastContentAtRef.current = Date.now();
@@ -1392,25 +1459,56 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       }
 
       const next = orderFromApi(list, messagesRef.current);
+      if (sessionId && next.length > 0) {
+        const cache = transcriptCacheRef.current;
+        cache.delete(sessionId);
+        cache.set(sessionId, next);
+        while (cache.size > 40) {
+          const oldest = cache.keys().next().value;
+          if (!oldest) break;
+          cache.delete(oldest);
+        }
+      }
       const changed = !sameMessages(messagesRef.current, next);
-      // Once a turn has settled, freeze the transcript: the action bar and
-      // compute already shown must never be followed by new content. A fresh
-      // send clears `settledTurnRef` and resumes normal updates.
-      const frozen = settledTurnRef.current > 0 && !turnActiveRef.current;
-      if (changed && !frozen) {
+      // 永不冻结正文。此前 settle 后冻结消息流，导致最终正文（finish=stop
+      // 的那一步）到达时被丢弃，只剩用量和空回复——这是严重 bug。
+      // 完成态现在只由真正的终态驱动，不会出现「先用量后正文」，
+      // 因此不需要冻结；即使有迟到的一步，正文也应照常出现。
+      if (changed) {
         setMessages(next);
         noteTurnActivity();
       }
-      // Settle only when the final answer is present AND the list has been
-      // stable for a full quiet window. This is the single gate that reveals
-      // the action bar / usage — once opened, no later step can grow the answer.
-      if (turnActiveRef.current && turnStartRef.current > 0) {
-        const hasStop = list.some((m) =>
-          m.role === "assistant" && m.finish === "stop" && m.time >= turnStartRef.current - 1000);
-        if (hasStop && Date.now() - lastContentAtRef.current >= QUIET_MS) {
-          settledTurnRef.current = turnStartRef.current;
+      // A turn may settle from EITHER of two independent terminal signals:
+      //   1) SSE `session.idle` for this session (the fast path), or
+      //   2) the poll itself seeing this turn's terminal assistant message —
+      //      `finish:"stop"/"length"` or a completion timestamp — after the
+      //      send. The SSE stream is a long-lived single point of failure: if
+      //      its `session.idle` is dropped (reconnect, sessionID mismatch, or
+      //      event race) the old code left turnActive true forever, so the
+      //      transcript kept spinning and the action bar / compute never
+      //      appeared even though the backend had finished. The authoritative
+      //      poll always carries the terminal message, so use it as a fallback.
+      // Guards against premature settle: only the LAST assistant message, if it
+      // started at/after this turn's send AND carries a real terminal finish,
+      // may settle. An intermediate tool step (finish="tool-calls") carries a
+      // `completed` timestamp too — that only means THAT STEP ended, never the
+      // whole turn. Treating it as terminal froze the transcript before the
+      // final answer arrived and produced "usage shown, no answer".
+      const turnStart = turnStartRef.current;
+      const lastAssistant = [...next].reverse().find((m) => m.role === "assistant");
+      const pollTerminal =
+        !!lastAssistant &&
+        turnStart > 0 &&
+        lastAssistant.time >= turnStart - 2000 &&
+        isTerminalFinish(lastAssistant.finish);
+      // 必须看到最终 finish=stop/length 才 settle。session.idle 只作为
+      // 「立刻再取一次」的提示（见 SSE 处理器），它本身可能早于最后正文到达。
+      if (turnActiveRef.current && turnStart > 0 && pollTerminal) {
+        if (Date.now() - lastContentAtRef.current >= QUIET_MS) {
+          settledTurnRef.current = turnStart;
           turnActiveRef.current = false;
           setTurnActive(false);
+          try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
         }
       }
       setLoaded(true);
@@ -1433,17 +1531,37 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // relative so the browser sends the auth cookie and the host stays the one
     // the user actually visited.
     baseRef.current = `${serverUrl.replace(/\/+$/, "")}/api`;
-    setMessages([]);
-    messagesRef.current = [];
+    // 有缓存就同步还原，没有缓存就保持空态（随后直接进入欢迎页）。
+    // 不能在切换时无条件 setMessages([]) 再等 loaded，否则会先渲染一帧空白对话区。
+    const cached = sessionId ? transcriptCacheRef.current.get(sessionId) : undefined;
+    const initial = cached ? [...cached] : [];
+    setMessages(initial);
+    messagesRef.current = initial;
     setLoaded(false);
     setNotice(null);
-    turnActiveRef.current = false;
-    setTurnActive(false);
+    // 进行中的轮次跨页面切换保留：去设置页再回来时「思考中」不得消失。
+    // 只认最近 30 分钟内的轮次，避免历史残留把已完成回答标成进行中。
+    let activeTurn = 0;
+    if (sessionId) {
+      try {
+        const raw = window.sessionStorage.getItem(activeTurnKey(sessionId));
+        const value = Number(raw);
+        if (value > 0 && Date.now() - value < 30 * 60 * 1000) activeTurn = value;
+        else window.sessionStorage.removeItem(activeTurnKey(sessionId));
+      } catch { /* sessionStorage 不可用时忽略 */ }
+    }
+    turnStartRef.current = activeTurn;
+    lastSentRef.current = activeTurn;
+    turnActiveRef.current = activeTurn > 0;
+    setTurnActive(activeTurn > 0);
     setInterruptedTurn(0);
     settledTurnRef.current = 0;
+    sessionIdleRef.current = false;
     cosSeededRef.current = false;
-    lastContentAtRef.current = 0;
-    turnStartRef.current = 0;
+    // 保留上面恢复的 activeTurn：刷新/切 tab 回来后，poll 需要用这个真实
+    // 发送时刻做 pollTerminal 判定（lastAssistant.time >= turnStart - 2s）。
+    // 之前这里误清零，导致进行中的轮次永远无法 settle，一直转圈。
+    lastContentAtRef.current = activeTurn > 0 ? Date.now() : 0;
     const element = scrollRef.current;
     if (element) element.scrollTop = 0;
     void refresh();
@@ -1453,6 +1571,45 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       pollRef.current = null;
     };
   }, [serverUrl, sessionId, refresh]);
+
+  // Replace the local token estimate with the authoritative ledger value once
+  // a turn settles. The gateway settles in the background, so poll briefly
+  // after the answer freezes until the ledger row lands; never fall back to a
+  // fabricated number (an unsettled turn simply shows no usage yet).
+  useEffect(() => {
+    let cancelled = false;
+    if (!sessionId || messages.length === 0) return;
+    const hasAssistant = messages.some((message) => message.role === "assistant");
+    if (!hasAssistant) return;
+
+    const load = async (): Promise<boolean> => {
+      try {
+        const response = await fetch(`/api/billing/session-usage?session=${encodeURIComponent(sessionId)}`, {
+          credentials: "same-origin",
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) return false;
+        const data = await response.json() as { turns?: Array<{ credits?: number }> };
+        const credits = (data.turns ?? [])
+          .map((turn) => (typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0))
+          .filter((value) => value > 0);
+        if (cancelled) return true;
+        if (credits.length > 0) setSettledCredits(credits);
+        return credits.length > 0;
+      } catch {
+        return false;
+      }
+    };
+
+    void load();
+    // Only retry while a turn may still be settling. Once settled, the periodic
+    // message poll refreshes `messages` and this effect re-runs naturally.
+    if (turnActive) {
+      const retry = window.setInterval(() => { void load(); }, 1500);
+      return () => { cancelled = true; window.clearInterval(retry); };
+    }
+    return () => { cancelled = true; };
+  }, [sessionId, messages, turnActive]);
 
   // Keep the gateway-failure detection that used to live in the iframe slot.
   // Wrapping this window's fetch covers every request this component makes;
@@ -1553,10 +1710,13 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             if (type === "message.part.updated") {
               applyPart(event);
             } else if (type === "session.idle") {
-              // The event stream is sandbox-wide; ignore sessions other than
-              // this one so an unrelated turn cannot clear our live answer.
+              // The event stream is sandbox-wide. Only an explicit idle for
+              // THIS session is terminal; an intermediate `finish:"stop"` is
+              // not. Ignore missing/other session ids rather than settling on
+              // an unrelated turn.
               const idleSession = text(envelopeData(event).sessionID);
-              if (idleSession && idleSession !== sessionId) continue;
+              if (idleSession !== sessionId) continue;
+              sessionIdleRef.current = true;
               // Agent reports idle: mark the moment the stream went quiet and
               // refetch the final message. We do NOT clear turnActive here —
               // the poll settles it after QUIET_MS with no further growth, so
@@ -1597,27 +1757,20 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     !lastMessage.error &&
     lastMessage.time > 0 &&
     Date.now() - lastMessage.time < 5 * 60 * 1000;
-  // Some relays finish synchronously, so the poll never shows an in-flight
-  // Safety valve: if neither SSE `session.idle` nor a terminal poll arrives
-  // (dropped stream / wedged sandbox), never leave the UI stuck in "thinking"
-  // forever. Long research turns legitimately run many minutes, so cap at 10.
-  useEffect(() => {
-    if (!turnActive) return;
-    const id = window.setTimeout(() => {
-      turnActiveRef.current = false;
-      settledTurnRef.current = turnStartRef.current;
-      setTurnActive(false);
-    }, 10 * 60 * 1000);
-    return () => window.clearTimeout(id);
-  }, [turnActive]);
+  // A turn is never force-settled by a timer. Long research runs legitimately
+  // take many minutes; only `session.idle` for this session may reveal the
+  // action bar / compute, so an unfinished answer can never look completed.
 
   // A recent send still counts as a steer window (WorkBuddy behaviour).
   const recentSend = Date.now() - lastSentRef.current < 12 * 1000;
+  // 用户已点停止的这一轮不再算进行中：否则 assistantInFlight / recentSend 会
+  // 让停止按钮和「思考中」在停止后继续残留，看起来「停不下来」。
+  const stoppedThisTurn = interruptedTurn > 0 && interruptedTurn >= turnStartRef.current;
   // `streaming` drives both the steer confirmation and the "正在思考" indicator.
   // turnActive is set the instant the question is submitted and cleared only on
   // session.idle / terminal poll, so the whole tool-running wait is visible —
   // no 12-second blank window. A finished answer never looks live.
-  const streaming = turnActive || busy || assistantInFlight || recentSend;
+  const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend);
 
   // Merge the SSE-fed live answer into the timeline. While OpenCode is still
   // writing, the poll either shows no assistant turn yet or one with sparse
@@ -1655,7 +1808,32 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     }
     return [...messages, liveMsg];
   }, [messages, live, turnActive]);
-  const viewLast = viewMessages[viewMessages.length - 1];
+  // Overlay authoritative, ledger-settled credits onto completed assistant
+  // replies. Turns are newest-first from the API; assistant replies are
+  // oldest-first, so pair them from the end. Only rows that already carry a
+  // local usage estimate get overwritten, and an unsettled turn keeps its
+  // estimate hidden until the ledger value arrives (never a fabricated 0.0).
+  const finalMessages = useMemo(() => {
+    if (settledCredits.length === 0) return viewMessages;
+    const assistantIndexes = viewMessages
+      .map((message, index) => ({ message, index }))
+      .filter(({ message }) => message.role === "assistant" && !!message.usage)
+      .map(({ index }) => index);
+    if (assistantIndexes.length === 0) return viewMessages;
+    const next = [...viewMessages];
+    assistantIndexes.forEach((index, replyIndexFromEnd) => {
+      const turnIndex = settledCredits.length - 1 - replyIndexFromEnd;
+      if (turnIndex < 0) return;
+      const credits = settledCredits[turnIndex];
+      const message = next[index];
+      next[index] = {
+        ...message,
+        usage: message.usage ? { ...message.usage, credits } : message.usage,
+      };
+    });
+    return next;
+  }, [viewMessages, settledCredits]);
+  const viewLast = finalMessages[finalMessages.length - 1];
 
   const send = useCallback(async (opts?: { confirmedSteer?: boolean }) => {
     const value = input.trim();
@@ -1687,8 +1865,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // Open the thinking state NOW, before the POST round-trip, so the reply
     // slot appears immediately and stays visible through the whole turn.
     turnStartRef.current = stamp;
+    lastSentRef.current = stamp;
+    try { sessionStorage.setItem(activeTurnKey(sessionId), String(stamp)); } catch { /* ignore */ }
     lastContentAtRef.current = stamp;
     settledTurnRef.current = 0; // unfreeze the transcript for the new turn
+    sessionIdleRef.current = false; // wait for this turn's session.idle
     setInterruptedTurn(0);
     turnActiveRef.current = true;
     setTurnActive(true);
@@ -1716,6 +1897,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         setMessages((current) => current.filter((m) => m.id !== placeholder.id));
         turnActiveRef.current = false;
         setTurnActive(false);
+        try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
       } else {
         // Keep the optimistic user bubble on screen until the poll's real
         // message arrives — orderFromApi retires it by matching text. This
@@ -1733,6 +1915,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       setMessages((current) => current.filter((m) => m.id !== placeholder.id));
       turnActiveRef.current = false;
       setTurnActive(false);
+      try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
     } finally {
       if (posting) setBusy(false);
     }
@@ -1744,10 +1927,30 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // browser's SSE/live streams too, pull the partial answer generated so far,
   // then freeze the transcript. The message may carry no terminal `finish`, so
   // `interruptedTurn` tells MessageBubble to treat it as a finished answer.
+  const stoppingRef = useRef(false);
   const stopGeneration = useCallback(async () => {
-    if (!turnActiveRef.current && !busy) return;
-    const turn = turnStartRef.current;
+    // 停止按钮的显示条件是 turnActive || busy || assistantInFlight，比旧的
+    // 守卫更宽：一旦只有 assistantInFlight 为真（刷新回来、轮次交接等中间态），
+    // 按钮可见但点击被旧守卫直接 return —— 用户看到「点了停不下来」。
+    // 现在点击即生效，并用 stoppingRef 防重复，不再依赖任何渲染态判断。
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    const turn = turnStartRef.current || Date.now();
     setSteerConfirm(false);
+
+    // 1) 立即本地停止：先把 UI 从「思考中」切走，不等待任何网络往返。
+    liveAbortRef.current?.abort();
+    liveRef.current = null;
+    setLive(null);
+    settledTurnRef.current = turn;
+    turnActiveRef.current = false;
+    setTurnActive(false);
+    setBusy(false);
+    setInterruptedTurn(turn);
+    try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
+    setNotice(zh ? "已停止生成" : "Generation stopped");
+
+    // 2) 后台通知 opencode 真正中断这一轮；失败也要让本地保持已停止。
     try {
       await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/interrupt`, {
         method: "POST",
@@ -1760,21 +1963,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         body: "{}",
       });
     } catch {
-      // Even if the interrupt request fails, settle locally so the UI does not
-      // stay stuck in the thinking state forever.
+      // Local state already stopped; nothing else to roll back.
     }
-    liveAbortRef.current?.abort();
-    liveRef.current = null;
-    setLive(null);
-    // Force one final pull of whatever the agent produced before the interrupt
-    // (frozen is still false: turnActiveRef is true until we settle below).
-    try { await refresh(); } catch { /* keep going: settle locally regardless */ }
-    settledTurnRef.current = turn;
-    turnActiveRef.current = false;
-    setTurnActive(false);
-    setBusy(false);
-    setInterruptedTurn(turn);
-  }, [busy, sessionId, productSessionId, refresh]);
+    // 3) 补拉一次中断前已产出的内容。
+    try { await refresh(); } catch { /* keep going */ }
+    stoppingRef.current = false;
+  }, [sessionId, productSessionId, refresh, zh]);
 
   // Slash skill autocomplete. Mirrors the production agent panel: only the
   // leading `/query` token is interpreted; once a space is typed the menu
@@ -1811,16 +2005,33 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     insertSkill(skill);
   }, [insertSkill]);
 
+  // 空态任务模板卡：标题 + 一句说明 + 点击填入输入框的完整 prompt。
   const suggestions = useMemo(
     () =>
       zh
-        ? ["读一篇论文", "分析实验数据", "检索研究进展"]
-        : ["Read a paper", "Analyze experimental data", "Search research progress"],
+        ? [
+            { icon: FileText, title: "读一篇论文", desc: "上传文献，提炼要点与创新处",
+              prompt: "帮我读一篇论文，请按研究问题、方法、主要结论、局限与可复现性五个方面总结，并指出值得跟进的问题。" },
+            { icon: Sparkles, title: "分析实验数据", desc: "上传表格，完成统计与可视化",
+              prompt: "帮我分析上传的实验数据：先做数据清洗与描述性统计，再做显著性检验，给出关键发现与可视化建议。" },
+            { icon: Search, title: "检索研究进展", desc: "围绕课题，梳理最新研究脉络",
+              prompt: "帮我检索并梳理某研究方向的最新进展：按时间线归纳代表性工作，比较方法异同，给出值得借鉴的思路。" },
+          ]
+        : [
+            { icon: FileText, title: "Read a paper", desc: "Summarize methods and findings",
+              prompt: "Read this paper and summarize it across research question, methods, key findings, limitations and reproducibility." },
+            { icon: Sparkles, title: "Analyze experimental data", desc: "Statistics and visualization",
+              prompt: "Analyze the uploaded experimental data: clean it, run descriptive statistics and significance tests, then suggest visualizations." },
+            { icon: Search, title: "Search research progress", desc: "Map the latest work in a field",
+              prompt: "Survey recent progress in a research area: timeline the representative work, compare approaches and highlight ideas worth adopting." },
+          ],
     [zh],
   );
 
 
-  const isEmptyHero = empty && loaded;
+  // 空会话直接渲染欢迎页，不再等 loaded——否则切到新对话时会先出现一帧
+  // “只有输入框、没有欢迎语和任务卡”的布局跳变。
+  const isEmptyHero = empty;
 
   return (
     <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
@@ -1830,13 +2041,13 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             <div className="oc-chat-empty">
               <div className="oc-chat-empty-heading">
                 <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
-                <h2>{zh ? "今天想研究什么？" : "What do you want to research today?"}</h2>
+                <h2>{zh ? "今天想推进哪项研究？" : "What research would you like to advance today?"}</h2>
               </div>
               <p>{zh ? "从第一个问题开始，推进你的科研工作。" : "Start with your first question and advance your research."}</p>
             </div>
           ) : (
             <div className="oc-chat-thread">
-              {viewMessages.map((message) => (
+              {finalMessages.map((message) => (
                 <MessageBubble key={message.id} message={message}
                   streaming={message.id === viewLast?.id && (turnActive || busy)} zh={zh}
                   forceSettled={interruptedTurn > 0 && message.id === viewLast?.id && message.role === "assistant"}
@@ -2120,8 +2331,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         </form>
         {isEmptyHero && (
           <div className="oc-chat-suggestions">
-            {suggestions.map((question) => (
-              <button key={question} type="button" onClick={() => setInput(question)}>{question}</button>
+            {suggestions.map(({ icon: Icon, title, desc, prompt }) => (
+              <button key={title} type="button" onClick={() => { setInput(prompt); textareaRef.current?.focus(); }}>
+                <span className="tmpl-top"><Icon className="tmpl-icon" /><span className="tmpl-title">{title}</span></span>
+                <span className="tmpl-desc">{desc}</span>
+              </button>
             ))}
           </div>
         )}

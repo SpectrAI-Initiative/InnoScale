@@ -2,17 +2,33 @@
  * Types for the article search and summary module.
  */
 
-/** Supported data sources for article search. */
+/**
+ * Data sources for article search.
+ *
+ * 2026-12-17: huggingface / biorxiv restored after confirming the endpoints
+ * are reachable from inside the API container (HF 1.8s, bioRxiv 4.8s, both
+ * 200) — the earlier "unreachable" verdict came from the host's HTTP proxy.
+ * Request timeouts were raised to 30s and the aggregate budget to 36s so a
+ * slow source is not cut off. pubchem stays out of the search UI: it is a
+ * compound database, not a paper index (keyword searches return 404 / 0
+ * papers), but remains available for historical articles below.
+ */
 export const SEARCHABLE_ARTICLE_SOURCES = [
   "arxiv",
-  "huggingface",
   "semantic-scholar",
-  "biorxiv",
   "pubmed",
-  "pubchem",
+  "huggingface",
+  "biorxiv",
 ] as const;
 
-export const ALL_ARTICLE_SOURCES = [...SEARCHABLE_ARTICLE_SOURCES, "local"] as const;
+/** All sources including removed-but-historical ones and local uploads, so
+ * previously saved articles still parse. Removed sources stay out of the
+ * searchable UI list above. */
+export const ALL_ARTICLE_SOURCES = [
+  ...SEARCHABLE_ARTICLE_SOURCES,
+  "pubchem",
+  "local",
+] as const;
 
 export type SearchableArticleSource = typeof SEARCHABLE_ARTICLE_SOURCES[number];
 export type ArticleSource = typeof ALL_ARTICLE_SOURCES[number];

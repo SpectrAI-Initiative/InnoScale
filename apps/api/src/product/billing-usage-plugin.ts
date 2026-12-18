@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { billingPeriodId } from "@/lib/billing/credits";
 import { billingDb } from "@/lib/billing/database";
-import { ensurePeriodFreeGrant } from "@/lib/billing/ledger";
+import { ensurePeriodFreeGrant, getSessionSettledUsage } from "@/lib/billing/ledger";
 import { subscriptionView, usageView, type TrendRange } from "@/lib/billing/presentation";
 import { userAccessKeys } from "@/lib/db/schema";
 import { exceptionStatus, requireUser, type ProductRouteOptions } from "./http";
@@ -33,6 +33,24 @@ export const billingUsagePlugin: FastifyPluginAsync<ProductRouteOptions> = async
           selfService: false,
         },
       });
+    } catch (error) {
+      const status = exceptionStatus(error, "Billing unavailable");
+      return reply.code(status.status).send({ error: status.error });
+    }
+  });
+
+  // Authoritative per-session compute, settled by the gateway ledger. The chat
+  // view polls this on a finished turn and replaces its local token estimate,
+  // so "已消耗 X 算力" matches the settings usage detail to one decimal.
+  app.get("/api/billing/session-usage", async (request, reply) => {
+    const auth = await requireUser(options, request, reply);
+    if (!auth) return;
+    const query = request.query as { session?: string } | undefined;
+    const session = query?.session?.trim();
+    if (!session) return reply.code(400).send({ error: "Missing session id" });
+    try {
+      const usage = await getSessionSettledUsage(auth.user.id, session);
+      return reply.header("Cache-Control", "no-store").send(usage);
     } catch (error) {
       const status = exceptionStatus(error, "Billing unavailable");
       return reply.code(status.status).send({ error: status.error });

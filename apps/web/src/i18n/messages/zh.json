@@ -1012,7 +1012,7 @@
     "configWarning": "运行时配置：控制面配置不可用，已使用构建期默认值",
     "debugTitle": "运行时 pin：{runtimePin}\nApp pin：{appPin}\nGateway：{gateway}\nOpenCode 会话：{session}",
     "resolvingTitle": "正在连接 Agent 运行环境…",
-    "startingTitle": "正在启动主机…",
+    "startingTitle": "正在创建对话，请稍候",
     "startingBody": "马上就好，请稍候。",
     "restoringTitle": "正在恢复主机…",
     "elapsed": "已等待 {seconds} 秒",

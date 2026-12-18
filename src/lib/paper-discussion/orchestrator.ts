@@ -1,4 +1,4 @@
-import { generateText } from "ai";
+import { streamText } from "ai";
 import { paperStageFailure } from "@/lib/ai/paper-stage-error";
 import type { LanguageModel } from "ai";
 import type {
@@ -9,25 +9,23 @@ import type {
 } from "./types";
 import { DISCUSSION_STAGES, DISCUSSION_AGENTS } from "./roles";
 import { buildDiscussionPrompt } from "./prompts";
-import { continueTruncatedResponse } from "@/lib/ai/continue-truncated";
+
+/* 与「研究构思」一致的流式事件：阶段开始 / 增量文本 / 阶段完成。 */
+export type DiscussionStreamEvent =
+  | { type: "stage_start"; stageId: DiscussionStageId; roleId: string }
+  | { type: "delta"; text: string }
+  | { type: "turn"; turn: DiscussionTurn };
 
 // =============================================================
 // PER-STAGE TOKEN LIMITS — each role has different output needs
 // =============================================================
-const STAGE_TOKEN_LIMITS: Record<DiscussionStageId, { quick: number; full: number }> = {
-  agenda:                { quick: 1000, full: 1500 },
-  evidence_summary:      { quick: 2500, full: 5000 },
-  critique:              { quick: 2500, full: 5000 },
-  reproducibility_check: { quick: 2500, full: 5000 },
-  convergence:           { quick: 1200, full: 2500 },
-  final_report:          { quick: 4000, full: 8000 },
-};
+// 2026-12-17：改为流式、不限时/不限输出预算生成，旧的按阶段 token 上限与
+// 60s 阶段超时已移除——用户要求"边生成边看到内容，直到出结果"。
 
 // =============================================================
 // Retry helpers
 // =============================================================
 const MAX_ATTEMPTS = 2;
-const STAGE_TIMEOUT_MS = 60_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,6 +38,7 @@ export async function runPaperDiscussionStage(
   state: PaperDiscussionSessionState,
   model: LanguageModel,
   abortSignal?: AbortSignal,
+  emit?: (event: DiscussionStreamEvent) => void,
 ): Promise<DiscussionTurn> {
   const stage = state.stages[state.currentStageIndex];
   if (!stage) {
@@ -54,31 +53,43 @@ export async function runPaperDiscussionStage(
     stage.id,
   );
 
-  const tokenLimit = STAGE_TOKEN_LIMITS[stage.id][state.context.mode];
-
-  const result = await generateText({
+  // 不把客户端断连信号传给 streamText：切文章/切 tab 断开 fetch 时后台生成继续跑完，
+  // 否则 AI SDK 取消 textStream 会让 for-await 抛 ERR_INVALID_STATE → 500 network error。
+  const request = {
     model,
-    system: promptResult.system,
-    messages: [{ role: "user", content: promptResult.userContent }],
-    maxOutputTokens: tokenLimit,
+    messages: [{ role: "user" as const, content: promptResult.userContent }],
     maxRetries: 0,
-    abortSignal,
-  });
+  };
 
-  let text = result.text.trim();
+  const streamStage = async (system: string): Promise<string> => {
+    emit?.({ type: "stage_start", stageId: stage.id, roleId: stage.roleId });
+    const result = streamText({ ...request, system });
+    let collected = "";
+    try {
+      for await (const chunk of result.textStream) {
+        collected += chunk;
+        emit?.({ type: "delta", text: chunk });
+      }
+    } catch (error) {
+      // 流被提前关闭时用已收到文本收尾，不把 ERR_INVALID_STATE 当作阶段失败。
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : "";
+      const msg = error instanceof Error ? error.message : "";
+      const isStreamClose =
+        code === "ERR_INVALID_STATE" ||
+        code === "ERR_STREAM_PREMATURE_CLOSE" ||
+        /premature close|invalid state/i.test(msg);
+      if (!isStreamClose) throw error;
+    }
+    return collected.trim();
+  };
 
-  // If the response was truncated due to token limit, attempt one continuation
-  // For continuations, use text-only prompt (no images) to save context
-  if (result.finishReason === "length" && !abortSignal?.aborted) {
-    const continuationPrompt = `Begin your analysis of the paper "${state.context.article.title}".`;
-    text = await continueTruncatedResponse({
-      model,
-      systemPrompt: promptResult.system,
-      originalPrompt: continuationPrompt,
-      partialResponse: text,
-      continuationTokens: Math.ceil(tokenLimit * 0.4),
-      abortSignal,
-    });
+  let text = await streamStage(promptResult.system);
+
+  // 推理模型可能把预算全花在内部思考上、可见正文为空：整段重来。
+  if (text.length < 20 && !abortSignal?.aborted) {
+    text = await streamStage(
+      `${promptResult.system}\n\nWrite the requested final answer directly and keep it concise. Do not spend the output budget on internal reasoning.`,
+    );
   }
 
   if (text.length < 20) {
@@ -99,7 +110,7 @@ export async function runPaperDiscussionStage(
 export async function runFullPaperDiscussion(
   context: PaperDiscussionSharedContext,
   model: LanguageModel,
-  onTurnComplete: (turn: DiscussionTurn) => void,
+  onEvent: (event: DiscussionStreamEvent) => void,
   abortSignal?: AbortSignal,
 ): Promise<DiscussionTurn[]> {
   const state: PaperDiscussionSessionState = {
@@ -123,13 +134,7 @@ export async function runFullPaperDiscussion(
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
-        const timeout = AbortSignal.timeout(STAGE_TIMEOUT_MS);
-        const signal = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout;
-        try {
-          turn = await runPaperDiscussionStage(state, model, signal);
-        } catch (error) {
-          throw timeout.aborted ? timeout.reason : error;
-        }
+        turn = await runPaperDiscussionStage(state, model, abortSignal, onEvent);
         break;
       } catch (err) {
         failure = paperStageFailure(err);
@@ -153,12 +158,12 @@ export async function runFullPaperDiscussion(
         error: true,
       };
       state.transcript.push(errorTurn);
-      onTurnComplete(errorTurn);
+      onEvent({ type: "turn", turn: errorTurn });
       break;
     }
 
     state.transcript.push(turn);
-    onTurnComplete(turn);
+    onEvent({ type: "turn", turn });
   }
 
   state.status = "completed";

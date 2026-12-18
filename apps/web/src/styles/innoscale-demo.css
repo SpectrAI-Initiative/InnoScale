@@ -496,7 +496,7 @@
    与检索卡、结果列表的 22px 内边距严格对齐（替换 v2 的 830px 居中带）。
    ============================================================================ */
 .ps-app.ib-shell .hdwrap,
-.app:has(.ps-app) .hdwrap,
+.app:has(.ps-app:not([hidden])) .hdwrap,
 .midhd.midhd-library .hdwrap,
 .pv-page[data-page="library"] .hdwrap {
   width: 100%;
@@ -506,7 +506,7 @@
   gap: 8px;
 }
 .ps-app.ib-shell .hdwrap .tabs,
-.app:has(.ps-app) .hdwrap .tabs,
+.app:has(.ps-app:not([hidden])) .hdwrap .tabs,
 .midhd.midhd-library .hdwrap .tabs,
 .pv-page[data-page="library"] .hdwrap .tabs {
   margin-left: auto;

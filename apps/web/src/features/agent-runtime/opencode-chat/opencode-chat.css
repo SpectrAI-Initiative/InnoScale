@@ -96,8 +96,8 @@
   height: 2.5rem;
   align-items: center;
   justify-content: center;
-  border-radius: 0.8rem;
-  background: var(--oc-line-soft);
+  border-radius: 0;
+  background: transparent;
   color: var(--oc-accent);
 }
 .oc-chat-empty-icon svg { width: 1.5rem; height: 1.5rem; }

@@ -9,7 +9,7 @@ export interface GuideCardProps {
   /** 目标元素的 CSS 选择器；找不到时卡片居中显示 */
   selector: string;
   placement?: "bottom" | "top" | "left" | "right" | "region";
-  /** placement="region" 时卡片落在视口比例位置（0~1），高亮仍跟随 selector */
+  /** placement="region" 时卡片以该视口比例点（0~1）为中心定位，高亮仍跟随 selector；与 selector 是否渲染无关 */
   cardAnchor?: { left: number; top: number };
   onNext: () => void;
   onSkip: () => void;
@@ -64,16 +64,21 @@ export function GuideCard({
   let style: CSSProperties = {
     top: "50%", left: "50%", transform: "translate(-50%, -50%)",
   };
-  if (rect) {
+  const cardW = 296, cardH = 176;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  // region：卡片以视口比例点为中心定位，完全不依赖目标是否渲染。用于「中间对话框」
+  // 这类目标在启动态尚未出现的步骤，避免卡片贴到左上或压住启动面板。
+  if (placement === "region" && cardAnchor) {
+    const left = vw * cardAnchor.left - cardW / 2;
+    const top = vh * cardAnchor.top - cardH / 2;
+    style = {
+      top: Math.max(12, Math.min(top, vh - cardH - 12)),
+      left: Math.max(12, Math.min(left, vw - cardW - 12)),
+    };
+  } else if (rect) {
     const gap = 14;
-    const cardW = 296, cardH = 176;
-    const vw = window.innerWidth, vh = window.innerHeight;
     let top = rect.top + rect.height + gap;
     let left = rect.left;
-    if (placement === "region" && cardAnchor) {
-      top = vh * cardAnchor.top;
-      left = vw * cardAnchor.left;
-    }
     if (placement === "top") top = rect.top - cardH - gap;
     if (placement === "right") { left = rect.left + rect.width + gap; top = rect.top - 30; }
     if (placement === "left") { left = rect.left - cardW - gap; top = rect.top - 30; }
