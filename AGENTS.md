@@ -25,6 +25,13 @@ Node.js `24+` (`package.json` `engines`). Use `npm`. The database is MySQL 8 thr
 - Sealed env files live in `config/secrets/`. Secrets are Tencent Cloud SSM references (`ssm:AUTH_SECRET`, …). SSM secret names: `innoscale-docker-local`, `innoscale-docker-online`, `innoscale-docker-pre`. Pre’s `DATABASE_URL` / `BILLING_DATABASE_URL` / `COS_*` must resolve to the same prod resources as online; `CONTROL_PLANE_ENV` is `pre` / `prod` / `daily`. Publish/materialize with `scripts/ssm-env.ps1` / `scripts/ssm-env.sh`. Never commit `.env.docker.local` / `.env.docker.online` / `.env.docker.pre` or plaintext cloud API keys.
 - Auth cookies are `INNOSCALE_session*`. The `plugins/` CLI and `bin.innoscale` are gone.
 
+## CI 预发平台
+
+- 工作台地址为 <https://ci.innoscale.cn>
+- 首次使用需添加公网 IP 白名单，并使用 GitHub 登录。
+- 正式预发分支为 `integration/pre-lifecycle-ui-1211`。
+- 具体接入方式见 [`docs/开发说明.md`](docs/开发说明.md#ci-平台接入)。
+
 ## Frontend SPA (`apps/web`)
 
 - `apps/web` has its own `tsconfig`, ESLint and Vitest configs; the root `tsc` and Vitest skip `apps/`, and the root ESLint skips `apps/web` only (`apps/api` has no config of its own and is linted from the root). The root is not an npm workspace, so use `npm --prefix apps/web run <script>` (`dev`, `typecheck`, `lint`, `test`, `build`).
