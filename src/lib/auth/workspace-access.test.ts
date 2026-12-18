@@ -16,7 +16,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { ownedWorkspaceFilter, checkWorkspacePathsAccess, findOwnedWorkspace } from "./workspace-access";
+import { canAccessOwner, ownedWorkspaceFilter, checkWorkspacePathsAccess, findOwnedWorkspace } from "./workspace-access";
 import type { AuthContext } from "@/types/auth";
 
 const localAuth: AuthContext = {
@@ -50,8 +50,12 @@ afterEach(() => {
 });
 
 describe("ownedWorkspaceFilter", () => {
-  it("is a no-op filter for administrators", () => {
-    expect(ownedWorkspaceFilter({ ...localAuth, user: { ...localAuth.user, role: "admin" } })).toBeUndefined();
+  it("keeps administrators in their own personal workspaces", () => {
+    const admin: AuthContext = { ...localAuth, user: { ...localAuth.user, role: "admin" } };
+    expect(ownedWorkspaceFilter(admin)).toEqual(ownedWorkspaceFilter(localAuth));
+    expect(canAccessOwner(admin, admin.user.id)).toBe(true);
+    expect(canAccessOwner(admin, "other-user")).toBe(false);
+    expect(canAccessOwner(admin, null)).toBe(false);
   });
 
   it("restricts ordinary users to their own workspaces", () => {

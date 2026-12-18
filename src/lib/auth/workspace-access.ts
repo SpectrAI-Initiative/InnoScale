@@ -11,8 +11,9 @@ import { isAuthDisabled } from "./mode";
  * calls them directly with the same rules.
  */
 
+// Administration is separate from personal workspace and conversation access.
 export function ownedWorkspaceFilter(auth: AuthContext) {
-  if (isAuthDisabled() || auth.user.role === "admin") {
+  if (isAuthDisabled()) {
     return undefined;
   }
 
@@ -26,7 +27,7 @@ export function getOwnerUserIdForWrite(auth: AuthContext): string | null {
 
 /** Whether `auth` may use a row owned by `ownerUserId` (null owner included). */
 export function canAccessOwner(auth: AuthContext, ownerUserId: string | null): boolean {
-  if (isAuthDisabled() || auth.user.role === "admin") {
+  if (isAuthDisabled()) {
     return true;
   }
 
