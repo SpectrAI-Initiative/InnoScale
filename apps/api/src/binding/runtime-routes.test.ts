@@ -481,11 +481,11 @@ describe("the runtime of a session, as the frontend asks for it", () => {
         sandboxId: "sbx_fresh",
         opencodeSessionIds: ["ses_stale_oc"],
       });
-      expect(sessionsCreated()).toHaveLength(0);
+      expect(sessionsCreated()).toHaveLength(1);
       const imported = fake.requests.find((request) => request.method === "POST" && request.path === "/api/experimental/session/import");
       expect(JSON.parse(imported!.body.toString("utf8"))).toMatchObject({
-        info: { id: "ses_stale_oc" },
-        messages: [{ id: "msg_1", opencodeSessionId: "ses_stale_oc" }],
+        info: { id: "ses_stale_oc", projectID: "proj_test" },
+        messages: [{ id: "msg_1", parts: [{ type: "text", text: "hello" }] }],
       });
     });
   });

@@ -365,6 +365,7 @@ describe("gateway", () => {
       expect(response.json()).toEqual({
         data: {
           id: "ses_new1",
+          projectID: "proj_test",
           location: { directory: DIRECTORY },
           permissions: [
             { action: "*", resource: "*", effect: "allow" },

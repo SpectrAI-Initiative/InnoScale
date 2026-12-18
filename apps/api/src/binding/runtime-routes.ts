@@ -8,6 +8,7 @@ import {
   ask,
   createdSessionId,
   isSuccess,
+  jsonObject,
   ownHeaders,
   READ_LIMIT,
   readBody,
@@ -28,6 +29,14 @@ import {
  * that does not already have that database. The id stays the one the product
  * session was using, so the next prompt continues it.
  */
+function messageForImport(item: unknown): unknown {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const { opencodeSessionId: _tag, ...rest } = item as Record<string, unknown>;
+    return rest;
+  }
+  return item;
+}
+
 async function importOpenCodeSession(
   runtime: RuntimeTarget,
   binding: RuntimeSession,
@@ -35,17 +44,44 @@ async function importOpenCodeSession(
   messages: unknown[],
   log: FastifyRequest["log"],
 ): Promise<boolean> {
+  const headers = { ...ownHeaders(runtime, binding.directory), "content-type": "application/json" };
+  // OpenCode import requires the directory's projectID. A blank session in this
+  // sandbox is the only place that id exists before the old transcript is put back.
+  const created = await ask(
+    targetFor(runtime, "/api/session", binding.directory),
+    "POST",
+    headers,
+    Buffer.from(JSON.stringify({
+      location: { directory: binding.directory },
+      permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
+    })),
+  );
+  const createdBody = await readBody(created, READ_LIMIT);
+  const projectID = (jsonObject(createdBody ?? undefined)?.data as { projectID?: unknown } | undefined)?.projectID;
+  if (!isSuccess(created.statusCode ?? 502) || typeof projectID !== "string" || !projectID) {
+    log.error(
+      { status: created.statusCode, productSessionId: binding.productSessionId },
+      "runtime did not report a project id for session import",
+    );
+    return false;
+  }
+  const now = Date.now();
   const body = Buffer.from(
     JSON.stringify({
       location: { directory: binding.directory },
       info: {
         id: sessionId,
+        projectID,
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now, updated: now },
+        title: "继续对话",
         permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
+        location: { directory: binding.directory },
       },
-      messages,
+      messages: messages.map(messageForImport),
     }),
   );
-  const headers = { ...ownHeaders(runtime, binding.directory), "content-type": "application/json" };
   const response = await ask(
     targetFor(runtime, "/api/experimental/session/import", binding.directory),
     "POST",

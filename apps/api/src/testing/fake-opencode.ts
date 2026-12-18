@@ -182,7 +182,7 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       }
       const session: FakeSession = { id, directory: location?.directory ?? process.cwd() };
       sessions.push(session);
-      json(response, 200, { data: { id: session.id, location, permissions: body.permissions } });
+      json(response, 200, { data: { id: session.id, projectID: "proj_test", location, permissions: body.permissions } });
       return;
     }
     if (method === "GET" && path === "/api/session") {
