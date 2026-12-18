@@ -27,8 +27,11 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
         driver.get(cfg.base_url + "/")
     elif cfg.has_password_login:
         _login_via_keycloak_iframe(driver, cfg, timeout=timeout)
+    elif _env_wait_login():
+        # Headed accept: operator finishes Keycloak in the Selenium window.
+        _wait_manual_login(driver, timeout=max(timeout, float(_env("ACCEPT_WAIT_LOGIN_S", "300") or "300")))
     else:
-        raise RuntimeError("No ACCEPT_EMAIL/PASSWORD or ACCEPT_COOKIE")
+        raise RuntimeError("No ACCEPT_EMAIL/PASSWORD or ACCEPT_COOKIE (or ACCEPT_WAIT_LOGIN=1)")
 
     _dismiss_onboarding(driver)
     _complete_nickname_if_needed(driver, timeout=30)
@@ -40,10 +43,51 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
     if me.status != 200:
         raise RuntimeError(f"login failed: /api/auth/me → HTTP {me.status} {me.text[:200]}")
     user = (me.body or {}).get("user") or {}
-    log.info("logged in as %s", user.get("email") or "?")
+    # Do not log email — opaque id is enough for the accept trail.
+    log.info("logged in as id=%s", user.get("id") or "?")
     if user.get("id"):
         _mark_onboarding_skipped_for_user(driver, str(user["id"]))
         _dismiss_onboarding(driver)
+
+
+def _env(name: str, default: str = "") -> str:
+    import os
+
+    return (os.environ.get(name) or default).strip()
+
+
+def _env_wait_login() -> bool:
+    return _env("ACCEPT_WAIT_LOGIN").lower() in {"1", "true", "yes", "on"}
+
+
+def _wait_manual_login(driver: WebDriver, timeout: float) -> None:
+    """Poll /api/auth/me until the operator finishes interactive login."""
+    api = BrowserApi(driver)
+    deadline = time.time() + timeout
+    msg = f"ACCEPT_WAIT_LOGIN: finish sign-in in the Selenium window (timeout={int(timeout)}s)"
+    log.info(msg)
+    print(msg, flush=True)
+    while time.time() < deadline:
+        try:
+            if api.me().status == 200:
+                print("ACCEPT_WAIT_LOGIN: session ready", flush=True)
+                return
+        except Exception:  # noqa: BLE001 — keep polling through transient nav
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"manual login timed out after {int(timeout)}s")
+
+
+def cookie_header_from_driver(driver: WebDriver) -> str:
+    """Build an ACCEPT_COOKIE header from the live Selenium jar (session cookies)."""
+    wanted = ("INNOSCALE_session", "INNOSCALE_session_sig")
+    parts = []
+    for c in driver.get_cookies():
+        if c.get("name") in wanted:
+            parts.append(f"{c['name']}={c['value']}")
+    if len(parts) < 2:
+        raise RuntimeError("Selenium jar missing INNOSCALE_session / INNOSCALE_session_sig")
+    return "; ".join(parts)
 
 
 def _inject_cookies(driver: WebDriver, cfg: AcceptConfig) -> None:

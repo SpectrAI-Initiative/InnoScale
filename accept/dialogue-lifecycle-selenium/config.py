@@ -42,6 +42,8 @@ class AcceptConfig:
     password2: str = ""
     chrome_binary: str = ""
     chromedriver: str = ""
+    chrome_user_data_dir: str = ""
+    chrome_debugger_address: str = ""
 
     @property
     def has_password_login(self) -> bool:
@@ -53,13 +55,14 @@ class AcceptConfig:
 
     @property
     def can_auth(self) -> bool:
-        return self.has_password_login or self.has_cookie
+        wait = _bool("ACCEPT_WAIT_LOGIN")
+        return self.has_password_login or self.has_cookie or wait
 
     @property
     def missing_auth(self) -> list[str]:
         if self.can_auth:
             return []
-        return ["ACCEPT_EMAIL+ACCEPT_PASSWORD 或 ACCEPT_COOKIE"]
+        return ["ACCEPT_EMAIL+ACCEPT_PASSWORD 或 ACCEPT_COOKIE 或 ACCEPT_WAIT_LOGIN=1"]
 
 
 def load_config() -> AcceptConfig:
@@ -84,4 +87,6 @@ def load_config() -> AcceptConfig:
         password2=_env("ACCEPT_PASSWORD_2"),
         chrome_binary=_env("ACCEPT_CHROME_BINARY"),
         chromedriver=_env("ACCEPT_CHROMEDRIVER"),
+        chrome_user_data_dir=_env("ACCEPT_CHROME_USER_DATA_DIR"),
+        chrome_debugger_address=_env("ACCEPT_CHROME_DEBUGGER_ADDRESS"),
     )

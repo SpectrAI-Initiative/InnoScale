@@ -69,12 +69,17 @@ class RailPage:
         time.sleep(0.3)
 
     def select_agent_session_by_name(self, name: str) -> None:
+        # Last match: a rerun can leave an older row with the same label, and
+        # clicking the first one shows that row's ready panel while the new
+        # session stays cold.
+        matched = []
         for item in self.agent_session_items():
             label = item.find_element(By.CSS_SELECTOR, ".p21-tn").text.strip()
-            if label == name:
-                item.click()
-                return
-        raise LookupError(f"session named {name!r} not in rail")
+            if label == name or (name and label.startswith(name[:24])):
+                matched.append(item)
+        if not matched:
+            raise LookupError(f"session named {name!r} not in rail")
+        matched[-1].click()
 
     def active_agent_session_name(self) -> str | None:
         cur = self.driver.find_elements(
