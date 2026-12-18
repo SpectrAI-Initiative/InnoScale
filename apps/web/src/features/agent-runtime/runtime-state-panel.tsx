@@ -32,7 +32,7 @@ interface RuntimeStatePanelProps {
   scene?: "default" | "host";
 }
 
-function HostBootMotion() {
+export function HostBootMotion() {
   return (
     <div className="runtime-host-boot" aria-hidden="true" data-testid="runtime-host-boot">
       <span className="runtime-host-boot-ring" />

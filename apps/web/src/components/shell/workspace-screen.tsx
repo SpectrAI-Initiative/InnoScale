@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
@@ -25,6 +25,7 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
+import { readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
 import { SidebarResizeHandle } from "./sidebar-resize-handle";
 import { useWorkspaceSidebarLayout } from "./use-workspace-sidebar-layout";
 import type { SettingsSection } from "./settings-nav";
@@ -76,6 +77,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const [railReady, setRailReady] = useState(false);
   const [railResizing, setRailResizing] = useState(false);
   const confirm = useConfirmDialog();
+  const executingRef = useRef(false);
+  const stopTurnRef = useRef<(() => Promise<void>) | null>(null);
+  const onExecutingChange = useCallback((executing: boolean) => {
+    executingRef.current = executing;
+  }, []);
+  const onBindStop = useCallback((stop: (() => Promise<void>) | null) => {
+    stopTurnRef.current = stop;
+  }, []);
   const tCommon = useTranslations("common");
   const workspaceContainer = useRef<HTMLDivElement>(null);
   const {
@@ -245,6 +254,36 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     })();
   };
 
+  const selectAgentSession = async (sessionId: string) => {
+    const reasoning = executingRef.current;
+    const currentId = activeSession?.id;
+    if (reasoning && currentId && currentId !== sessionId) {
+      const quota = await readSandboxQuota();
+      const quotaFull = Boolean(quota && quota.used >= quota.limit);
+      if (shouldConfirmSessionSwitch(reasoning, quotaFull, currentId, sessionId) && quota) {
+        const name = activeSession?.name ?? "";
+        const ok = await confirm.ask({
+          title: t("switchRunningTitle"),
+          description: t("switchRunningBody", { name }),
+          details: [
+            t("switchRunningQuota", { used: quota.used, limit: quota.limit }),
+            t("switchRunningTask", { name }),
+          ],
+          confirmLabel: t("switchRunningConfirm"),
+          cancelLabel: tCommon("cancel"),
+        });
+        if (!ok) return;
+        try {
+          await stopTurnRef.current?.();
+        } catch {
+          /* The dialogue still changes; the turn already left the page. */
+        }
+      }
+    }
+    setActiveSessionId(sessionId);
+    go({ ...surface, view: "agent", previewPath: null });
+  };
+
   const headerTitle =
     surface.view === "agent" ? (activeSession?.name ?? t("agentGroup")) :
     surface.view === "research" ? (researchSessions.find((i) => i.id === surface.researchSessionId)?.title ?? t("researchGroup")) :
@@ -330,7 +369,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             }
           })();
         }}
-        onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
+        onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
         onRenameSession={(session) => {
           void (async () => {
             const name = await confirm.ask({
@@ -432,7 +471,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
-              onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
+              onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
+              onExecutingChange={onExecutingChange}
+              onBindStop={onBindStop}
               onOpenPreview={(path) => go(openPreview(surface, path))}
               onFirstPrompt={(text) => {
                 // Only default "新对话N" names are replaced by the first question,

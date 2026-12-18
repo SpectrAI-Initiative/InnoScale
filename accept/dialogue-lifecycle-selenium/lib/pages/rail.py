@@ -68,7 +68,7 @@ class RailPage:
         items[index].click()
         time.sleep(0.3)
 
-    def select_agent_session_by_name(self, name: str) -> None:
+    def select_agent_session_by_name(self, name: str) -> bool:
         # Last match: a rerun can leave an older row with the same label, and
         # clicking the first one shows that row's ready panel while the new
         # session stays cold.
@@ -80,6 +80,28 @@ class RailPage:
         if not matched:
             raise LookupError(f"session named {name!r} not in rail")
         matched[-1].click()
+        time.sleep(0.4)
+        # U18: quota full and the open turn is still reasoning. Declining keeps
+        # that turn running. Returning False means the rail did not switch.
+        blocked = self.decline_running_switch_dialog()
+        self.last_switch_block = blocked
+        return blocked is None
+
+    def decline_running_switch_dialog(self) -> str | None:
+        """If U18's confirm is open, click 取消 and return its text."""
+        dialogs = self.driver.find_elements(By.CSS_SELECTOR, "[role='dialog']")
+        for dialog in dialogs:
+            text = (dialog.text or "").strip()
+            if "切换会中断" not in text and "Switching stops" not in text:
+                continue
+            buttons = dialog.find_elements(By.CSS_SELECTOR, "button")
+            for button in buttons:
+                label = (button.text or "").strip()
+                if label in {"取消", "Cancel"}:
+                    button.click()
+                    time.sleep(0.3)
+                    return text
+        return None
 
     def active_agent_session_name(self) -> str | None:
         cur = self.driver.find_elements(

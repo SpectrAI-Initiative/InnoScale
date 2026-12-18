@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
+import { HostBootMotion } from "../runtime-state-panel";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
 import { installGatewayWatch, type GatewaySignal } from "../gateway-watch";
@@ -149,6 +150,10 @@ interface OpencodeChatProps {
   /** First-question auto-title. Called once after the first prompt succeeds;
    *  the parent decides whether the current name is still a default and renames. */
   onFirstPrompt?: (text: string) => void;
+  /** True while this dialogue still has a turn in flight. */
+  onExecutingChange?: (executing: boolean) => void;
+  /** Lets the shell stop this turn before leaving the dialogue. */
+  onBindStop?: (stop: (() => Promise<void>) | null) => void;
 }
 
 const POLL_MS = 2000;
@@ -281,8 +286,10 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
   const declared = item.role ?? info.role;
   if (declared === "user" || declared === "assistant") role = declared;
   if (!role) {
-    if (item.type === "user" || typeof item.text === "string") role = "user";
-    else if (item.type === "assistant" || Array.isArray(item.content) || Array.isArray(item.parts)) role = "assistant";
+    if (item.type === "assistant") role = "assistant";
+    else if (item.type === "user") role = "user";
+    else if (Array.isArray(item.content) || Array.isArray(item.parts)) role = "assistant";
+    else if (typeof item.text === "string") role = "user";
   }
   if (!role) return null;
 
@@ -1297,7 +1304,7 @@ function SkillParamDialog({
   );
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop }: OpencodeChatProps) {
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -1378,7 +1385,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const sessionIdleRef = useRef(false);
   // Cold-path: seed once from COS L1 when Gateway returns an empty transcript
   // after restore (blank sandbox still has the product session's export).
-  const cosSeededRef = useRef(false);
+  // Bumps on every open and on cleanup, so an older poll cannot declare the
+  // session empty while a newer read is still fetching history.
+  const loadGen = useRef(0);
   const turnActiveRef = useRef(false);
   // Timestamp of the last observed content change (SSE part or poll update).
   // Settle requires `session.idle` for this session AND no change for QUIET_MS.
@@ -1431,6 +1440,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [workspaceId, productSessionId]);
 
   const refresh = useCallback(async () => {
+    // Capture the session generation now. A newer open (or a poll that
+    // overlapped the COS read) must not mark this dialogue empty.
+    const token = loadGen.current;
     // Prefer asc so the list is already chronological; if a pin still returns
     // newest-first, toDisplayOrder reverses once without breaking alternation.
     const url = `${baseRef.current}/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`;
@@ -1444,18 +1456,22 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         const payload: unknown = await response.json();
         list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
       }
+      if (token !== loadGen.current) return;
 
       // Keep a prior COS seed when Gateway is still empty (fresh/degraded /
       // 404 on a kept-but-missing OpenCode id). Once Gateway returns real
       // messages, they take over.
       if (list.length === 0 && messagesRef.current.length > 0) {
+        if (token !== loadGen.current) return;
         setLoaded(true);
         return;
       }
 
-      if (list.length === 0 && !cosSeededRef.current) {
-        cosSeededRef.current = true;
+      // Gateway often answers [] before the sandbox has the transcript.
+      // Wait for the cloud copy in THIS call before deciding the session is empty.
+      if (list.length === 0) {
         list = await seedFromCos();
+        if (token !== loadGen.current) return;
       }
 
       const next = orderFromApi(list, messagesRef.current);
@@ -1475,6 +1491,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // 完成态现在只由真正的终态驱动，不会出现「先用量后正文」，
       // 因此不需要冻结；即使有迟到的一步，正文也应照常出现。
       if (changed) {
+        messagesRef.current = next;
         setMessages(next);
         noteTurnActivity();
       }
@@ -1511,18 +1528,22 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
         }
       }
+      if (token !== loadGen.current) return;
       setLoaded(true);
     } catch {
       // A transient poll failure is not worth a toast; still try COS once so
       // switching onto a session whose sandbox is not ready yet can echo history.
-      if (!cosSeededRef.current && messagesRef.current.length === 0) {
-        cosSeededRef.current = true;
+      if (token !== loadGen.current) return;
+      if (messagesRef.current.length === 0) {
         const seeded = await seedFromCos();
+        if (token !== loadGen.current) return;
         if (seeded.length > 0) {
-          setMessages(orderFromApi(seeded, []));
+          const next = orderFromApi(seeded, []);
+          messagesRef.current = next;
+          setMessages(next);
         }
-        setLoaded(true);
       }
+      setLoaded(true);
     }
   }, [sessionId, productSessionId, seedFromCos, noteTurnActivity]);
 
@@ -1531,8 +1552,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // relative so the browser sends the auth cookie and the host stays the one
     // the user actually visited.
     baseRef.current = `${serverUrl.replace(/\/+$/, "")}/api`;
-    // 有缓存就同步还原，没有缓存就保持空态（随后直接进入欢迎页）。
-    // 不能在切换时无条件 setMessages([]) 再等 loaded，否则会先渲染一帧空白对话区。
+    ++loadGen.current;
+    // 有缓存就同步还原。没有缓存时保持未加载，欢迎页要等 Gateway / COS 确认是空会话才出现。
     const cached = sessionId ? transcriptCacheRef.current.get(sessionId) : undefined;
     const initial = cached ? [...cached] : [];
     setMessages(initial);
@@ -1557,7 +1578,6 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setInterruptedTurn(0);
     settledTurnRef.current = 0;
     sessionIdleRef.current = false;
-    cosSeededRef.current = false;
     // 保留上面恢复的 activeTurn：刷新/切 tab 回来后，poll 需要用这个真实
     // 发送时刻做 pollTerminal 判定（lastAssistant.time >= turnStart - 2s）。
     // 之前这里误清零，导致进行中的轮次永远无法 settle，一直转圈。
@@ -1567,6 +1587,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     void refresh();
     pollRef.current = window.setInterval(() => void refresh(), POLL_MS);
     return () => {
+      loadGen.current += 1;
       if (pollRef.current !== null) window.clearInterval(pollRef.current);
       pollRef.current = null;
     };
@@ -1772,6 +1793,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // no 12-second blank window. A finished answer never looks live.
   const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend);
 
+  useEffect(() => {
+    onExecutingChange?.(streaming);
+    return () => onExecutingChange?.(false);
+  }, [streaming, onExecutingChange]);
+
   // Merge the SSE-fed live answer into the timeline. While OpenCode is still
   // writing, the poll either shows no assistant turn yet or one with sparse
   // blocks; in that window the live text is rendered in place so the answer
@@ -1970,6 +1996,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     stoppingRef.current = false;
   }, [sessionId, productSessionId, refresh, zh]);
 
+  useEffect(() => {
+    onBindStop?.(stopGeneration);
+    return () => onBindStop?.(null);
+  }, [onBindStop, stopGeneration]);
+
   // Slash skill autocomplete. Mirrors the production agent panel: only the
   // leading `/query` token is interpreted; once a space is typed the menu
   // closes and the text becomes an ordinary prompt (possibly `/slug args`).
@@ -2029,15 +2060,25 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   );
 
 
-  // 空会话直接渲染欢迎页，不再等 loaded——否则切到新对话时会先出现一帧
-  // “只有输入框、没有欢迎语和任务卡”的布局跳变。
-  const isEmptyHero = empty;
+  // 历史还没回来时不要先画主入口。等这一轮加载结束：有消息就直接出对话，
+  // 确认是空会话才出欢迎页。
+  const awaitingHistory = !loaded && empty;
+  const isEmptyHero = loaded && empty;
 
   return (
     <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
-          {isEmptyHero ? (
+          {awaitingHistory ? (
+            <div className="oc-chat-history-wait" role="status" aria-live="polite">
+              <div className="runtime-host-boot-panel w-full max-w-md rounded-xl border border-border bg-card p-6 text-center text-card-foreground shadow-sm">
+                <HostBootMotion />
+                <p className="runtime-host-boot-title mt-4 text-base font-semibold text-foreground">
+                  {zh ? "正在打开这段对话" : "Opening this conversation"}
+                </p>
+              </div>
+            </div>
+          ) : isEmptyHero ? (
             <div className="oc-chat-empty">
               <div className="oc-chat-empty-heading">
                 <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
@@ -2059,7 +2100,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         </div>
       </div>
 
-      <div className="oc-chat-composer">
+      {!awaitingHistory && <div className="oc-chat-composer">
         {steerConfirm && (
           <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"}>
             <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
@@ -2347,7 +2388,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             onSubmit={(values) => insertSkill(paramSkill, values)}
           />
         )}
-      </div>
+      </div>}
     </div>
   );
 }

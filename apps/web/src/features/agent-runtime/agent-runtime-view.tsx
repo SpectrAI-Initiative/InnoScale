@@ -12,6 +12,8 @@ interface AgentRuntimeViewProps {
   onFirstPrompt?: (text: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
+  onExecutingChange?: (executing: boolean) => void;
+  onBindStop?: (stop: (() => Promise<void>) | null) => void;
 }
 
 /**
@@ -19,7 +21,7 @@ interface AgentRuntimeViewProps {
  * the official App is mounted in `#opencode-slot`. Chat rendering itself is
  * never done here.
  */
-export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview }: AgentRuntimeViewProps) {
+export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop }: AgentRuntimeViewProps) {
   const t = useTranslations("agentRuntime");
   const { config } = useAgentRuntimeContext();
 
@@ -28,5 +30,5 @@ export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFi
   }
 
   // One runtime state machine per session: switching sessions starts clean.
-  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} />;
+  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onExecutingChange={onExecutingChange} onBindStop={onBindStop} />;
 }

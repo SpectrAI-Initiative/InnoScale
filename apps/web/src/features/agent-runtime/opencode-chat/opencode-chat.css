@@ -73,6 +73,27 @@
   padding: 0 16px 14px;
 }
 
+.oc-chat-scroll:has(.oc-chat-history-wait) {
+  display: flex;
+}
+
+.oc-chat-scroll:has(.oc-chat-history-wait) .oc-chat-inner {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  max-width: none;
+  margin: 0;
+}
+
+.oc-chat-history-wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 1.5rem 1rem;
+}
+
 .oc-chat-empty {
   display: flex;
   flex-direction: column;

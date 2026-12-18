@@ -471,7 +471,23 @@ def verify_switch_and_resume(d, api: BrowserApi, slots: list[LaneSlot], monitor:
     out["A"] = {"name": name_a, "statusBeforeLeave": status_a1, "toolsBefore": tools_a1, "oc": oc_before}
 
     print(f"[resume] switch away → focus {name_b!r}", flush=True)
-    rail.select_agent_session_by_name(name_b)
+    switched = rail.select_agent_session_by_name(name_b)
+    if not switched:
+        # U18: quota is full and A is still reasoning. Cancel keeps A running.
+        text = rail.last_switch_block or ""
+        out["u18"] = {"shown": True, "declined": True, "text": text[:800]}
+        out["ok"] = ("沙箱配额已满" in text or "Sandbox quota is full" in text) and (
+            "正在推理" in text or "still reasoning" in text
+        )
+        out["return"] = {
+            "blockedSwitch": True,
+            "continuedOnCold": False,
+            "sameOpencodeSession": True,
+            "railActive": rail.active_agent_session_name(),
+        }
+        monitor.observe(api, "after switch blocked by U18 confirm")
+        print(f"[resume] U18 confirm declined ok={out['ok']}", flush=True)
+        return out
     runtime.wait_present()
     status_b = runtime.status()
     out["B"] = {"name": name_b, "status": status_b, "railActive": rail.active_agent_session_name()}
