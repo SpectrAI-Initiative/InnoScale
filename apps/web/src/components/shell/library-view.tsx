@@ -16,8 +16,8 @@ type SummaryState =
   | { status: "done"; text: string; basis?: "full" | "abstract" }
   | { status: "error"; message: string; fallback: string };
 type Insight = { heading: string; text?: string; bullets?: string[] };
-type GenTurn = { stageId?: string; roleId?: string; content?: string; error?: boolean };
-type GenState = { status: "idle" | "loading" | "done" | "error"; turns: GenTurn[]; error?: string; source?: "real" | "demo" };
+type GenTurn = { stageId?: string; roleId?: string; content?: string; error?: boolean; streaming?: boolean };
+type GenState = { status: "idle" | "loading" | "done" | "error"; turns: GenTurn[]; error?: string; source?: "real" | "demo"; /** 服务端生成任务 id：断连/刷新后凭它轮询缓存恢复，不重跑 LLM */ jobId?: string };
 /* 单篇总结按文献独立保存，避免对 ABC 总结时覆盖对 A 的总结。 */
 type SingleSummaryEntry = { summary: SummaryState; expanded: boolean };
 
@@ -38,26 +38,77 @@ const GEN_STAGE_LABELS: Record<string, string> = {
 const genStageLabel = (id?: string) =>
   id ? (GEN_STAGE_LABELS[id] ?? id.replace(/_/g, " ")) : "分析结论";
 
-/* 从 localStorage 恢复生成结果：中途因切换页面中断的 loading 流无法续接，
-   保留 loading 空态，由下方 resume effect 自动重跑（清空旧 turns 避免与重跑结果重复）。 */
+/* 从 localStorage 恢复生成结果。切页/刷新后流式连接无法续接，但绝不丢掉已产出的内容，
+   也绝不自动重跑——自动重跑会清空已有结果并重复扣算力。有正文就按已完成展示已有部分；
+   完全没有正文则回到 idle，由用户主动决定是否“重新分析”。 */
 function normalizeGenState(raw: GenState): GenState {
   if (raw?.status === "loading") {
-    return { status: "loading", turns: [], source: raw.source };
+    const turns = Array.isArray(raw.turns)
+      ? raw.turns.map((turn) => ({ ...turn, streaming: false }))
+      : [];
+    // 有 jobId 且服务端可能仍在生成：保留 loading + jobId，交给轮询恢复；
+    // 若已有正文则先展示已产出部分（此时 history 仍在后台继续写缓存）。
+    if (raw.jobId) return { ...raw, turns };
+    return turns.length > 0
+      ? { ...raw, status: "done", turns }
+      : { status: "idle", turns: [] };
   }
   if (raw?.status === "done" || raw?.status === "error") return raw;
   return { status: "idle", turns: [] };
 }
 
+/* 从 NDJSON 事件数组重建 turns —— 实时流与断连后轮询恢复共用同一套解析，
+   保证"边看边生成"和"切页回来恢复"渲染完全一致。 */
+type GenWireEvent = GenTurn & {
+  type?: string;
+  source?: "real" | "demo";
+  text?: string;
+  message?: string;
+};
+function rebuildGenEvents(events: GenWireEvent[]): { turns: GenTurn[]; source: "real" | "demo" | undefined } {
+  const turns: GenTurn[] = [];
+  let source: "real" | "demo" | undefined;
+  for (const parsed of events) {
+    if (parsed.type === "paper_pages" || parsed.type === "billing_usage" || parsed.type === "gen_error") continue;
+    if (parsed.type === "source") { source = parsed.source; continue; }
+    if (parsed.type === "gen_stage_start") {
+      const fresh: GenTurn = { stageId: parsed.stageId, roleId: parsed.roleId, content: "", streaming: true };
+      const last = turns[turns.length - 1];
+      if (last?.streaming && last.stageId === fresh.stageId) turns[turns.length - 1] = fresh;
+      else turns.push(fresh);
+      continue;
+    }
+    if (parsed.type === "gen_delta") {
+      if (turns.length === 0) turns.push({ content: "", streaming: true });
+      const last = turns[turns.length - 1];
+      turns[turns.length - 1] = { ...last, content: `${last.content ?? ""}${parsed.text ?? ""}`, streaming: true };
+      continue;
+    }
+    const finalTurn: GenTurn = {
+      stageId: parsed.stageId,
+      roleId: parsed.roleId,
+      content: parsed.content,
+      error: parsed.error,
+    };
+    const last = turns[turns.length - 1];
+    if (last?.streaming && last.stageId === finalTurn.stageId) turns[turns.length - 1] = finalTurn;
+    else turns.push(finalTurn);
+  }
+  return { turns, source };
+}
+
 /* 把模型返回的「字段：内容」行渲染成结构化字段，而不是一整块纯文本。 */
-function renderGenContent(text = "") {
-  return text.split("\n").map((line, i) => {
+function renderGenContent(text = "", streaming = false) {
+  const lines = text.split("\n");
+  return lines.map((line, i) => {
     const clean = formatGenText(line);
     if (!clean) return null;
+    const caret = streaming && i === lines.length - 1 ? <span className="ps-gen-caret" aria-label="生成中" /> : null;
     const match = clean.match(/^([^：:]{2,14})[：:]\s*(.+)$/);
     if (match && !clean.startsWith("•")) {
-      return <div className="ps-gen-field" key={i}><b>{match[1]}</b>{match[2]}</div>;
+      return <div className="ps-gen-field" key={i}><b>{match[1]}</b>{match[2]}{caret}</div>;
     }
-    return <div className="ps-gen-text" key={i}>{clean}</div>;
+    return <div className="ps-gen-text" key={i}>{clean}{caret}</div>;
   });
 }
 /* 后端若在 Article 上补充结构化解读字段，这里会自动展示；没有则不渲染，不虚构内容。 */
@@ -346,7 +397,7 @@ function SearchIdleState({ mode }: { mode: "kw" | "title" }) {
   );
 }
 
-export function LibraryView() {
+export function LibraryView({ active = true }: { active?: boolean }) {
   const t = useTranslations("shell");
   const { scope: storageScope, ready: scopeReady } = useStorageScope();
   const scopePrefix = storageScope ?? "anonymous";
@@ -354,10 +405,9 @@ export function LibraryView() {
   const [mode, setMode] = useState<"kw" | "title">("title");
   const [query, setQuery] = useState("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
-  // 默认只勾选快速且稳定的公开源。huggingface / biorxiv 在本机常不可达或超时，
-  // 默认全选会把整次检索拖满后端 25s 预算并吞掉错误，表现为"结果忽多忽少/没有结果"；
-  // 用户如需这两类数据源，可手动勾选。
-  const [sources, setSources] = useState<string[]>(["arxiv", "pubmed", "semantic-scholar", "pubchem"]);
+  // 2026-12-17：huggingface / biorxiv 容器内实测可达（1.8s / 4.8s，200），
+  // 已恢复为默认可搜源；pubchem 是化合物库、关键词检索返回 404/0 篇，仍不进入搜索入口。
+  const [sources, setSources] = useState<string[]>([...SEARCHABLE_ARTICLE_SOURCES]);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [state, setState] = useState<LoadState>("idle");
@@ -375,17 +425,20 @@ export function LibraryView() {
   const [talkStates, setTalkStates] = useState<Record<string, GenState>>({});
   const [ideaSeeds, setIdeaSeeds] = useState<Record<string, string>>({});
   const [talkSeeds, setTalkSeeds] = useState<Record<string, string>>({});
-  const genAbortRef = useRef<AbortController | null>(null);
-  const genKeyRef = useRef<string | null>(null);
+  /* 研究构思/讨论按「文献 key + 类型」独立持有 AbortController：
+     切到别的文献绝不 abort 上一篇的任务，A 会在后台继续跑完并写回 A 自己的状态。 */
+  const genAbortsRef = useRef<Map<string, AbortController>>(new Map());
+  /* 每个生成任务的服务端 jobId：断连/切页/刷新后凭它从 gen-state 拉回缓存继续渲染。 */
+  const genJobIdsRef = useRef<Map<string, string>>(new Map());
+  /* hydrate 时发现的"进行中且有 jobId"任务，等 runGeneration 就绪后统一挂上轮询恢复。 */
+  const pendingResumeRef = useRef<Array<{ kind: "idea" | "talk"; key: string; article: LibraryArticle; jobId: string }>>([]);
+  const genJobKey = (kind: "idea" | "talk", key: string) => `${kind}:${key}`;
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchTimedOutRef = useRef(false);
   const [hydrated, setHydrated] = useState(false);
   const resumeSummaryRef = useRef<{ multi: boolean; singleKeys: string[] }>({ multi: false, singleKeys: [] });
   const runSummaryRef = useRef<(article?: LibraryArticle) => void>(() => {});
-  // 研究构思/讨论：切页中断的 loading 项，回来后自动重跑（仿 summary resume 机制）。
-  const resumeGenRef = useRef<Array<{ kind: "idea" | "talk"; key: string }>>([]);
-  const runGenRef = useRef<(kind: "idea" | "talk", override?: { key: string; article: LibraryArticle }) => void>(() => {});
 
   // 首帧从当前账号的 localStorage 恢复检索结果与条件；账号变化时重置为空，
   // 防止 A 账号的文献记录出现在 B 账号。loading 中途刷新回退为 idle/ready，避免永久转圈。
@@ -485,8 +538,7 @@ export function LibraryView() {
           if (raw && typeof raw === "object") {
             for (const [key, value] of Object.entries(raw)) {
               if (validKeys.has(key) && value && typeof value === "object" && Array.isArray(value.turns)) {
-                // 被切页中断的 loading 项记下来，回来后自动重跑，而不是停在第 0 步。
-                if (value.status === "loading") resumeGenRef.current.push({ kind, key });
+                // 恢复已有内容（loading 且有正文会转为 done 展示），不自动重跑、不重复扣费。
                 out[key] = normalizeGenState(value);
               }
             }
@@ -512,12 +564,10 @@ export function LibraryView() {
         if (restoredOpenKey) {
           if (!restoredIdeas[restoredOpenKey] && saved.ideaState && Array.isArray(saved.ideaState.turns)) {
             const state = normalizeGenState(saved.ideaState);
-            if (state.status === "loading") resumeGenRef.current.push({ kind: "idea", key: restoredOpenKey });
             if (state.status !== "idle") restoredIdeas[restoredOpenKey] = state;
           }
           if (!restoredTalks[restoredOpenKey] && saved.talkState && Array.isArray(saved.talkState.turns)) {
             const state = normalizeGenState(saved.talkState);
-            if (state.status === "loading") resumeGenRef.current.push({ kind: "talk", key: restoredOpenKey });
             if (state.status !== "idle") restoredTalks[restoredOpenKey] = state;
           }
           if (!restoredIdeaSeeds[restoredOpenKey] && typeof saved.ideaSeed === "string") {
@@ -527,6 +577,21 @@ export function LibraryView() {
             restoredTalkSeeds[restoredOpenKey] = saved.talkSeed;
           }
         }
+        // 进行中且带 jobId 的任务：刷新/切页回来后挂轮询恢复，绝不自作主张重跑 LLM。
+        pendingResumeRef.current = [];
+        const collectResume = (map: Record<string, GenState>, kind: "idea" | "talk") => {
+          for (const [key, st] of Object.entries(map)) {
+            if (st?.status !== "loading" || !st.jobId) continue;
+            const article = restoredArticles.find((a) => `${a.source}-${a.id}` === key);
+            if (article) {
+              genJobIdsRef.current.set(genJobKey(kind, key), st.jobId);
+              pendingResumeRef.current.push({ kind, key, article, jobId: st.jobId });
+            }
+          }
+        };
+        collectResume(restoredIdeas, "idea");
+        collectResume(restoredTalks, "talk");
+
         setIdeaStates(restoredIdeas);
         setTalkStates(restoredTalks);
         setIdeaSeeds(restoredIdeaSeeds);
@@ -632,8 +697,8 @@ export function LibraryView() {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     if (searchTimeoutRef.current) { clearTimeout(searchTimeoutRef.current); searchTimeoutRef.current = null; }
-    genAbortRef.current?.abort();
-    genAbortRef.current = null;
+    for (const controller of genAbortsRef.current.values()) controller.abort();
+    genAbortsRef.current.clear();
     setQuery("");
     setActiveTags([]);
     setSources([...SEARCHABLE_ARTICLE_SOURCES]);
@@ -649,7 +714,6 @@ export function LibraryView() {
     setTalkStates({});
     setIdeaSeeds({});
     setTalkSeeds({});
-    genKeyRef.current = null;
     setError("");
     setState("idle");
   };
@@ -716,10 +780,8 @@ export function LibraryView() {
   const openArticle = (article: LibraryArticle) => {
     const key = articleKey(article);
     if (key === openId) return;
-    // 切换文献时中止上一篇仍在生成的流，避免旧结果晚到写入新文献。
-    genAbortRef.current?.abort();
-    genAbortRef.current = null;
-    genKeyRef.current = null;
+    // 切换文献不再中止上一篇的生成任务：每个任务按自己的文献 key 写入状态，
+    // A 的研究构思会在后台继续跑完，切回 A 时结果已经在那里。
     setOpenId(key);
     setTab("abstract");
   };
@@ -845,98 +907,168 @@ export function LibraryView() {
     patch((cur) => ({ ...cur, [key]: next }));
   };
 
-  const stopGeneration = () => genAbortRef.current?.abort();
-
-  const runGeneration = async (kind: "idea" | "talk", override?: { key: string; article: LibraryArticle }) => {
-    // 闭包锁定文献 key：生成过程中切换文献，结果仍写回原文献，不会串到新文献。
-    // override 用于切页回来后对指定文献自动重跑（此时它可能不是当前打开的文献）。
-    const targetKey = override?.key ?? currentKey;
-    const article = override?.article ?? current;
-    if (!article || !targetKey) return;
-    const seedMap = kind === "idea" ? ideaSeeds : talkSeeds;
-    const seed = (seedMap[targetKey] ?? "").trim();
-    const patch = (next: GenState) => patchGen(kind, targetKey, next);
-    patch({ status: "loading", turns: [], source: undefined });
-    const controller = new AbortController();
-    genAbortRef.current = controller;
-    genKeyRef.current = targetKey;
-    const endpoint = kind === "idea" ? "ideate" : "discuss";
-    try {
-      const res = await fetch(`/api/paper-study/${endpoint}`, {
+  /** 只停止指定文献/类型的后台任务，不影响其他文献正在跑的生成。 */
+  const stopGeneration = (kind: "idea" | "talk", key?: string) => {
+    const target = key ?? currentKey;
+    if (!target) return;
+    const jobKey = genJobKey(kind, target);
+    genAbortsRef.current.get(jobKey)?.abort();
+    genAbortsRef.current.delete(jobKey);
+    // 通知后端真正中断生成，避免停止后仍在后台跑并扣费。
+    const jobId = genJobIdsRef.current.get(jobKey);
+    if (jobId) {
+      void fetch("/api/paper-study/gen-stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          article,
-          mode: "quick",
-          locale: "zh-CN",
-          ...(kind === "idea" && seed ? { userSeed: seed } : {}),
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const detail = await res.text().catch(() => "");
-        throw new Error(detail || `HTTP ${res.status}`);
-      }
-      if (!res.body) throw new Error("后端未返回内容流");
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let source: "real" | "demo" | undefined;
-      const turns: GenTurn[] = [];
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const parsed = JSON.parse(trimmed) as GenTurn & { type?: string; source?: "real" | "demo" };
-            // 后端流式消息里的控制帧不是正文 turn，必须过滤，否则会渲染出空标题（"分析结论"）的空白卡片。
-            if (parsed.type === "paper_pages" || parsed.type === "billing_usage") continue;
-            if (parsed.type === "source") {
-              source = parsed.source;
-              patch({ status: "loading", turns: [...turns], source });
-              continue;
-            }
-            turns.push(parsed);
-            patch({ status: "loading", turns: [...turns], source });
-          } catch {
-            // 忽略非法行
-          }
-        }
-      }
-      patch({ status: "done", turns, source });
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        patch({ status: "error", turns: [], error: (err as Error).message || "生成失败" });
-      } else {
-        patch({ status: "idle", turns: [] });
-      }
-    } finally {
-      if (genAbortRef.current === controller) {
-        genAbortRef.current = null;
-        genKeyRef.current = null;
-      }
+        body: JSON.stringify({ jobId }),
+      }).catch(() => {});
+    }
+    // 本地立即收尾为 done（保留已产出部分），不回到 idle。
+    const cur = kind === "idea" ? ideaStates[target] : talkStates[target];
+    if (cur && cur.turns.length > 0) {
+      patchGen(kind, target, { ...cur, status: "done", turns: cur.turns.map((t) => ({ ...t, streaming: false })) });
+    } else if (cur) {
+      patchGen(kind, target, { status: "idle", turns: [] });
     }
   };
 
-  // 保持 ref 指向最新 runGeneration，供“loading 中途切走再回来”自动重跑使用。
-  runGenRef.current = runGeneration;
-  useEffect(() => {
-    if (!hydrated || articles.length === 0) return;
-    const jobs = resumeGenRef.current;
-    resumeGenRef.current = [];
-    for (const { kind, key } of jobs) {
-      const article = articles.find((a) => `${a.source}-${a.id}` === key);
-      if (article) void runGenRef.current(kind, { key, article });
+  /** 断连/切页/刷新后：凭 jobId 轮询服务端缓存，把已产出内容原样恢复；服务端跑完即收尾。 */
+  const resumeGeneration = async (kind: "idea" | "talk", targetKey: string, jobId: string, controller: AbortController) => {
+    const patch = (next: GenState) => patchGen(kind, targetKey, next);
+    let polls = 0;
+    while (!controller.signal.aborted && polls < 900) {
+      polls += 1;
+      try {
+        const res = await fetch(`/api/paper-study/gen-state?jobId=${encodeURIComponent(jobId)}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        const data = await res.json().catch(() => ({})) as {
+          status?: "missing" | "running" | "done" | "error";
+          events?: GenWireEvent[];
+        };
+        const events = Array.isArray(data.events) ? data.events : [];
+        const { turns, source } = rebuildGenEvents(events);
+        const settled = data.status === "done" || data.status === "error";
+        patch({
+          status: data.status === "error" ? "error" : settled ? "done" : "loading",
+          turns: turns.map((t) => ({ ...t, streaming: !settled && !!t.streaming })),
+          source,
+          jobId,
+          error: data.status === "error" ? "生成未完成，已保留已产出内容" : undefined,
+        });
+        if (settled) return;
+        if (data.status === "missing" && polls > 60) return; // 服务端已重启、缓存丢失：停止轮询，保留现状
+      } catch {
+        // 网络抖动，继续轮询
+      }
+      await new Promise((r) => setTimeout(r, 1000));
     }
-  }, [hydrated, articles]);
+  };
+
+  const runGeneration = async (kind: "idea" | "talk", override?: { key: string; article: LibraryArticle; jobId?: string }) => {
+    // 闭包锁定文献 key：生成过程中切换文献，结果仍写回原文献，不会串到新文献。
+    const targetKey = override?.key ?? currentKey;
+    const article = override?.article ?? current;
+    if (!article || !targetKey) return;
+    const jobKey = genJobKey(kind, targetKey);
+    // 同一篇同一类型已在跑：不重复发起，避免重复扣算力。
+    if (genAbortsRef.current.has(jobKey)) return;
+    const patch = (next: GenState) => patchGen(kind, targetKey, next);
+    const controller = new AbortController();
+    genAbortsRef.current.set(jobKey, controller);
+    // jobId 复用于恢复；没有则新建（时间戳 + 随机，保证账号内唯一）。
+    const jobId = override?.jobId ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    genJobIdsRef.current.set(jobKey, jobId);
+
+    // 有 jobId 的恢复分支：不重新发起 LLM，只轮询服务端缓存。
+    const isResume = !!override?.jobId;
+    if (!isResume) patch({ status: "loading", turns: [], source: undefined, jobId });
+
+    const seedMap = kind === "idea" ? ideaSeeds : talkSeeds;
+    const seed = (seedMap[targetKey] ?? "").trim();
+    const events: GenWireEvent[] = [];
+    const endpoint = kind === "idea" ? "ideate" : "discuss";
+
+    try {
+      if (!isResume) {
+        const res = await fetch(`/api/paper-study/${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            article,
+            mode: "quick",
+            locale: "zh-CN",
+            jobId,
+            ...(kind === "idea" && seed ? { userSeed: seed } : {}),
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const detail = await res.text().catch(() => "");
+          throw new Error(detail || `HTTP ${res.status}`);
+        }
+        if (!res.body) throw new Error("后端未返回内容流");
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const parsed = JSON.parse(trimmed) as GenWireEvent;
+              events.push(parsed);
+            } catch { /* 忽略非法行 */ }
+          }
+        }
+        const { turns, source } = rebuildGenEvents(events);
+        patch({ status: "done", turns: turns.map((t) => ({ ...t, streaming: false })), source, jobId });
+      } else {
+        // 恢复：先用空 events 进入 loading（避免闪空白），随后由轮询填充。
+        patch({ status: "loading", turns: [], jobId });
+      }
+      // 流正常结束不代表服务端已收尾（可能是断连）：统一走一次轮询对账，
+      // 若服务端仍 running 就继续等，保证"切回来结果完整"。
+      await resumeGeneration(kind, targetKey, jobId, controller);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        // 用户主动停止：保留已产出的部分，绝不把任务卡在永久 loading。
+        const { turns, source } = rebuildGenEvents(events);
+        patch(turns.length > 0
+          ? { status: "done", turns: turns.map((t) => ({ ...t, streaming: false })), source, jobId }
+          : { status: "idle", turns: [], jobId });
+      } else {
+        // 流断开（network error / Premature close）：服务端仍在后台跑，切到轮询恢复，
+        // 绝不在这里清空 turns —— 这正是"切页回来被重新开始"的根因。
+        const { turns, source } = rebuildGenEvents(events);
+        if (turns.length > 0) patch({ status: "loading", turns, source, jobId });
+        await resumeGeneration(kind, targetKey, jobId, controller);
+      }
+    } finally {
+      if (genAbortsRef.current.get(jobKey) === controller) genAbortsRef.current.delete(jobKey);
+    }
+  };
+  const runGenerationRef = useRef(runGeneration);
+  runGenerationRef.current = runGeneration;
+
+  // hydrate 后把"进行中且有 jobId"的任务挂上轮询恢复（只恢复、不重跑 LLM）。
+  useEffect(() => {
+    if (!hydrated) return;
+    const pending = pendingResumeRef.current;
+    pendingResumeRef.current = [];
+    for (const item of pending) {
+      void runGenerationRef.current(item.kind, { key: item.key, article: item.article, jobId: item.jobId });
+    }
+  }, [hydrated]);
 
   return (
-    <div className={`ps-app${current ? " ps-detail-on" : ""}`}>
+    <div className={`ps-app${current ? " ps-detail-on" : ""}`} hidden={!active}>
       {/* 主区：检索 + 结果列表 */}
       <div className="ps-main">
         <div className="home">
@@ -1200,7 +1332,7 @@ export function LibraryView() {
                     <div className="ps-gen-progress-steps">
                       <span className="on" /><span className="on" /><span />
                     </div>
-                    <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>
+                    <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("idea")}>停止</button>
                   </div>
                 )}
                 <div className="ps-genwrap">
@@ -1208,13 +1340,13 @@ export function LibraryView() {
                   {ideaState.turns.map((turn, i) => (
                     <div className="ps-gen-card" key={`${turn.stageId ?? "turn"}-${i}`}>
                       <div className="ps-gen-stage">{genStageLabel(turn.stageId)}</div>
-                      {renderGenContent(turn.content)}
+                      {renderGenContent(turn.content, turn.streaming)}
                     </div>
                   ))}
                 </div>
                 {ideaState.turns.length > 0 && (
                   <div className="ps-gen-actions">
-                    {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    {ideaState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("idea")}>停止</button>}
                     <button className="ps-ag-dl" type="button" title="下载研究构思为 Markdown" disabled={!ideaState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("idea", ideaState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={ideaState.status === "loading"} onClick={() => void runGeneration("idea")}>重新分析</button>
                   </div>
@@ -1246,7 +1378,7 @@ export function LibraryView() {
                     <div className="ps-gen-progress-steps">
                       <span className="on" /><span className="on" /><span />
                     </div>
-                    <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>
+                    <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("talk")}>停止</button>
                   </div>
                 )}
                 <div className="ps-genwrap">
@@ -1254,13 +1386,13 @@ export function LibraryView() {
                   {talkState.turns.map((turn, i) => (
                     <div className="ps-gen-card" key={`${turn.stageId ?? "turn"}-${i}`}>
                       <div className="ps-gen-stage">{genStageLabel(turn.stageId)}</div>
-                      {renderGenContent(turn.content)}
+                      {renderGenContent(turn.content, turn.streaming)}
                     </div>
                   ))}
                 </div>
                 {talkState.turns.length > 0 && (
                   <div className="ps-gen-actions">
-                    {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={stopGeneration}>停止</button>}
+                    {talkState.status === "loading" && <button className="ps-ag-stop" type="button" onClick={() => stopGeneration("talk")}>停止</button>}
                     <button className="ps-ag-dl" type="button" title="下载讨论内容为 Markdown" disabled={!talkState.turns.some(turn => turn.content && !turn.error)} onClick={() => downloadGen("talk", talkState)}><Download />下载</button>
                     <button className="ps-ag-go" type="button" disabled={talkState.status === "loading"} onClick={() => void runGeneration("talk")}>重新讨论</button>
                   </div>

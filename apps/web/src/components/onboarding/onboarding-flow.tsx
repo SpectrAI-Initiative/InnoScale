@@ -31,7 +31,9 @@ const GUIDES: Record<OnboardingStep, Guide> = {
     title: "中间对话框：开始研究",
     description: "直接输入任意问题或任务，让 Agent 帮你做科研。",
     selector: ".ib-agent-composer",
-    placement: "top",
+    // 卡片下移到页面下半部，避免压住主标题与输入框（0.42 正好落在标题区）。
+    placement: "region",
+    cardAnchor: { left: 0.5, top: 0.76 },
     match: (_path, view) => view === "agent",
   },
   research: {

@@ -31,6 +31,7 @@ import {
 import { tokensToCredits } from "@/lib/billing/credits";
 import { settleCompletedUsage } from "@/lib/billing/ledger";
 import {
+  isBillableOutcome,
   readSessionUsage,
   totalTokens,
   type SessionUsage,
@@ -200,9 +201,11 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
     let finalTotal = beforeTotal;
     let stable = 0;
+    let lastOutcome: string | undefined;
     while (Date.now() < deadline) {
       const usage = await sessionUsage(sessionId, binding, headers, runtime);
       if (usage) {
+        lastOutcome = usage.outcome ?? lastOutcome;
         const total = totalTokens(usage.tokens);
         const finished = usage.idle >= startedAt;
         if (total > finalTotal) {
@@ -215,6 +218,19 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         if (finished && stable >= SETTLE_STABLE_TICKS) break;
       }
       await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+    }
+
+    // The outcome lands with the final idle event, slightly after tokens stop
+    // growing. Re-read once so an interrupted/failed turn is not charged.
+    const endUsage = await sessionUsage(sessionId, binding, headers, runtime);
+    if (endUsage?.outcome) lastOutcome = endUsage.outcome;
+    if (!isBillableOutcome(lastOutcome)) {
+      // Still advance the watermark so a later turn is not charged for this
+      // turn's tokens, but charge nothing for a turn with no usable answer.
+      const spentTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
+      lastSettledTotal.set(sessionId, spentTotal);
+      log.info({ userId, sessionId, outcome: lastOutcome, total: spentTotal }, "gateway turn not charged (non-billable outcome)");
+      return;
     }
 
     finalTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
@@ -374,9 +390,31 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       intercept ? readableHeaders(headers) : headers,
       outgoing,
     );
-    // The browser going away ends the runtime's work, for the event stream and long requests alike.
+    // A prompt starts an agent turn that must outlive the browser connection:
+    // refreshing the page or switching tabs closes the fetch/socket, but the
+    // user expects the answer to keep being produced and to be there on return.
+    // Destroying the upstream prompt request here aborts opencode's in-flight
+    // turn (the "relay client went away / upstream request was aborted" storm),
+    // so the answer dies the moment the browser disconnects. Keep the upstream
+    // alive for prompts — the background settleTurn already owns billing and
+    // the next page's poll + SSE re-subscription will pick the result back up.
+    // The event stream and all other routes still tear down with the browser.
+    let browserGoneForPrompt = false;
+    let promptResponse: IncomingMessage | undefined;
     reply.raw.once("close", () => {
-      if (!reply.raw.writableFinished) upstreamRequest.destroy();
+      if (reply.raw.writableFinished || !billableSessionId) {
+        if (!reply.raw.writableFinished) upstreamRequest.destroy();
+        return;
+      }
+      // Browser left mid-prompt. Keep the upstream turn running and drain its
+      // response so backpressure cannot stall opencode; swallow the socket's
+      // late writes instead of letting them crash the process (EPIPE).
+      browserGoneForPrompt = true;
+      if (promptResponse) promptResponse.resume();
+    });
+    reply.raw.on("error", () => {
+      // EPIPE on a socket the browser already closed — the turn is still live
+      // upstream and settleTurn still owns its billing.
     });
 
     let response: IncomingMessage;
@@ -384,6 +422,10 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       response = await arrived(upstreamRequest);
     } catch (error) {
       return unavailable(path, error, "runtime request failed", binding, reply);
+    }
+    if (billableSessionId) {
+      promptResponse = response;
+      if (browserGoneForPrompt) response.resume();
     }
 
     const status = response.statusCode ?? 502;
@@ -449,7 +491,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       });
     }
 
-    response.pipe(reply.raw);
+    // If the browser already left, response was resumed above (drained) — do
+    // not pipe into the dead socket. Otherwise stream to the live browser.
+    if (!browserGoneForPrompt) response.pipe(reply.raw);
     return reply;
   });
 };
