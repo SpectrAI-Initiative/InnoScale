@@ -23,6 +23,53 @@ import {
   type BindingRefusal,
 } from "./plugin";
 
+/**
+ * Put the previous OpenCode session, with its COS transcript, into a sandbox
+ * that does not already have that database. The id stays the one the product
+ * session was using, so the next prompt continues it.
+ */
+async function importOpenCodeSession(
+  runtime: RuntimeTarget,
+  binding: RuntimeSession,
+  sessionId: string,
+  messages: unknown[],
+  log: FastifyRequest["log"],
+): Promise<boolean> {
+  const body = Buffer.from(
+    JSON.stringify({
+      location: { directory: binding.directory },
+      info: {
+        id: sessionId,
+        permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
+      },
+      messages,
+    }),
+  );
+  const headers = { ...ownHeaders(runtime, binding.directory), "content-type": "application/json" };
+  const response = await ask(
+    targetFor(runtime, "/api/experimental/session/import", binding.directory),
+    "POST",
+    headers,
+    body,
+  );
+  const payload = await readBody(response, READ_LIMIT);
+  const status = response.statusCode ?? 502;
+  const imported = payload === null ? null : createdSessionId(payload);
+  if (!isSuccess(status) || imported !== sessionId) {
+    log.error(
+      {
+        status,
+        productSessionId: binding.productSessionId,
+        opencodeSessionId: sessionId,
+        answer: payload === null ? null : payload.toString("utf8").slice(0, 300),
+      },
+      "runtime did not import the previous session",
+    );
+    return false;
+  }
+  return true;
+}
+
 /** The runtime switch and addresses the frontend starts from. */
 export interface RuntimeRoutesOptions extends BindingPluginOptions {
   /** Billing eligibility, asked before a runtime is started. */
@@ -33,6 +80,8 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Checks whether a bound session still has a live/resumable sandbox. */
   isSandboxUsable?: AppDeps["isSandboxUsable"];
+  /** COS copy of the OpenCode transcript, used to continue the same session. */
+  loadOpenCodeTranscript?: AppDeps["loadOpenCodeTranscript"];
 }
 
 /**
@@ -232,6 +281,7 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     if ("refusal" in access) return send(reply, REFUSALS[access.refusal]);
 
     const previousSandboxId = access.existing?.sandboxId ?? null;
+    const previousOpenCodeId = access.existing?.opencodeSessionIds[0] ?? null;
     let placement: SandboxPlacement | undefined;
     if (options.acquireSandbox) {
       const acquired = await options.acquireSandbox({ auth, ...input, directory: access.workspace.directory });
@@ -243,16 +293,28 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     if ("refusal" in result) return send(reply, REFUSALS[result.refusal]);
 
     let bindingSession = result.session;
-    // A dead sandbox replaced without L2 checkpoint restore no longer owns its old OpenCode SQLite rows.
-    // Restored / resumed / degraded-with-checkpoint still carry those rows — keep the ids.
+    // ensureBinding drops OpenCode ids when the sandbox id changes and the
+    // checkpoint was not restored. The COS transcript can still recreate that
+    // same session, so the model keeps its context.
     if (
       placement &&
+      previousOpenCodeId &&
       previousSandboxId &&
       previousSandboxId !== placement.sandboxId &&
-      !keepsOpenCodeSessionIds(placement) &&
-      bindingSession.opencodeSessionIds.length > 0
+      !keepsOpenCodeSessionIds(placement)
     ) {
-      bindingSession = await options.runtimeSessions.updateSessionIds(bindingSession.id, () => []);
+      const runtime = options.runtimeFor ? await options.runtimeFor(bindingSession) : options.runtime;
+      const transcript = await options.loadOpenCodeTranscript?.({
+        ownerUserId: result.session.ownerUserId,
+        workspaceId: input.workspaceId,
+        productSessionId: input.productSessionId,
+      });
+      const messages = transcript?.sessionId === previousOpenCodeId ? transcript.messages : [];
+      const imported = messages.length > 0
+        && await importOpenCodeSession(runtime, bindingSession, previousOpenCodeId, messages, request.log);
+      bindingSession = await options.runtimeSessions.updateSessionIds(bindingSession.id, (ids) =>
+        imported ? (ids.includes(previousOpenCodeId) ? ids : [previousOpenCodeId, ...ids]) : [],
+      );
     }
 
     try {

@@ -78,6 +78,16 @@ export interface AppDeps {
     workspaceId: string;
     productSessionId: string;
   }): Promise<boolean>;
+  /**
+   * OpenCode messages copied to COS before the sandbox went away, plus the
+   * session id they belong to. Null when this product session has no transcript
+   * to put back. Used so a fresh sandbox continues that same session.
+   */
+  loadOpenCodeTranscript?(input: {
+    ownerUserId: string;
+    workspaceId: string;
+    productSessionId: string;
+  }): Promise<{ sessionId: string; messages: unknown[] } | null>;
   runtime: RuntimeTarget;
   /**
    * Billing eligibility and the sandbox limit, asked before a runtime is
@@ -126,6 +136,25 @@ export function runtimeTargetFromConfig(config: Config): RuntimeTarget {
     pin: config.OPENCODE_RUNTIME_PIN,
     forceDeny: parseList(config.OPENCODE_FORCE_DENY),
   };
+}
+
+function messageForImport(item: unknown): unknown {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const { opencodeSessionId: _tag, ...rest } = item as Record<string, unknown>;
+    return rest;
+  }
+  return item;
+}
+
+/** Session id stamped on the L1 export, or the id inside an OpenCode message info. */
+function openCodeSessionId(messages: unknown[]): string | null {
+  for (const item of messages) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as { opencodeSessionId?: unknown; info?: { id?: unknown } };
+    if (typeof record.opencodeSessionId === "string" && record.opencodeSessionId) return record.opencodeSessionId;
+    if (typeof record.info?.id === "string" && record.info.id) return record.info.id;
+  }
+  return null;
 }
 
 /**
@@ -329,6 +358,21 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         input.workspaceId,
         input.productSessionId,
       );
+    },
+    async loadOpenCodeTranscript(input) {
+      try {
+        const record = await historyStore.getSession(
+          input.ownerUserId,
+          input.workspaceId,
+          input.productSessionId,
+        );
+        const messages = record.opencode?.messages ?? [];
+        const sessionId = openCodeSessionId(messages);
+        if (!sessionId || messages.length === 0) return null;
+        return { sessionId, messages: messages.map(messageForImport) };
+      } catch {
+        return null;
+      }
     },
     runtime,
     checkEligibility: (input) => billing.checkBillingEligibility(input),

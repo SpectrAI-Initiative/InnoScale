@@ -75,6 +75,36 @@ describe("RuntimeCheckpoints", () => {
     expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-2" });
   });
 
+  it("keeps the previous provider snapshot when a new one cannot be taken", async () => {
+    const { provider } = sandboxShell();
+    provider.snapshotState = vi.fn()
+      .mockResolvedValueOnce({ kind: "ags-snapshot", snapshotId: "snap-1" })
+      .mockResolvedValueOnce(null);
+    const dropState = vi.fn(async () => {});
+    provider.dropState = dropState;
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    dropState.mockClear();
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+
+    expect(dropState).not.toHaveBeenCalled();
+    expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-1" });
+  });
+
+  it("does not take a provider snapshot while pausing and keeps the previous handle", async () => {
+    const { provider } = sandboxShell();
+    provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: "snap-1" }));
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    (provider.snapshotState as ReturnType<typeof vi.fn>).mockClear();
+    await cps.checkpoint({ record, reason: "pre_reclaim", providerSnapshot: false });
+
+    expect(provider.snapshotState).not.toHaveBeenCalled();
+    expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-1" });
+  });
+
   it("frees the newest checkpoint's provider state when the session is forgotten", async () => {
     const { provider } = sandboxShell();
     provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: "snap-last" }));

@@ -451,5 +451,42 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       });
       expect(sessionsCreated()).toHaveLength(1);
     });
+
+    it("imports the COS transcript into the same OpenCode session when the sandbox is new", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_dead",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_stale_oc"]);
+      memory.deps.loadOpenCodeTranscript = async () => ({
+        sessionId: "ses_stale_oc",
+        messages: [{ id: "msg_1", opencodeSessionId: "ses_stale_oc", parts: [{ type: "text", text: "hello" }] }],
+      });
+      memory.deps.acquireSandbox = vi.fn(async () => ({
+        sandboxId: "sbx_fresh",
+        runtimePin: PIN,
+        runtimeStatus: "fresh" as const,
+      }));
+      await restart();
+
+      const continued = await post(app, { intent: "continue" });
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_stale_oc" });
+      expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
+        sandboxId: "sbx_fresh",
+        opencodeSessionIds: ["ses_stale_oc"],
+      });
+      expect(sessionsCreated()).toHaveLength(0);
+      const imported = fake.requests.find((request) => request.method === "POST" && request.path === "/api/experimental/session/import");
+      expect(JSON.parse(imported!.body.toString("utf8"))).toMatchObject({
+        info: { id: "ses_stale_oc" },
+        messages: [{ id: "msg_1", opencodeSessionId: "ses_stale_oc" }],
+      });
+    });
   });
 });

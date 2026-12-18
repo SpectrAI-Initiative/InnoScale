@@ -26,6 +26,8 @@ export interface MemoryDepsOptions {
   runtime: RuntimeTarget;
   /** What Billing and the Broker would answer; absent means nothing is refused. */
   eligibility?: AppDeps["checkEligibility"];
+  /** COS transcripts, keyed `ownerUserId/workspaceId/productSessionId`. */
+  transcripts?: Record<string, { sessionId: string; messages: unknown[] }>;
 }
 
 /**
@@ -102,6 +104,9 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
       return productSessions.has(
         `${input.ownerUserId}/${input.workspaceId}/${input.productSessionId}`,
       );
+    },
+    async loadOpenCodeTranscript(input) {
+      return options.transcripts?.[`${input.ownerUserId}/${input.workspaceId}/${input.productSessionId}`] ?? null;
     },
     runtime: options.runtime,
     checkEligibility: options.eligibility,

@@ -61,6 +61,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       acquireSandbox: deps.acquireSandbox,
       runtimeFor: deps.runtimeFor,
       isSandboxUsable: deps.isSandboxUsable,
+      loadOpenCodeTranscript: deps.loadOpenCodeTranscript,
     });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",

@@ -852,7 +852,9 @@ export class SandboxBroker {
     if (record.status === "paused") {
       return { sandboxId: record.id, status: "paused", checkpointId: record.lastCheckpointId };
     }
-    const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
+    // The paused instance keeps its disk, and resume starts that instance.
+    // An AGS snapshot here would only consume the account's 10-snapshot quota.
+    const checkpointId = await this.checkpointGate(record, input.reason, input.force === true, false);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
     await this.provider.pause(record.providerRef);
@@ -1038,7 +1040,12 @@ export class SandboxBroker {
     return record;
   }
 
-  private async checkpointGate(record: SandboxRecord, reason: ReleaseReason, force: boolean): Promise<string | null> {
+  private async checkpointGate(
+    record: SandboxRecord,
+    reason: ReleaseReason,
+    force: boolean,
+    providerSnapshot = true,
+  ): Promise<string | null> {
     const hasRuntime = !!record.providerRef && record.status !== "paused" && record.status !== "creating";
     if (!hasRuntime) return null;
     if (!this.checkpoints) {
@@ -1049,7 +1056,7 @@ export class SandboxBroker {
       return null;
     }
     try {
-      const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "pre_reclaim" });
+      const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "pre_reclaim", providerSnapshot });
       await this.event("checkpoint_ok", record.id, record.userId, record.sessionId, { checkpointId, reason });
       return checkpointId;
     } catch (error) {
@@ -1228,6 +1235,15 @@ export class SandboxBroker {
     | { ran: true; checkpoints: { checkpointed: string[]; failed: string[] }; reap: ReapSummary; reconcile: ReconcileSummary | null }
   > {
     const result = await this.store.tryGlobalLock("maintenance", async () => {
+      if (this.provider.reclaimSnapshots) {
+        try {
+          await this.provider.reclaimSnapshots();
+        } catch (error) {
+          this.log.warn("snapshot reclaim failed", {
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       const checkpoints = await this.periodicCheckpoints();
       const reap = await this.reapIdle();
       const reconcile = options.reconcile ? await this.reconcile() : null;

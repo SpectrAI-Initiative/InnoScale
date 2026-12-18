@@ -175,6 +175,204 @@ describe("AgsSandboxProvider", () => {
     expect(await provider.accessHeaders("ins-9")).toEqual({ "X-Access-Token": "traffic-only" });
   });
 
+  it("deletes the oldest innoscale snapshots before creating one when the account is at the cap", async () => {
+    const now = Date.parse("2026-12-18T00:00:00Z");
+    const snapshots = Array.from({ length: 10 }, (_, index) => ({
+      SnapshotId: `snap-${index}`,
+      SnapshotName: `innoscale-ins-old-${index}`,
+      Status: "ACTIVE",
+      CreateTime: new Date(now - (10 - index) * 60_000).toISOString(),
+    }));
+    const deleted: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        if (params.SnapshotIds) return { SnapshotSet: [{ SnapshotId: "snap-new", Status: "ACTIVE" }] };
+        const live = snapshots.filter((snapshot) => snapshot.Status !== "DELETING");
+        return { SnapshotSet: live, TotalCount: live.length };
+      }
+      if (action === "DeleteSandboxSnapshot") {
+        const id = String(params.SnapshotId);
+        deleted.push(id);
+        const found = snapshots.find((snapshot) => snapshot.SnapshotId === id);
+        if (found) found.Status = "DELETING";
+        return {};
+      }
+      if (action === "CreateSandboxSnapshot") return { Snapshot: { SnapshotId: "snap-new", Status: "ACTIVE" } };
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      now: () => now,
+    });
+
+    await expect(provider.snapshotState("ins-new")).resolves.toEqual({ kind: "ags-snapshot", snapshotId: "snap-new" });
+    // 10 - 2 headroom. Oldest first, and Create runs only after those deletes.
+    expect(deleted).toEqual(["snap-0", "snap-1"]);
+    const actions = call.mock.calls.map((entry) => entry[0]);
+    expect(actions.indexOf("CreateSandboxSnapshot")).toBeGreaterThan(actions.lastIndexOf("DeleteSandboxSnapshot"));
+  });
+
+  it("drops this instance's own snapshot first, even when it is the newest", async () => {
+    const now = Date.parse("2026-12-18T00:00:00Z");
+    const snapshots = [
+      ...Array.from({ length: 9 }, (_, index) => ({
+        SnapshotId: `snap-${index}`,
+        SnapshotName: `innoscale-ins-old-${index}`,
+        Status: "ACTIVE",
+        CreateTime: new Date(now - (20 - index) * 60_000).toISOString(),
+      })),
+      {
+        SnapshotId: "snap-own",
+        SnapshotName: `innoscale-ins-live-${now}`,
+        Status: "ACTIVE",
+        CreateTime: new Date(now - 1000).toISOString(),
+      },
+    ];
+    const deleted: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        if (params.SnapshotIds) return { SnapshotSet: [{ SnapshotId: "snap-new", Status: "ACTIVE" }] };
+        const live = snapshots.filter((snapshot) => snapshot.Status !== "DELETING");
+        return { SnapshotSet: live, TotalCount: live.length };
+      }
+      if (action === "DeleteSandboxSnapshot") {
+        deleted.push(String(params.SnapshotId));
+        const found = snapshots.find((snapshot) => snapshot.SnapshotId === params.SnapshotId);
+        if (found) found.Status = "DELETING";
+        return {};
+      }
+      if (action === "CreateSandboxSnapshot") return { Snapshot: { SnapshotId: "snap-new", Status: "ACTIVE" } };
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      now: () => now,
+    });
+
+    await provider.snapshotState("ins-live");
+    expect(deleted.slice(0, 2)).toEqual(["snap-own", "snap-0"]);
+  });
+
+  it("deletes every pre-fix InnoScale snapshot and then trims newer ones to the cap", async () => {
+    const stock = Date.parse("2026-12-18T15:00:00.000Z");
+    const fresh = Date.parse("2026-12-18T16:30:00.000Z");
+    const snapshots = [
+      { SnapshotId: "old-1", SnapshotName: "innoscale-ins-a-1", Status: "ACTIVE", CreateTime: new Date(stock).toISOString() },
+      { SnapshotId: "old-2", SnapshotName: "innoscale-ins-b-2", Status: "ACTIVE", CreateTime: new Date(stock + 1000).toISOString() },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        SnapshotId: `new-${index}`,
+        SnapshotName: `innoscale-ins-new-${index}`,
+        Status: "ACTIVE",
+        CreateTime: new Date(fresh + index * 1000).toISOString(),
+      })),
+      { SnapshotId: "foreign-1", SnapshotName: "other-product-1", Status: "ACTIVE", CreateTime: new Date(stock).toISOString() },
+    ];
+    const deleted: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        const live = snapshots.filter((snapshot) => snapshot.Status !== "DELETING");
+        return { SnapshotSet: live, TotalCount: live.length };
+      }
+      if (action === "DeleteSandboxSnapshot") {
+        deleted.push(String(params.SnapshotId));
+        const found = snapshots.find((snapshot) => snapshot.SnapshotId === params.SnapshotId);
+        if (found) found.Status = "DELETING";
+        return {};
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      now: () => fresh + 120_000,
+    });
+
+    await provider.reclaimSnapshots();
+    expect(deleted.slice(0, 2)).toEqual(["old-1", "old-2"]);
+    expect(deleted).not.toContain("foreign-1");
+    expect(deleted).toEqual(["old-1", "old-2", "new-0", "new-1", "new-2"]);
+    expect(snapshots.filter((snapshot) => snapshot.Status === "ACTIVE").map((snapshot) => snapshot.SnapshotId)).toEqual([
+      "new-3", "new-4", "new-5", "new-6", "new-7", "new-8", "new-9", "foreign-1",
+    ]);
+  });
+
+  it("does not call CreateSandboxSnapshot when every slot is held by another product", async () => {
+    const snapshots = Array.from({ length: 10 }, (_, index) => ({
+      SnapshotId: `foreign-${index}`,
+      SnapshotName: `other-product-${index}`,
+      Status: "ACTIVE",
+      CreateTime: "2026-12-01T00:00:00Z",
+    }));
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxSnapshotList") return { SnapshotSet: snapshots, TotalCount: snapshots.length };
+      if (action === "CreateSandboxSnapshot") return { Snapshot: { SnapshotId: "snap-new", Status: "ACTIVE" } };
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      now: () => Date.parse("2026-12-18T00:00:00Z"),
+    });
+
+    await expect(provider.snapshotState("ins-new")).resolves.toBeNull();
+    expect(call.mock.calls.map((entry) => entry[0])).not.toContain("CreateSandboxSnapshot");
+    expect(call.mock.calls.map((entry) => entry[0])).not.toContain("DeleteSandboxSnapshot");
+  });
+
+  it("retries a create that loses the race for the last snapshot slot", async () => {
+    const now = Date.parse("2026-12-18T00:00:00Z");
+    let listed = 0;
+    const snapshots = Array.from({ length: 8 }, (_, index) => ({
+      SnapshotId: `snap-${index}`,
+      SnapshotName: `innoscale-ins-old-${index}`,
+      Status: "ACTIVE",
+      CreateTime: new Date(now - (10 - index) * 60_000).toISOString(),
+    }));
+    let creates = 0;
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxSnapshotList") {
+        if (params.SnapshotIds) return { SnapshotSet: [{ SnapshotId: "snap-new", Status: "ACTIVE" }] };
+        listed += 1;
+        if (listed === 3) {
+          snapshots.push(
+            { SnapshotId: "snap-race-a", SnapshotName: "innoscale-ins-race-a", Status: "ACTIVE", CreateTime: "2026-12-17T00:00:00Z" },
+            { SnapshotId: "snap-race-b", SnapshotName: "innoscale-ins-race-b", Status: "ACTIVE", CreateTime: "2026-12-17T00:01:00Z" },
+          );
+        }
+        const live = snapshots.filter((snapshot) => snapshot.Status !== "DELETING");
+        return { SnapshotSet: live, TotalCount: live.length };
+      }
+      if (action === "DeleteSandboxSnapshot") {
+        const found = snapshots.find((snapshot) => snapshot.SnapshotId === params.SnapshotId);
+        if (found) found.Status = "DELETING";
+        return {};
+      }
+      if (action === "CreateSandboxSnapshot") {
+        creates += 1;
+        if (creates === 1) {
+          throw new TencentApiError("CreateSandboxSnapshot", "LimitExceeded.SandboxSnapshot", "Current: 10, Max: 10");
+        }
+        return { Snapshot: { SnapshotId: "snap-new", Status: "ACTIVE" } };
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      now: () => now,
+    });
+
+    await expect(provider.snapshotState("ins-new")).resolves.toEqual({ kind: "ags-snapshot", snapshotId: "snap-new" });
+    expect(creates).toBe(2);
+  });
+
   it("deletes a superseded AGS snapshot and ignores other provider states", async () => {
     const call = vi.fn(async () => ({}));
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true });

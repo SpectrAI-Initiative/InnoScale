@@ -383,7 +383,7 @@ describe("SandboxBroker.release and pause", () => {
     const { sandboxId } = await broker.ensure(req("u1", "s1"));
 
     await expect(broker.release({ sessionId: "s1", reason: "admin_reclaim" })).resolves.toMatchObject({ checkpointId: "cp-1" });
-    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim" }));
+    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim", providerSnapshot: true }));
     expect((await store.get(sandboxId))!.lastCheckpointId).toBe("cp-1");
   });
 
@@ -438,6 +438,15 @@ describe("SandboxBroker.release and pause", () => {
 
     await expect(broker.release({ sessionId: "s1", reason: "user" })).resolves.toMatchObject({ status: "terminated" });
     expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user");
+  });
+
+  it("pauses without taking a provider snapshot", async () => {
+    const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => ({ checkpointId: "cp-1" })) };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.pause({ sessionId: "s1", reason: "idle_ttl" })).resolves.toMatchObject({ status: "paused", checkpointId: "cp-1" });
+    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim", providerSnapshot: false }));
   });
 
   it("runs the before-release hook before pause and still pauses when the hook fails", async () => {
