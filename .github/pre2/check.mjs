@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { strict as assert } from "node:assert";
-import "./isolation.mjs";
 
 const baseline = new URL("./baseline.json", import.meta.url);
 const fixed = "ec21e801c861f1392c78b90e628c0cdfd5abd537";
