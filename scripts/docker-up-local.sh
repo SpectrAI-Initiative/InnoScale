@@ -101,6 +101,10 @@ ensure_cloud_oidc() {
   local issuer client_id
   issuer="$(read_env_value AUTH_OIDC_ISSUER || true)"
   client_id="$(read_env_value AUTH_OIDC_CLIENT_ID || true)"
+  if [[ "$(read_env_value AUTH_OIDC_TOKEN_URL || true)" == *host.docker.internal* ]]; then
+    echo "Local Keycloak credentials detected. Re-materialize Daily from SSM before starting." >&2
+    exit 1
+  fi
   if needs_same_origin_oidc "$issuer"; then
     set_env_value AUTH_OIDC_ISSUER "$default_oidc_issuer"
     set_env_value AUTH_OIDC_AUTHORIZE_URL "$default_oidc_authorize_url"

@@ -111,6 +111,7 @@ function Ensure-CloudOidc {
   $map = Read-EnvMap $EnvFile
   $issuer = [string]$map["AUTH_OIDC_ISSUER"]
   $clientId = [string]$map["AUTH_OIDC_CLIENT_ID"]
+  if ($map["AUTH_OIDC_TOKEN_URL"] -like "*host.docker.internal*") { throw "Re-materialize Daily from SSM before starting." }
   if (Test-NeedsSameOriginOidc $issuer) {
     Set-EnvValue $EnvFile "AUTH_OIDC_ISSUER" $DefaultOidcIssuer
     Set-EnvValue $EnvFile "AUTH_OIDC_AUTHORIZE_URL" $DefaultOidcAuthorizeUrl
