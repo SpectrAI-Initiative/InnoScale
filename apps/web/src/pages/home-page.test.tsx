@@ -107,13 +107,19 @@ afterEach(() => {
 });
 
 describe("HomePage", () => {
+  it("resumes the nickname step on a signed-in home visit", () => {
+    auth.user = { ...auth.user!, name: " " };
+    renderHome();
+    expect(screen.getByTestId("location")).toHaveTextContent("/enter");
+  });
+
   it("keeps a signed-out visitor on the conversation page", () => {
     auth.user = null;
     renderHome();
     expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "登录后开启科研会话与研究成果会保存在这里" })).toBeInTheDocument();
     expect(screen.queryByTestId("location")).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /创建你的/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /创建工作空间/ })).not.toBeInTheDocument();
   });
 
   it("opens the blurred account dialog on the conversation page, and closes back to it", () => {
@@ -124,7 +130,7 @@ describe("HomePage", () => {
     expect(dialog.querySelector(".gld-backdrop")).not.toBeNull();
     expect(screen.getByTitle("InnoScale 账号")).toHaveAttribute(
       "src",
-      "/api/auth/oidc/start?next=%2Flogin%3Fembedded%3D1%26next%3D%252Fenter",
+      "/api/auth/oidc/start?next=%2Flogin%3Fembedded%3D1%26next%3D%252Fenter&prompt=login",
     );
     expect(screen.getByText("今天想推进哪项研究？")).toBeInTheDocument();
     expect(screen.queryByTestId("location")).not.toBeInTheDocument();
@@ -176,7 +182,7 @@ describe("HomePage", () => {
 
   it("keeps the create form when the account has no workspace", () => {
     renderHome();
-    expect(screen.getByRole("heading", { name: /创建你的/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /创建工作空间/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "创建并进入" })).toBeEnabled();
     expect(screen.queryByText("Welcome to")).not.toBeInTheDocument();
   });
@@ -186,7 +192,7 @@ describe("HomePage", () => {
     renderHome();
     expect(screen.getByText("工作空间列表暂时打不开")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /创建你的/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /创建工作空间/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("location")).not.toBeInTheDocument();
   });
 });

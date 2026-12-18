@@ -1,3 +1,5 @@
+import { AuthShell } from "@/components/auth/auth-shell";
+import { GuestHome } from "@/components/shell/guest-home";
 import { useState, type FormEvent } from "react";
 import { Navigate, useSearchParams } from "react-router";
 import { apiRequest } from "@/api/http";
@@ -80,33 +82,20 @@ function NicknameForm({
   }
 
   return (
-    <main className="grid h-screen place-items-center bg-[#f5f5f4] px-4">
-      <form
-        className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-sm"
-        onSubmit={submit}
-        aria-labelledby="complete-registration-title"
-        data-destination={destination}
-      >
-        <h1 className="mb-4 text-lg font-semibold" id="complete-registration-title">设置昵称</h1>
-        <label className="mb-1 block text-sm" htmlFor="register-name">昵称</label>
-        <input
-          id="register-name"
-          name="name"
-          autoComplete="nickname"
-          maxLength={40}
-          disabled={saving}
-          required
-          className="mb-3 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-        />
-        {error ? <p className="mb-3 text-sm text-destructive" role="alert">{error}</p> : null}
-        <button
-          className="w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
-          type="submit"
-          disabled={saving}
-        >
-          {saving ? "正在保存…" : "继续"}
-        </button>
-      </form>
-    </main>
+    <>
+      <div inert><GuestHome /></div>
+      <AuthShell overlay labelledBy="complete-registration-title">
+        <h1 className="lgs-title" id="complete-registration-title">设置昵称</h1>
+        <form className="lgs-formbody" onSubmit={submit} data-destination={destination}>
+          <label className="lgs-label" htmlFor="register-name">昵称</label>
+          <input id="register-name" name="name" autoComplete="nickname"
+            maxLength={40} disabled={saving} required />
+          {error && <p className="lgs-err" role="alert">{error}</p>}
+          <button className="gld-primary" type="submit" disabled={saving}>
+            {saving ? "正在保存…" : "继续"}
+          </button>
+        </form>
+      </AuthShell>
+    </>
   );
 }

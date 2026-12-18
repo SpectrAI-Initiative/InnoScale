@@ -35,22 +35,11 @@ export function HomePage() {
     return <GuestHome authHref={oneIdActionHref} onDismissAuth={() => setSearchParams({}, { replace: true })} />;
   }
 
-  // Email action links land here after the gateway rewrites a top-level
-  // navigation to /?oneid=continue&key=... . Open the same-origin auth card
-  // with the original Keycloak action-token URL; Desktop Keycloak must not
-  // replace the whole page (it would loop back through this rewrite).
-  if (searchParams.get("oneid") === "continue" && searchParams.get("key")) {
-    const query = new URLSearchParams();
-    for (const [key, value] of searchParams.entries()) {
-      if (key !== "oneid") query.set(key, value);
-    }
-    return <GuestHome authHref={`/auth/realms/innoscale/login-actions/action-token?${query}`} />;
-  }
-
   if (authLoading) {
     return <main className="grid h-screen place-items-center text-sm text-muted-foreground">{t("loading")}</main>;
   }
   if (!isAuthDisabled && !user) return <GuestHome />;
+  if (!isAuthDisabled && user && !user.name.trim()) return <Navigate to="/enter" replace />;
   return <SignedInHome />;
 }
 

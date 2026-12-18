@@ -56,7 +56,7 @@ export const OPEN_LOGIN_EVENT = "innoscale:open-login";
 function guestAccountHref(): string {
   const finish = new URLSearchParams({ embedded: "1", next: "/enter" });
   const start = new URLSearchParams({ next: `/login?${finish}` });
-  return `/api/auth/oidc/start?${start}`;
+  return `/api/auth/oidc/start?${start}&prompt=login`;
 }
 
 export function GuestHome({ authHref, onDismissAuth }: { authHref?: string; onDismissAuth?: () => void } = {}) {

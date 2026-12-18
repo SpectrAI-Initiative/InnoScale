@@ -59,16 +59,9 @@ function unavailable(): OidcResult {
  * A failure inside the homepage login dialog (an iframe) must break out of it;
  * otherwise the login card renders a second login card nested in it.
  */
-function oidcErrorResult(iframe: boolean): OidcResult {
-  if (!iframe) return { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
-  const nonce = randomValue();
-  return {
-    kind: "html",
-    body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
-    contentType: "text/html; charset=utf-8",
-    contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
-    cookies: [],
-  };
+function oidcErrorResult(iframe: boolean, conflict = false): OidcResult {
+  const location = conflict ? "/login?oidc_error=identity_conflict" : "/login?oidc_error=1";
+  return iframe ? topLevelRedirect(location, []) : { kind: "redirect", location, cookies: [] };
 }
 
 /**
@@ -95,6 +88,7 @@ export async function startOidcExchange(searchParams: URLSearchParams): Promise<
     };
     await oidcRepository.save(tx);
     const target = new URL(authorizationUrl(config, metadata, state, tx));
+    if (searchParams.get("prompt") === "login") target.searchParams.set("prompt", "login");
     const email = searchParams.get("email")?.trim();
     if (email && email.length <= 320 && ACCOUNT_EMAIL_PATTERN.test(email)) {
       target.searchParams.set("login_hint", email);
@@ -221,9 +215,10 @@ export async function callbackOidcExchange(input: {
       options: cookie.options,
     }));
     result = { ...completion, cookies: [...sessionCookies, ...completion.cookies] };
-  } catch {
-    // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    result = oidcErrorResult(input.iframe);
+  } catch (error) {
+    // Keep diagnostics on the server; public errors never expose provider data.
+    console.error("[oidc:callback]", error instanceof Error ? error.message : String(error));
+    result = oidcErrorResult(input.iframe, error instanceof Error && "code" in error && error.code === "OIDC_IDENTITY_CONFLICT");
   }
   return { ...result, cookies: [...result.cookies, oidcCookie("", secure, 0)] };
 }

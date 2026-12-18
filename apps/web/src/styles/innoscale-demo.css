@@ -542,8 +542,8 @@
 .au-word { font-size: calc(34px * var(--ui-font-scale, 1)); font-weight: 800; letter-spacing: -.035em; }
 /* 参考图没有机器人图标 / 标题 / 副标题 */
 .au-card:not(.au-card-cli) .au-ico,
-.au-card:not(.au-card-cli) .au-title,
-.au-card:not(.au-card-cli) .au-sub { display: none !important; }
+.au-card:not(.au-card-cli, .au-login-error) .au-title,
+.au-card:not(.au-card-cli, .au-login-error) .au-sub { display: none !important; }
 /* 字段：标签更重，输入框更大 */
 .au-field { margin-bottom: 24px; }
 .au-lb { font-size: calc(15px * var(--ui-font-scale, 1)); font-weight: 700; color: #27272a; margin-bottom: 11px; }
@@ -1978,3 +1978,6 @@ html.dark .app .cfp-panel .fp-md-preview th { background: rgba(255,255,255,0.05)
 html.dark .app .cfp-panel .fp-md-preview :is(code, blockquote) { background: rgba(255,255,255,0.07) !important; }
 html.dark .app .cfp-panel .fp-md-preview pre { background: #0b0b0e !important; color: #e4e4e7 !important; }
 html.dark .app .cfp-panel .fp-md-preview a { color: #d98a63 !important; }
+
+.au-login-error .au-btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.au-login-error .au-title { text-align: center; }

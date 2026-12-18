@@ -1,3 +1,5 @@
+import { AuthShell } from "@/components/auth/auth-shell";
+import { GuestHome } from "@/components/shell/guest-home";
 import { FormEvent, useEffect, useState } from "react";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
@@ -64,18 +66,19 @@ export function WelcomeScreen({ workspaceRoots }: WelcomeScreenProps) {
   };
 
   return (
-    <main className="ib-onboard">
-      <div className="ob-in">
-        <h1 className="ob-title">创建你的 <span className="ob-grad">工作空间</span></h1>
-        <form onSubmit={createFirst}>
-          <div className="ob-sec">
-            <div className="ob-secl">工作空间名称</div>
-            <input className="ob-in-name" name="name" required maxLength={24} placeholder="例如：钙钛矿稳定性" />
-          </div>
-          <p className="ob-err">{workspaceRoots.length === 0 ? t("needWorkspaceRoot") : ""}</p>
-          <button className="ob-btn" type="submit" disabled={pending || workspaceRoots.length === 0}>创建并进入</button>
+    <>
+      <div inert><GuestHome /></div>
+      <AuthShell overlay labelledBy="first-workspace-title">
+        <h1 className="lgs-title" id="first-workspace-title">创建工作空间</h1>
+        <form className="lgs-formbody" onSubmit={createFirst}>
+          <label htmlFor="first-workspace-name">工作空间名称</label>
+          <input id="first-workspace-name" name="name" required maxLength={24} placeholder="例如：我的工作空间" />
+          {workspaceRoots.length === 0 && <p className="lgs-err">{t("needWorkspaceRoot")}</p>}
+          <button className="gld-primary" type="submit" disabled={pending || workspaceRoots.length === 0}>
+            {pending ? "正在创建…" : "创建并进入"}
+          </button>
         </form>
-      </div>
-    </main>
+      </AuthShell>
+    </>
   );
 }

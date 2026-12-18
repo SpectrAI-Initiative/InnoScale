@@ -88,7 +88,7 @@ describe("a failed callback", () => {
     const result = await failing(true);
     expect(result.kind).toBe("html");
     if (result.kind !== "html") return;
-    expect(result.body).toContain('window.top.location.replace("/?account=login")');
+    expect(result.body).toContain('window.top.location.replace("/login?oidc_error=1")');
     expect(result.contentSecurityPolicy).toMatch(/frame-ancestors 'self'/);
     expect(result.body).not.toMatch(/code|state=/);
     // The binding cookie is cleared with the same attributes it was set with.

@@ -63,15 +63,17 @@ export function LoginPage() {
   if (oidcUnavailable || oidcError) {
     return (
       <main className="ib-auth">
-        <div className="au-card">
-          <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">Innoscale</span></div>
-          <h1 className="au-title">身份服务不可用</h1>
+        <div className="au-card au-login-error">
+          <div className="au-brand"><span className="au-logo" style={{ backgroundImage: `url("${BRAND_LOGO}")` }} /><span className="au-word">InnoScale</span></div>
+          <h1 className="au-title">{oidcError === "identity_conflict" ? "请切换登录账号" : "身份服务不可用"}</h1>
           <p className="au-sub">
-            {oidcUnavailable
-              ? "Keycloak / OIDC 尚未正确配置，无法完成登录或注册。"
-              : "身份登录失败。请重试，或联系管理员检查 Keycloak 配置。"}
+            {oidcError === "identity_conflict"
+              ? "此邮箱已关联其他登录身份。请使用原登录环境，或换一个邮箱继续。"
+              : oidcUnavailable
+              ? "暂时无法连接登录服务，请稍后重试。"
+              : "登录未完成，请重试。"}
           </p>
-          <a className="au-btn" href={identityStartHref(searchParams)}>重试登录</a>
+          <a className="au-btn" href="/api/auth/oidc/start?prompt=login&next=%2Fenter">重新登录</a>
         </div>
       </main>
     );

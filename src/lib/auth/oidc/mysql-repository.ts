@@ -88,7 +88,7 @@ export function createMysqlOidcRepository(pool: Pool): OidcRepository {
           const existing = await findIdentity(connection, identity);
           if (existing) return existing;
           const [owner] = await rows<{ id: string }>(connection, "SELECT id FROM users WHERE email=?", [identity.email]);
-          if (owner) throw new Error("Email already belongs to an account; automatic linking is disabled");
+          if (owner) throw Object.assign(new Error("Email already belongs to an account; automatic linking is disabled"), { code: "OIDC_IDENTITY_CONFLICT" });
           const id = nanoid(); const now = new Date().toISOString();
           await connection.query(`INSERT INTO users
             (id,email,name,password_hash,role,is_active,last_login_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
