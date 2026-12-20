@@ -1,0 +1,100 @@
+#!/opt/innoscale/bio-python/venv/bin/python3
+"""ADMET-AI predictions from the command line, with the unit of every property.
+
+    innoscale-admet "SMILES" ["SMILES" ...] [--only NAME,NAME ...]
+    innoscale-admet --file molecules.smi [--only NAME,NAME ...]
+
+Prints one JSON array; each entry has the SMILES, its properties and the units
+ADMET-AI documents for them.
+"""
+
+import argparse
+import csv
+import os
+import json
+import logging
+import sys
+import warnings
+from contextlib import contextmanager
+from pathlib import Path
+
+warnings.filterwarnings("ignore")
+
+
+@contextmanager
+def quiet_output():
+    """Hide the model loading chatter, which Lightning writes to both streams. A failure
+    still prints its traceback."""
+    saved = (os.dup(1), os.dup(2))
+    try:
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+        sys.stderr.flush()
+        sys.stdout.flush()
+        yield
+    finally:
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        os.close(saved[0])
+        os.close(saved[1])
+
+
+def units_by_property():
+    import admet_ai
+
+    table = Path(admet_ai.__file__).with_name("resources") / "data" / "admet.csv"
+    with open(table, newline="", encoding="utf-8") as handle:
+        return {row["id"]: {"units": row["units"], "species": row["species"], "task_type": row["task_type"]}
+                for row in csv.DictReader(handle)}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="innoscale-admet", description=__doc__.split("\n")[0])
+    parser.add_argument("smiles", nargs="*", help="SMILES strings")
+    parser.add_argument("--file", help="a text file with one SMILES per line")
+    parser.add_argument("--only", default="", help="comma-separated property names to include (default: all)")
+    args = parser.parse_args(argv)
+
+    smiles = [s.strip() for s in args.smiles if s.strip()]
+    if args.file:
+        smiles += [line.strip() for line in Path(args.file).read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not smiles:
+        parser.error("give at least one SMILES or --file")
+
+    from rdkit import Chem
+
+    invalid = [text for text in smiles if Chem.MolFromSmiles(text) is None]
+    if invalid:
+        print("not a valid SMILES: " + ", ".join(invalid), file=sys.stderr)
+        return 2
+
+    from admet_ai import ADMETModel
+
+    wanted = [name.strip() for name in args.only.split(",") if name.strip()]
+    with quiet_output():
+        frame = ADMETModel().predict(smiles=smiles)
+    units = units_by_property()
+    names = wanted or list(frame.columns)
+    unknown = [name for name in wanted if name not in frame.columns]
+    if unknown:
+        print(f"no such property: {', '.join(unknown)}", file=sys.stderr)
+        print(f"properties: {', '.join(frame.columns)}", file=sys.stderr)
+        return 2
+
+    results = []
+    for smiles_text, (_, row) in zip(smiles, frame.iterrows()):
+        properties = {name: float(row[name]) for name in names}
+        results.append({
+            "smiles": smiles_text,
+            "properties": properties,
+            "units": {name: units.get(name.replace("_drugbank_approved_percentile", ""), {})["units"]
+                      for name in names},
+        })
+    json.dump(results, sys.stdout, indent=2)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
