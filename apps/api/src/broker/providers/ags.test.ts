@@ -301,6 +301,55 @@ describe("AgsSandboxProvider", () => {
     ]);
   });
 
+  it("does not read the day's snapshots as stock while the clock is still behind the cutoff", async () => {
+    const cutoff = Date.parse("2026-12-18T16:00:00.000Z");
+    const snapshots = Array.from({ length: 4 }, (_, index) => ({
+      SnapshotId: `same-day-${index}`,
+      SnapshotName: `innoscale-ins-day-${index}`,
+      Status: "ACTIVE",
+      CreateTime: new Date(cutoff - 10 * 60_000 + index * 1000).toISOString(),
+    }));
+    const deleted: string[] = [];
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: {
+        call: async (action: string, params: Record<string, unknown>) => {
+          if (action === "DeleteSandboxSnapshot") deleted.push(String(params.SnapshotId));
+          return action === "DescribeSandboxSnapshotList" ? { SnapshotSet: snapshots, TotalCount: snapshots.length } : {};
+        },
+      },
+      now: () => cutoff - 60_000,
+    });
+
+    await provider.reclaimSnapshots();
+
+    expect(deleted).toEqual([]);
+  });
+
+  it("answers whether a stored handle still names a snapshot that can be started from", async () => {
+    const live = { SnapshotId: "snap-live", SnapshotName: "innoscale-ins-1", Status: "ACTIVE" };
+    const asked: unknown[][] = [];
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: {
+        call: async (action: string, params: Record<string, unknown>) => {
+          if (action !== "DescribeSandboxSnapshotList") return {};
+          const ids = params.SnapshotIds as string[];
+          asked.push(ids);
+          return { SnapshotSet: ids.includes("snap-live") ? [live] : [] };
+        },
+      },
+    });
+
+    expect(await provider.stateAvailable({ kind: "ags-snapshot", snapshotId: "snap-live" })).toBe(true);
+    expect(await provider.stateAvailable({ kind: "ags-snapshot", snapshotId: "snap-gone" })).toBe(false);
+    expect(await provider.stateAvailable({ kind: "ags-snapshot", snapshotId: "snap-deleting" })).toBe(false);
+    expect(await provider.stateAvailable(null)).toBe(false);
+    expect(asked).toEqual([["snap-live"], ["snap-gone"], ["snap-deleting"]]);
+  });
+
   it("does not call CreateSandboxSnapshot when every slot is held by another product", async () => {
     const snapshots = Array.from({ length: 10 }, (_, index) => ({
       SnapshotId: `foreign-${index}`,

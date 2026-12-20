@@ -5,6 +5,10 @@ export interface FakeSession {
   id: string;
   directory: string;
   parentID?: string;
+  /** What an import put into the session. */
+  messages?: unknown[];
+  /** Answers the session as idle with some tokens, the way the Gateway's settlement reads a finished turn. */
+  settled?: boolean;
 }
 
 /** One request as the fake runtime received it. */
@@ -33,6 +37,10 @@ export interface FakeOpenCode {
   url: string;
   readonly requests: FakeRequest[];
   readonly sessions: FakeSession[];
+  /** Imports left to answer with a 500; an import that is not refused stores its messages. */
+  refuseImports: number;
+  /** Message-list reads left to answer with a 500. */
+  refuseMessageLists: number;
   /** Puts the sessions and the stock of new ids back to a given state. */
   reset(state: Pick<FakeOpenCodeOptions, "sessions" | "nextIds">): void;
   /** Sends one event to every connected `/api/event` stream. */
@@ -61,6 +69,8 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = options.sessions ? options.sessions.map((s) => ({ ...s })) : [];
   const pendingIds = [...(options.nextIds ?? [])];
+  let refusedImports = 0;
+  let refusedLists = 0;
   const streams = new Set<http.ServerResponse>();
   const expectedAuth = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
 
@@ -196,8 +206,33 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       const rest = session[2] ?? "";
       if (current && method === "GET" && rest === "") {
         json(response, 200, {
-          data: { id: current.id, parentID: current.parentID, location: { directory: current.directory } },
+          data: {
+            id: current.id,
+            parentID: current.parentID,
+            location: { directory: current.directory },
+            ...(current.settled
+              ? { tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }, time: { idle: Date.now() + 60_000 } }
+              : {}),
+          },
         });
+        return;
+      }
+      if (current && method === "POST" && rest === "/prompt") {
+        json(response, 200, { data: {} });
+        return;
+      }
+      if (current && method === "POST" && rest === "/command") {
+        json(response, 200, { data: {} });
+        return;
+      }
+      if (current && method === "GET" && rest === "/message") {
+        if (refusedLists > 0) {
+          refusedLists -= 1;
+          response.writeHead(500);
+          response.end();
+          return;
+        }
+        json(response, 200, { data: current.messages ?? [] });
         return;
       }
       if (current && method === "PATCH" && rest === "") {
@@ -237,7 +272,13 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
         json(response, 400, { _tag: "InvalidRequestError" });
         return;
       }
-      sessions.push({ id: info.id, directory: "imported-elsewhere" });
+      if (refusedImports > 0) {
+        refusedImports -= 1;
+        json(response, 500, { _tag: "InternalServerError" });
+        return;
+      }
+      const body = bodyOf(request) as { messages?: unknown[] };
+      sessions.push({ id: info.id, directory: "imported-elsewhere", messages: body.messages ?? [] });
       json(response, 200, { data: { id: info.id } });
       return;
     }
@@ -251,9 +292,23 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     url: `http://127.0.0.1:${port}`,
     requests,
     sessions,
+    get refuseImports() {
+      return refusedImports;
+    },
+    set refuseImports(count: number) {
+      refusedImports = count;
+    },
+    get refuseMessageLists() {
+      return refusedLists;
+    },
+    set refuseMessageLists(count: number) {
+      refusedLists = count;
+    },
     reset(state) {
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
+      refusedImports = 0;
+      refusedLists = 0;
     },
     emit(event) {
       const frame = `data: ${JSON.stringify(event)}\n\n`;

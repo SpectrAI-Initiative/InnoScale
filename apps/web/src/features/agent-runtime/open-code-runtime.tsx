@@ -16,6 +16,7 @@ import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtim
 import { QuotaCard } from "./quota-card";
 import { RuntimeStatePanel, type RuntimePanelAction } from "./runtime-state-panel";
 import { RuntimeStatusBar } from "./runtime-status-bar";
+import { RestoreNoticeBanner } from "./restore-notice-banner";
 import { useAgentRuntime } from "./use-agent-runtime";
 
 /**
@@ -258,6 +259,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
       {banner && <ConnectionBanner reason={banner} />}
+      {runtime.status === "ready" && runtime.info?.restoreNotice && <RestoreNoticeBanner notice={runtime.info.restoreNotice} />}
       {content}
       {runtime.mounted && runtime.gatewayFailures >= GATEWAY_FAILURE_THRESHOLD && (
         <GatewayUnavailable

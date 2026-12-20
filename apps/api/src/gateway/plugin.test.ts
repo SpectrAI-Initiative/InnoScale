@@ -349,6 +349,42 @@ describe("gateway", () => {
       expect(response.statusCode).toBe(502);
       expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
     });
+
+    it("marks the sandbox busy once the runtime accepts a prompt, and settled once the turn is over", async () => {
+      const started = vi.fn(async () => undefined);
+      const ended = vi.fn(async () => undefined);
+      memory.deps.onTurnStarted = started;
+      memory.deps.onTurnEnded = ended;
+
+      // A prompt the runtime refuses starts nothing.
+      const refused = await via("POST", "/api/session/ses_gone/prompt", { body: JSON.stringify({ text: "hi" }) });
+      expect(refused.statusCode).toBe(404);
+      expect(started).not.toHaveBeenCalled();
+
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+      const accepted = await via("POST", "/api/session/ses_live/prompt", { body: JSON.stringify({ text: "hi" }) });
+
+      expect(accepted.statusCode).toBe(200);
+      // Busy from the moment the turn exists, before its answer streams: pausing the sandbox meanwhile would kill it.
+      expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT }), { timeout: 15_000 });
+    }, 20_000);
+
+    it("marks the sandbox busy for a command turn as well, without billing it", async () => {
+      const started = vi.fn(async () => undefined);
+      const ended = vi.fn(async () => undefined);
+      memory.deps.onTurnStarted = started;
+      memory.deps.onTurnEnded = ended;
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const accepted = await via("POST", "/api/session/ses_live/command", { body: JSON.stringify({ command: "compact" }) });
+
+      expect(accepted.statusCode).toBe(200);
+      expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
+      // No settle task follows a command; maintenance makes the sandbox idle again.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(ended).not.toHaveBeenCalled();
+    });
   });
 
   describe("sessions the runtime creates", () => {

@@ -265,6 +265,13 @@ export interface SandboxProvider {
    */
   dropState?(state: unknown): Promise<void>;
   /**
+   * Whether a restore handle that an older checkpoint stored can still be
+   * started from. Absent means the provider cannot tell. A handle is not
+   * usable after `create({ restoreState })` returned from it (AGS turns the
+   * snapshot into the instance), or after quota reclaim deleted it.
+   */
+  stateAvailable?(state: unknown): Promise<boolean>;
+  /**
    * Delete oldest provider snapshots until the account is below its cap.
    * AGS allows 10; a create that lands on the cap fails with
    * LimitExceeded.SandboxSnapshot and then blocks reclaim.
@@ -325,4 +332,11 @@ export interface CheckpointHooks {
    * Best effort: the release already succeeded by the time this runs.
    */
   forget?(target: CheckpointTarget): Promise<void>;
+  /**
+   * The running sandbox was started from `checkpoint`'s provider state, which
+   * the provider consumed. The checkpoint's stored copy must not be handed out
+   * again: a later checkpoint that takes no new snapshot keeps the previous
+   * handle, and would otherwise store one that no longer exists.
+   */
+  consume?(checkpoint: LoadedCheckpoint): Promise<void>;
 }

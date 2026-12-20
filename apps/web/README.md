@@ -109,9 +109,9 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 | `GET /api/workspaces/:workspaceId/agent-sessions/:sessionId/runtime` | 查会话运行时状态。界面挂上之后前端每 10 秒问一次，所以它只读映射表，不启动任何东西 |
 | `POST` 同一路径，body `{ intent }` | `intent: "open"` **不得**为冷会话起沙箱；`intent: "continue"` 才绑定会话并建好第一个运行时会话 |
 
-响应 `AgentRuntimeInfo`：`{ productSessionId, opencodeSessionId, runtimePin, gatewayBaseUrl, state, progress, error, billing }`，`billing` 可选（见下）。控制面现在只会答 `cold` 和 `ready`；`starting` / `restoring` 等 Broker 接入后才会出现，前端对它们的处理（每 1.5s GET 一次直到终态，最长等 90 秒）已经就位。`ready` 一定带 `runtimePin` 和 `opencodeSessionId`，前端才会挂官方界面。
+响应 `AgentRuntimeInfo`：`{ productSessionId, opencodeSessionId, runtimePin, gatewayBaseUrl, state, progress, error, restoreNotice, billing }`，`billing` 可选（见下）。控制面现在只会答 `cold` 和 `ready`；`starting` / `restoring` 等 Broker 接入后才会出现，前端对它们的处理（每 1.5s GET 一次直到终态，最长等 90 秒）已经就位。`ready` 一定带 `runtimePin` 和 `opencodeSessionId`，前端才会挂官方界面。`restoreNotice` 在 `ready` 且沙箱丢失了上次 checkpoint 的运行状态时带一段原因（其余为 `null`），前端在对话上方提示，用户可关掉；沙箱被替换后不再返回。
 
-错误：429 = 并发上限，402 = Billing 拒绝，403 = 不允许（别人的会话、不存在的会话、不存在的工作区都是这一个答案，不泄露存在性），401 = 未登录，503 = 历史存储或运行时暂时不可用（带 `code: "failed"`，不是对会话的判断）。响应体里的 `code` 字段优先于状态码。
+错误：429 = 并发上限，402 = Billing 拒绝，403 = 不允许（别人的会话、不存在的会话、不存在的工作区都是这一个答案，不泄露存在性），401 = 未登录，503 = 历史存储或运行时暂时不可用（带 `code: "failed"`，不是对会话的判断），503 `code: "session_import_failed"` = 沙箱换新后，上一段对话没能从云端记录恢复进来（此时不会开一段空白对话；重试会再次恢复）。响应体里的 `code` 字段优先于状态码。
 
 **响应样例两边共用一个文件**：`apps/api/src/testing/fixtures/agent-runtime.json`。控制面的测试断言真实响应与它逐字段一致；前端的 `src/api/control-plane-contract.test.ts` 把它喂给真实的请求客户端、解析函数和错误分类。改任何一边的形状都要改这个文件。
 

@@ -61,6 +61,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       acquireSandbox: deps.acquireSandbox,
       runtimeFor: deps.runtimeFor,
       isSandboxUsable: deps.isSandboxUsable,
+      sandboxRestoreNotice: deps.sandboxRestoreNotice,
       loadOpenCodeTranscript: deps.loadOpenCodeTranscript,
     });
     await app.register(gatewayPlugin, {
@@ -70,6 +71,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtime: deps.runtime,
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
+      onTurnStarted: deps.onTurnStarted,
+      onTurnEnded: deps.onTurnEnded,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
       authenticate: deps.authenticate,

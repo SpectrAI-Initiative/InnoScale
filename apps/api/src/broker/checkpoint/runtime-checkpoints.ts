@@ -137,8 +137,8 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     const state = await this.exportState(record.providerRef);
     // Read the previous handle first. Pause keeps it (the instance disk is the
     // copy that resume uses). A failed snapshot also keeps it, so a full quota
-    // does not erase the only restore point.
-    const previous = await this.latestProviderState(record);
+    // does not erase the only restore point — unless it is already gone.
+    const previous = await this.usableHandle(await this.latestProviderState(record));
     let providerState: unknown = null;
     let replacedProviderState = false;
     if (!providerSnapshot) {
@@ -220,6 +220,35 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A stored handle, or null when the provider says nothing is left behind it.
+   * A handle is dropped when its snapshot is restored from, replaced or evicted
+   * for quota; none of that rewrites the manifest that stores it.
+   */
+  private async usableHandle(state: unknown): Promise<unknown> {
+    if (state === null || !this.options.provider.stateAvailable) return state;
+    try {
+      return (await this.options.provider.stateAvailable(state)) ? state : null;
+    } catch (error) {
+      // Keeping a handle that may be gone costs one failed restore, which the broker reports.
+      console.warn("[sandbox-broker] could not check a stored provider handle", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return state;
+    }
+  }
+
+  async consume(checkpoint: LoadedCheckpoint): Promise<void> {
+    const manifest = checkpoint.manifest as CheckpointManifest;
+    if (manifest.providerState === null || manifest.providerState === undefined) return;
+    const base = `${this.sessionPrefix(manifest)}/checkpoints/${segment("checkpointId", manifest.checkpointId)}`;
+    await this.options.blobs.put(
+      `${base}/manifest.json`,
+      Buffer.from(JSON.stringify({ ...manifest, providerState: null })),
+      "application/json",
+    );
   }
 
   async load(target: CheckpointTarget): Promise<LoadedCheckpoint | null> {

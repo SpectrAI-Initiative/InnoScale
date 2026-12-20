@@ -63,6 +63,13 @@ export interface BrokerDeps {
    */
   onIdle?: (record: SandboxRecord) => Promise<void>;
   /**
+   * Whether the sandbox's runtime is still running a turn of its session.
+   * False only when the runtime answered and no turn is running; null when it
+   * cannot be asked. Without it the Gateway's word about a turn is all the
+   * broker has.
+   */
+  isTurnRunning?: (record: SandboxRecord) => Promise<boolean | null>;
+  /**
    * Per-sandbox relay token and OpenCode password, put into each sandbox at
    * create. A sandbox whose credentials expired or were derived from rotated
    * keys is replaced from its checkpoint on the next continue.
@@ -96,6 +103,10 @@ export interface Watermark {
 }
 
 const POLL_INTERVAL_MS = 500;
+/** Start of `statusDetail` on a sandbox that runs without its last checkpoint. */
+const RESTORE_DEGRADED_PREFIX = "restore_degraded: ";
+/** A turn younger than this is left to the Gateway that started it; only older busy sandboxes are checked by maintenance. */
+const BUSY_SETTLE_GRACE_MS = 30_000;
 
 function defaultId(kind: "sandbox" | "event"): string {
   const raw = crypto.randomUUID().replace(/-/g, "");
@@ -114,6 +125,7 @@ export class SandboxBroker {
   private readonly checkpoints?: CheckpointHooks;
   private readonly onBeforeRelease?: BrokerDeps["onBeforeRelease"];
   private readonly onIdle?: BrokerDeps["onIdle"];
+  private readonly isTurnRunning?: BrokerDeps["isTurnRunning"];
   private readonly credentials?: SandboxCredentials;
   private readonly now: () => Date;
   private readonly newId: (kind: "sandbox" | "event") => string;
@@ -129,6 +141,7 @@ export class SandboxBroker {
     this.checkpoints = deps.checkpoints;
     this.onBeforeRelease = deps.onBeforeRelease;
     this.onIdle = deps.onIdle;
+    this.isTurnRunning = deps.isTurnRunning;
     this.credentials = deps.credentials;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? defaultId;
@@ -503,7 +516,7 @@ export class SandboxBroker {
     const create = async (): Promise<ProviderInstance> => {
       if (!restoring) return this.provider.create(base, controller.signal);
       try {
-        return await this.provider.create(
+        const instance = await this.provider.create(
           {
             ...base,
             initialState: loaded.checkpoint?.state ?? undefined,
@@ -511,6 +524,20 @@ export class SandboxBroker {
           },
           controller.signal,
         );
+        const startedFrom: LoadedCheckpoint | null = loaded.checkpoint?.providerState ? loaded.checkpoint : null;
+        // The provider state the instance was started from is spent: AGS turns
+        // the snapshot into the instance's disk and deletes it, whether or not
+        // the instance becomes ready. The checkpoint must stop offering it, or
+        // the next snapshot-less checkpoint stores a handle to nothing.
+        if (startedFrom && this.checkpoints?.consume) {
+          await this.checkpoints.consume(startedFrom).catch((error: unknown) => {
+            this.log.warn("could not mark the restored checkpoint's provider state as used", {
+              sandboxId: record.id,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+        return instance;
       } catch (error) {
         if (controller.signal.aborted) throw error;
         // §5.3.3: a checkpoint that cannot be put back (its AGS snapshot was
@@ -645,7 +672,7 @@ export class SandboxBroker {
     const degraded = notes.length > 0;
     const updated = await this.store.update(record.id, {
       lastCheckpointId: checkpointId ?? record.lastCheckpointId,
-      statusDetail: degraded ? `restore_degraded: ${notes.join("; ")}`.slice(0, 1000) : null,
+      statusDetail: degraded ? `${RESTORE_DEGRADED_PREFIX}${notes.join("; ")}`.slice(0, 1000) : null,
     });
     if (degraded) {
       this.log.warn("sandbox restored in degraded state", { sandboxId: record.id, checkpointId, notes });
@@ -716,6 +743,63 @@ export class SandboxBroker {
     await this.setActivity(sessionId, "bound");
   }
 
+  /**
+   * Gateway: the turn it followed is over. A queued or newer prompt may have
+   * started another turn in the same sandbox, and the turn may outlive the
+   * Gateway's wait, so the runtime is asked before the sandbox counts as idle:
+   * a sandbox that is paused for quota while its turn runs loses that turn.
+   */
+  async settleTurn(sessionId: string): Promise<void> {
+    if (!this.isTurnRunning) return this.markIdle(sessionId);
+    const record = await this.store.findLiveBySession(sessionId);
+    if (!record || record.status !== "busy") return;
+    if (!(await this.settleIfIdle(record))) {
+      await this.store.update(record.id, { lastActiveAt: this.now().toISOString() });
+    }
+  }
+
+  /** Busy sandboxes whose turn is already over go back to idle (the control plane restarted mid-turn, or gave up waiting). */
+  async settleStaleBusy(): Promise<string[]> {
+    const settled: string[] = [];
+    if (!this.isTurnRunning) return settled;
+    const grace = this.now().getTime() - BUSY_SETTLE_GRACE_MS;
+    for (const record of await this.store.list(["busy"])) {
+      // A turn that just started is still the Gateway's to settle.
+      if (Date.parse(record.updatedAt) > grace) continue;
+      if ((await this.turnRunning(record)) === false && (await this.settleIfIdle(record))) settled.push(record.id);
+    }
+    return settled;
+  }
+
+  /**
+   * Makes a busy sandbox idle when its runtime runs no turn. The runtime is
+   * asked again once the sandbox is idle: a prompt it accepted in between is a
+   * new turn, and the sandbox goes back to busy at once. Without the second
+   * question that turn could be lost to the next quota yield.
+   */
+  private async settleIfIdle(record: SandboxRecord): Promise<boolean> {
+    if ((await this.turnRunning(record)) !== false) return false;
+    await this.setActivity(record.sessionId, "bound");
+    const current = await this.store.findLiveBySession(record.sessionId);
+    if (current?.status === "bound" && (await this.turnRunning(current)) === true) {
+      this.log.info("a new turn started while the sandbox was made idle", { sandboxId: record.id, sessionId: record.sessionId });
+      await this.setActivity(record.sessionId, "busy");
+    }
+    return true;
+  }
+
+  private async turnRunning(record: SandboxRecord): Promise<boolean | null> {
+    try {
+      return (await this.isTurnRunning!(record)) ?? null;
+    } catch (error) {
+      this.log.warn("could not ask whether a turn is still running", {
+        sandboxId: record.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
   /** Gateway: traffic seen for the session; pushes the idle deadline out. */
   async touch(sessionId: string): Promise<void> {
     const record = await this.store.findLiveBySession(sessionId);
@@ -746,6 +830,17 @@ export class SandboxBroker {
       }
     }
     return true;
+  }
+
+  /**
+   * Why the session's live sandbox runs without the state of its last
+   * checkpoint, for the user who is about to continue in it. Null when the
+   * sandbox was started fresh by design, restored, or has no live record.
+   */
+  async restoreNotice(sessionId: string): Promise<string | null> {
+    const record = await this.store.findLiveBySession(sessionId);
+    const detail = record?.statusDetail;
+    return detail?.startsWith(RESTORE_DEGRADED_PREFIX) ? detail.slice(RESTORE_DEGRADED_PREFIX.length) : null;
   }
 
   /** Gateway: mark the session's sandbox `failed` if a live probe confirms it is dead. */
@@ -852,11 +947,36 @@ export class SandboxBroker {
     if (record.status === "paused") {
       return { sandboxId: record.id, status: "paused", checkpointId: record.lastCheckpointId };
     }
+    // The victim of a quota yield was chosen as idle a moment ago. A turn that
+    // started since then makes it a sandbox that is never paused for quota, so
+    // the conversation asking for the slot gets the same refusal it would have
+    // got had no idle sandbox existed.
+    if (input.reason === "quota_yield" && record.status === "busy") {
+      const active = await this.store.listByUser(record.userId, ACTIVE_STATUSES);
+      await this.event("quota_rejected", null, record.userId, record.sessionId, {
+        limit: this.config.maxPerUser,
+        activeSessionIds: active.map((r) => r.sessionId),
+      });
+      throw new SandboxQuotaExceededError(this.config.maxPerUser, active.map((r) => r.sessionId));
+    }
     // The paused instance keeps its disk, and resume starts that instance.
     // An AGS snapshot here would only consume the account's 10-snapshot quota.
     const checkpointId = await this.checkpointGate(record, input.reason, input.force === true, false);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
+    // Taking the checkpoint above took time. The victim is read once more
+    // here, the last moment before its instance is stopped.
+    if (input.reason === "quota_yield") {
+      const before = await this.store.get(record.id);
+      if (!before || before.status !== "bound") {
+        const active = await this.store.listByUser(record.userId, ACTIVE_STATUSES);
+        await this.event("quota_rejected", null, record.userId, record.sessionId, {
+          limit: this.config.maxPerUser,
+          activeSessionIds: active.map((r) => r.sessionId),
+        });
+        throw new SandboxQuotaExceededError(this.config.maxPerUser, active.map((r) => r.sessionId));
+      }
+    }
     await this.provider.pause(record.providerRef);
     const nowIso = this.now().toISOString();
     await this.store.update(record.id, {
@@ -1112,7 +1232,7 @@ export class SandboxBroker {
     const summary: ReapSummary = { released: [], failed: [], staleCreatesFailed: [], pausedReleased: [] };
     const now = this.now().getTime();
     const idleCutoff = now - this.config.idleTtlSec * 1000;
-    // A turn should not run for hours; treat a long-silent busy sandbox as idle.
+    // A busy sandbox gets four times the idle time before its runtime is asked.
     const busyCutoff = now - this.config.idleTtlSec * 4 * 1000;
     const createCutoff = now - this.config.createTimeoutSec * 2 * 1000;
     const pausedCutoff = now - this.config.pausedTtlSec * 1000;
@@ -1126,8 +1246,27 @@ export class SandboxBroker {
         }
         continue;
       }
-      const cutoff = record.status === "busy" ? busyCutoff : idleCutoff;
-      if (lastActive >= cutoff) continue;
+      // A busy sandbox is never paused here while its runtime vouches for a
+      // running turn, however long the turn takes. When the runtime answers
+      // that no turn runs, the sandbox is left to the settle above unless it
+      // has been silent for four times the idle time, as it is when there is
+      // no way to ask at all. When the runtime cannot be asked (slow, or
+      // stopped mid-turn), the plain idle time is enough: pausing keeps its
+      // disk, and a slot held by a sandbox that answers nothing is lost to the
+      // user meanwhile.
+      let silentEnough = idleCutoff;
+      if (record.status === "busy") {
+        silentEnough = busyCutoff;
+        if (this.isTurnRunning) {
+          const answer = await this.turnRunning(record);
+          if (answer === true) {
+            await this.store.update(record.id, { lastActiveAt: new Date(now).toISOString() });
+            continue;
+          }
+          if (answer === null) silentEnough = idleCutoff;
+        }
+      }
+      if (lastActive >= silentEnough) continue;
       try {
         if (this.provider.pause) await this.pause({ sandboxId: record.id, reason: "idle_ttl" });
         else await this.release({ sandboxId: record.id, reason: "idle_ttl" });
@@ -1244,6 +1383,7 @@ export class SandboxBroker {
           });
         }
       }
+      await this.settleStaleBusy();
       const checkpoints = await this.periodicCheckpoints();
       const reap = await this.reapIdle();
       const reconcile = options.reconcile ? await this.reconcile() : null;

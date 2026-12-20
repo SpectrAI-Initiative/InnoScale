@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
-import { SandboxCapacityError, SandboxCheckpointError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
-import { activeSessionNames, l1SyncLimits, retryLaterRefusal, sandboxErrorRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
+import { SandboxCapacityError, SandboxCheckpointError, SandboxCircuitOpenError, SandboxConfigError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
+import { activeSessionNames, activeSessionIds, l1SyncLimits, retryLaterRefusal, sandboxErrorRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -26,6 +26,33 @@ describe("sandboxRuntimeEnv", () => {
   it("sends no Relay variables without a Relay key, and no model when none is configured", () => {
     expect(sandboxRuntimeEnv({ PORT: 8787 } as Config, {})).toEqual({});
     expect(sandboxRuntimeEnv({ ...config, OPENCODE_PASSWORD: undefined } as Config, {})).not.toHaveProperty("INNOSCALE_RELAY_MODEL");
+  });
+
+  it("names the agent the runtime starts with, and sends nothing when none is configured", () => {
+    // Without it the image starts its evaluation agent, which denies skills.
+    expect(sandboxRuntimeEnv(config, {})).not.toHaveProperty("INNOSCALE_DEFAULT_AGENT");
+    expect(sandboxRuntimeEnv({ PORT: 8787 } as Config, { SANDBOX_DEFAULT_AGENT: " bioresearch " })).toEqual({
+      INNOSCALE_DEFAULT_AGENT: "bioresearch",
+    });
+    expect(() => sandboxRuntimeEnv(config, { SANDBOX_DEFAULT_AGENT: "bioresearch; rm -rf /" })).toThrow(SandboxConfigError);
+    expect(() => sandboxRuntimeEnv(config, { SANDBOX_DEFAULT_AGENT: "x".repeat(65) })).toThrow(SandboxConfigError);
+  });
+});
+
+describe("activeSessionIds", () => {
+  it("reads the running sessions from the object the runtime answers, with a session id as each key", () => {
+    expect(Array.from(activeSessionIds({ ses_a: { type: "running" }, ses_b: { type: "running" } })!)).toEqual(["ses_a", "ses_b"]);
+    expect(activeSessionIds({})!.size).toBe(0);
+    // An empty list means the same as an empty object.
+    expect(activeSessionIds([])!.size).toBe(0);
+    expect(Array.from(activeSessionIds(["ses_a", "ses_b"])!)).toEqual(["ses_a", "ses_b"]);
+  });
+
+  it("names no session when the answer is of a shape that was never seen", () => {
+    expect(activeSessionIds("ses_a")).toBeNull();
+    expect(activeSessionIds(null)).toBeNull();
+    expect(activeSessionIds([{ id: "ses_a" }])).toBeNull();
+    expect(activeSessionIds(["ses_a", 7])).toBeNull();
   });
 });
 

@@ -67,6 +67,11 @@ export interface AgentRuntimeInfo {
   progress: string | null;
   /** Reason when state is "failed". */
   error: string | null;
+  /**
+   * The sandbox runs without the state of its last checkpoint (what was not
+   * restored). Shown beside a ready session; null otherwise.
+   */
+  restoreNotice: string | null;
   /** Billing state of the account, when the control plane reports it. */
   billing: AgentBillingInfo | null;
 }
@@ -197,6 +202,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     state: entry.state as AgentRuntimeState,
     progress: text(entry.progress),
     error: text(entry.error),
+    restoreNotice: text(entry.restoreNotice),
     billing: parseAgentBillingInfo(entry.billing),
   };
 }
