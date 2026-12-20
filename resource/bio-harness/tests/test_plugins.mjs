@@ -405,6 +405,10 @@ async function testHygieneAndConfig() {
   assert.equal(hc.plugins.length, 8, "harness-config.json must register 8 plugins"); checks++
   assert.ok(existsSync(join(HARNESS_DIR, "search-note.md")), "search-note.md must exist"); checks++
   assert.ok(existsSync(join(HARNESS_DIR, "stage-case.py")), "stage-case.py must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "tencent_search_mcp.py")), "tencent_search_mcp.py must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "search-note-tencent.md")), "search-note-tencent.md must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "PRE-ENV-VARS.md")), "PRE-ENV-VARS.md must exist"); checks++
+  assert.ok(hc.mcp?.servers?.web, "harness-config.json must register mcp.servers.web"); checks++
 
   const vj = JSON.parse(readFileSync(join(HARNESS_DIR, "variant.json"), "utf8"))
   assert.equal(vj.name, "v65-oc-qw4"); checks++

@@ -12,6 +12,7 @@ HARNESS_DIR = Path(__file__).resolve().parent.parent
 PY_FILES = [
     HARNESS_DIR / "bio_tools.py",
     HARNESS_DIR / "deepseek_search_mcp.py",
+    HARNESS_DIR / "tencent_search_mcp.py",
     HARNESS_DIR / "sitecustomize.py",
     HARNESS_DIR / "pylib" / "imgfit.py",
     HARNESS_DIR / "stage-case.py",

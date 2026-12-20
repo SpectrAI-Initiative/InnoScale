@@ -1,7 +1,7 @@
 {
   "name": "v65-oc-qw4",
   "harness": "opencode",
-  "description": "Finalized multi-model OpenCode scientific research harness synced with v2.4.3-bio14 (strict maxRequests=64 & timeLimitSeconds=3600 parity, zero benchmark leak terms): unified v65-oc core (primary bioeval + blind verifier subagent, steps=14, 8 plugins incl. sync-subagent blocking wrapper, path-normalized bench-guard, multi-episode budget-guard, bio_tools.py patent fallback order + 503 circuit breaker, and multi-model provider definitions).",
+  "description": "Finalized multi-model OpenCode scientific research harness synced with v2.4.3-bio17 (strict maxRequests=64 & timeLimitSeconds=3600 parity, zero benchmark leak terms): unified v65-oc core (primary bioeval/bioresearch + blind verifier subagent, steps=14, 8 plugins incl. sync-subagent blocking wrapper, path-normalized + rootfs-scan + web_search site bench-guard, multi-episode budget-guard, env-activated tencent_search_mcp.py web_search, bio_tools.py EPMC/patent circuit-breaker + clonesim GenBank + pymupdf fixes).",
   "parent": "v65-oc",
   "files": {
     "common": {
