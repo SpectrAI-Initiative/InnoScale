@@ -92,6 +92,81 @@ describe("RuntimeCheckpoints", () => {
     expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-1" });
   });
 
+  /** Puts a provider handle into the manifest the session's latest.json points at. */
+  async function storeHandle(blobs: MemoryBlobStore, cps: RuntimeCheckpoints, handle: unknown) {
+    const latest = (await cps.load(record))!;
+    await blobs.put(
+      `agent/u1/w1/runtime/s1/checkpoints/${latest.checkpointId}/manifest.json`,
+      Buffer.from(JSON.stringify({ ...(latest.manifest as object), providerState: handle })),
+      "application/json",
+    );
+  }
+
+  it("does not carry a handle the provider says is gone into a checkpoint that took no new snapshot", async () => {
+    const { provider } = sandboxShell();
+    const gone = { kind: "ags-snapshot", snapshotId: "snap-evicted" };
+    provider.snapshotState = vi.fn(async () => null);
+    provider.stateAvailable = vi.fn(async () => false);
+    const dropState = vi.fn(async () => {});
+    provider.dropState = dropState;
+    const blobs = new MemoryBlobStore();
+    const cps = new RuntimeCheckpoints({ provider, blobs, keyPrefix: "agent", statePaths: [] });
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    await storeHandle(blobs, cps, gone);
+
+    const second = await cps.checkpoint({ record, reason: "pre_reclaim" });
+
+    expect(provider.stateAvailable).toHaveBeenCalledExactlyOnceWith(gone);
+    expect(dropState).not.toHaveBeenCalled();
+    const manifest = JSON.parse(blobs.objects.get(`agent/u1/w1/runtime/s1/checkpoints/${second.checkpointId}/manifest.json`)!.body.toString()) as CheckpointManifest;
+    expect(manifest.providerState).toBeNull();
+    expect((await cps.load(record))?.checkpointId).toBe(second.checkpointId);
+  });
+
+  it("keeps the previous handle when the provider cannot say whether it still exists", async () => {
+    const { provider } = sandboxShell();
+    const kept = { kind: "ags-snapshot", snapshotId: "snap-1" };
+    provider.snapshotState = vi.fn(async () => null);
+    provider.stateAvailable = vi.fn(async () => {
+      throw new Error("ags timeout");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const blobs = new MemoryBlobStore();
+    const cps = new RuntimeCheckpoints({ provider, blobs, keyPrefix: "agent", statePaths: [] });
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    await storeHandle(blobs, cps, kept);
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+
+    expect((await cps.load(record))?.providerState).toEqual(kept);
+    expect(warn).toHaveBeenCalledWith("[sandbox-broker] could not check a stored provider handle", { message: "ags timeout" });
+  });
+
+  it("clears the handle of the checkpoint a sandbox was started from", async () => {
+    const { provider } = sandboxShell({ stateTar: Buffer.from("TAR") });
+    provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: "snap-1" }));
+    provider.dropState = vi.fn(async () => {});
+    const blobs = new MemoryBlobStore();
+    const cps = new RuntimeCheckpoints({ provider, blobs, keyPrefix: "agent", statePaths: [] });
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    const restored = (await cps.load(record))!;
+    expect(restored.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-1" });
+
+    await cps.consume(restored);
+    // Starting from the snapshot consumed it, and the account has no free slot for a new one.
+    provider.stateAvailable = vi.fn(async () => false);
+    provider.snapshotState = vi.fn(async () => null);
+    const next = await cps.checkpoint({ record, reason: "pre_reclaim" });
+
+    const manifestOf = (checkpointId: string) =>
+      JSON.parse(blobs.objects.get(`agent/u1/w1/runtime/s1/checkpoints/${checkpointId}/manifest.json`)!.body.toString()) as CheckpointManifest;
+    expect(manifestOf(restored.checkpointId)).toMatchObject({ checkpointId: restored.checkpointId, providerState: null });
+    expect(manifestOf(next.checkpointId).providerState).toBeNull();
+    // The consumed handle was already cleared from its manifest; nothing is left to ask the provider about.
+    expect(provider.stateAvailable).not.toHaveBeenCalled();
+    expect(provider.dropState).not.toHaveBeenCalled();
+  });
+
   it("does not take a provider snapshot while pausing and keeps the previous handle", async () => {
     const { provider } = sandboxShell();
     provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: "snap-1" }));

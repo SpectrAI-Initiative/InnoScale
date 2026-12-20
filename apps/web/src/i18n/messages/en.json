@@ -1082,6 +1082,8 @@
     "failedInterruptedBody": "This session's sandbox stopped unexpectedly. Saved history is still in the cloud; retrying restores the host and reloads the session.",
     "bannerOffline": "You are offline. This continues automatically once the network is back.",
     "bannerControlPlane": "The control plane is not answering right now. The conversation view keeps running; retrying…",
+    "restoreNoticeBody": "The previous runtime state could not be fully restored, so the environment was started again. State such as dependencies installed along the way may need to be set up again.",
+    "restoreNoticeDismiss": "Dismiss",
     "gatewayLostTitle": "Connection to the Agent Gateway lost",
     "gatewayLostBody": "Several requests from the official App in a row were not answered, usually because the gateway or the sandbox stopped. This reconnects on its own once it is back.",
     "gatewayRetry": "Try again",

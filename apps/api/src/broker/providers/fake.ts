@@ -20,6 +20,7 @@ export class FakeSandboxProvider implements SandboxProvider {
   exec?: SandboxProvider["exec"];
   snapshotState?: SandboxProvider["snapshotState"];
   dropState?: SandboxProvider["dropState"];
+  stateAvailable?: SandboxProvider["stateAvailable"];
   failNext = 0;
   hang = false;
   createDelayMs = 0;

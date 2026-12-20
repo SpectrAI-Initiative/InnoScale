@@ -1082,6 +1082,8 @@
     "failedInterruptedBody": "这个会话的沙箱意外停止。已保存的历史仍在云端，重试会恢复云主机并载入会话。",
     "bannerOffline": "网络已断开。恢复后这里会自动继续。",
     "bannerControlPlane": "暂时联系不上控制面，对话界面仍在运行，正在重试…",
+    "restoreNoticeBody": "上次的运行状态没有完整恢复，运行环境已重新启动。之前临时安装的依赖等运行状态可能需要重新准备。",
+    "restoreNoticeDismiss": "知道了",
     "gatewayLostTitle": "与 Agent 网关的连接中断",
     "gatewayLostBody": "官方界面连续多次没有收到网关的回应，通常是网关或沙箱已经停止。恢复后这里会自动接上。",
     "gatewayRetry": "再试一次",

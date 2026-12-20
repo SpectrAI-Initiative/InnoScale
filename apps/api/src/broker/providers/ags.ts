@@ -375,16 +375,34 @@ export class AgsSandboxProvider implements SandboxProvider {
   }
 
   /**
+   * Whether a stored restore handle still names a snapshot that can be started
+   * from. A snapshot is gone once it was restored from, replaced by a newer
+   * checkpoint, or evicted for quota, and a manifest cannot record that.
+   */
+  async stateAvailable(state: unknown): Promise<boolean> {
+    const snapshot = state as { kind?: string; snapshotId?: string } | null;
+    if (snapshot?.kind !== "ags-snapshot" || !snapshot.snapshotId) return false;
+    const page = await this.api<{ SnapshotSet?: AgsSnapshot[] }>("DescribeSandboxSnapshotList", {
+      SnapshotIds: [snapshot.snapshotId],
+    });
+    return page.SnapshotSet?.some((item) => item.SnapshotId === snapshot.snapshotId && item.Status === "ACTIVE") ?? false;
+  }
+
+  /**
    * Drop every InnoScale snapshot left by the old quota bug, then keep the
    * account under the cap. Maintenance runs this so a full quota is cleared
    * before the next release tries to create one.
    */
   async reclaimSnapshots(): Promise<void> {
-    const all = await this.listSnapshots();
-    for (const snapshot of all) {
-      if (!isInnoScaleSnapshot(snapshot) || snapshot.Status === "DELETING" || !snapshot.SnapshotId) continue;
-      const at = snapshotTime(snapshot);
-      if (at > 0 && at < AGS_STOCK_SNAPSHOT_BEFORE) await this.deleteSnapshot(snapshot.SnapshotId);
+    // The cutoff is a wall-clock date. A clock that is still behind it would
+    // read every snapshot taken today as stock.
+    if (this.now() >= AGS_STOCK_SNAPSHOT_BEFORE) {
+      const all = await this.listSnapshots();
+      for (const snapshot of all) {
+        if (!isInnoScaleSnapshot(snapshot) || snapshot.Status === "DELETING" || !snapshot.SnapshotId) continue;
+        const at = snapshotTime(snapshot);
+        if (at > 0 && at < AGS_STOCK_SNAPSHOT_BEFORE) await this.deleteSnapshot(snapshot.SnapshotId);
+      }
     }
     await this.freeSnapshotSlots(AGS_SNAPSHOT_QUOTA - AGS_SNAPSHOT_HEADROOM);
   }

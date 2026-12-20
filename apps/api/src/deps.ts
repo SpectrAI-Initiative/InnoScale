@@ -1,4 +1,5 @@
-import { SandboxError } from "./broker/errors";
+import { SandboxConfigError, SandboxError } from "./broker/errors";
+import type { BrokerDeps } from "./broker/broker";
 import type { ProviderName } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
@@ -6,6 +7,25 @@ import type { SandboxBroker } from "./broker/broker";
 import type { EnsureResult } from "./broker/types";
 import type { Config } from "./config";
 import type { RuntimeSessionStore } from "./runtime-sessions";
+import { arrived, isSuccess, jsonObject, ownHeaders, READ_LIMIT, readBody, send, targetFor } from "./gateway/upstream";
+
+/**
+ * The ids in the runtime's answer to `GET /api/session/active`: the sessions
+ * with a turn running. OpenCode names each as a key (`{"ses_…": {"type":
+ * "running"}}`) and answers `{}` (or `[]`) when nothing runs. Null for a shape
+ * that names no ids.
+ */
+export function activeSessionIds(data: unknown): Set<string> | null {
+  if (Array.isArray(data)) {
+    return data.every((id) => typeof id === "string") ? new Set(data as string[]) : null;
+  }
+  if (data === null || typeof data !== "object") return null;
+  const ids = Object.keys(data as Record<string, unknown>);
+  return ids.every((id) => id.length > 0) ? new Set(ids) : null;
+}
+
+/** How long the control plane waits for a sandbox to say whether a turn runs. */
+const TURN_ASK_TIMEOUT_MS = 5_000;
 
 /**
  * What a binding knows about its workspace. Both values are resolved by the
@@ -114,8 +134,14 @@ export interface AppDeps {
   runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
   /** Whether a bound session still has a live/resumable sandbox (Broker on). */
   isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
+  /** Why the session's live sandbox runs without the state of its last checkpoint (Broker on). */
+  sandboxRestoreNotice?(productSessionId: string): Promise<string | null>;
   /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
+  /** A prompt was accepted for the product session: its sandbox must not be paused or reclaimed while the turn runs. */
+  onTurnStarted?(binding: { productSessionId: string }): Promise<void>;
+  /** The turn the Gateway followed is over; the sandbox becomes idle unless its runtime still runs a turn. */
+  onTurnEnded?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
 }
@@ -252,10 +278,32 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...l1SyncLimits(process.env),
       });
     };
+    // A sandbox is paused for quota only when it is idle, and the broker cannot
+    // see a turn: this is what it asks before treating a busy sandbox as idle.
+    // A sandbox that does not answer in time is not a sandbox with no turn: the
+    // answer is null, and the sandbox stays busy. Maintenance holds one lock
+    // for all of it, so the wait is bounded.
+    const isTurnRunning: BrokerDeps["isTurnRunning"] = async (record) => {
+      const binding = await runtimeSessions.findByProductSessionId(record.sessionId);
+      if (!binding || !runtimeFor) return false;
+      const target = await runtimeFor({ sandboxId: record.id, productSessionId: record.sessionId });
+      const request = send(targetFor(target, "/api/session/active", binding.directory), "GET", ownHeaders(target, binding.directory));
+      const timer = setTimeout(() => request.destroy(), TURN_ASK_TIMEOUT_MS);
+      try {
+        const response = await arrived(request);
+        const body = await readBody(response, READ_LIMIT);
+        if (!isSuccess(response.statusCode ?? 502) || body === null) return null;
+        const running = activeSessionIds(jsonObject(body)?.data);
+        return running === null ? null : binding.opencodeSessionIds.some((id) => running.has(id));
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     sandboxBroker = createBrokerFromEnv(pool, {
       onBeforeRelease: (record) => exportTranscript(record),
       onIdle: (record) => exportTranscript(record),
       credentials,
+      isTurnRunning,
     });
     const directory = sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR);
     acquireSandbox = async (input) => {
@@ -382,6 +430,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ? ({ productSessionId, verifyAlive }) =>
           sandboxBroker!.hasUsableSandbox(productSessionId, { verifyAlive })
       : undefined,
+    sandboxRestoreNotice: sandboxBroker
+      ? (productSessionId) => sandboxBroker!.restoreNotice(productSessionId)
+      : undefined,
+    onTurnStarted: sandboxBroker ? (binding) => sandboxBroker!.markBusy(binding.productSessionId) : undefined,
+    onTurnEnded: sandboxBroker ? (binding) => sandboxBroker!.settleTurn(binding.productSessionId) : undefined,
     onRuntimeUnreachable: sandboxBroker
       ? async ({ productSessionId }) => {
           await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
@@ -512,6 +565,16 @@ export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = proce
       env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
     const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
     if (model) out.INNOSCALE_RELAY_MODEL = model;
+  }
+  // The runtime image's entrypoint picks its default agent from this variable
+  // and starts `bioeval`, which denies skills, when it is not sent. An image
+  // without the variable ignores it.
+  const agent = env.SANDBOX_DEFAULT_AGENT?.trim();
+  if (agent) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(agent)) {
+      throw new SandboxConfigError(`SANDBOX_DEFAULT_AGENT "${agent}" is not an agent name`);
+    }
+    out.INNOSCALE_DEFAULT_AGENT = agent;
   }
   return out;
 }

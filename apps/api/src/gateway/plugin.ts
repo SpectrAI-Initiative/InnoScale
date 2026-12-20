@@ -54,6 +54,10 @@ export interface GatewayPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Triggered when forwarding to the runtime fails at the network layer. */
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
+  /** A prompt the runtime accepted starts a turn: the sandbox is busy until the turn ends. */
+  onTurnStarted?: AppDeps["onTurnStarted"];
+  /** The turn the Gateway followed has ended. */
+  onTurnEnded?: AppDeps["onTurnEnded"];
 }
 
 type Log = FastifyRequest["log"];
@@ -176,6 +180,28 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     }
   }
 
+  /** Bill a turn, then tell the sandbox the turn the Gateway followed is over. */
+  async function settleTurn(args: {
+    sessionId: string;
+    binding: RuntimeSession;
+    headers: Headers;
+    runtime: RuntimeTarget;
+    userId: string;
+    startedAt: number;
+    beforeTotal: number;
+    log: Log;
+  }) {
+    try {
+      await settleTurnUsage(args);
+    } finally {
+      try {
+        await options.onTurnEnded?.({ productSessionId: args.binding.productSessionId });
+      } catch (error) {
+        args.log.error({ err: error, productSessionId: args.binding.productSessionId }, "sandbox could not be settled after a turn");
+      }
+    }
+  }
+
   /**
    * Settle one prompt turn in the background. Polls the session until the
    * runtime reports idle AFTER this turn started (generation finished), then
@@ -183,7 +209,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
    * window lets the last token writes land before we freeze the total. Falls
    * back to the last observed total if idle never arrives (crash / timeout).
    */
-  async function settleTurn(args: {
+  async function settleTurnUsage(args: {
     sessionId: string;
     binding: RuntimeSession;
     headers: Headers;
@@ -373,6 +399,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const isPrompt =
       method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/prompt");
     const billableSessionId = isPrompt && "sessionId" in decision ? decision.sessionId : null;
+    // A command (`/compact`, a template) runs a model turn as well. It is not
+    // billed here, but its sandbox is busy until the turn is over.
+    const isTurn = isPrompt || (method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/command"));
     // A turn started now; only idle timestamps at/after this point count as
     // its completion, so an earlier idle cannot settle the turn prematurely.
     const turnStartedAt = Date.now();
@@ -470,6 +499,18 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       );
     }
 
+    // The same task ends the sandbox's busy time. Marking it busy is what
+    // keeps it from being paused for quota while this turn runs. A command
+    // turn is not followed by a settle task; maintenance makes it idle once
+    // its runtime reports no turn.
+    if (isTurn && isSuccess(status)) {
+      try {
+        await options.onTurnStarted?.({ productSessionId: binding.productSessionId });
+      } catch (error) {
+        request.log.error({ err: error, productSessionId }, "sandbox could not be marked busy");
+      }
+    }
+
     if (billableSessionId && isSuccess(status)) {
       // Settlement is a side channel and never touches the browser response.
       // Start it as soon as the runtime accepts the prompt — NOT on the
@@ -477,6 +518,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       // (exactly the turns that still consumed tokens). The task polls the
       // session to completion and charges the full delta once, so long
       // generations are no longer truncated to the first 30s of tokens.
+      //
+      // The same task ends the sandbox's busy time. Marking it busy is what
+      // keeps it from being paused for quota while this turn runs.
       void settleTurn({
         sessionId: billableSessionId,
         binding,
