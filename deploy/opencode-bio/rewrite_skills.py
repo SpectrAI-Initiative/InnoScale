@@ -22,7 +22,12 @@ import sys
 from pathlib import Path
 
 HOST = "https://scp.intern-ai.org.cn/api/v1"
-AUTH = '"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]'
+# The Broker gives the sandbox its token under both names (credentials.ts), but
+# the image entrypoint unsets INNOSCALE_RELAY_API_KEY before it starts opencode,
+# so a skill's own shell only ever sees INNOSCALE_RELAY_KEY. Read whichever is
+# there: the value is the same token either way.
+AUTH = ('"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY")'
+        ' or os.environ["INNOSCALE_RELAY_KEY"])')
 BASE = 'os.environ["INNOSCALE_SCP_BASE_URL"]'
 
 # The note that told the reader what the key is and where to get one. The base
