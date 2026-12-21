@@ -100,4 +100,4 @@ print(json.dumps(report, indent=2))
 ## Notes
 
 - The units of every ADMET property are listed in `admet.csv` under `resources/data/` inside the `admet_ai` package. `LD50_Zhu` is in `log(1/(mol/kg))` (rat), so a larger value means more toxic.
-- The remote DrugSDA servers (`scp.intern-ai.org.cn`) that earlier versions of this skill called reject their API key. Do not call them, and do not `pip install` anything.
+- The remote DrugSDA servers that earlier versions of this skill called are isolated upstream and answer nothing. Do not call them, and do not `pip install` anything.

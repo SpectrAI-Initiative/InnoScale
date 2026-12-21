@@ -47,14 +47,20 @@ RUN set -eu; echo "import innoscale_mcp_compat" > "$SITE_PACKAGES/zz-innoscale-m
 # Only the skills this image changes are copied; the rest stay as the base image has them.
 # Directories need the search bit, or the sandbox user cannot open the skills inside them.
 COPY skills/ /opt/innoscale/skills/
+COPY --chmod=0755 probe_scp.py /opt/innoscale/bin/probe_scp.py
+COPY --chmod=0644 rewrite_skills.py /tmp/bio16-rewrite-skills.py
 COPY --chmod=0644 update_skills.py /tmp/bio16-update-skills.py
 COPY --chmod=0755 check_skills.sh /tmp/bio16-check-skills.sh
+# Most skills here come from the base image, so they are sanitised in place
+# rather than trusted to be clean: rewrite_skills.py moves every Hub call onto
+# the platform proxy, and check_skills.sh fails the build if a credential
+# survives anywhere under /opt/innoscale/skills.
 RUN set -eu; \
     find /opt/innoscale/skills -type d -exec chmod 0755 {} +; \
     find /opt/innoscale/skills -type f -exec chmod 0644 {} +; \
+    python3 /tmp/bio16-rewrite-skills.py /opt/innoscale/skills; \
     python3 /tmp/bio16-update-skills.py /opt/innoscale/skills; \
-    rm -f /tmp/bio16-update-skills.py; \
-    ! grep -rl "sk-a0033dde" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report; \
+    rm -f /tmp/bio16-rewrite-skills.py /tmp/bio16-update-skills.py; \
     su -s /bin/sh opencode -c /tmp/bio16-check-skills.sh; \
     rm -f /tmp/bio16-check-skills.sh
 

@@ -42,4 +42,4 @@ With a single SMILES string, `ADMETModel().predict(smiles="CCO")` returns a plai
 
 - The command loads the models each time it runs, about ten seconds; pass every molecule of a task in one call.
 - Progress bars and Lightning warnings are printed on standard error; they are not errors.
-- The remote DrugSDA server (`scp.intern-ai.org.cn`) that earlier versions of this skill used rejects its API key, and the `mcp` client API in this image changed as well. Do not call it, and do not `pip install` anything for ADMET predictions.
+- The remote DrugSDA server that earlier versions of this skill used is isolated upstream and answers nothing, and the `mcp` client API in this image changed as well. Do not call it, and do not `pip install` anything for ADMET predictions.
