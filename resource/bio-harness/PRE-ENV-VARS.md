@@ -162,7 +162,7 @@
 | `FIRECRAWL_API_KEY` | 沙箱（仅内置 `websearch`） | 否 | **是** | OpenCode 内置 `websearch`（Firecrawl）凭证；启用 `tencent` 搜索时无效，无需配置 |
 | `PARALLEL_API_KEY` | 沙箱（仅内置 `websearch`） | 否 | **是** | OpenCode 内置 `websearch`（Parallel）凭证；启用 `tencent` 搜索时无效，无需配置 |
 | `TINYFISH_API_KEY` | 沙箱（仅内置 `websearch`） | 否 | **是** | OpenCode 内置 `websearch`（TinyFish）可选凭证（不设则走 keyless）；启用 `tencent` 搜索时无效 |
-| `SCP_HUB_API_KEY` | 控制面（SSM，**建议外置代理**） | 否 | **是** | `innoscale_mcp_compat.py` 读取以覆盖 196 个内置 skills 中写死的 `scp-hub-api-key` 请求头；全平台单把 Key，直接注入沙箱存在被 `shell` 读取外泄风险，建议经控制面 MCP 网关代持或优先使用镜像内置本地库（ADMET-AI / RDKit / Biopython） |
+| `SCP_HUB_API_KEY` | 控制面（SSM，**已改为网关代持**） | 否 | **是** | 本文建议的代持已于 2026-12-21 落地为 `/scp/v1/mcp/:id/:name`，见 §3.1。沙箱不再读本变量，改为用 `INNOSCALE_SCP_BASE_URL` + 短效 `INNOSCALE_RELAY_API_KEY` 调网关，由网关注入 `SCP-HUB-API-KEY`；196 个 skills 内写死的 Key 与请求头已在镜像构建期清除。**注**：本变量以 `_API_KEY` 结尾，`assertRuntimeEnvAllowed()` 本就会拒绝它进入沙箱，所以旧的「读环境变量」实现在任何配置下都不可能生效，这正是此前一律 401 的真因 |
 | `NCBI_API_KEY` | 沙箱 / 建议代理外置 | 否 | **是** | `bio_tools.py`、`sitecustomize.py`（自动为 `requests`/`urllib`/`httpx` 对 NCBI E-utilities 注入 `api_key`）及部分 skills 读取；不设默认 3 req/s，设置后提至 10 req/s；建议仅在高频限流时经控制面 NCBI 代理统一附加，不直接下发长期 Key |
 | `NCBI_EMAIL` | 沙箱（仅个别 skill 脚本） | 否 | 否 | 个别内置生物 skills 调用 Biopython `Entrez.email` 时可选读取的联系邮箱 |
 
@@ -207,7 +207,8 @@
 [腾讯云 SSM / KMS] ──(仅控制面启动物化)──▶ [控制面 API / Gateway (预发/线上 CVM 内网)]
                                                ├─ /relay/v1/*          ──▶ 上游大模型 (DEEPSEEK / TOKENHUB)
                                                ├─ /search/v1/SearchPro ──▶ 腾讯云 wsa.tencentcloudapi.com (TC3 签名)
-                                               └─ /ext/* (可选扩展)    ──▶ NCBI / Semantic Scholar / SCP Hub
+                                               ├─ /scp/v1/mcp/:id/:name ──▶ SCP Hub (scp.intern-ai.org.cn)
+                                               └─ /ext/* (可选扩展)    ──▶ NCBI / Semantic Scholar
                                                          ▲
                                        VPC 内网直连 (列入 NO_PROXY)
                                        仅带短效单箱令牌 (isr1.* / Ed25519 Ticket)
@@ -275,6 +276,6 @@
 | 序列 / 结构 / 通路数据库 | `.uniprot.org`、`.ensembl.org`、`.ensemblgenomes.org`、`.rcsb.org`、`.kegg.jp`、`.genome.jp`、`.string-db.org`、`.reactome.org`、`.proteinatlas.org`、`.encodeproject.org`、`.regulomedb.org`、`.gtexportal.org`、`.opentargets.org`、`.broadinstitute.org`、`myvariant.info`、`.jaspar.elixir.no`、`.cziscience.com`、`.humancellatlas.org`、`.ucsc.edu`、`.cngb.org`、`.genomics.cn`、`.wenglab.org` |
 | 专利数据源 | `.surechembl.org`、`.epo.org`、`.patentsview.org`、`.uspto.gov`、`.freepatentsonline.com`（`patents.google.com`、`patentimages.storage.googleapis.com` 视机房出口连通性选配） |
 | 出版商与图表 CDN | `.elifesciences.org`、`.plos.org`、`.springer.com`、`.springernature.com`、`.els-cdn.com`、`.elsevier.com`、`.sciencedirect.com`、`.cell.com` |
-| 试剂 / 载体与通用资源 | `.addgene.org`、`.snapgene.com`（若确需远程调用 SCP Hub 且完成网关隔离后再按需放行 `scp.intern-ai.org.cn`） |
+| 试剂 / 载体与通用资源 | `.addgene.org`、`.snapgene.com`（`scp.intern-ai.org.cn` **无须放行**：沙箱经 VPC 内网访问 `/scp/v1` 代持端点，出网由控制面完成） |
 
 > **安全边界提示**：不要放行 `169.254.0.0/16` 与控制面管理端口；对开放集 `webfetch` 缺域名情况通过 Squid `access.log` 中的 `TCP_DENIED` 增量审阅补录，同时保留出站体量限制与仅允许 80/443 端口的安全基线。

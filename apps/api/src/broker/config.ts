@@ -264,17 +264,35 @@ export function pinFromImage(image: string | undefined): string | null {
  * Sandbox 需求 §5.7 / OpenCode 需求 §2.3: no long-lived platform secrets in a
  * sandbox. Short-lived relay credentials must use the INNOSCALE_RELAY_ prefix.
  */
+/**
+ * A platform credential, by the shape of its name. The sandbox runs the model's
+ * shell as the same uid as the agent, so anything here is readable by whatever
+ * the model decides to run; the only credentials allowed in are short-lived and
+ * bound to one sandbox.
+ *
+ * These are three patterns rather than one because a name can be credential-
+ * shaped in three different ways, and the end-anchored form alone let real ones
+ * through: TENCENT_WSA_SECRET_KEY and TENCENT_WSA_SECRET_ID are permanent CAM
+ * credentials, and both passed when only /SECRET$/ was checked.
+ */
+const SECRET_SHAPED = /(KEY|SECRET|PASSWORD|PASSWD|TOKEN|CREDENTIALS?|_PAT|_AK|_SK)$/;
+const SECRET_SUBSTRING = /(SECRET|CREDENTIAL|PRIVATE_KEY|APIKEY)/;
+const SECRET_PREFIX = /^(TENCENT|COS_|AUTH_|DATABASE_|AWS_|GITHUB_)/;
+
 export function assertRuntimeEnvAllowed(env: Record<string, string> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env ?? {})) {
     if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
       throw new SandboxConfigError(`Invalid runtime env name "${key}"`);
     }
-    const secretLike = /(API_KEY|SECRET|PASSWORD|TOKEN|PRIVATE_KEY)$/.test(key) || /^(TENCENTCLOUD_|COS_|AUTH_|DATABASE_)/.test(key);
+    const secretLike = SECRET_SHAPED.test(key) || SECRET_SUBSTRING.test(key) || SECRET_PREFIX.test(key);
     // The sandbox's own basic-auth password. The control plane generates it and
     // the Gateway presents it; it is not a platform credential.
     const sandboxOwnPassword = key === "OPENCODE_PASSWORD" || key === "OPENCODE_SERVER_PASSWORD";
-    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword) {
+    // A public key is non-secret by construction; the Ed25519 runtime ticket
+    // design hands the sandbox one so it can verify what the control plane signs.
+    const publicKey = /_PUBLIC_KEY$/.test(key);
+    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword && !publicKey) {
       throw new SandboxConfigError(
         `Runtime env "${key}" looks like a platform secret; only short-lived INNOSCALE_RELAY_* credentials may enter a sandbox`,
       );
