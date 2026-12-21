@@ -10,6 +10,7 @@ import { closeProductSession } from "./product/close-session";
 import { productPlugin } from "./product/plugin";
 import { publicHttpError } from "./public-error";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
+import { scpPlugin } from "./scp/plugin";
 
 export interface AppOptions {
   config: Config;
@@ -43,6 +44,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     verifyToken: deps?.verifyRelayToken,
     firstByteTimeoutMs: config.RELAY_FIRST_BYTE_TIMEOUT_MS,
     maxRetries: config.RELAY_MAX_RETRIES,
+  });
+
+  // The SCP Hub proxy sits beside the model Relay and authenticates the same
+  // way, so a sandbox needs no credential beyond the one it already has.
+  await app.register(scpPlugin, {
+    prefix: "/scp/v1",
+    relayKey: config.RELAY_KEY ?? "",
+    upstreamBaseUrl: config.SCP_HUB_BASE_URL,
+    upstreamApiKey: config.SCP_HUB_API_KEY ?? "",
+    verifyToken: deps?.verifyRelayToken,
+    requestTimeoutMs: config.SCP_REQUEST_TIMEOUT_MS,
   });
 
   if (deps) {

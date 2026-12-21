@@ -566,6 +566,13 @@ export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = proce
     const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
     if (model) out.INNOSCALE_RELAY_MODEL = model;
   }
+  // Where a skill reaches the SCP Hub. Only the address travels: the Hub key
+  // stays in the control plane, and the sandbox proves who it is with the
+  // INNOSCALE_RELAY_API_KEY it was already given.
+  if (config.SCP_HUB_API_KEY) {
+    out.INNOSCALE_SCP_BASE_URL =
+      env.SANDBOX_SCP_BASE_URL?.trim() || `http://api:${config.PORT}/scp/v1`;
+  }
   // The runtime image's entrypoint picks its default agent from this variable
   // and starts `bioeval`, which denies skills, when it is not sent. An image
   // without the variable ignores it.

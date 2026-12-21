@@ -20,6 +20,13 @@ const schema = z
     // a request then hangs silently (never responds, never closes).
     RELAY_FIRST_BYTE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
     RELAY_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(2),
+    // SCP Hub proxy: the only place that holds the SCP Hub key. Skills reach the
+    // Hub through /scp/v1 with the credential the Broker already gave their
+    // sandbox, so the key is never written into an image, a skill or a sandbox.
+    SCP_HUB_API_KEY: z.string().min(1).optional(),
+    SCP_HUB_BASE_URL: z.string().url().default("https://scp.intern-ai.org.cn/api/v1"),
+    // A Hub tool call can run a model (ESMFold, docking); minutes, not seconds.
+    SCP_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
     // OpenCode runtime. One fixed sidecar until the Broker provides a sandbox per session.
     OPENCODE_BASE_URL: z.string().url().default("http://opencode:4096"),
     OPENCODE_PASSWORD: z.string().min(1).optional(),
