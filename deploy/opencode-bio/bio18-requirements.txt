@@ -1,4 +1,4 @@
-# Packages that bio16 adds on top of the previous bio image. Versions are the
+# Packages that bio18 adds on top of the previous bio image. Versions are the
 # ones the first successful build resolved to; everything already present in the
 # base image is held at its current version by the constraint file the
 # Dockerfile writes before installing.

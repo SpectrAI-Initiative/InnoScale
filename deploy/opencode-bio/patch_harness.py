@@ -3,6 +3,9 @@
 Evaluation runs save the question as ./solver-prompt.txt; a conversation does
 not, and a workspace that once held an evaluation case keeps a stale file. The
 patched line makes the user's message the task. A second run changes nothing.
+
+v2.4.3-bio17 carries this line already, so on that base the script is a no-op.
+It stays for an older base and because the build must not depend on which.
 """
 
 import sys
