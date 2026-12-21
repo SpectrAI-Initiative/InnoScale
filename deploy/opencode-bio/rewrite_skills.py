@@ -25,8 +25,20 @@ HOST = "https://scp.intern-ai.org.cn/api/v1"
 AUTH = '"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]'
 BASE = 'os.environ["INNOSCALE_SCP_BASE_URL"]'
 
-# The note that told the reader what the key is and where to get one.
-NOTE = re.compile(r"^> \*\*Note:\*\* The SCP Hub API Key[^\n]*\n(?:>[^\n]*\n)*(?:\n)?", re.M)
+# The note that told the reader what the key is and where to get one. The base
+# image has reworded it at least twice ("The SCP Hub API Key is ..." became
+# "Replace `sk-...` with your own SCP Hub API Key"), and the second wording
+# pastes the live key in as the example, so match any note that mentions the key
+# rather than one phrasing of it.
+NOTE = re.compile(r"^> \*\*Note:\*\*[^\n]*SCP Hub API Key[^\n]*\n(?:>[^\n]*\n)*(?:\n)?", re.M)
+# An earlier generation of this script warned that the Hub rejects the key. The
+# call goes through the proxy now, so the warning is both stale and a Hub host.
+STALE_WARNING = re.compile(
+    r"^> \*\*Read this before running the code below\.\*\*[^\n]*\n(?:>[^\n]*\n)*(?:\n)?", re.M
+)
+# Whatever names the Hub after the rules above: prose that recounts what older
+# versions of a skill did, and any link left pointing at the Hub's own site.
+LEFTOVER_HOST = re.compile(r"`?(?:https?://)?scphub?\.intern-ai\.org\.cn[^\s`)\"']*`?")
 HEADER = re.compile(r'"SCP-HUB-API-KEY"\s*:\s*[^,}\n]+')
 CODE_URL = re.compile(r'"' + re.escape(HOST) + r'/mcp/(\d+)/([A-Za-z0-9_ -]+?)"')
 PROSE_URL = re.compile(r'`' + re.escape(HOST) + r'/mcp/(\d+)/([A-Za-z0-9_ -]+?)`')
@@ -47,11 +59,13 @@ def ensure_import_os(text: str) -> str:
 
 def rewrite(text: str) -> str:
     text = NOTE.sub("", text)
+    text = STALE_WARNING.sub("", text)
     text = HEADER.sub(AUTH, text)
     # A stray space inside a server name makes the Hub answer "Invalid server_name".
     text = CODE_URL.sub(lambda m: f'{BASE} + "/mcp/{m[1]}/{m[2].replace(" ", "")}"', text)
     text = PROSE_URL.sub(lambda m: f'`SCP {m[1]}/{m[2].replace(" ", "")}`', text)
     text = PLACEHOLDER.sub('""', text)
+    text = LEFTOVER_HOST.sub("the SCP Hub", text)
     return ensure_import_os(text)
 
 
@@ -59,7 +73,9 @@ def main(skills_dir: str) -> int:
     changed = 0
     for path in sorted(Path(skills_dir).rglob("*.md")):
         src = path.read_text(encoding="utf-8")
-        if HOST not in src and "SCP-HUB-API-KEY" not in src:
+        # A skill whose only trace of the Hub is a bare host in prose still has
+        # to be rewritten, so the guard cannot test for the full API address.
+        if "intern-ai.org.cn" not in src and "SCP-HUB-API-KEY" not in src:
             continue
         out = rewrite(src)
         if out != src:
