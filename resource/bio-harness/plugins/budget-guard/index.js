@@ -116,8 +116,14 @@ export default {
     // STRICTLY keep maxRequests = 64 & timeLimitSeconds = 3600 aligned with runner/harness.py
     const maxRequests = Math.floor(positive(opt.maxRequests ?? env.BIOAGENT_MAX_REQUESTS, 64))
     const limitMs = positive(opt.timeLimitSeconds ?? env.BIOAGENT_TIME_LIMIT_S, 3600) * 1000
-    const deadlineMs = positive(opt.deadlineUnix ?? env.BIOAGENT_DEADLINE_UNIX, 0) * 1000 || Date.now() + limitMs
-    const startMs = deadlineMs - limitMs
+    // InnoScale: the runner gave each question its own process, so one clock per process was one
+    // clock per question. This server outlives a question, so the clock and the counter below belong
+    // to an episode: a primary session and the subagents it spawns. A pinned deadline means the
+    // runner owns the clock and this is one question per process, as it was measured.
+    const pinnedDeadlineMs = positive(opt.deadlineUnix ?? env.BIOAGENT_DEADLINE_UNIX, 0) * 1000
+    const perEpisode = pinnedDeadlineMs === 0 && env.BIOAGENT_EPISODE_PER_SESSION !== "0"
+    let deadlineMs = pinnedDeadlineMs || Date.now() + limitMs
+    let startMs = deadlineMs - limitMs
 
     // Stage 1: Soft finalize thresholds (split by isSequentialMode)
     const finalizeAt = positive(opt.finalizeAt, 0.86)
@@ -168,12 +174,38 @@ export default {
     const debugLog = env.BUDGET_GUARD_DEBUG_LOG
 
     let primarySessionID = null
+    // Everything an episode counts, back to where it starts. Called from capturePrimary below, which
+    // runs before any of this is read, so the declarations further down are all in scope by then.
+    const startEpisode = (sid) => {
+      primarySessionID = sid
+      calls = 0
+      startMs = Date.now()
+      deadlineMs = startMs + limitMs
+      postStallLocked = false
+      anyStallTurnSeen = false
+      sawSubagentSinceLastPrimary = false
+      seenRequests.clear()
+      compactionEpochs.clear()
+      notedAt.clear()
+      finalized.clear()
+      ctxAtBySid.clear()
+      measuredBySid.clear()
+      ewmaReqS = 0
+      recent3.length = 0
+      recent5.length = 0
+      debug({ episode: "start", sid, limitS: Math.round(limitMs / 1000), maxRequests })
+    }
     const capturePrimary = (event) => {
-      if (primarySessionID || !event || typeof event !== "object") return
+      if (!event || typeof event !== "object") return
       if (event.agent && String(event.agent).toLowerCase() === "verifier") return
-      if (typeof event.sessionID === "string" && event.sessionID && event.sessionID !== "?") {
-        primarySessionID = event.sessionID
+      const sid = event.sessionID
+      if (typeof sid !== "string" || !sid || sid === "?") return
+      if (!primarySessionID) {
+        primarySessionID = sid
+        return
       }
+      // A primary session that is not the one this episode belongs to is the next question.
+      if (perEpisode && sid !== primarySessionID) startEpisode(sid)
     }
     const isSubagentSession = (event) => {
       if (!event || typeof event !== "object") return false

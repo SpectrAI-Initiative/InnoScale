@@ -1,0 +1,23 @@
+{
+  "case_id": "T09_see_immunology_5opt_rgba",
+  "official_key": "see/5da6307c-07be-459c-9bd8-c19d5108ca6c",
+  "bench": "see",
+  "id": "5da6307c-07be-459c-9bd8-c19d5108ca6c",
+  "subject_tags": [
+    "免疫学",
+    "分子生物学",
+    "生物化学"
+  ],
+  "answer": "CE",
+  "options": [
+    "A. MPV499、510、511 对 B2 毒株的 IC₅₀均低于 A2 毒株",
+    "B. CR9114 对 hMPV A2 和 B2 亚型毒株均无有效中和活性",
+    "C. MPV513 在 A2和B2毒株的中和活性存在较大差异",
+    "D. 所有测试的单克隆抗体中，MPV511 对两个测试毒株的中和效力均为最强",
+    "E. MPV499的中和效力在两种病毒中均明显大于MPV498"
+  ],
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

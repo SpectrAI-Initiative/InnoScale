@@ -12,6 +12,75 @@ _HOST_PACE_GUARD = threading.Lock()
 _HOST_INPROC_LOCKS: Dict[str, threading.Lock] = {'ncbi': _NCBI_INPROC_LOCK}
 _HOST_INPROC_LAST: Dict[str, float] = {'ncbi': 0.0}
 
+# Per-command circuit breaker & read-timeout cap for EBI / Europe PMC (bio17)
+_EBI_CB_LOCK = threading.Lock()
+_EBI_CONSECUTIVE_FAILS = 0
+_EBI_CIRCUIT_OPEN = False
+_EBI_CB_THRESHOLD = 2
+_EPMC_MAX_READ_TIMEOUT = 14.0
+
+
+def _is_ebi_host(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    try:
+        host = (urllib.parse.urlparse(str(url)).hostname or '').lower()
+    except Exception:
+        host = ''
+    return host == 'ebi.ac.uk' or host.endswith('.ebi.ac.uk') or host == 'europepmc.org' or host.endswith('.europepmc.org')
+
+
+def _is_epmc_url(url: Optional[str]) -> bool:
+    u_low = str(url or '').lower()
+    return 'ebi.ac.uk/europepmc' in u_low or 'europepmc.org/' in u_low
+
+
+def _ebi_circuit_is_open() -> bool:
+    with _EBI_CB_LOCK:
+        return bool(_EBI_CIRCUIT_OPEN)
+
+
+def _ebi_record_success() -> None:
+    global _EBI_CONSECUTIVE_FAILS
+    with _EBI_CB_LOCK:
+        if not _EBI_CIRCUIT_OPEN:
+            _EBI_CONSECUTIVE_FAILS = 0
+
+
+def _ebi_record_failure() -> bool:
+    global _EBI_CONSECUTIVE_FAILS, _EBI_CIRCUIT_OPEN
+    with _EBI_CB_LOCK:
+        _EBI_CONSECUTIVE_FAILS += 1
+        if _EBI_CONSECUTIVE_FAILS >= _EBI_CB_THRESHOLD:
+            _EBI_CIRCUIT_OPEN = True
+        return bool(_EBI_CIRCUIT_OPEN)
+
+
+def _reset_ebi_circuit() -> None:
+    global _EBI_CONSECUTIVE_FAILS, _EBI_CIRCUIT_OPEN
+    with _EBI_CB_LOCK:
+        _EBI_CONSECUTIVE_FAILS = 0
+        _EBI_CIRCUIT_OPEN = False
+
+
+def _cap_epmc_timeout(req_to: Any, httpx_mod: Any) -> Any:
+    cap = float(_EPMC_MAX_READ_TIMEOUT)
+    if isinstance(req_to, (int, float)):
+        eff = min(float(req_to), cap)
+        return httpx_mod.Timeout(eff, connect=min(6.0, eff), read=eff)
+    if isinstance(req_to, httpx_mod.Timeout):
+        cur_read = req_to.read if req_to.read is not None else cap
+        cur_conn = req_to.connect if req_to.connect is not None else min(6.0, cap)
+        eff_read = min(float(cur_read), cap)
+        return httpx_mod.Timeout(
+            eff_read,
+            connect=min(float(cur_conn), eff_read),
+            read=eff_read,
+            write=req_to.write,
+            pool=req_to.pool,
+        )
+    return req_to
+
 
 def _resolve_rate_lock_path(filename: str = '.bio_ncbi_rate.lock') -> str:
     """Resolve a writable lockfile path that works inside Landlock read-only /tmp sandboxes."""
@@ -319,8 +388,17 @@ def _http_request_retry(
     fast_fail: bool = False,
 ) -> Any:
     import httpx
+    is_ebi = _is_ebi_host(url)
+    is_epmc = _is_epmc_url(url)
+    if is_ebi and _ebi_circuit_is_open():
+        raise RuntimeError(_redact_secrets(
+            f'ebi.ac.uk circuit breaker open after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures; '
+            'skipping request and falling back to alternative sources.'
+        ))
     use_method = (method or 'GET').upper()
     max_attempts = max(1, int(retries))
+    if is_epmc:
+        max_attempts = min(max_attempts, 2)
     eff_max_attempts = max_attempts
     eff_params = _inject_ncbi_api_key(url, params)
     deadline = (time.monotonic() + float(budget_s)) if budget_s is not None else None
@@ -330,6 +408,11 @@ def _http_request_retry(
     last_resp = None
     attempt = 0
     while attempt < eff_max_attempts:
+        if is_ebi and _ebi_circuit_is_open():
+            raise RuntimeError(_redact_secrets(
+                f'ebi.ac.uk circuit breaker tripped after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures; '
+                'falling back to alternative sources.'
+            ))
         if deadline is not None and attempt > 0 and (deadline - time.monotonic()) <= 1.0:
             break
         if client is None or (min_gap is not None and float(min_gap) > 0):
@@ -338,6 +421,8 @@ def _http_request_retry(
         if deadline is not None and isinstance(timeout, (int, float)):
             left = max(2.0, deadline - time.monotonic())
             req_to = min(float(timeout), left)
+        if is_epmc:
+            req_to = _cap_epmc_timeout(req_to, httpx)
         try:
             _prev_bypass = getattr(sys, '_bioagent_http_shim_bypass', False)
             sys._bioagent_http_shim_bypass = True
@@ -360,6 +445,15 @@ def _http_request_retry(
                 sys._bioagent_http_shim_bypass = _prev_bypass
             last_resp = resp
             status_int = int(resp.status_code)
+            if is_ebi:
+                if status_int == 503:
+                    if _ebi_record_failure():
+                        raise RuntimeError(_redact_secrets(
+                            f'ebi.ac.uk circuit breaker tripped after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures '
+                            '(HTTP 503); falling back to alternative sources.'
+                        ))
+                elif status_int < 500:
+                    _ebi_record_success()
             if status_int == 429:
                 if fast_fail:
                     eff_max_attempts = min(max_attempts, 2)
@@ -379,7 +473,7 @@ def _http_request_retry(
                     attempt += 1
                     continue
             elif status_int in _TRANSIENT_HTTP_CODES and attempt + 1 < max_attempts:
-                wait = _retry_wait_seconds(getattr(resp, 'headers', None), attempt)
+                wait = _retry_wait_seconds(getattr(resp, 'headers', None), attempt, base=0.75 if is_epmc else 1.5, cap=2.5 if is_epmc else 18.0)
                 if deadline is None or (deadline - time.monotonic()) > wait + 1.0:
                     sleep_fn(wait)
                     attempt += 1
@@ -387,8 +481,14 @@ def _http_request_retry(
             return resp
         except Exception as exc:
             last_exc = exc
-            if attempt + 1 < max_attempts:
-                wait = _retry_wait_seconds(None, attempt)
+            if is_ebi and (isinstance(exc, (httpx.TimeoutException, TimeoutError)) or 'timeout' in type(exc).__name__.lower()):
+                if _ebi_record_failure():
+                    raise RuntimeError(_redact_secrets(
+                        f'ebi.ac.uk circuit breaker tripped after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures '
+                        f'({type(exc).__name__}); falling back to alternative sources.'
+                    )) from None
+            if attempt + 1 < max_attempts and not (is_ebi and _ebi_circuit_is_open()):
+                wait = _retry_wait_seconds(None, attempt, base=0.75 if is_epmc else 1.5, cap=2.5 if is_epmc else 18.0)
                 if deadline is None or (deadline - time.monotonic()) > wait + 1.0:
                     sleep_fn(wait)
                     attempt += 1
@@ -2263,6 +2363,8 @@ def resolve_preprint_fallback(
             ("europepmc_pmcid", "author_manuscript", f'TITLE:"{short_title}" AND (OPEN_ACCESS:Y OR IN_EPMC:Y)'),
         ]
         for src_tag, default_vtype, epmc_q in epmc_queries:
+            if _ebi_circuit_is_open():
+                break
             st_to = _step_to(min(timeout, 10.0))
             if st_to is None:
                 break
@@ -2845,9 +2947,9 @@ def fetch_oa_figure(
                 return hit
 
     # --- Step 2: Resolve PMCID / DOI / PII via Europe PMC ---
-    epmc_timed_out = False
+    epmc_timed_out = _ebi_circuit_is_open()
     epmc_t = _fof_to(min(float(timeout), 8.0))
-    if (not pmcid or not doi) and not (jats_xml and pmcid) and epmc_t is not None:
+    if (not pmcid or not doi) and not (jats_xml and pmcid) and not epmc_timed_out and epmc_t is not None:
         q = f"PMCID:{pmcid}" if pmcid else (f'DOI:"{doi}"' if doi else raw)
         try:
             r = _http_get(
@@ -2988,8 +3090,8 @@ def fetch_oa_figure(
             attempts.append({"source": "pmc_oa_tgz", "error": f"{type(e).__name__}: {e}"})
 
     # --- Step 5: Europe PMC supplementaryFiles ZIP fallback ---
-    supp_to = _fof_to(timeout)
-    if pmcid and supp_to is not None:
+    supp_to = _fof_to(min(float(timeout), float(_EPMC_MAX_READ_TIMEOUT)))
+    if pmcid and not _ebi_circuit_is_open() and supp_to is not None:
         supp_url = f"{_EPMC_API}/{pmcid}/supplementaryFiles"
         try:
             rs = _http_get(supp_url, headers=_BROWSER_UA, timeout=supp_to, budget_s=(supp_to + 1.0) if deadline is not None else None, client=client)
@@ -3050,10 +3152,10 @@ def _sc_get_retry(
     path: str,
     params: Optional[Dict[str, Any]] = None,
     *,
-    timeout: float = 20.0,
-    max_attempts: int = 3,
-    base_delay: float = 1.0,
-    max_delay: float = 8.0,
+    timeout: float = 10.0,
+    max_attempts: int = 2,
+    base_delay: float = 0.75,
+    max_delay: float = 2.0,
     jitter: float = 0.25,
     base_url: str = _SC_BASE,
     client: Any = None,
@@ -3064,11 +3166,11 @@ def _sc_get_retry(
 
     - Returns `None` immediately on HTTP 404 (matching `bio_tools._sc_get`).
     - Fails fast (no retries) on deterministic client errors (400/401/403/422) with query guidance.
-    - Retries transient timeouts, connection resets, transport errors, HTTP 408/429/5xx, and
-      HTTP-200 HTML/non-JSON maintenance stubs with bounded exponential backoff.
+    - Caps per-request read timeout at 10s and bounds retries to 2 quick attempts (~20.5s worst case)
+      so upstream outages leave >= 18s for EPO/PatentsView/Google Patents fallbacks.
     """
     import httpx
-    attempts = max(1, int(max_attempts))
+    attempts = max(1, min(int(max_attempts), 2))
     url = base_url.rstrip("/") + "/" + path.lstrip("/")
     headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) bio_tools", "Accept": "application/json"}
     last_err: str = "unknown error"
@@ -3086,10 +3188,10 @@ def _sc_get_retry(
             if rem <= 3.0:
                 last_err = f"deadline reached ({last_err})"
                 break
-            cap_to = min(float(timeout), 15.0, max(3.0, rem - 2.0))
-            req_to: Any = httpx.Timeout(cap_to, connect=min(8.0, cap_to), read=cap_to)
+            cap_to = min(float(timeout), 10.0, max(3.0, rem - 2.0))
         else:
-            req_to = float(timeout)
+            cap_to = min(float(timeout), 10.0)
+        req_to: Any = httpx.Timeout(cap_to, connect=min(5.0, cap_to), read=cap_to)
         retry_after: Optional[float] = None
         try:
             r = _http_get(url, params=params, headers=headers, timeout=req_to, retries=1, client=client)
@@ -3139,8 +3241,9 @@ def _sc_get_retry(
             sleep_fn(delay)
 
     raise PatentIndexError(
-        f"Patent index temporarily unavailable after {attempts} attempt(s) ({last_err}); "
-        "this is a transient upstream error, not a query problem. Retry later or use other sources."
+        f"Patent index temporarily unavailable after {attempts} quick attempt(s) ({last_err}); "
+        "this is an upstream service outage, not a query problem. Do NOT run sleep/retry loops — "
+        "proceed immediately using alternative sources (websearch, webfetch, EPO/PatentsView/Google Patents, or primary literature)."
     )
 
 def _ucid_candidates(raw):
@@ -3199,7 +3302,7 @@ def _names(parties_xml, tag):
 
 def patent_tool(args):
     import re as _re, httpx, urllib.parse
-    wall_budget = 60.0 if args.patent_action == 'pdf' else 45.0
+    wall_budget = 45.0 if args.patent_action == 'pdf' else 40.0
     deadline = time.monotonic() + wall_budget
     def _rem():
         return max(0.0, deadline - time.monotonic())
@@ -3220,46 +3323,87 @@ def patent_tool(args):
                     out_cands.append(cu)
         return out_cands or [_re.sub(r'[^A-Z0-9]', '', str(raw_num).strip().upper())]
 
+    gp_dead = False
+
+    def _patentsview_biblio_fallback(raw_ucid):
+        """Try PatentsView public JSON API for US patents before touching Google Patents."""
+        if _rem() < 4.0:
+            return None, None, None
+        m_us = _re.fullmatch(r'US(\d+)[A-Z]?\d?', raw_ucid)
+        if not m_us:
+            return None, None, None
+        try:
+            rpv = httpx.get(
+                'https://api.patentsview.org/patents/query',
+                params={'q': json.dumps({'patent_number': m_us.group(1)}), 'f': json.dumps(['patent_number', 'patent_title', 'patent_abstract', 'patent_date'])},
+                headers=_UA, timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(4.0, max(2.0, _rem() - 0.5))),
+                follow_redirects=True,
+            )
+            ctype = (rpv.headers.get('content-type') or '').lower()
+            if rpv.status_code == 200 and 'json' in ctype:
+                jpv = rpv.json() or {}
+                pats = jpv.get('patents') or []
+                if pats:
+                    p0 = pats[0]
+                    synth = f"<html><head><title>{p0.get('patent_title','')}</title></head><body><h1>{p0.get('patent_title','')}</h1><section itemprop='abstract'>{p0.get('patent_abstract','')}</section></body></html>"
+                    return synth, str(rpv.url), 'patentsview_fallback'
+        except Exception:
+            pass
+        return None, None, None
+
+    def _epo_xml_fallback(raw_ucid):
+        """Try EPO Publication Server XML for EP patents before falling back to Google Patents."""
+        if _rem() < 4.0:
+            return None, None, None
+        m_ep = _re.fullmatch(r'EP(\d+)([A-Z]\d?)?', raw_ucid)
+        if not m_ep:
+            return None, None, None
+        num, kind = m_ep.group(1), m_ep.group(2)
+        kinds = ([kind] if kind else []) + [k for k in ('A1', 'A2', 'B1', 'B2', 'A4') if k != kind]
+        for k in kinds:
+            if _rem() < 3.0:
+                break
+            u = f'https://data.epo.org/publication-server/rest/v1.0/patents/EP{num}NW{k}/document.xml'
+            try:
+                r = httpx.get(u, headers=_UA, timeout=httpx.Timeout(min(12.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))), follow_redirects=True)
+                if r.status_code == 200 and r.text and ('<ep-patent-document' in r.text or '<description' in r.text or '<claims' in r.text):
+                    return r.text, u, 'epo_publication_server_xml'
+            except Exception:
+                pass
+        return None, None, None
+
     def _gp_fetch_page(gp_ucid):
-        if _rem() < 3.0:
-            return None, f'https://patents.google.com/patent/{gp_ucid}/en', None
+        nonlocal gp_dead
         gp_url = f'https://patents.google.com/patent/{gp_ucid}/en'
+        if gp_dead or _rem() < 3.0:
+            return None, gp_url, 'google_patents_unreachable' if gp_dead else None
         _check_public_url(gp_url)
         hdrs = {
             'User-Agent': _BROWSER_UA['User-Agent'],
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         }
         try:
-            resp = httpx.get(gp_url, headers=hdrs, timeout=httpx.Timeout(min(10.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))), follow_redirects=True)
+            resp = httpx.get(
+                gp_url, headers=hdrs,
+                timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(3.0, max(1.5, _rem() - 0.5))),
+                follow_redirects=True,
+            )
             final_u = getattr(resp, 'url', None)
             if final_u:
                 _check_public_url(str(final_u))
             if resp.status_code == 200 and (resp.text or '').strip():
                 return resp.text, gp_url, 'google_patents'
-            # v59-oc WP7: Fast fallback to PatentsView / EPO OPS public biblio when Google Patents returns 503/429
-            if resp.status_code in (429, 503) and _rem() >= 5.0:
-                m_us = _re.fullmatch(r'US(\d+)[A-Z]?\d?', gp_ucid)
-                if m_us:
-                    try:
-                        rpv = httpx.get(
-                            'https://api.patentsview.org/patents/query',
-                            params={'q': json.dumps({'patent_number': m_us.group(1)}), 'f': json.dumps(['patent_number', 'patent_title', 'patent_abstract', 'patent_date'])},
-                            headers=_UA, timeout=min(8.0, _rem() - 0.5),
-                        )
-                        if rpv.status_code == 200:
-                            jpv = rpv.json() or {}
-                            pats = jpv.get('patents') or []
-                            if pats:
-                                p0 = pats[0]
-                                synth = f"<html><head><title>{p0.get('patent_title','')}</title></head><body><h1>{p0.get('patent_title','')}</h1><section itemprop='abstract'>{p0.get('patent_abstract','')}</section></body></html>"
-                                return synth, str(rpv.url), 'patentsview_fallback'
-                    except Exception:
-                        pass
-            # Abort cleanly on HTTP 503/429 anti-bot responses or 404 without retrying
-            if resp.status_code in (404, 429, 503):
+            if resp.status_code in (403, 429, 502, 503, 504):
+                gp_dead = True
                 return None, gp_url, f'google_patents_http_{resp.status_code}'
+            if resp.status_code == 404:
+                return None, gp_url, 'google_patents_http_404'
         except ValueError:
             raise
+        except (httpx.TimeoutException, httpx.TransportError, OSError):
+            # Fail fast & circuit-break when Google Patents is unreachable (e.g. proxy TCP_TUNNEL/503 or timeout)
+            gp_dead = True
+            return None, gp_url, 'google_patents_unreachable'
         except Exception:
             pass
         return None, gp_url, None
@@ -3476,10 +3620,11 @@ def patent_tool(args):
         total = 0
         head = b''
         try:
+            dl_to = min(15.0, max(4.0, _rem() - 0.5))
             with httpx.stream(
                 'GET', pdf_url,
                 headers={'User-Agent': _BROWSER_UA['User-Agent']},
-                timeout=httpx.Timeout(45.0, connect=15.0),
+                timeout=httpx.Timeout(dl_to, connect=min(8.0, dl_to), read=dl_to),
                 follow_redirects=True,
             ) as r:
                 for _h in (getattr(r, 'history', None) or ()):
@@ -3544,8 +3689,9 @@ def patent_tool(args):
         return hits
 
     def _gp_xhr_search_fallback(raw_query, max_n=15):
-        """Secondary best-effort Google Patents XHR fallback if SureChEMBL returns 0 hits or fails; aborts on 503/429."""
-        if _rem() < 4.0:
+        """Secondary best-effort Google Patents XHR fallback if SureChEMBL returns 0 hits or fails; circuit-breaks on 503/429/unreachable."""
+        nonlocal gp_dead
+        if gp_dead or _rem() < 4.0:
             return []
         try:
             q_str = _re.sub(r'\b(AND|OR|NOT)\b', ' ', raw_query)
@@ -3555,10 +3701,13 @@ def patent_tool(args):
             resp = httpx.get(
                 xhr_url, params={'url': inner},
                 headers={'User-Agent': _BROWSER_UA['User-Agent'], 'Accept': 'application/json'},
-                timeout=httpx.Timeout(min(10.0, max(3.0, _rem() - 0.5)), connect=min(5.0, max(2.0, _rem() - 0.5))),
+                timeout=httpx.Timeout(min(8.0, max(3.0, _rem() - 0.5)), connect=min(3.0, max(1.5, _rem() - 0.5))),
                 follow_redirects=True,
             )
-            if resp.status_code in (429, 503) or resp.status_code != 200:
+            if resp.status_code in (403, 429, 502, 503, 504):
+                gp_dead = True
+                return []
+            if resp.status_code != 200:
                 return []
             j = resp.json()
             out_hits = []
@@ -3580,6 +3729,9 @@ def patent_tool(args):
                     if len(out_hits) >= max_n:
                         return out_hits
             return out_hits
+        except (httpx.TimeoutException, httpx.TransportError, OSError):
+            gp_dead = True
+            return []
         except Exception:
             return []
 
@@ -3733,10 +3885,10 @@ def patent_tool(args):
                     if ep_cu and ep_cu not in gp_cands:
                         gp_cands.append(ep_cu)
                 for gp_ucid in gp_cands:
-                    if _rem() < 4.0:
+                    if gp_dead or _rem() < 4.0:
                         break
                     raw_page, gp_url, gp_src = _gp_fetch_page(gp_ucid)
-                    if gp_src in ('google_patents_http_503', 'google_patents_http_429'):
+                    if gp_dead or (gp_src and gp_src.startswith('google_patents_') and gp_src != 'google_patents_http_404'):
                         break
                     if not raw_page:
                         continue
@@ -3829,7 +3981,7 @@ def patent_tool(args):
                     try:
                         alt_doc = _sc_get_retry('/patent/get_patent/' + alt_u, deadline=deadline)
                     except PatentIndexError:
-                        alt_doc = None
+                        break
                     if alt_doc and (_xml_text(_pick_lang(alt_doc.get('description'))) or _xml_text(_pick_lang(alt_doc.get('claims')))):
                         fallback_note = f'{ucid} (published {doc.get("published_date")}) had no full text (e.g. search report); loaded full text from sibling {alt_u} (published {alt_doc.get("published_date")}).'
                         doc = alt_doc
@@ -3850,13 +4002,50 @@ def patent_tool(args):
         gp_source = None
         gp_pdf_url = None
         gp_tried = []
+        # Before touching Google Patents, prefer official EPO Publication Server XML (EP) or PatentsView (US)
         if (not doc or not claims.strip() or not desc.strip()) and _rem() > 4.0:
+            for cand_ucid in _gp_ucid_candidates(args.number):
+                if _rem() < 4.0:
+                    break
+                epo_xml, epo_url, epo_src = _epo_xml_fallback(cand_ucid)
+                if epo_xml:
+                    m_ttl = _re.search(r'<invention-title[^>]*lang=["\']en["\'][^>]*>(.*?)</invention-title>', epo_xml, _re.I | _re.S) or _re.search(r'<invention-title[^>]*>(.*?)</invention-title>', epo_xml, _re.I | _re.S)
+                    m_abs = _re.search(r'<abstract[^>]*lang=["\']en["\'][^>]*>(.*?)</abstract>', epo_xml, _re.I | _re.S) or _re.search(r'<abstract[^>]*>(.*?)</abstract>', epo_xml, _re.I | _re.S)
+                    m_clm = _re.search(r'<claims[^>]*lang=["\']en["\'][^>]*>(.*?)</claims>', epo_xml, _re.I | _re.S) or _re.search(r'<claims[^>]*>(.*?)</claims>', epo_xml, _re.I | _re.S)
+                    m_dsc = _re.search(r'<description[^>]*lang=["\']en["\'][^>]*>(.*?)</description>', epo_xml, _re.I | _re.S) or _re.search(r'<description[^>]*>(.*?)</description>', epo_xml, _re.I | _re.S)
+                    epo_claims = _xml_text(m_clm.group(1)) if m_clm else ''
+                    epo_desc = _xml_text(m_dsc.group(1)) if m_dsc else ''
+                    if epo_claims or epo_desc or m_abs:
+                        ucid = ucid or cand_ucid
+                        title = title or (_xml_text(m_ttl.group(1)) if m_ttl else '')
+                        abstract = abstract or (_xml_text(m_abs.group(1)) if m_abs else '')
+                        claims = claims if claims.strip() else epo_claims
+                        desc = desc if desc.strip() else epo_desc
+                        gp_used = True
+                        gp_url = epo_url
+                        gp_source = epo_src
+                        fallback_note = (fallback_note + ' ' if fallback_note else '') + f'Retrieved from EPO Publication Server XML ({epo_url}).'
+                        break
+                pv_html, pv_url, pv_src = _patentsview_biblio_fallback(cand_ucid)
+                if pv_html:
+                    pv_data = _gp_parse_page(pv_html, cand_ucid)
+                    if pv_data.get('has_data'):
+                        ucid = ucid or pv_data['ucid']
+                        title = title or pv_data['title']
+                        abstract = abstract or pv_data['abstract']
+                        gp_used = True
+                        gp_url = pv_url
+                        gp_source = pv_src
+                        fallback_note = (fallback_note + ' ' if fallback_note else '') + f'Retrieved biblio/abstract from PatentsView ({pv_src}).'
+                        break
+
+        if (not doc or not claims.strip() or not desc.strip()) and _rem() > 4.0 and not gp_dead:
             for gp_ucid in _gp_ucid_candidates(args.number):
-                if _rem() < 3.0:
+                if gp_dead or _rem() < 3.0:
                     break
                 gp_tried.append(gp_ucid)
                 raw_page, cand_url, cand_src = _gp_fetch_page(gp_ucid)
-                if cand_src in ('google_patents_http_503', 'google_patents_http_429'):
+                if gp_dead or (cand_src and cand_src.startswith('google_patents_') and cand_src != 'google_patents_http_404'):
                     break
                 if not raw_page:
                     continue
@@ -3895,7 +4084,10 @@ def patent_tool(args):
                 'error': sc_err or 'not found in the patent index or Google Patents',
                 'tried': tried,
                 'gp_tried': gp_tried,
-                'hint': 'use `patent search` (or `--ungrouped`) to find the exact publication number (UCID like US-20190123456-A1) or another family member',
+                'hint': (
+                    'Do NOT run sleep/retry loops; try alternative sources (websearch, primary literature, EPO/PatentsView) '
+                    'or `patent search --ungrouped` to find the exact UCID or another family member.'
+                ),
             }, ensure_ascii=False))
             return
 
@@ -3961,7 +4153,10 @@ def patent_tool(args):
             out['note'] = wnote
         print(json.dumps(out, indent=2, ensure_ascii=False))
     except PatentIndexError as e:
-        print(json.dumps({'error': str(e), 'hint': 'Simplify query terms or retry later; continue with other sources if unavailable.'}, ensure_ascii=False))
+        print(json.dumps({
+            'error': str(e),
+            'hint': 'Do NOT run sleep/retry loops against the patent index; switch immediately to alternative sources (websearch, webfetch, EPO/PatentsView, or primary literature).',
+        }, ensure_ascii=False))
 PLAYBOOK_TYPES = {
  "mcq-figure": "multiple-choice: judge statements about a figure, table or study result (select the true ones)",
  "mcq-select-false": "multiple-choice that asks for the false/incorrect/unsupported statements (不正确/错误/不能得出)",
@@ -4145,15 +4340,19 @@ _OPENALEX_API = 'https://api.openalex.org/works'
 
 _OA_UA = {'User-Agent': 'bio_tools/1.0 (scientific research; mailto:research@example.org)'}
 
-def _epmc_get(path, params=None, accept_json=True, timeout=20, retries=2, deadline=None):
-    eff_to = _clamp_timeout(timeout, deadline)
+def _epmc_get(path, params=None, accept_json=True, timeout=14, retries=1, deadline=None):
+    if _ebi_circuit_is_open():
+        raise RuntimeError('Europe PMC skipped (ebi.ac.uk circuit breaker open); falling back to Crossref/OpenAlex/NCBI.')
+    capped_to = min(float(timeout), float(_EPMC_MAX_READ_TIMEOUT))
+    eff_to = _clamp_timeout(capped_to, deadline)
     if eff_to is None:
         raise RuntimeError('Europe PMC skipped (overall deadline reached).')
     try:
         r = _http_request_retry(
             'GET', _EPMC + path, params=params, timeout=eff_to,
-            retries=max(1, int(retries) + 1), headers=_OA_UA,
-            budget_s=(eff_to + 1.0) if deadline is not None else None,
+            retries=min(2, max(1, int(retries) + 1)), headers=_OA_UA,
+            budget_s=(eff_to + 1.0) if deadline is not None else min(eff_to + 2.0, 20.0),
+            fast_fail=True,
         )
         if r.status_code == 404:
             return None
@@ -4248,7 +4447,7 @@ def findpaper_tool(args):
                 sub = [t for t in terms if t != drop_t]
                 epmc_queries.append((sub, q(sub)))
         for ts, query in epmc_queries:
-            if epmc_errs >= 2 or left() < 3.0:
+            if epmc_errs >= 2 or _ebi_circuit_is_open() or left() < 3.0:
                 break
             try:
                 j = _epmc_get('/search', {'query': query + (' AND (HAS_FT:y)' if args.fulltext else ''),
@@ -4291,9 +4490,9 @@ def findpaper_tool(args):
         except Exception:
             pass
 
-    if len(rows) < 4 and len(ranked_terms) >= 2 and epmc_errs < 2 and left() > 4.0:
+    if len(rows) < 4 and len(ranked_terms) >= 2 and epmc_errs < 2 and not _ebi_circuit_is_open() and left() > 4.0:
         for t1, t2 in itertools.combinations(ranked_terms[:4], 2):
-            if left() < 3.0 or epmc_errs >= 2:
+            if left() < 3.0 or epmc_errs >= 2 or _ebi_circuit_is_open():
                 break
             try:
                 j = _epmc_get('/search', {'query': q([t1, t2]) + (' AND (HAS_FT:y)' if args.fulltext else ''),
@@ -4358,7 +4557,7 @@ def findpaper_tool(args):
         def _make_prev_task(pmcid_t, doi_t):
             def _fn():
                 if pmcid_t:
-                    x, _ = _fetch_xml_dual(pmcid_t, timeout=6, try_epmc=(epmc_errs < 2), max_timeout=6, deadline=prev_dl)
+                    x, _ = _fetch_xml_dual(pmcid_t, timeout=6, try_epmc=(epmc_errs < 2 and not _ebi_circuit_is_open()), max_timeout=6, deadline=prev_dl)
                     return x
                 x, _ = _biorxiv_details(doi_t, timeout=6)
                 return x
@@ -4434,7 +4633,7 @@ def _resolve_pmcid(ident, deadline=None):
     pmcid = _ncbi_idconv(doi, deadline=deadline)
     meta = None
     epmc_to = _clamp_timeout(10.0, deadline)
-    if epmc_to is not None:
+    if epmc_to is not None and not _ebi_circuit_is_open():
         try:
             q = f'EXT_ID:{doi}' if re.fullmatch(r'\d{6,9}', doi) else f'DOI:"{doi}"'
             j = _epmc_get('/search', {'query': q, 'format': 'json', 'resultType': 'core', 'pageSize': 1}, timeout=epmc_to, retries=0, deadline=deadline)
@@ -4444,6 +4643,73 @@ def _resolve_pmcid(ident, deadline=None):
                 pmcid = pmcid or meta.get('pmcid')
         except Exception:
             pass
+    # Fallback to NCBI E-utilities / OpenAlex / Crossref when Europe PMC is unavailable or returned nothing
+    if not meta and doi:
+        fb_to = _clamp_timeout(10.0, deadline)
+        if fb_to is not None and re.fullmatch(r'\d{6,9}', doi):
+            try:
+                r_nc = _http_request_retry(
+                    'GET', f'{_NCBI_EUTILS}/esummary.fcgi',
+                    params={'db': 'pubmed', 'id': doi, 'retmode': 'json'},
+                    headers=_OA_UA, timeout=fb_to, retries=1, budget_s=fb_to + 1.0,
+                )
+                if r_nc.status_code == 200:
+                    rec_s = ((r_nc.json() or {}).get('result') or {}).get(doi) or {}
+                    if rec_s:
+                        meta = {'title': rec_s.get('title') or '', 'journalTitle': rec_s.get('fulljournalname') or rec_s.get('source') or ''}
+                        for aid in (rec_s.get('articleids') or []):
+                            at = (aid.get('idtype') or '').lower()
+                            av = (aid.get('value') or '').strip()
+                            if at in ('pmc', 'pmcid') and av:
+                                meta['pmcid'] = av.upper() if av.upper().startswith('PMC') else f'PMC{av}'
+                                pmcid = pmcid or meta['pmcid']
+                            elif at == 'doi' and av:
+                                meta['doi'] = _clean_doi(av)
+            except Exception:
+                pass
+        elif fb_to is not None and '/' in doi:
+            try:
+                r_oa = _http_request_retry(
+                    'GET', f'{_OPENALEX_API}/https://doi.org/{doi}',
+                    headers=_OA_UA, timeout=fb_to, retries=1, budget_s=fb_to + 1.0,
+                )
+                if r_oa.status_code == 200:
+                    w = r_oa.json() or {}
+                    ids_m = w.get('ids') or {}
+                    pmc_raw = str(ids_m.get('pmcid') or '').split('/')[-1].upper()
+                    if pmc_raw.startswith('PMC'):
+                        pmcid = pmcid or pmc_raw
+                    authors = [((a.get('author') or {}).get('display_name') or '') for a in (w.get('authorships') or [])[:3]]
+                    meta = {
+                        'title': w.get('title') or '',
+                        'doi': _clean_doi(ids_m.get('doi') or doi),
+                        'pmcid': pmc_raw if pmc_raw.startswith('PMC') else '',
+                        'authorString': ', '.join(a for a in authors if a),
+                    }
+            except Exception:
+                pass
+            if not meta:
+                cr_to = _clamp_timeout(10.0, deadline)
+                if cr_to is not None:
+                    try:
+                        r_cr = _http_request_retry(
+                            'GET', f'https://api.crossref.org/works/{doi}',
+                            headers=_OA_UA, timeout=cr_to, retries=1, budget_s=cr_to + 1.0,
+                        )
+                        if r_cr.status_code == 200:
+                            msg = (r_cr.json() or {}).get('message') or {}
+                            tlist = msg.get('title') or []
+                            authors = [
+                                f"{a.get('given', '')} {a.get('family', '')}".strip()
+                                for a in (msg.get('author') or [])[:3] if isinstance(a, dict)
+                            ]
+                            meta = {
+                                'title': tlist[0] if isinstance(tlist, list) and tlist else (tlist if isinstance(tlist, str) else ''),
+                                'doi': _clean_doi(msg.get('DOI') or doi),
+                                'authorString': ', '.join(a for a in authors if a),
+                            }
+                    except Exception:
+                        pass
     return (pmcid.upper() if pmcid else None), meta
 
 def paper_tool(args, budget_s: float = 75.0):
@@ -4873,6 +5139,7 @@ def structure_tool(args):
 class _RetryStatus(Exception):
     def __init__(self, status, wait):
         super().__init__(f'HTTP {status}')
+        self.status = int(status)
         self.wait = wait
 
 _PMC_INSTANCE_BIN_RE = re.compile(
@@ -5010,10 +5277,10 @@ def _fetch_pmc_supp_fallback(
 
     # Path B: Europe PMC supplementaryFiles ZIP
     rem = deadline - time.monotonic()
-    if rem > 4.0:
+    if rem > 4.0 and not _ebi_circuit_is_open():
         zip_url = f'{_EPMC}/{pmcid_u}/supplementaryFiles'
         try:
-            raw_zip = _stream_bytes(zip_url, rem)
+            raw_zip = _stream_bytes(zip_url, min(rem, _EPMC_MAX_READ_TIMEOUT))
             if raw_zip and raw_zip[:2] == b'PK':
                 with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
                     hit_name = _match_archive_member_name(zf.namelist(), filename)
@@ -5081,18 +5348,21 @@ def _fetch_scholarly_oa_fallback(url: str, target: Path, deadline: float, html_h
         if fname_m:
             cand_urls.append((f'https://ars.els-cdn.com/content/image/1-s2.0-{pii}-{fname_m.group(1)}', 'elsevier_oa_cdn'))
 
-    # 4. Resolve PMCID via idconv or OA PDF via OpenAlex when DOI known
-    if doi and not pmcid and (deadline - time.monotonic()) > 6.0:
+    # 4. Resolve DOI <-> PMCID via NCBI idconv when one identifier is missing
+    if ((doi and not pmcid) or (pmcid and not doi)) and (deadline - time.monotonic()) > 6.0:
         try:
             ri = httpx.get(
                 'https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/',
-                params={'ids': doi, 'format': 'json', 'tool': 'bio_tools', 'email': 'bio_tools@example.org'},
+                params={'ids': doi or pmcid, 'format': 'json', 'tool': 'bio_tools', 'email': 'bio_tools@example.org'},
                 headers=_UA, timeout=6.0, follow_redirects=True,
             )
             if ri.status_code == 200:
                 recs = (ri.json() or {}).get('records') or []
-                if recs and recs[0].get('pmcid'):
-                    pmcid = str(recs[0]['pmcid']).upper()
+                if recs:
+                    if not pmcid and recs[0].get('pmcid'):
+                        pmcid = str(recs[0]['pmcid']).upper()
+                    if not doi and recs[0].get('doi'):
+                        doi = str(recs[0]['doi']).strip()
         except Exception:
             pass
 
@@ -5102,7 +5372,24 @@ def _fetch_scholarly_oa_fallback(url: str, target: Path, deadline: float, html_h
             fb_p = _fetch_pmc_supp_fallback(pmcid, target.name, target, deadline)
             if fb_p:
                 return fb_p
-        cand_urls.append((f'https://europepmc.org/backend/ptpmcrender.fcgi?accid={pmcid}&blobtype=pdf', 'europepmc_oa_pdf'))
+            if 'fulltextxml' in (u.path or '').lower() or target.suffix.lower() == '.xml':
+                cand_urls.append((f'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id={pmcid}&retmode=xml', 'ncbi_pmc_xml'))
+        else:
+            # Try NCBI PMC OA PDF link before Europe PMC
+            try:
+                roa_p = httpx.get(
+                    'https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi',
+                    params={'id': pmcid},
+                    headers=_OA_UA, timeout=6.0, follow_redirects=True,
+                )
+                if roa_p.status_code == 200:
+                    for href in re.findall(r'format="pdf"[^>]*href="([^"]+)"', roa_p.text)[:2]:
+                        href_https = re.sub(r'^ftp://ftp\.ncbi\.nlm\.nih\.gov', 'https://ftp.ncbi.nlm.nih.gov', href)
+                        cand_urls.append((href_https, 'ncbi_pmc_oa_pdf'))
+            except Exception:
+                pass
+        if not _ebi_circuit_is_open():
+            cand_urls.append((f'https://europepmc.org/backend/ptpmcrender.fcgi?accid={pmcid}&blobtype=pdf', 'europepmc_oa_pdf'))
 
     if doi and (deadline - time.monotonic()) > 5.0:
         try:
@@ -5121,15 +5408,36 @@ def _fetch_scholarly_oa_fallback(url: str, target: Path, deadline: float, html_h
                         cand_urls.append((pu, 'openalex_oa_pdf'))
         except Exception:
             pass
+    if doi and (deadline - time.monotonic()) > 5.0:
+        try:
+            rc = httpx.get(
+                f'https://api.crossref.org/works/{urllib.parse.quote(doi, safe="")}',
+                headers=_OA_UA, timeout=6.0, follow_redirects=True,
+            )
+            if rc.status_code == 200:
+                msg = (rc.json() or {}).get('message') or {}
+                for lk in (msg.get('link') or [])[:4]:
+                    lu = lk.get('URL')
+                    if lu and isinstance(lu, str) and lu.startswith('https://'):
+                        cand_urls.append((lu, 'crossref_oa_link'))
+        except Exception:
+            pass
 
+    seen_cu = set()
     for cu, src_tag in cand_urls:
+        if cu in seen_cu:
+            continue
+        seen_cu.add(cu)
+        if _is_ebi_host(cu) and _ebi_circuit_is_open():
+            continue
         left = deadline - time.monotonic()
         if left < 3.0:
             break
         try:
             _check_public_url(cu)
             buf_oa = bytearray()
-            with _open_public_stream(cu, headers=_BROWSER_UA, timeout=min(12.0, left)) as r:
+            oa_to = _cap_epmc_timeout(min(12.0, left), httpx) if _is_ebi_host(cu) else min(12.0, left)
+            with _open_public_stream(cu, headers=_BROWSER_UA, timeout=oa_to) as r:
                 if r.status_code != 200:
                     continue
                 for ch in r.iter_bytes(65536):
@@ -5193,12 +5501,35 @@ def fetch_tool(args, budget_s=45.0):
             res_fb['note'] = note
         print(json.dumps(res_fb))
 
+    is_ebi = _is_ebi_host(args.url)
+    max_attempts = 2 if is_ebi else 3
+
+    def _try_oa_fallback() -> bool:
+        nonlocal pmc_fallback_tried
+        if pmc_fallback_tried or (deadline - time.monotonic()) <= 4.0:
+            return False
+        pmc_fallback_tried = True
+        fb_hit = _fetch_pmc_supp_fallback(pmc_id, pmc_fname or target.name, target, deadline) if pmc_id else None
+        if not fb_hit:
+            fb_hit = _fetch_scholarly_oa_fallback(args.url, target, deadline)
+        if fb_hit:
+            _emit_fallback_result(fb_hit)
+            return True
+        return False
+
     if is_pmc_instance and pmc_id:
         pmc_fallback_tried = True
         fb_hit = _fetch_pmc_supp_fallback(pmc_id, pmc_fname or target.name, target, deadline)
         if fb_hit:
             _emit_fallback_result(fb_hit)
             return
+    if is_ebi and _ebi_circuit_is_open():
+        if _try_oa_fallback():
+            return
+        raise RuntimeError(_redact_secrets(
+            f'ebi.ac.uk circuit breaker open after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures fetching {args.url}; '
+            'skipping request and falling back to alternative sources. Hint: try `bio_tools.py oa`, `bio_tools.py paper`, or `bio_tools.py assets`.'
+        ))
     attempt = 0
     content_type = ''
     hdrs = {
@@ -5206,6 +5537,13 @@ def fetch_tool(args, budget_s=45.0):
         'Accept': '*/*',
     }
     while True:
+        if is_ebi and _ebi_circuit_is_open():
+            if _try_oa_fallback():
+                return
+            raise RuntimeError(_redact_secrets(
+                f'ebi.ac.uk circuit breaker tripped after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures fetching {args.url}; '
+                'falling back to alternative sources. Hint: try `bio_tools.py oa`, `bio_tools.py paper`, or `bio_tools.py assets`.'
+            ))
         attempt += 1
         try:
             temporary.unlink(missing_ok=True)
@@ -5213,10 +5551,16 @@ def fetch_tool(args, budget_s=45.0):
             left = deadline - time.monotonic()
             if left <= 1.0:
                 raise RuntimeError(_redact_secrets(f'Deadline ({budget_s}s) exceeded fetching {args.url}'))
+            req_to = httpx.Timeout(
+                max(5.0, min(30.0, left)),
+                connect=min(6.0 if is_ebi else 15.0, max(4.0, left)),
+            )
+            if is_ebi:
+                req_to = _cap_epmc_timeout(req_to, httpx)
             with _open_public_stream(
                 args.url,
                 headers=hdrs,
-                timeout=httpx.Timeout(max(5.0, min(30.0, left)), connect=min(15.0, max(4.0, left))),
+                timeout=req_to,
             ) as response:
                 for _h in (getattr(response, 'history', None) or ()):
                     _hu = getattr(_h, 'url', None)
@@ -5228,9 +5572,20 @@ def fetch_tool(args, budget_s=45.0):
                     if urlparse(_fu_str).scheme not in ('http', 'https'):
                         raise ValueError('Redirect target must use HTTP/HTTPS public source')
                     _check_public_url(_fu_str)
-                if response.status_code in _TRANSIENT_HTTP_CODES:
-                    wait = _retry_wait_seconds(response.headers, attempt - 1, base=1.5, cap=10.0)
-                    raise _RetryStatus(response.status_code, wait)
+                status_int = int(response.status_code)
+                if is_ebi:
+                    if status_int == 503:
+                        _ebi_record_failure()
+                    elif status_int < 500:
+                        _ebi_record_success()
+                if status_int in _TRANSIENT_HTTP_CODES:
+                    wait = _retry_wait_seconds(
+                        response.headers,
+                        attempt - 1,
+                        base=0.75 if is_ebi else 1.5,
+                        cap=2.5 if is_ebi else 10.0,
+                    )
+                    raise _RetryStatus(status_int, wait)
                 response.raise_for_status()
                 content_type = response.headers.get('content-type', '')
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -5245,14 +5600,8 @@ def fetch_tool(args, budget_s=45.0):
         except httpx.HTTPStatusError as e:
             temporary.unlink(missing_ok=True)
             code = e.response.status_code if e.response is not None else '?'
-            if code in (403, 451, 503) and not pmc_fallback_tried and (deadline - time.monotonic()) > 4.0:
-                pmc_fallback_tried = True
-                fb_hit = _fetch_pmc_supp_fallback(pmc_id, pmc_fname or target.name, target, deadline) if pmc_id else None
-                if not fb_hit:
-                    fb_hit = _fetch_scholarly_oa_fallback(args.url, target, deadline)
-                if fb_hit:
-                    _emit_fallback_result(fb_hit)
-                    return
+            if code in (403, 451, 503) and _try_oa_fallback():
+                return
             _u_low = str(args.url).lower()
             if any(k in _u_low for k in ('oligocalc', 'idtdna', 'tmcalculator', 'neb.com/tools', 'primer3', 'biotools.nubic')):
                 _fb_hint = 'For offline melting-temperature calculations, use `python bio_tools.py tm <SEQ> --preset oligocalc|idt|neb-q5|all` instead of web calculators.'
@@ -5265,16 +5614,31 @@ def fetch_tool(args, budget_s=45.0):
             )) from None
         except (httpx.TimeoutException, httpx.TransportError, _RetryStatus) as e:
             temporary.unlink(missing_ok=True)
-            wait = min(e.wait, 12.0) if isinstance(e, _RetryStatus) else _retry_wait_seconds(None, attempt - 1, base=1.5, cap=8.0)
-            if attempt >= 3 or deadline - time.monotonic() < wait + 5.0:
+            is_timeout = isinstance(e, (httpx.TimeoutException, TimeoutError)) or 'timeout' in type(e).__name__.lower()
+            if is_ebi and is_timeout:
+                _ebi_record_failure()
+            circuit_tripped = is_ebi and _ebi_circuit_is_open()
+            wait = (
+                min(e.wait, 2.5 if is_ebi else 12.0)
+                if isinstance(e, _RetryStatus)
+                else _retry_wait_seconds(None, attempt - 1, base=0.75 if is_ebi else 1.5, cap=2.5 if is_ebi else 8.0)
+            )
+            if circuit_tripped or attempt >= max_attempts or deadline - time.monotonic() < wait + 5.0:
+                if (isinstance(e, _RetryStatus) and e.status == 503) or (is_ebi and (circuit_tripped or is_timeout)):
+                    if _try_oa_fallback():
+                        return
                 _u_low = str(args.url).lower()
                 _to_hint = (
                     ' Hint: use offline `python bio_tools.py tm <SEQ> --preset oligocalc|all`.'
                     if any(k in _u_low for k in ('oligocalc', 'idtdna', 'tmcalculator', 'neb.com/tools', 'primer3', 'biotools.nubic'))
                     else ' Hint: try `bio_tools.py oa`, `bio_tools.py db`, or `bio_tools.py seqfetch`.'
                 )
+                if circuit_tripped:
+                    raise RuntimeError(_redact_secrets(
+                        f'ebi.ac.uk circuit breaker tripped after {_EBI_CB_THRESHOLD} consecutive 503/timeout failures fetching {args.url} ({e}).{_to_hint}'
+                    )) from None
                 if isinstance(e, _RetryStatus):
-                    raise RuntimeError(_redact_secrets(f'{args.url} answered HTTP {str(e)[5:]} after {attempt} attempts.{_to_hint}')) from None
+                    raise RuntimeError(_redact_secrets(f'{args.url} answered HTTP {e.status} after {attempt} attempts.{_to_hint}')) from None
                 raise RuntimeError(_redact_secrets(f'Network/proxy error fetching {args.url} after {attempt} attempts: {type(e).__name__}: {e}.{_to_hint}')) from None
             time.sleep(wait)
         except BaseException:
@@ -5703,7 +6067,7 @@ def _fetch_xml_dual(pmcid, timeout=14, try_epmc=True, max_timeout=None, deadline
     fast_mode = (max_timeout is not None) or (timeout <= 10)
 
     race_tasks = []
-    if try_epmc:
+    if try_epmc and not _ebi_circuit_is_open():
         eff_epmc = _clamp_timeout(epmc_to, deadline)
         if eff_epmc is not None:
             def _try_ep():
@@ -6361,7 +6725,7 @@ def oa_tool(args, budget_s: float = 75.0):
     try:
         if ' ' in ident and not re.match(r'^(PMC\d+|10\.\d{4,5}/|doi:|https?://)', ident, re.I):
             resolved = None
-            if _clamp_timeout(10.0, deadline) is not None:
+            if not _ebi_circuit_is_open() and _clamp_timeout(10.0, deadline) is not None:
                 try:
                     qtitle = re.sub(r'["\'()\[\]:*?]+', ' ', ident)[:160]
                     j = _epmc_get('/search', {'query': f'TITLE:"{qtitle}"', 'format': 'json', 'resultType': 'core', 'pageSize': 3}, timeout=10, retries=0, deadline=deadline)
@@ -6380,6 +6744,12 @@ def oa_tool(args, budget_s: float = 75.0):
                         resolved = r['pmcid']; break
                     if r.get('doi') and not resolved:
                         resolved = r['doi']
+            cr_to = _clamp_timeout(10.0, deadline)
+            if not resolved and cr_to is not None:
+                cr_rows = _crossref_search(ident.split()[:8], n=3, timeout=cr_to, retries=1)
+                for r in cr_rows:
+                    if r.get('doi'):
+                        resolved = r['doi']; break
             if not resolved and _clamp_timeout(14.0, deadline) is not None:
                 try:
                     fb_title = resolve_preprint_fallback(title=ident, timeout=14.0, deadline=deadline)
@@ -6600,11 +6970,11 @@ def _fetch_jats_xml(pmcid, deadline=None, skip_epmc=False):
     import re
     num = re.sub(r'^PMC', '', str(pmcid), flags=re.I)
     xml = None
-    if not skip_epmc:
+    if not skip_epmc and not _ebi_circuit_is_open():
         epmc_to = _clamp_timeout(12.0, deadline)
         if epmc_to is not None:
             try:
-                r = _http_request_retry('GET', f'{_EPMC}/{pmcid}/fullTextXML', headers={'User-Agent': _UA['User-Agent']}, timeout=epmc_to, retries=1, budget_s=epmc_to + 1.0)
+                r = _http_request_retry('GET', f'{_EPMC}/{pmcid}/fullTextXML', headers={'User-Agent': _UA['User-Agent']}, timeout=epmc_to, retries=1, budget_s=epmc_to + 1.0, fast_fail=True)
                 if r.status_code == 200 and '<article' in r.text[:2000]:
                     xml = r.text
             except Exception:
@@ -6866,7 +7236,9 @@ def assets_tool(args, budget_s: float = 75.0):
         q = f'PMCID:{pmcid}' if pmcid else (f'EXT_ID:{pmid}' if pmid else f'DOI:"{doi}"')
         epmc_dl = min(deadline, time.monotonic() + 10.0)
         epmc_to = _clamp_timeout(10.0, epmc_dl, reserve=0.5, min_to=2.0)
-        if epmc_to is not None:
+        if _ebi_circuit_is_open():
+            epmc_failed = True
+        elif epmc_to is not None:
             try:
                 j = _epmc_get('/search', {'query': q, 'format': 'json', 'resultType': 'core', 'pageSize': 1}, timeout=epmc_to, retries=0, deadline=epmc_dl)
                 res = ((j or {}).get('resultList') or {}).get('result') or []
@@ -10652,8 +11024,39 @@ def clonesim_tool(args):
         out['diagnostic_summary'] = diag_summary
         if args.save_out:
             target, note = _ws_target(args.save_out)
-            target.write_text(f'>{final_frag.name} len={len(final_frag.seq)} circular={final_frag.circular}\n{final_frag.seq}\n')
-            out['saved_fasta'] = target.name
+            ext_low = target.suffix.lower()
+            if ext_low in ('.gb', '.gbk', '.gbff', '.genbank'):
+                import datetime as _dt
+                from Bio import SeqIO as _SeqIO
+                from Bio.SeqRecord import SeqRecord as _SeqRecord
+                locus_name = re.sub(r'[^A-Za-z0-9_]+', '_', str(final_frag.name or 'assembled')).strip('_')[:16] or 'assembled'
+                gb_rec = _SeqRecord(
+                    Seq(final_frag.seq),
+                    id=locus_name,
+                    name=locus_name,
+                    description=f'{final_frag.name} len={len(final_frag.seq)} circular={final_frag.circular}',
+                    annotations={
+                        'molecule_type': 'DNA',
+                        'topology': 'circular' if final_frag.circular else 'linear',
+                        'data_file_division': 'SYN',
+                        'date': _dt.date.today().strftime('%d-%b-%Y').upper(),
+                    },
+                )
+                with target.open('w', encoding='utf-8') as _fh:
+                    _SeqIO.write([gb_rec], _fh, 'genbank')
+                out['saved_genbank'] = target.name
+                out['saved_file'] = target.name
+                out['saved_format'] = 'genbank'
+            else:
+                target.write_text(
+                    f'>{final_frag.name} len={len(final_frag.seq)} circular={final_frag.circular}\n{final_frag.seq}\n',
+                    encoding='utf-8',
+                )
+                out['saved_fasta'] = target.name
+                out['saved_file'] = target.name
+                out['saved_format'] = 'fasta'
+            if note:
+                out['save_note'] = note
     elif errors:
         out['diagnostic_summary'] = {
             'status': 'FAIL',
@@ -11608,10 +12011,10 @@ def oligo_tool(args):
 
 def _pdffig_fitz():
     try:
-        import pymupdf as _fitz
+        import pymupdf as fitz
     except ImportError:
-        import fitz as _fitz
-    return _fitz
+        import fitz
+    return fitz
 
 _CAPTION_RE = re.compile(
     r"^\s*"
@@ -18789,10 +19192,24 @@ def _safe_flank(flank_len: int, site: str) -> str:
     return f
 
 
+_GOLDENGATE_VALID_FLAGS = (
+    'Usage: python bio_tools.py goldengate <vector> <insert1> [insert2 ...] '
+    '[--enzyme BsaI|BsmBI|Esp3I|BbsI] [--insert-at POS|START..END|ENZYME] [--replace-feature NAME] '
+    '[--domesticate] [--flank 6] [--target-tm 60.0] [--circular] [--check-orf SPEC] [--check-gene NAME] '
+    '[--save-out FILE(.gb|.fa)] [--allow-multirecord] [--json]'
+)
+
+
 def goldengate_tool(args):
     """Deterministic Golden Gate (Type IIS) primer & domestication designer auto-verified with clonesim."""
     inserts = list(getattr(args, 'inserts', None) or [])
     if not inserts:
+        vec_arg = str(getattr(args, 'vector', '') or '').strip()
+        if vec_arg.lower().endswith(('.gb', '.gbk', '.gbff', '.genbank', '.fa', '.fasta', '.fna')):
+            raise ValueError(
+                f'goldengate requires at least one insert file after vector "{vec_arg}" '
+                f'(or pass a <protocol> file/expression to simulate). {_GOLDENGATE_VALID_FLAGS}'
+            )
         return clonesim_tool(argparse.Namespace(
             protocol=args.vector,
             check_orf=getattr(args, 'check_orf', []),
@@ -18808,7 +19225,10 @@ def goldengate_tool(args):
     spacer_len = max(0, int(enz.fst5) - len(site))
     oh_len = abs(int(enz.ovhg))
     if oh_len != 4 or enz.fst5 < len(site):
-        raise ValueError(f'Enzyme {enz} (site={site}, fst5={enz.fst5}, ovhg={enz.ovhg}) is not a standard 4-nt 5-prime overhang Type IIS enzyme (e.g. BsaI, BsmBI, Esp3I, BbsI).')
+        raise ValueError(
+            f'Enzyme {enz} (site={site}, fst5={enz.fst5}, ovhg={enz.ovhg}) is not a standard 4-nt 5-prime overhang '
+            f'Type IIS enzyme (e.g. BsaI, BsmBI, Esp3I, BbsI). {_GOLDENGATE_VALID_FLAGS}'
+        )
     spacer_f = 'A' * spacer_len
     spacer_r = 'T' * spacer_len
     flank_len = max(4, min(8, int(getattr(args, 'flank', 6) or 6)))
@@ -20075,27 +20495,37 @@ def measure_tool(args):
 
     print(json.dumps(out, indent=2))
 
+class _BioArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        extra = ''
+        if self.prog.endswith(' goldengate'):
+            extra = '\n' + _GOLDENGATE_VALID_FLAGS
+        sys.stderr.write(f'{self.prog}: error: {message}{extra}\n')
+        self.exit(2)
+
+
 def main():
-    p=argparse.ArgumentParser(prog='bio_tools.py', description='Unified scientific bioinformatics, literature, database, cloning, and visual-QA toolkit')
+    p=_BioArgumentParser(prog='bio_tools.py', description='Unified scientific bioinformatics, literature, database, cloning, and visual-QA toolkit')
     sub=p.add_subparsers(dest='action',required=False)
     c=sub.add_parser('text',help='extract PDF text (--page/--count, --grep across ALL pages, or --all --output file.txt)');c.add_argument('file');c.add_argument('--page',type=int,default=1);c.add_argument('--count',type=int,default=1);c.add_argument('--grep','--query','--search',dest='grep',default=None,help='case-insensitive regex across ALL pages');c.add_argument('--max-hits','--limit',dest='max_hits',type=int,default=60,help='max grep hit snippets to display (default 60)');c.add_argument('--all',action='store_true',help='extract all pages as plain text');c.add_argument('--output','--out','--save','-o',dest='output',default=None,help='write plain text to workspace file')
     c=sub.add_parser('render',help='render PDF pages to PNG');c.add_argument('file');c.add_argument('--page',type=int,default=1);c.add_argument('--count',type=int,default=1);c.add_argument('--dpi',type=int,default=None,help='optional render DPI (e.g. 200 or 300)');c.add_argument('--out','--output','-o',dest='output',default=None,help='optional output PNG path inside workspace');c.add_argument('--outdir','--out-dir',dest='out_dir',default=None,help='optional output directory inside workspace')
     c=sub.add_parser('pdffig',help='index PDF figures, render auto-cropped 300-DPI PNGs, and extract embedded images');pfs=c.add_subparsers(dest='pdffig_cmd',required=True)
-    pf1=pfs.add_parser('index',help='scan PDF pages for Figure/Table captions and visual blocks');pf1.add_argument('pdf');pf1.add_argument('--pages',default=None);pf1.add_argument('--format',choices=('json','table'),default='table')
+    pf1=pfs.add_parser('index',help='scan PDF pages for Figure/Table captions and visual blocks');pf1.add_argument('pdf');pf1.add_argument('--pages',default=None);pf1.add_argument('--format',choices=('json','table'),default='table');pf1.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
     pf2=pfs.add_parser('render',help='render auto-cropped figure region or page at 300 DPI');pf2.add_argument('pdf');pf2.add_argument('--label',default=None);pf2.add_argument('--page',type=int,default=None);pf2.add_argument('--dpi',type=int,default=300);pf2.add_argument('--out','--output','-o',dest='out',default=None);pf2.add_argument('--outdir','--out-dir',dest='out_dir',default=None,help='output directory inside workspace (auto-names PNG inside it)');pf2.add_argument('--margin',type=float,default=20.0);pf2.add_argument('--full-page',dest='full_page',action='store_true')
     pf3=pfs.add_parser('extract-images',help='extract embedded raster images from PDF pages');pf3.add_argument('pdf');pf3.add_argument('--page',type=int,default=None);pf3.add_argument('--out-dir',dest='out_dir',required=True);pf3.add_argument('--min-size',dest='min_size',type=int,default=16)
     c=sub.add_parser('table',help='inspect/grep tables in .xlsx, .xlsb, .xls, .csv, .tsv, .docx, .pdf, or .zip');c.add_argument('file');c.add_argument('--sheet',default=None);c.add_argument('--grep',default=None);c.add_argument('--page',type=int,default=None);c.add_argument('--rows',type=int,default=40)
     c=sub.add_parser('assets',help='discover JATS tables/supplements, PLOS/PMC-OA links, Elsevier/Cell CDN figures & mmc*, and OpenAlex OA PDFs for a DOI/PMCID/PMID');c.add_argument('ident');c.add_argument('--download-xml',dest='download_xml',default=None);c.add_argument('--download-supp','--with-supplements',dest='download_supp',action='store_true',help='auto-download discovered supplement files into workspace');c.add_argument('--out-dir','--outdir',dest='out_dir',default=None)
     c=sub.add_parser('fetch',help='download an HTTPS file into the workspace (auto-detects file type, OA 403/stub fallback, optional --extract)');c.add_argument('url');c.add_argument('-o','--out','--output','--save',dest='output',default=None,help='output file path inside the workspace (default: derived from URL)');c.add_argument('--extract',action='store_true',help='automatically extract downloaded .zip archives into workspace')
     c=sub.add_parser('grid',help='overlay a labelled coordinate grid on an image (writes <name>-grid.png; pass --box to crop+grid)');c.add_argument('image');c.add_argument('--step',type=int,default=0);c.add_argument('--box',default=None,help='optional crop box x0,y0,x1,y1 (delegates to zoom --box ... --grid)');c.add_argument('--out','--output','-o',dest='out',default=None,help='optional output PNG name inside the workspace')
-    c=sub.add_parser('pcr',help='in-silico PCR: where each primer binds (both strands), products, optional CDS coverage');c.add_argument('template');c.add_argument('forward');c.add_argument('reverse');c.add_argument('--gene',default=None,help='GenBank gene name or locus_tag to check CDS coverage');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true',help='force linear topology even if GenBank topology is circular')
-    c=sub.add_parser('digest',help='restriction digest with Bio.Restriction (auto-detects GenBank circular topology; use --circular/--linear to override)');c.add_argument('file',nargs='?');c.add_argument('--sequence',default=None);c.add_argument('--enzymes',required=True,help='comma-separated, e.g. EcoRI,HindIII');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true',help='force linear topology even if GenBank topology is circular')
-    c=sub.add_parser('primercheck',help='comprehensive primer QC: 3-prime core binding (incl. tailed primers & circular), off-target hits, primer3 Tm/hairpin/dimer, amplicon sliding-window GC, internal enzyme sites');c.add_argument('template');c.add_argument('forward');c.add_argument('reverse');c.add_argument('--circular',action='store_true');c.add_argument('--enzyme',default=None,help='comma-separated enzymes to check for internal sites & 5-prime flanks, e.g. EcoRI,HindIII or BsaI');c.add_argument('--win-gc',dest='win_gc',type=int,default=30,help='sliding GC window length (default 30)');c.add_argument('--gene',default=None,help='GenBank gene name or locus_tag to check CDS coverage');c.add_argument('--min-core',dest='min_core',type=int,default=15,help='minimum 3-prime annealing core length (default 15)')
-    c=sub.add_parser('clonesim',help='in-silico cloning simulator for <protocol> expressions (pcr, enzyme_cut, gibson, goldengate, restriction_assemble): checks syntax hygiene, overhangs, overlaps, leftover Type IIS sites, circularity, and ORF integrity');c.add_argument('protocol',help='path to file containing <protocol>...</protocol>, "-" for stdin, or raw expression');c.add_argument('--check-orf',dest='check_orf',action='append',default=[],help='optional reference ORF to verify intactness: file:start-end[:rev]');c.add_argument('--check-gene',dest='check_gene',default=None,help='optional gene/CDS label to highlight in audit');c.add_argument('--save-out','--out','--output','--save',dest='save_out',default=None,help='optional FASTA output filename for assembled construct');c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true',help='allow prototyping on record 1 of multi-record FASTA/GB files');c.add_argument('--circular',action='store_true',help='treat input FASTA/raw sequence files without topology metadata as circular');c.add_argument('--verify-product',dest='verify_product',action='store_true',help='include primer QC summary (Tm/hairpin/dimer) in output')
-    c=sub.add_parser('gibson',help='deterministic 2-to-N fragment Gibson assembly primer designer auto-verified with clonesim (or pass 1 protocol arg to simulate)');c.add_argument('vector',help='vector FASTA/GB file (or protocol file/expr when inserts omitted)');c.add_argument('inserts',nargs='*',default=[],help='one or more insert FASTA/GB files');c.add_argument('--insert-at',dest='insert_at',default=None,help='1-based POS, START..END replacement range, or restriction enzyme(s)');c.add_argument('--replace-feature',dest='replace_feature',default=None,help='GenBank feature label to replace in vector');c.add_argument('--overlap',type=int,default=25,help='homology overlap bp (20..30, default 25)');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None);c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true');c.add_argument('--verify-product',dest='verify_product',action='store_true');c.add_argument('--frame',action='store_true',help='audit reading-frame continuity and premature stop codons across insert junctions');c.add_argument('--cds',default=None,help='optional CDS/gene name to audit reading frame across assembly');c.add_argument('--orientations',default=None,help='comma-separated insert orientations e.g. +,-');c.add_argument('--linearize-enzyme','--vector-cut',dest='linearize_enzyme',default=None,help='optional restriction enzyme(s) to linearize vector via enzyme_cut instead of inverse PCR')
-    c=sub.add_parser('rclone',help='deterministic restriction-cloning primer designer auto-verified with clonesim');c.add_argument('vector',help='vector FASTA/GB file');c.add_argument('insert',help='insert FASTA/GB file');c.add_argument('--enzymes',default=None,help='comma-separated unique directional enzymes e.g. EcoRI,BamHI (default: auto-select MCS pair)');c.add_argument('--auto-mcs',dest='auto_mcs',action='store_true',help='automatically choose compatible unique MCS enzymes');c.add_argument('--flank',type=int,default=6,help='5-prime protective clamp bp (default 6)');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--remove-stop',dest='remove_stop',action='store_true',help='trim terminal stop codon before reverse primer');c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None)
-    c=sub.add_parser('seqmap',help='inspect plasmid/sequence features, unique cutters, MCS window, and insert compatibility');c.add_argument('file',help='FASTA/GenBank file');c.add_argument('--insert',default=None,help='optional insert FASTA/GB to check internal cut sites');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true')
-    c=sub.add_parser('goldengate',help='deterministic Golden Gate (Type IIS) designer with --domesticate, auto-verified with clonesim (or pass 1 protocol arg to simulate)');c.add_argument('vector',help='vector FASTA/GB file (or protocol file/expr when inserts omitted)');c.add_argument('inserts',nargs='*',default=[],help='one or more insert FASTA/GB files');c.add_argument('--enzyme','--enzymes',dest='enzyme',default='BsaI',help='Type IIS enzyme (BsaI, BsmBI, Esp3I, BbsI; default BsaI)');c.add_argument('--flank',type=int,default=6,help='5-prime protective clamp bp (4..8, default 6)');c.add_argument('--insert-at',dest='insert_at',default=None,help='1-based POS, START..END replacement range, or enzyme');c.add_argument('--replace-feature',dest='replace_feature',default=None,help='GenBank feature label to replace in vector');c.add_argument('--domesticate',action='store_true',help='automatically split and silently remove internal Type IIS recognition sites');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None);c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true')
+    c=sub.add_parser('pcr',help='in-silico PCR: where each primer binds (both strands), products, optional CDS coverage');c.add_argument('template');c.add_argument('forward');c.add_argument('reverse');c.add_argument('--gene',default=None,help='GenBank gene name or locus_tag to check CDS coverage');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true',help='force linear topology even if GenBank topology is circular');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('digest',help='restriction digest with Bio.Restriction (auto-detects GenBank circular topology; use --circular/--linear to override)');c.add_argument('file',nargs='?');c.add_argument('--sequence',default=None);c.add_argument('--enzymes',required=True,help='comma-separated, e.g. EcoRI,HindIII');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true',help='force linear topology even if GenBank topology is circular');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('primercheck',help='comprehensive primer QC: 3-prime core binding (incl. tailed primers & circular), off-target hits, primer3 Tm/hairpin/dimer, amplicon sliding-window GC, internal enzyme sites');c.add_argument('template');c.add_argument('forward');c.add_argument('reverse');c.add_argument('--circular',action='store_true');c.add_argument('--enzyme',default=None,help='comma-separated enzymes to check for internal sites & 5-prime flanks, e.g. EcoRI,HindIII or BsaI');c.add_argument('--win-gc',dest='win_gc',type=int,default=30,help='sliding GC window length (default 30)');c.add_argument('--gene',default=None,help='GenBank gene name or locus_tag to check CDS coverage');c.add_argument('--min-core',dest='min_core',type=int,default=15,help='minimum 3-prime annealing core length (default 15)');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('clonesim',help='in-silico cloning simulator for <protocol> expressions (pcr, enzyme_cut, gibson, goldengate, restriction_assemble): checks syntax hygiene, overhangs, overlaps, leftover Type IIS sites, circularity, and ORF integrity');c.add_argument('protocol',help='path to file containing <protocol>...</protocol>, "-" for stdin, or raw expression');c.add_argument('--check-orf',dest='check_orf',action='append',default=[],help='optional reference ORF to verify intactness: file:start-end[:rev]');c.add_argument('--check-gene',dest='check_gene',default=None,help='optional gene/CDS label to highlight in audit');c.add_argument('--save-out','--out','--output','--save',dest='save_out',default=None,help='optional output filename (.gb/.gbk for GenBank, .fa/.fasta for FASTA) for assembled construct');c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true',help='allow prototyping on record 1 of multi-record FASTA/GB files');c.add_argument('--circular',action='store_true',help='treat input FASTA/raw sequence files without topology metadata as circular');c.add_argument('--verify-product',dest='verify_product',action='store_true',help='include primer QC summary (Tm/hairpin/dimer) in output');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout (warnings/logs sent to stderr)')
+    c=sub.add_parser('gibson',help='deterministic 2-to-N fragment Gibson assembly primer designer auto-verified with clonesim (or pass 1 protocol arg to simulate)');c.add_argument('vector',help='vector FASTA/GB file (or protocol file/expr when inserts omitted)');c.add_argument('inserts',nargs='*',default=[],help='one or more insert FASTA/GB files');c.add_argument('--insert-at',dest='insert_at',default=None,help='1-based POS, START..END replacement range, or restriction enzyme(s)');c.add_argument('--replace-feature',dest='replace_feature',default=None,help='GenBank feature label to replace in vector');c.add_argument('--overlap',type=int,default=25,help='homology overlap bp (20..30, default 25)');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None);c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true');c.add_argument('--verify-product',dest='verify_product',action='store_true');c.add_argument('--frame',action='store_true',help='audit reading-frame continuity and premature stop codons across insert junctions');c.add_argument('--cds',default=None,help='optional CDS/gene name to audit reading frame across assembly');c.add_argument('--orientations',default=None,help='comma-separated insert orientations e.g. +,-');c.add_argument('--linearize-enzyme','--vector-cut',dest='linearize_enzyme',default=None,help='optional restriction enzyme(s) to linearize vector via enzyme_cut instead of inverse PCR');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('rclone',help='deterministic restriction-cloning primer designer auto-verified with clonesim');c.add_argument('vector',help='vector FASTA/GB file');c.add_argument('insert',help='insert FASTA/GB file');c.add_argument('--enzymes',default=None,help='comma-separated unique directional enzymes e.g. EcoRI,BamHI (default: auto-select MCS pair)');c.add_argument('--auto-mcs',dest='auto_mcs',action='store_true',help='automatically choose compatible unique MCS enzymes');c.add_argument('--flank',type=int,default=6,help='5-prime protective clamp bp (default 6)');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--remove-stop',dest='remove_stop',action='store_true',help='trim terminal stop codon before reverse primer');c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None);c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('seqmap',help='inspect plasmid/sequence features, unique cutters, MCS window, and insert compatibility');c.add_argument('file',help='FASTA/GenBank file');c.add_argument('--insert',default=None,help='optional insert FASTA/GB to check internal cut sites');c.add_argument('--circular',action='store_true');c.add_argument('--linear',action='store_true');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('goldengate',help='deterministic Golden Gate (Type IIS) designer with --domesticate, auto-verified with clonesim (or pass 1 protocol arg to simulate)');c.add_argument('vector',help='vector FASTA/GB file (or protocol file/expr when inserts omitted)');c.add_argument('inserts',nargs='*',default=[],help='one or more insert FASTA/GB files');c.add_argument('--enzyme','--enzymes',dest='enzyme',default='BsaI',help='Type IIS enzyme (BsaI, BsmBI, Esp3I, BbsI; default BsaI)');c.add_argument('--flank',type=int,default=6,help='5-prime protective clamp bp (4..8, default 6)');c.add_argument('--insert-at',dest='insert_at',default=None,help='1-based POS, START..END replacement range, or enzyme');c.add_argument('--replace-feature',dest='replace_feature',default=None,help='GenBank feature label to replace in vector');c.add_argument('--domesticate',action='store_true',help='automatically split and silently remove internal Type IIS recognition sites');c.add_argument('--target-tm',dest='target_tm',type=float,default=60.0);c.add_argument('--circular',action='store_true');c.add_argument('--check-orf',dest='check_orf',action='append',default=[]);c.add_argument('--check-gene',dest='check_gene',default=None);c.add_argument('--save-out','--out','--output','--save','-o',dest='save_out',default=None);c.add_argument('--allow-multirecord',dest='allow_multirecord',action='store_true');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
     c=sub.add_parser('inspect',help='pure-Python magic-byte file type detector + archive/document inspector (.zip/.gz/.tar/.docx/.xlsx/.pdf/text/seq)');c.add_argument('file',help='workspace file or directory to inspect');c.add_argument('--extract-dir','--out','--output','-o',dest='extract_dir',default=None,help='optional workspace directory to extract .zip contents into')
     c=sub.add_parser('measure',help='calibrated pixel-to-value bar/error-bar/line/peak/ruler plot digitizer');c.add_argument('image');c.add_argument('--box',default=None,help='x0,y0,x1,y1 in pixels or 0-1 fractions');c.add_argument('--x-ticks',dest='x_ticks',default=None,help='comma-separated px:val calibration ticks e.g. 100:0,500:10');c.add_argument('--y-ticks',dest='y_ticks',default=None,help='comma-separated py:val calibration ticks e.g. 400:0,100:100');c.add_argument('--x-scale',dest='x_scale',choices=('linear','log10'),default='linear');c.add_argument('--y-scale',dest='y_scale',choices=('linear','log10'),default='linear');c.add_argument('--mode',choices=('bar','line','peak','ruler'),default='bar');c.add_argument('--points',default=None,help='semicolon-separated x,y pixel points for ruler readout');c.add_argument('--auto-axes',dest='auto_axes',action='store_true',help='automatically detect plot axis spines and tick pixel coordinates');c.add_argument('--out','--output','-o',dest='out',default=None,help='optional calibration overlay PNG path inside workspace')
     c=sub.add_parser('biocalc',help='deterministic quantitative calculators: enzyme kinetics, evolutionary distances, and sequence complexity');bcs=c.add_subparsers(dest='biocalc_cmd',required=True)
@@ -20109,13 +20539,13 @@ def main():
     c=sub.add_parser('oligo',help='deterministic primer & antisense oligo designer (pcr-cds, pcr-amplicon, antisense)');c.add_argument('oligo_mode',choices=['pcr-cds','pcr-amplicon','antisense']);c.add_argument('record',nargs='?',default=None);c.add_argument('--from-prompt','--prompt',dest='from_prompt',action='store_true');c.add_argument('--gene',default=None);c.add_argument('--organism',default=None);c.add_argument('--min-len',type=int,default=None,help='min length (default 200 for pcr-amplicon, 18 for antisense)');c.add_argument('--max-len',type=int,default=None,help='max length (default 300 for pcr-amplicon, 30 for antisense)');c.add_argument('--gc-window',type=int,default=30);c.add_argument('--max-window-gc',type=float,default=65.0);c.add_argument('--target-tm',type=float,default=60.0);c.add_argument('--min-primer-len',type=int,default=18);c.add_argument('--max-primer-len',type=int,default=30);c.add_argument('--max-flank',type=int,default=60);c.add_argument('--save','--out','--output','-o',dest='save',default=None)
     c=sub.add_parser('plasmid',help='resolve canonical cloning vectors (45+ built-in + Addgene/SnapGene/ENA/NCBI), with optional --map feature/MCS summary');c.add_argument('query',help='vector name, NCBI accession, or numeric Addgene ID');c.add_argument('--out','--save','--output','-o',dest='out',default=None,help='save single-record GenBank file to workspace');c.add_argument('--max','--limit','--retmax',dest='max',type=int,default=5,help='max NCBI Nucleotide hits to list (default 5)');c.add_argument('--map',action='store_true',help='include plasmid feature, unique-cutter, and MCS cluster map in output')
     c=sub.add_parser('seqfetch',help='fetch sequence records by accession, symbol+organism/strain, or genomic region (NCBI Datasets v2 / E-utils / ENA / Ensembl / UCSC)');c.add_argument('query',nargs='?',default=None,help='accession (NM_, NC_, NP_, ENST..., P04637, GCF_...) or gene symbol');c.add_argument('--gene','--query','--term','--search',dest='gene',default=None,help='gene symbol or query (alias for positional query)');c.add_argument('--organism','--species','--strain',dest='organism',default=None,help='organism or strain name');c.add_argument('--region',default=None,help='coordinate range, e.g. chr17:7668402-7687550 or NC_000913.3:100-500');c.add_argument('--assembly',default=None,help='genome assembly (GRCh38, GRCh37, GRCm39/mm39, mm10, mRatBN7.2/rn7, sacCer3, dm6, ce11, GRCz11, etc.)');c.add_argument('--strand',default='+',help='strand (+ or -)');c.add_argument('--format',choices=('gbwithparts','fasta','gb'),default='gbwithparts',help='output format (default gbwithparts)');c.add_argument('--scope',choices=('auto','cds','mrna','genomic','plasmid'),default='auto',help='target molecule scope (cds/mrna fetches canonical MANE Select transcript; plasmid routes to plasmid tool)');c.add_argument('--db',default=None,help='optional NCBI database (nuccore, protein)');c.add_argument('--flank',type=int,default=0,help='flanking bases around gene/region');c.add_argument('--slice-gene',dest='slice_gene',action='store_true',help='when Nuccore fallback downloads an annotated GenBank record, slice the matched gene interval (+ --flank) on the top strand');c.add_argument('--max','--limit','--retmax',dest='max',type=int,default=8,help='max ranked candidates to show');c.add_argument('--out','--save','--output','-o',dest='out',default=None,help='save fetched record to workspace file')
-    c=sub.add_parser('seqstats',help='complete Tm engine (OligoCalc Kibbe 2007, NEB/IDT/Primer3 presets, DNA/RNA/RNA-DNA, mismatch, DMSO/formamide), anhydrous & 5-prime-P MW, GC%%, sliding-window GC SD, KD hydropathy, codon usage/RSCU/CAI, and MSA entropy/conservation');c.add_argument('input',nargs='?',default=None,help='optional sequence string or file path');c.add_argument('--seq',default=None,help='inline nucleotide or protein sequence');c.add_argument('--file',default=None,help='FASTA/GenBank/raw sequence or MSA file');c.add_argument('--type',choices=('auto','dna','rna','protein'),default='auto',help='sequence type (default auto)');c.add_argument('--na',type=float,default=None,help='monovalent cation [Na+] in mM (default 50.0, or preset default)');c.add_argument('--mg',type=float,default=None,help='divalent cation [Mg2+] in mM (default 0.0, or preset default)');c.add_argument('--dntp',type=float,default=None,help='[dNTPs] in mM (default 0.0, or preset default)');c.add_argument('--oligo',type=float,default=None,help='oligo concentration in nM (default 250.0, or preset default e.g. 50.0 for oligocalc)');c.add_argument('--preset',choices=('default','oligocalc','neb','neb-q5','neb-phusion','neb-taq','idt','primer3','biopython','all'),default=None,help='published thermodynamic preset (oligocalc=Kibbe 2007, neb/neb-q5/neb-taq/neb-phusion, idt, primer3, all)');c.add_argument('--complement','--c-seq',dest='complement',default=None,help='complementary strand for mismatch/dangling-end Tm calculation');c.add_argument('--dmso',type=float,default=0.0,help='DMSO %% (v/v) for chem_correction');c.add_argument('--formamide',type=float,default=0.0,help='formamide %% (v/v) for chem_correction');c.add_argument('--equimolar',action='store_true',help='report equimolar duplex (dnac1=dnac2=oligo/2) as headline NN Tm');c.add_argument('--rna-dna',dest='rna_dna',action='store_true',help='compute RNA-DNA hybrid Tm (R_DNA_NN1)');c.add_argument('--window',type=int,default=50,help='sliding GC window size (default 50)');c.add_argument('--kd-window',dest='kd_window',type=int,default=19,help='Kyte-Doolittle protein sliding window size (default 19)');c.add_argument('--codon-usage',dest='codon_usage',nargs='?',const='ecoli',default=None,help='include full RSCU/GC3/CAI codon usage stats (optional species: human, ecoli, mouse, yeast)');c.add_argument('--complexity',action='store_true',help='include DUST/linguistic/Shannon/LZ sequence complexity metrics');c.add_argument('--msa',action='store_true',help='compute gap-excluded MSA column Shannon entropy & conservation');c.add_argument('--col',type=int,default=None,help='optional 1-based MSA column number to inspect')
-    c=sub.add_parser('tm',help='offline oligonucleotide melting temperature (Tm) calculator alias for seqstats (--preset all by default: OligoCalc Kibbe 2007, IDT, NEB, Primer3)');c.add_argument('input',nargs='?',default=None,help='oligonucleotide sequence or FASTA/GenBank file path');c.add_argument('--seq',default=None,help='inline nucleotide sequence');c.add_argument('--file',default=None,help='FASTA/GenBank/raw sequence file');c.add_argument('--type',choices=('auto','dna','rna'),default='auto');c.add_argument('--na',type=float,default=None,help='[Na+] in mM');c.add_argument('--mg',type=float,default=None,help='[Mg2+] in mM');c.add_argument('--dntp',type=float,default=None,help='[dNTPs] in mM');c.add_argument('--oligo',type=float,default=None,help='oligo concentration in nM');c.add_argument('--preset',choices=('default','oligocalc','neb','neb-q5','neb-phusion','neb-taq','idt','primer3','biopython','all'),default='all',help='thermodynamic preset (default: all)');c.add_argument('--complement','--c-seq',dest='complement',default=None);c.add_argument('--dmso',type=float,default=0.0);c.add_argument('--formamide',type=float,default=0.0);c.add_argument('--equimolar',action='store_true');c.add_argument('--rna-dna',dest='rna_dna',action='store_true')
+    c=sub.add_parser('seqstats',help='complete Tm engine (OligoCalc Kibbe 2007, NEB/IDT/Primer3 presets, DNA/RNA/RNA-DNA, mismatch, DMSO/formamide), anhydrous & 5-prime-P MW, GC%%, sliding-window GC SD, KD hydropathy, codon usage/RSCU/CAI, and MSA entropy/conservation');c.add_argument('input',nargs='?',default=None,help='optional sequence string or file path');c.add_argument('--seq',default=None,help='inline nucleotide or protein sequence');c.add_argument('--file',default=None,help='FASTA/GenBank/raw sequence or MSA file');c.add_argument('--type',choices=('auto','dna','rna','protein'),default='auto',help='sequence type (default auto)');c.add_argument('--na',type=float,default=None,help='monovalent cation [Na+] in mM (default 50.0, or preset default)');c.add_argument('--mg',type=float,default=None,help='divalent cation [Mg2+] in mM (default 0.0, or preset default)');c.add_argument('--dntp',type=float,default=None,help='[dNTPs] in mM (default 0.0, or preset default)');c.add_argument('--oligo',type=float,default=None,help='oligo concentration in nM (default 250.0, or preset default e.g. 50.0 for oligocalc)');c.add_argument('--preset',choices=('default','oligocalc','neb','neb-q5','neb-phusion','neb-taq','idt','primer3','biopython','all'),default=None,help='published thermodynamic preset (oligocalc=Kibbe 2007, neb/neb-q5/neb-taq/neb-phusion, idt, primer3, all)');c.add_argument('--complement','--c-seq',dest='complement',default=None,help='complementary strand for mismatch/dangling-end Tm calculation');c.add_argument('--dmso',type=float,default=0.0,help='DMSO %% (v/v) for chem_correction');c.add_argument('--formamide',type=float,default=0.0,help='formamide %% (v/v) for chem_correction');c.add_argument('--equimolar',action='store_true',help='report equimolar duplex (dnac1=dnac2=oligo/2) as headline NN Tm');c.add_argument('--rna-dna',dest='rna_dna',action='store_true',help='compute RNA-DNA hybrid Tm (R_DNA_NN1)');c.add_argument('--window',type=int,default=50,help='sliding GC window size (default 50)');c.add_argument('--kd-window',dest='kd_window',type=int,default=19,help='Kyte-Doolittle protein sliding window size (default 19)');c.add_argument('--codon-usage',dest='codon_usage',nargs='?',const='ecoli',default=None,help='include full RSCU/GC3/CAI codon usage stats (optional species: human, ecoli, mouse, yeast)');c.add_argument('--complexity',action='store_true',help='include DUST/linguistic/Shannon/LZ sequence complexity metrics');c.add_argument('--msa',action='store_true',help='compute gap-excluded MSA column Shannon entropy & conservation');c.add_argument('--col',type=int,default=None,help='optional 1-based MSA column number to inspect');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c=sub.add_parser('tm',help='offline oligonucleotide melting temperature (Tm) calculator alias for seqstats (--preset all by default: OligoCalc Kibbe 2007, IDT, NEB, Primer3)');c.add_argument('input',nargs='?',default=None,help='oligonucleotide sequence or FASTA/GenBank file path');c.add_argument('--seq',default=None,help='inline nucleotide sequence');c.add_argument('--file',default=None,help='FASTA/GenBank/raw sequence file');c.add_argument('--type',choices=('auto','dna','rna'),default='auto');c.add_argument('--na',type=float,default=None,help='[Na+] in mM');c.add_argument('--mg',type=float,default=None,help='[Mg2+] in mM');c.add_argument('--dntp',type=float,default=None,help='[dNTPs] in mM');c.add_argument('--oligo',type=float,default=None,help='oligo concentration in nM');c.add_argument('--preset',choices=('default','oligocalc','neb','neb-q5','neb-phusion','neb-taq','idt','primer3','biopython','all'),default='all',help='thermodynamic preset (default: all)');c.add_argument('--complement','--c-seq',dest='complement',default=None);c.add_argument('--dmso',type=float,default=0.0);c.add_argument('--formamide',type=float,default=0.0);c.add_argument('--equimolar',action='store_true');c.add_argument('--rna-dna',dest='rna_dna',action='store_true');c.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
     c=sub.add_parser('cds',help="locate a gene's annotated CDS (genome annotation) in the supplied record; numbered codon table");c.add_argument('record',nargs='?',default=None,help='supplied sequence file (FASTA/GenBank); omit to print the annotated CDS alone');c.add_argument('--gene',required=True,help='gene symbol or locus tag');c.add_argument('--organism',default=None,help='"Genus species" (identified from UniProt + the record when omitted)');c.add_argument('--sequence',default=None,help='the sequence itself instead of a record file');c.add_argument('--codons',default=None,help='codon range to tabulate, e.g. 1-60');c.add_argument('--flank',type=int,default=0,help='flanking bases around genomic locus on top (+) strand');c.add_argument('--genomic-strand',dest='genomic_strand',action='store_true',help='slice top-strand [lo-flank : hi+flank] directly from fetched locus/record');c.add_argument('--save','--out','--output','-o',dest='save',default=None,help='also write the annotated CDS (or top-strand genomic slice with --flank/--genomic-strand) to this FASTA file')
     c=sub.add_parser('patent',help='full-text patent index (US/EP/WO/JP/CN, including applications)');ps=c.add_subparsers(dest='patent_action',required=True)
-    c2=ps.add_parser('search');c2.add_argument('query',help='boolean query, e.g. (term1 AND term2 AND "a phrase")');c2.add_argument('--from',dest='date_from',default=None,help='YYYY or YYYYMMDD publication date');c2.add_argument('--to',dest='date_to',default=None);c2.add_argument('--n',type=int,default=15);c2.add_argument('--pages',type=int,default=3);c2.add_argument('--ungrouped',action='store_true',help='return individual publications with exact dates instead of 1 per family')
-    c2=ps.add_parser('get');c2.add_argument('number',help='publication number, e.g. US1234567B2, US2019/0123456A1, WO2018/012345, EP1234567');c2.add_argument('--output',default=None);c2.add_argument('--find',default=None,help='comma-separated keywords to extract matching snippets from claims/description');c2.add_argument('--max-chars',dest='max_chars',type=int,default=None,help='max preview chars for abstract/claims/find snippets (default 2000)')
-    c2=ps.add_parser('pdf',help='download official patent PDF (with drawings/figures) via EPO Publication Server');c2.add_argument('number');c2.add_argument('--output',default=None)
+    c2=ps.add_parser('search');c2.add_argument('query',help='boolean query, e.g. (term1 AND term2 AND "a phrase")');c2.add_argument('--from',dest='date_from',default=None,help='YYYY or YYYYMMDD publication date');c2.add_argument('--to',dest='date_to',default=None);c2.add_argument('--n',type=int,default=15);c2.add_argument('--pages',type=int,default=3);c2.add_argument('--ungrouped',action='store_true',help='return individual publications with exact dates instead of 1 per family');c2.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c2=ps.add_parser('get');c2.add_argument('number',help='publication number, e.g. US1234567B2, US2019/0123456A1, WO2018/012345, EP1234567');c2.add_argument('--output',default=None);c2.add_argument('--find',default=None,help='comma-separated keywords to extract matching snippets from claims/description');c2.add_argument('--max-chars',dest='max_chars',type=int,default=None,help='max preview chars for abstract/claims/find snippets (default 2000)');c2.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
+    c2=ps.add_parser('pdf',help='download official patent PDF (with drawings/figures) via EPO Publication Server');c2.add_argument('number');c2.add_argument('--output',default=None);c2.add_argument('--json',dest='json_output',action='store_true',default=False,help='emit strictly valid JSON on stdout')
     c=sub.add_parser('playbook',help='type-specific checklist for this question type');c.add_argument('type',help='one of: ' + ', '.join(PLAYBOOK_TYPES))
     c=sub.add_parser('params',help='condensed protocol for a step-by-step audit: lines with quantities or key reagents, grouped by step');c.add_argument('file');c.add_argument('--width',type=int,default=400);c.add_argument('--max-lines',type=int,default=600);c.add_argument('--all',action='store_true',help='list every line')
     c=sub.add_parser('db',help='rate-limited canonical-JSON helpers for public biological DB REST/GraphQL APIs');ds=c.add_subparsers(dest='db_source',required=True)
@@ -20177,6 +20607,8 @@ def main():
         sys.stderr.write(json.dumps(_err_obj, ensure_ascii=False) + '\n')
         sys.exit(2)
     args=p.parse_args(_argv)
+    if args.action == 'pdffig' and getattr(args, 'pdffig_cmd', None) == 'index' and getattr(args, 'json_output', False):
+        args.format = 'json'
     if not args.action:
         print("bio_tools.py -- Available subcommands:")
         print("  Sequence & Cloning:  seqfetch, seqstats, tm, cds, pcr, digest, primercheck, oligo, mutate-site, plasmid, gibson, goldengate, clonesim, extract-prompt")
@@ -20387,9 +20819,36 @@ def _compact_json_val(v: Any, max_str: int = 800, max_items: int = 8) -> Any:
     return v
 
 
-def _emit_capped_stdout(raw_text: str, action_hint: str = 'out') -> None:
+def _extract_strict_json(raw_text: str) -> Tuple[str, str]:
+    """Split any leading/trailing non-JSON log lines from a JSON payload (returns (json_text, stray_logs))."""
+    s = raw_text.strip()
+    if not s:
+        return raw_text, ''
+    try:
+        json.loads(s)
+        return raw_text, ''
+    except Exception:
+        pass
+    dec = json.JSONDecoder()
+    for m in re.finditer(r'(?m)^[ \t]*[\{\[]', raw_text):
+        try:
+            _obj, end_idx = dec.raw_decode(raw_text, m.start())
+            prefix = raw_text[:m.start()].strip()
+            suffix = raw_text[end_idx:].strip()
+            stray = '\n'.join(p for p in (prefix, suffix) if p)
+            return raw_text[m.start():end_idx] + '\n', stray
+        except Exception:
+            continue
+    return raw_text, ''
+
+
+def _emit_capped_stdout(raw_text: str, action_hint: str = 'out', strict_json: bool = False) -> None:
     """Emit redacted raw_text verbatim if <= cap (64 KB for text, 24 KB otherwise) or non-JSON; spill large JSON to .tmp/."""
     raw_text = _redact_secrets(raw_text)
+    if strict_json:
+        raw_text, stray_logs = _extract_strict_json(raw_text)
+        if stray_logs:
+            sys.stderr.write(stray_logs + '\n')
     eff_cap = 65536 if action_hint == 'text' else _STDOUT_JSON_CAP_BYTES
     raw_bytes = raw_text.encode('utf-8', errors='replace')
     if len(raw_bytes) <= eff_cap:
@@ -20429,29 +20888,34 @@ def _emit_capped_stdout(raw_text: str, action_hint: str = 'out') -> None:
 
 
 def _cli_entry():
-    import os, io as _io, contextlib as _cl
+    import os, io as _io, contextlib as _cl, warnings as _warnings
     buf = _io.StringIO()
     act_hint = sys.argv[1] if len(sys.argv) > 1 else 'out'
+    strict_json = ('--json' in sys.argv[1:])
+    _orig_showwarning = _warnings.showwarning
+    def _stderr_showwarning(message, category, filename, lineno, file=None, line=None):
+        _orig_showwarning(message, category, filename, lineno, file=sys.stderr, line=line)
+    _warnings.showwarning = _stderr_showwarning
     try:
         with _cl.redirect_stdout(buf):
             main()
-        _emit_capped_stdout(buf.getvalue(), action_hint=act_hint)
+        _emit_capped_stdout(buf.getvalue(), action_hint=act_hint, strict_json=strict_json)
     except BrokenPipeError:
         sys.exit(0)
     except SystemExit:
         if buf.getvalue():
-            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint)
+            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint, strict_json=strict_json)
         raise
     except (FileNotFoundError, OSError, ValueError, RuntimeError) as _e:
         if buf.getvalue():
-            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint)
+            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint, strict_json=strict_json)
         if os.environ.get('BIO_TOOLS_DEBUG'):
             raise
         sys.stderr.write(_redact_secrets(f'Error: {type(_e).__name__}: {_e}\n'))
         sys.exit(1)
     except Exception as _e:
         if buf.getvalue():
-            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint)
+            _emit_capped_stdout(buf.getvalue(), action_hint=act_hint, strict_json=strict_json)
         if os.environ.get('BIO_TOOLS_DEBUG'):
             raise
         _mod = type(_e).__module__

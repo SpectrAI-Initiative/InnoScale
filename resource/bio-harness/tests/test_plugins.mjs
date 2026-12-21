@@ -380,7 +380,7 @@ async function testHygieneAndConfig() {
   assert.deepEqual(findLeakTerms(agTxt), [], `AGENTS.md MUST have 0 benchmark/leak terms; found: ${findLeakTerms(agTxt).join(", ")}`); checks++
 
   assert.deepEqual(findLeakTerms(BENCH_NOTICE + "\n" + BENCH_TLS_NOTICE), []); checks++
-  for (const plug of ["budget-guard", "seq-options", "search-guard", "img-fit", "pdf-guard", "flatten-alpha"]) {
+  for (const plug of ["budget-guard", "seq-options", "search-guard", "img-fit", "pdf-guard", "flatten-alpha", "sync-subagent"]) {
     const src = readFileSync(join(HARNESS_DIR, "plugins", plug, "index.js"), "utf8")
     const hits = findLeakTerms(extractStringLiterals(src))
     assert.deepEqual(hits, [], `plugins/${plug}/index.js MUST have 0 benchmark/leak terms; found: ${hits.join(", ")}`)
@@ -398,6 +398,17 @@ async function testHygieneAndConfig() {
   assert.ok(oc.agents.bioeval && oc.agents.verifier && !oc.agents.tiebreaker, "bioeval + verifier only (no tiebreaker)"); checks++
   const seqOpt = oc.plugins.find((p) => p.package === "./.oc-plugins/seq-options").options
   assert.equal(seqOpt.inactiveRemindAtCall, 0, "opencode.json inactiveRemindAtCall must be 0"); checks++
+  assert.equal(oc.websearch?.provider, "tinyfish", "opencode.json websearch.provider must be tinyfish"); checks++
+  assert.ok(oc.plugins.some((p) => p.package === "./.oc-plugins/sync-subagent"), "opencode.json must register sync-subagent"); checks++
+  const hc = JSON.parse(readFileSync(join(HARNESS_DIR, "harness-config.json"), "utf8"))
+  assert.equal(hc.websearch?.provider, "tinyfish", "harness-config.json websearch.provider must be tinyfish"); checks++
+  assert.equal(hc.plugins.length, 8, "harness-config.json must register 8 plugins"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "search-note.md")), "search-note.md must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "stage-case.py")), "stage-case.py must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "tencent_search_mcp.py")), "tencent_search_mcp.py must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "search-note-tencent.md")), "search-note-tencent.md must exist"); checks++
+  assert.ok(existsSync(join(HARNESS_DIR, "PRE-ENV-VARS.md")), "PRE-ENV-VARS.md must exist"); checks++
+  assert.ok(hc.mcp?.servers?.web, "harness-config.json must register mcp.servers.web"); checks++
 
   const vj = JSON.parse(readFileSync(join(HARNESS_DIR, "variant.json"), "utf8"))
   assert.equal(vj.name, "v65-oc-qw4"); checks++
@@ -409,9 +420,9 @@ async function testHygieneAndConfig() {
       mapped++
     }
   }
-  assert.equal(mapped, 13); checks++
+  assert.equal(mapped, 14); checks++
 
-  return `${checks} assertions passed (0 leak terms, portable python3, 3 models, 13/13 mapped files)`
+  return `${checks} assertions passed (0 leak terms, portable python3, 3 models, 14/14 mapped files, 8 plugins)`
 }
 
 const suites = [

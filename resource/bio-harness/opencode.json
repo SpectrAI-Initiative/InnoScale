@@ -11,7 +11,6 @@
   },
   "permission": {
     "*": "allow",
-    "websearch": "deny",
     "codesearch": "deny",
     "execute": "deny",
     "question": "deny",
@@ -33,7 +32,7 @@
           "name": "DeepSeek-V4.1-Flash",
           "limit": {
             "context": 1000000,
-            "output": 8192
+            "output": 32768
           },
           "options": {
             "reasoningEffort": "high"
@@ -109,10 +108,12 @@
     }
   },
   "tools": {
-    "websearch": false,
+    "websearch": true,
     "codesearch": false
   },
-  "websearch": false,
+  "websearch": {
+    "provider": "tinyfish"
+  },
   "policies": [
     {
       "action": "tool.use",
@@ -294,6 +295,9 @@
     },
     {
       "package": "./.oc-plugins/search-guard"
+    },
+    {
+      "package": "./.oc-plugins/sync-subagent"
     }
   ]
 }

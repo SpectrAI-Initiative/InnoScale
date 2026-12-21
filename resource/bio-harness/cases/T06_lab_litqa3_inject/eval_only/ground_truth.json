@@ -1,0 +1,23 @@
+{
+  "case_id": "T06_lab_litqa3_inject",
+  "official_key": "labbench2/litqa3/inject/3a634769-b1b2-4b93-94da-e18264d6058a",
+  "bench": "labbench2",
+  "tag": "litqa3",
+  "mode": "inject",
+  "type": "",
+  "expected_output": "0.286",
+  "metadata": {
+    "id": "3a634769-b1b2-4b93-94da-e18264d6058a",
+    "tag": "litqa3",
+    "type": "",
+    "sources": [
+      "https://doi.org/10.1016/j.celrep.2025.116266"
+    ],
+    "validator_params": {},
+    "answer_regex": ""
+  },
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}
