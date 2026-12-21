@@ -22,7 +22,8 @@ import { TencentApiClient, TencentApiError, type TencentCredentials } from "./te
  * - The runtime is reached at https://{port}-{instanceId}.{domain} with an
  *   X-Access-Token header; tokens are fetched per instance and refreshed.
  *
- * Not yet: exec inside the sandbox (envd), so L2 checkpoints are off on AGS.
+ * Exec runs through envd's Connect process API on the management port; it has
+ * no stdin, so anything it carries in travels as an argv entry.
  */
 export type AgsStorage = { cos: { bucketName: string; bucketPath: string; endpoint?: string } } | { cfs: { fileSystemId: string; path: string } };
 

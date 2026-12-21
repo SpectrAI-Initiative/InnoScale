@@ -142,6 +142,16 @@ export interface AppDeps {
   onTurnStarted?(binding: { productSessionId: string }): Promise<void>;
   /** The turn the Gateway followed is over; the sandbox becomes idle unless its runtime still runs a turn. */
   onTurnEnded?(binding: { productSessionId: string }): Promise<void>;
+  /**
+   * Put a prompt's inline attachments on the sandbox's filesystem, under the
+   * session's working directory, and answer with the paths written. One failed
+   * write fails the call: the Gateway then forwards the prompt unchanged.
+   */
+  stagePromptFiles?(input: {
+    productSessionId: string;
+    directory: string;
+    files: Array<{ relativePath: string; bytes: Buffer }>;
+  }): Promise<string[]>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
 }
@@ -435,6 +445,17 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       : undefined,
     onTurnStarted: sandboxBroker ? (binding) => sandboxBroker!.markBusy(binding.productSessionId) : undefined,
     onTurnEnded: sandboxBroker ? (binding) => sandboxBroker!.settleTurn(binding.productSessionId) : undefined,
+    stagePromptFiles: sandboxBroker
+      ? async ({ productSessionId, directory, files }) => {
+          const root = directory.replace(/\/+$/, "");
+          const written: string[] = [];
+          for (const file of files) {
+            await sandboxBroker!.writeFile(productSessionId, `${root}/${file.relativePath}`, file.bytes);
+            written.push(file.relativePath);
+          }
+          return written;
+        }
+      : undefined,
     onRuntimeUnreachable: sandboxBroker
       ? async ({ productSessionId }) => {
           await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);

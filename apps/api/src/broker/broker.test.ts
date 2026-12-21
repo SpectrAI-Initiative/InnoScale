@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxBroker, type BrokerDeps } from "./broker";
 import { readBrokerConfig } from "./config";
@@ -987,6 +988,34 @@ describe("SandboxBroker tools API", () => {
     await broker.ensure(req("u1", "s1"));
     await expect(broker.readFile("s1", "/workspace/a.txt")).resolves.toEqual(Buffer.from("hello"));
     await expect(broker.writeFile("s1", "/workspace/b.txt", "world")).resolves.toBeUndefined();
+  });
+
+  it("splits a file too big for one argv entry into appended pieces", async () => {
+    // envd passes the payload as one argv entry and Linux caps that at 128 KiB,
+    // so a 200 KiB file has to arrive as several writes that rebuild it in order.
+    const { broker, provider } = withExec({ stdout: Buffer.alloc(0) });
+    await broker.ensure(req("u1", "s1"));
+    const body = randomBytes(200 * 1024);
+    await broker.writeFile("s1", "/workspace/big.bin", body);
+
+    const calls = (provider.exec as unknown as { mock: { calls: Array<[string, string[], unknown]> } }).mock.calls;
+    expect(calls.length).toBe(4);
+    for (const [, command] of calls) {
+      // The ceiling is on one argv entry, which is the encoded payload.
+      expect(command.at(-1)!.length).toBeLessThan(128 * 1024);
+    }
+    expect(calls[0]![1][2]).toContain("> \"$1\"");
+    for (const [, command] of calls.slice(1)) expect(command[2]).toContain(">> \"$1\"");
+    const rebuilt = Buffer.concat(calls.map(([, command]) => Buffer.from(command.at(-1)!, "base64")));
+    expect(rebuilt.equals(body)).toBe(true);
+  });
+
+  it("refuses a file past the write ceiling", async () => {
+    const { broker } = withExec({ stdout: Buffer.alloc(0) });
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.writeFile("s1", "/workspace/huge.bin", Buffer.alloc(9 * 1024 * 1024))).rejects.toMatchObject({
+      code: "sandbox_file_too_large",
+    });
   });
 
   it("lists a directory and greps", async () => {

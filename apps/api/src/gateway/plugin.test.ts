@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
 import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
+import type { AppDeps } from "../deps";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
@@ -368,6 +369,51 @@ describe("gateway", () => {
       // Busy from the moment the turn exists, before its answer streams: pausing the sandbox meanwhile would kill it.
       expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
       await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT }), { timeout: 15_000 });
+    }, 20_000);
+
+    it("puts a prompt's inline attachments on the sandbox before forwarding it", async () => {
+      const staged: Array<{ productSessionId: string; directory: string; names: string[] }> = [];
+      const stage: NonNullable<AppDeps["stagePromptFiles"]> = async ({ productSessionId, directory, files }) => {
+        staged.push({ productSessionId, directory, names: files.map((file) => file.relativePath) });
+        return files.map((file) => file.relativePath);
+      };
+      memory.deps.stagePromptFiles = vi.fn(stage);
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      const accepted = await via("POST", "/api/session/ses_live/prompt", {
+        body: JSON.stringify({
+          text: "which panels are true?",
+          files: [{ uri: `data:image/png;base64,${png.toString("base64")}`, mime: "image/png", name: "images/01.png" }],
+        }),
+      });
+
+      expect(accepted.statusCode).toBe(200);
+      expect(staged).toEqual([{ productSessionId: PRODUCT, directory: DIRECTORY, names: ["input/images/01.png"] }]);
+      // A prompt is preceded by the Gateway's own usage snapshot, so find it by path.
+      const forwarded = bodyOf(fake.requests.find((request) => request.path.endsWith("/prompt"))!);
+      // The model is told where the bytes are, and still gets the image itself.
+      expect(forwarded.text).toBe(
+        "which panels are true?\n\n[attachments] Saved in the working directory: ./input/images/01.png",
+      );
+      expect(forwarded.files).toHaveLength(1);
+    }, 20_000);
+
+    it("forwards the prompt unchanged when the sandbox refuses the attachment", async () => {
+      memory.deps.stagePromptFiles = vi.fn(async () => {
+        throw new Error("sandbox is gone");
+      });
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const body = JSON.stringify({
+        text: "look",
+        files: [{ uri: `data:image/png;base64,${Buffer.from("png").toString("base64")}`, name: "a.png" }],
+      });
+      const accepted = await via("POST", "/api/session/ses_live/prompt", { body });
+
+      // Staging is not worth a lost turn: the prompt goes on exactly as it came.
+      expect(accepted.statusCode).toBe(200);
+      expect(fake.requests.find((request) => request.path.endsWith("/prompt"))!.body.toString("utf8")).toBe(body);
     }, 20_000);
 
     it("marks the sandbox busy for a command turn as well, without billing it", async () => {

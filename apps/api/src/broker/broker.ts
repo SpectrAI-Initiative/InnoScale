@@ -108,6 +108,17 @@ const RESTORE_DEGRADED_PREFIX = "restore_degraded: ";
 /** A turn younger than this is left to the Gateway that started it; only older busy sandboxes are checked by maintenance. */
 const BUSY_SETTLE_GRACE_MS = 30_000;
 
+/**
+ * envd has no stdin, so writeFile hands the payload to `execve` as one argv
+ * entry and Linux caps a single entry at MAX_ARG_STRLEN (128 KiB) — a bigger
+ * one fails with "argument list too long". 65535 is the largest multiple of 3
+ * under that ceiling once base64 inflates it by 4/3, and a multiple of 3
+ * encodes without padding, so the pieces decode back into one contiguous file.
+ */
+const WRITE_CHUNK_BYTES = 65_535;
+/** Each chunk costs an exec round trip, so cap a single file at 128 of them. */
+const WRITE_MAX_BYTES = 8 * 1024 * 1024;
+
 function defaultId(kind: "sandbox" | "event"): string {
   const raw = crypto.randomUUID().replace(/-/g, "");
   return kind === "sandbox" ? `sbx_${raw}` : `sbe_${raw}`;
@@ -1038,7 +1049,11 @@ export class SandboxBroker {
     return Buffer.from(result.stdout.toString("utf8").trim(), "base64");
   }
 
-  /** Write bytes to a sandbox file, creating parent directories. 512 KiB cap per call. */
+  /**
+   * Write bytes to a sandbox file, creating parent directories. The payload
+   * travels in WRITE_CHUNK_BYTES pieces: the first truncates the file, the rest
+   * append, so a file larger than one argv entry still arrives whole.
+   */
   async writeFile(
     sessionId: string,
     filePath: string,
@@ -1047,18 +1062,31 @@ export class SandboxBroker {
   ): Promise<void> {
     this.assertSandboxPath(filePath);
     const body = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
-    if (body.length > 512 * 1024) {
-      throw new SandboxError("writeFile is limited to 512 KiB per call", "sandbox_file_too_large", 413);
+    if (body.length > WRITE_MAX_BYTES) {
+      throw new SandboxError(
+        `writeFile is limited to ${WRITE_MAX_BYTES / (1024 * 1024)} MiB per file`,
+        "sandbox_file_too_large",
+        413,
+      );
     }
-    const encoded = body.toString("base64");
-    const script = 'mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" | base64 -d > "$1"';
-    const result = await this.exec(
-      sessionId,
-      ["sh", "-c", script, "sh", filePath, encoded],
-      { userId: options.userId, timeoutMs: options.timeoutMs ?? 30_000 },
-    );
-    if (result.exitCode !== 0) {
-      throw new SandboxError(`writeFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_write_failed", 502);
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    // An empty file still needs the one call that creates it.
+    const offsets = body.length === 0 ? [0] : [];
+    for (let offset = 0; offset < body.length; offset += WRITE_CHUNK_BYTES) offsets.push(offset);
+    for (const offset of offsets) {
+      const chunk = body.subarray(offset, offset + WRITE_CHUNK_BYTES);
+      const script =
+        offset === 0
+          ? 'mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" | base64 -d > "$1"'
+          : 'printf %s "$2" | base64 -d >> "$1"';
+      const result = await this.exec(
+        sessionId,
+        ["sh", "-c", script, "sh", filePath, chunk.toString("base64")],
+        { userId: options.userId, timeoutMs },
+      );
+      if (result.exitCode !== 0) {
+        throw new SandboxError(`writeFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_write_failed", 502);
+      }
     }
   }
 

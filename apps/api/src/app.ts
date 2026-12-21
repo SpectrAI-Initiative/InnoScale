@@ -85,6 +85,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
       onTurnStarted: deps.onTurnStarted,
       onTurnEnded: deps.onTurnEnded,
+      stagePromptFiles: deps.stagePromptFiles,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
       authenticate: deps.authenticate,
