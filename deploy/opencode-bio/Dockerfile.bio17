@@ -1,0 +1,158 @@
+# innoscale-opencode-runtime:v2.4.3-bio17
+# Built strictly on top of BASE_IMAGE (default: ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15; reuses 33/33 base layers bit-for-bit).
+#
+# Incorporates:
+#   1. 100% of origin/main:deploy/opencode-bio/ (ADMET-AI 2.0.1, chemprop 2.2.4, torch 2.15.0+cpu,
+#      innoscale-admet CLI, innoscale_mcp_compat.py + .pth, rewritten ADMET skills, SCP Hub skill notices,
+#      and AGENTS.md conversation-task fix) with pip layers split so EVERY compressed layer stays < 150 MiB.
+#   2. General-purpose CLI runtimes & tools (file, xz, make, gcc, g++, node, npm, java, Rscript,
+#      libreoffice/soffice headless) split across clean apt layers (< 150 MiB compressed each; NO docker).
+#   3. bio17 harness friction fixes (bio_tools.py EPMC timeout/circuit-breaker/fallback, patent timeout/non-sleep
+#      guidance, clonesim --save-out GenBank/FASTA fidelity & --json stderr cleanliness, goldengate valid flags,
+#      pymupdf zero FutureWarning; bench-guard rootfs recursive-scan guard; AGENTS.md + harness-config.json).
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15
+ARG BIO_TAG=v2.4.3-bio17
+
+FROM ${BASE_IMAGE} AS torch-stage
+
+USER root
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG TORCH_WHEELS=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ENV VENV=/opt/innoscale/bio-python/venv
+ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
+
+# Stage torch==2.15.0+cpu into two balanced subtrees (torch/lib ~122 MiB comp vs rest ~76 MiB comp)
+# so every compressed OCI layer stays strictly under 150 MiB while keeping 100% of wheel files intact.
+RUN set -eu; \
+    "$VENV/bin/pip" freeze > /tmp/bio16-installed.txt; \
+    "$VENV/bin/pip" install --no-cache-dir --no-deps --no-compile \
+      --index-url "$PIP_INDEX_URL" --find-links "$TORCH_WHEELS" \
+      --constraint /tmp/bio16-installed.txt \
+      --root /stage-torch \
+      "torch==2.15.0+cpu"; \
+    mkdir -p /stage-torch-lib; \
+    mv "/stage-torch${SITE_PACKAGES}/torch/lib" /stage-torch-lib/lib; \
+    chmod -R a+rX /stage-torch /stage-torch-lib; \
+    rm -f /tmp/bio16-installed.txt
+
+# ---------------------------------------------------------------------------
+# Final runtime image: starts directly FROM v2.4.3-bio15 (33/33 layers reused)
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+
+ARG BIO_TAG=v2.4.3-bio17
+
+USER root
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG TORCH_WHEELS=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+ENV VENV=/opt/innoscale/bio-python/venv
+ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
+
+# Layer A1 (L33): torch==2.15.0+cpu native shared libraries (~122 MiB compressed)
+COPY --from=torch-stage /stage-torch-lib/lib/ $SITE_PACKAGES/torch/lib/
+
+# Layer A2 (L34): torch==2.15.0+cpu Python package, headers, binaries & dist-info (~76 MiB compressed)
+COPY --from=torch-stage /stage-torch/opt/innoscale/bio-python/venv/ $VENV/
+
+# Layer B (L35): admet_ai==2.0.1, chemprop==2.2.4, and remaining pinned bio16 packages + pip check + compileall
+RUN --mount=type=bind,source=bio16-overlay,target=/tmp/bio16-src \
+    set -eu; \
+    "$VENV/bin/pip" freeze > /tmp/bio16-installed.txt; \
+    "$VENV/bin/pip" install --no-cache-dir --index-url "$PIP_INDEX_URL" --find-links "$TORCH_WHEELS" \
+      --constraint /tmp/bio16-installed.txt --requirement /tmp/bio16-src/bio16-requirements.txt; \
+    "$VENV/bin/pip" check; \
+    "$VENV/bin/python" -m compileall -q "$SITE_PACKAGES/admet_ai" "$SITE_PACKAGES/chemprop" "$SITE_PACKAGES/torch"; \
+    rm -f /tmp/bio16-installed.txt
+
+# bio16 scripts, MCP compat shim, and rewritten/annotated skills
+COPY --chown=root:root --chmod=0755 bio16-overlay/innoscale-admet $VENV/bin/innoscale-admet
+COPY --chown=root:root --chmod=0644 bio16-overlay/innoscale_mcp_compat.py $SITE_PACKAGES/innoscale_mcp_compat.py
+COPY --chown=root:root bio16-overlay/skills/ /opt/innoscale/skills/
+RUN --mount=type=bind,source=bio16-overlay,target=/tmp/bio16-src \
+    set -eu; \
+    echo "import innoscale_mcp_compat" > "$SITE_PACKAGES/zz-innoscale-mcp-compat.pth"; \
+    chmod 0644 "$SITE_PACKAGES/zz-innoscale-mcp-compat.pth"; \
+    find /opt/innoscale/skills -type d -exec chmod 0755 {} +; \
+    find /opt/innoscale/skills -type f -exec chmod 0644 {} +; \
+    python3 /tmp/bio16-src/update_skills.py /opt/innoscale/skills; \
+    ! grep -rl "sk-a0033dde" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report
+
+# Missing CLI runtimes & tools split across clean layers (< 150 MiB compressed each; NO docker)
+# CLI Layer 1: file + compression + C/C++ build toolchain (file, xz, make, gcc, g++)
+RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       file \
+       xz-utils \
+       build-essential \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# CLI Layer 2: Node.js runtime + npm
+RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       nodejs \
+       npm \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# CLI Layer 3: Java headless runtime
+RUN mkdir -p /usr/share/man/man1 \
+  && DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       default-jre-headless \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# CLI Layer 4: R runtime (Rscript)
+RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       r-base-core \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# CLI Layer 5: LibreOffice headless common + core
+RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       libreoffice-common \
+       libreoffice-core-nogui \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# CLI Layer 6: LibreOffice headless writer, calc, impress
+RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       libreoffice-writer-nogui \
+       libreoffice-calc-nogui \
+       libreoffice-impress-nogui \
+  && apt-get clean \
+  && rm -rf /var/lib/apt/lists/*
+
+# bio17 harness updates (0644 root:root) & Tencent WSA MCP search + entrypoint
+COPY --chown=root:root --chmod=0644 harness/bio_tools.py /opt/innoscale/bio-harness/bio_tools.py
+COPY --chown=root:root --chmod=0644 harness/tencent_search_mcp.py /opt/innoscale/bio-harness/tencent_search_mcp.py
+COPY --chown=root:root --chmod=0644 harness/search-note-tencent.md /opt/innoscale/bio-harness/search-note-tencent.md
+COPY --chown=root:root --chmod=0644 harness/AGENTS.md /opt/innoscale/bio-harness/AGENTS.md
+COPY --chown=root:root --chmod=0644 harness/harness-config.json /opt/innoscale/bio-harness/harness-config.json
+COPY --chown=root:root --chmod=0644 harness/plugins/bench-guard/index.js /opt/innoscale/bio-harness/plugins/bench-guard/index.js
+COPY --chown=root:root --chmod=0755 entrypoint.bio17.sh /usr/local/bin/innoscale-opencode-entrypoint
+
+# Build-time integrity, ADMET-AI (as opencode), skills (as opencode), syntax & opencode sha256 verification
+RUN --mount=type=bind,source=bio16-overlay,target=/tmp/bio16-src \
+    set -eu; \
+    "$VENV/bin/python" -m py_compile /opt/innoscale/bio-harness/bio_tools.py /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    /usr/bin/python3 -m py_compile /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    bash -n /usr/local/bin/innoscale-opencode-entrypoint; \
+    jq -e '.mcp.servers.web.command[3] == "/opt/innoscale/bio-harness/tencent_search_mcp.py"' /opt/innoscale/bio-harness/harness-config.json >/dev/null; \
+    for p in /opt/innoscale/bio-harness/plugins/*/index.js; do node --check "$p"; done; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    cp /tmp/bio16-src/check_admet.py /tmp/bio17-check-admet.py; \
+    cp /tmp/bio16-src/check_skills.sh /tmp/bio17-check-skills.sh; \
+    chmod 0755 /tmp/bio17-check-admet.py /tmp/bio17-check-skills.sh; \
+    su -s /bin/sh opencode -c '"$VENV/bin/python" /tmp/bio17-check-admet.py'; \
+    su -s /bin/sh opencode -c /tmp/bio17-check-skills.sh; \
+    rm -f /tmp/bio17-check-admet.py /tmp/bio17-check-skills.sh
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="admet_ai-2.0.1,torch-2.15.0+cpu,cli-tools,bio17-friction-fixes,tencent-wsa-search"
