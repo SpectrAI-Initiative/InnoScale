@@ -2,9 +2,10 @@
 # Built strictly on top of BASE_IMAGE (default: ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15; reuses 33/33 base layers bit-for-bit).
 #
 # Incorporates:
-#   1. 100% of origin/main:deploy/opencode-bio/ (ADMET-AI 2.0.1, chemprop 2.2.4, torch 2.15.0+cpu,
-#      innoscale-admet CLI, innoscale_mcp_compat.py + .pth, rewritten ADMET skills, SCP Hub skill notices,
-#      and AGENTS.md conversation-task fix) with pip layers split so EVERY compressed layer stays < 150 MiB.
+#   1. 100% of bio16-overlay/ (originally from origin/main:deploy/opencode-bio/; ADMET-AI 2.0.1,
+#      chemprop 2.2.4, torch 2.15.0+cpu, innoscale-admet CLI, innoscale_mcp_compat.py + .pth,
+#      rewritten ADMET skills, SCP Hub skill notices, and AGENTS.md conversation-task fix)
+#      with pip layers split so EVERY compressed layer stays < 150 MiB.
 #   2. General-purpose CLI runtimes & tools (file, xz, make, gcc, g++, node, npm, java, Rscript,
 #      libreoffice/soffice headless) split across clean apt layers (< 150 MiB compressed each; NO docker).
 #   3. bio17 harness friction fixes (bio_tools.py EPMC timeout/circuit-breaker/fallback, patent timeout/non-sleep
@@ -145,6 +146,10 @@ RUN --mount=type=bind,source=bio16-overlay,target=/tmp/bio16-src \
     jq -e '.mcp.servers.web.command[3] == "/opt/innoscale/bio-harness/tencent_search_mcp.py"' /opt/innoscale/bio-harness/harness-config.json >/dev/null; \
     for p in /opt/innoscale/bio-harness/plugins/*/index.js; do node --check "$p"; done; \
     echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    [ -z "$(find /opt/innoscale \( -type f -o -type d \) \( -user 1000 -o -perm -0002 \) -print -quit)" ] \
+      || { echo "FAIL: writable or uid-1000 path under /opt/innoscale" >&2; exit 1; }; \
+    ! command -v docker >/dev/null 2>&1 \
+      || { echo "FAIL: docker binary must not be present in sandbox image" >&2; exit 1; }; \
     cp /tmp/bio16-src/check_admet.py /tmp/bio17-check-admet.py; \
     cp /tmp/bio16-src/check_skills.sh /tmp/bio17-check-skills.sh; \
     chmod 0755 /tmp/bio17-check-admet.py /tmp/bio17-check-skills.sh; \

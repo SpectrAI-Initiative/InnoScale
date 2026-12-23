@@ -34,11 +34,15 @@ run() {
 }
 
 # Clean up stale containers from prior runs (each suite binds a local port).
-"${docker_arr[@]}" ps -aq --filter "name=bio-" | xargs -r "${docker_arr[@]}" rm -f >/dev/null 2>&1 || true
+stale_ids="$("${docker_arr[@]}" ps -aq --filter "name=bio-" 2>/dev/null || true)"
+if [ -n "$stale_ids" ]; then
+  # shellcheck disable=SC2086
+  "${docker_arr[@]}" rm -f $stale_ids >/dev/null 2>&1 || true
+fi
 
 DOCKER="$docker_cmd" run "the image itself"             bash "$here/image.sh" "$image"
 DOCKER="$docker_cmd" run "the bio software"             bash "$here/software.sh" "$image"
-run "the bio tools, really run" "${docker_arr[@]}" run --rm --user 1000:1000 -v "$here:/t:ro" --entrypoint /bin/sh "$image" /t/tools.sh
+run "the bio tools, really run" "${docker_arr[@]}" run --rm -i --user 1000:1000 --entrypoint /bin/sh "$image" -s < "$here/tools.sh"
 DOCKER="$docker_cmd" run "the agent loop"               node "$here/agent.mjs" "$image"
 DOCKER="$docker_cmd" run "what the model is offered"    node "$here/offer.mjs" "$image"
 DOCKER="$docker_cmd" run "the reasoning-effort knob"    node "$here/effort.mjs" "$image"

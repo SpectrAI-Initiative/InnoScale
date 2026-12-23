@@ -12,8 +12,9 @@
 #   5. Never bake secrets/credentials or grading answers into the image.
 #   6. Always run final verification checks as `opencode` (uid 1000).
 #
-# Example build (use `.` as context if COPYing from `resource/bio-harness/` or `skills/`;
-# the repository root `.dockerignore` already excludes `.git/`, `node_modules/`, and secrets):
+# Example build (use `.` as context if COPYing whitelisted files from `resource/bio-harness/` or `skills/`;
+# WARNING: root `.dockerignore` does NOT exclude `resource/bio-harness/cases/` which contains `eval_only/`
+# grading answer keys! ONLY `COPY` explicit whitelisted files — NEVER `COPY resource/bio-harness/` wholesale!):
 #   DOCKER_BUILDKIT=1 docker build \
 #     -f deploy/opencode-bio/Dockerfile.incremental.example \
 #     --build-arg BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17 \
@@ -101,6 +102,9 @@ ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
 # 4. (Optional) Hotfix harness files, skills, or entrypoint with strict root-owned permissions.
 #    Use --chmod=0644 for data/scripts invoked via interpreter, and --chmod=0755 for executables.
 #    When copying from `resource/bio-harness/` or `skills/`, run `docker build` with `.` (repo root) as context.
+#    CRITICAL WARNING: root `.dockerignore` does NOT exclude `resource/bio-harness/cases/` (which contains
+#    `eval_only/` grading answers). ONLY `COPY` explicit whitelisted files (e.g. `bio_tools.py`, `AGENTS.md`).
+#    NEVER run `COPY resource/bio-harness/ /opt/innoscale/bio-harness/` wholesale, or answer keys will leak!
 #    NEVER place runtime files under /workspace or /data.
 # COPY --chown=root:root --chmod=0644 resource/bio-harness/bio_tools.py /opt/innoscale/bio-harness/bio_tools.py
 # COPY --chown=root:root --chmod=0644 skills/my-skill/SKILL.md /opt/innoscale/skills/my-skill/SKILL.md
@@ -108,7 +112,8 @@ ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
 
 # 5. Mandatory build-time verification:
 #    - Pin OpenCode binary SHA256 unchanged
-#    - Zero world-writable files under /opt/innoscale
+#    - Zero world-writable or uid-1000 owned paths under /opt/innoscale
+#    - Zero evaluation answer keys or grading refs leaked under /opt/innoscale
 #    - Verify syntax & runtime imports/tools as the unprivileged runtime user `opencode` (uid 1000)
 RUN set -eu; \
     echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
@@ -119,6 +124,10 @@ RUN set -eu; \
     for p in /opt/innoscale/bio-harness/plugins/*/index.js; do node --check "$p"; done; \
     [ -z "$(find /opt/innoscale \( -type f -o -type d \) \( -user 1000 -o -perm -0002 \) -print -quit)" ] \
       || { echo "FAIL: writable path found under /opt/innoscale" >&2; exit 1; }; \
+    [ -z "$(find /opt/innoscale/bio-harness /opt/innoscale/bio-cases \( -name 'eval_only*' -o -name 'ground_truth*' -o -name 'output' -o -name 'trajectory.*' -o -name 'v65_answer*' -o -name 'v0_baseline_answer*' \) -print -quit)" ] \
+      || { echo "FAIL: evaluation answer material leaked under /opt/innoscale" >&2; exit 1; }; \
+    [ -z "$(find /opt/innoscale/bio-harness /opt/innoscale/bio-cases /opt/innoscale/skills -type f -perm -0004 -print0 | xargs -0 -r grep -lF -e v65_answer -e v0_baseline_answer -e trajectory.md -e trajectory.json || true)" ] \
+      || { echo "FAIL: world-readable grading reference found under /opt/innoscale" >&2; exit 1; }; \
     ! command -v docker >/dev/null 2>&1 \
       || { echo "FAIL: docker binary must not be present in sandbox image" >&2; exit 1; }; \
     su -s /bin/sh opencode -c '"$VENV/bin/python" -c "import Bio, pydna, rdkit, admet_ai, torch; print(\"opencode uid=\" + str(__import__(\"os\").getuid()) + \" imports ok\")"'

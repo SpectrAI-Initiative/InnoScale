@@ -73,6 +73,16 @@ FORBIDDEN_CASE_NAMES = (
 )
 
 
+def configure_stdio() -> None:
+    """Prevent UnicodeEncodeError on Windows GBK/non-UTF-8 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+
+
 def is_text_file(path: pathlib.Path) -> bool:
     if path.name in TEXT_FILENAMES or path.name.startswith("Dockerfile"):
         return True
@@ -435,6 +445,8 @@ def inspect_built_image(docker_cmd: list[str], tag: str) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     info = json.loads(proc.stdout)[0]
@@ -506,6 +518,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     args = parse_args(argv)
     script_path = pathlib.Path(__file__).resolve()
     deploy_dir = script_path.parents[1]
@@ -513,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     harness_src = repo_root / "resource" / "bio-harness"
     skills_src = repo_root / "skills"
 
-    for required in (
+    required_paths = [
         deploy_dir / "Dockerfile.bio15",
         deploy_dir / "Dockerfile.bio17",
         deploy_dir / "bio-software.sh",
@@ -525,7 +538,13 @@ def main(argv: list[str] | None = None) -> int:
         harness_src / "plugins",
         harness_src / "cases",
         skills_src,
-    ):
+    ]
+    if args.mode == "full":
+        required_paths.extend([
+            harness_src / "sitecustomize.py",
+            harness_src / "pylib",
+        ])
+    for required in required_paths:
         if not required.exists():
             print(f"ERROR: required build input missing: {required}", file=sys.stderr)
             return 1

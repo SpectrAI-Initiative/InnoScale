@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-r"""Two plugin patches this image needs: budget-guard's budget, and bench-guard's blind spot.
+r"""HISTORICAL REFERENCE ONLY (v2.4.3-bio12..bio14 plugin patcher).
+
+DO NOT re-run blindly against `resource/bio-harness/plugins/` on `v2.4.3-bio17+`:
+`budget-guard/index.js` and `bench-guard/index.js` in `resource/bio-harness/plugins/`
+are ALREADY patched (including `bio17` rootfs recursive-scan guards). Re-running this
+script on already-patched plugins will fail or regress changes. For building images,
+use `scripts/build-bio-image.py` with `Dockerfile.bio17` / `Dockerfile.incremental.example`.
+
+---
+Original docstring:
+Two plugin patches this image needs: budget-guard's budget, and bench-guard's blind spot.
 
 == budget-guard: a budget per question instead of a budget per process
 

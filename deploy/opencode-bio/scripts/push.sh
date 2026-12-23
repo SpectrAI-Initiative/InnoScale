@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Push a local bio runtime image to Tencent Cloud CCR using an ephemeral Docker
 # config directory (never runs `docker login`, never modifies ~/.docker/config.json).
+# Recommended cross-platform primary tool: `scripts/push-ccr.py` (for pulling private
+# CCR base images, use `scripts/pull-ccr.py`).
 #
 # Usage:
 #   CCR_USER=<account-id> CCR_PASS=<password> \
@@ -47,13 +49,13 @@ trap cleanup EXIT
 
 # ccr.ccs.tencentyun.com rejects scopeless `docker login` with:
 #   401 unauthorized: no scope specify
-# Writing an ephemeral DOCKER_CONFIG/config.json lets scoped `docker push` and
-# `docker pull` authenticate cleanly without touching ~/.docker/config.json.
+# Writing an ephemeral config.json and passing `--config "$tmpcfg"` directly on the
+# Docker CLI works both for plain `docker` and for `DOCKER="sudo -n docker"` (where
+# `sudo` strips `DOCKER_CONFIG` by default) without touching ~/.docker/config.json.
 auth_b64="$(printf '%s:%s' "$CCR_USER" "$CCR_PASS" | base64 | tr -d '\r\n')"
 umask 077
 printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registry" "$auth_b64" > "$tmpcfg/config.json"
 unset auth_b64
-export DOCKER_CONFIG="$tmpcfg"
 
 # Split docker_cmd cleanly into an array (supports e.g. DOCKER="sudo -n docker").
 read -r -a docker_arr <<< "$docker_cmd"
@@ -62,14 +64,14 @@ echo "== verifying local image exists: $local_tag"
 "${docker_arr[@]}" image inspect "$local_tag" >/dev/null
 
 echo "== tagging $local_tag -> $remote_tag"
-"${docker_arr[@]}" tag "$local_tag" "$remote_tag"
+"${docker_arr[@]}" --config "$tmpcfg" tag "$local_tag" "$remote_tag"
 
 echo "== pushing $remote_tag (up to $max_retries attempts)"
 pushed=0
 delay=5
 for attempt in $(seq 1 "$max_retries"); do
   echo "   attempt ${attempt}/${max_retries}..."
-  if "${docker_arr[@]}" push "$remote_tag" 2>&1 | tee "$push_log"; then
+  if "${docker_arr[@]}" --config "$tmpcfg" push "$remote_tag" 2>&1 | tee "$push_log"; then
     pushed=1
     break
   fi
@@ -97,9 +99,9 @@ echo "registry reported digest: $digest"
 echo "== pulling back by digest and verifying pinned /usr/local/bin/opencode"
 by_digest="${remote_tag%:*}@${digest}"
 if [ "$local_tag" != "$remote_tag" ]; then
-  "${docker_arr[@]}" rmi "$remote_tag" >/dev/null 2>&1 || true
+  "${docker_arr[@]}" --config "$tmpcfg" rmi "$remote_tag" >/dev/null 2>&1 || true
 fi
-"${docker_arr[@]}" pull "$by_digest"
+"${docker_arr[@]}" --config "$tmpcfg" pull "$by_digest"
 
 got="$("${docker_arr[@]}" run --rm --entrypoint sha256sum "$by_digest" /usr/local/bin/opencode | awk '{print $1}')"
 if [ "$got" = "$PIN_BINARY_SHA256" ]; then

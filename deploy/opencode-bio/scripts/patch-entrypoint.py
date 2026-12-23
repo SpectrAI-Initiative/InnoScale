@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Add the bio harness to the pin's entrypoint, without touching what it already guarantees.
+"""HISTORICAL REFERENCE ONLY (v2.4.3-bio12..bio14 entrypoint patcher).
+
+DO NOT re-run blindly against `entrypoint.bio17.sh`: `entrypoint.bio17.sh` is
+already the complete, patched `v2.4.3-bio17` entrypoint (including Tencent WSA
+credential isolation and root-owned config rendering). For building images, use
+`scripts/build-bio-image.py` with `Dockerfile.bio17` / `Dockerfile.incremental.example`.
+
+---
+Original docstring:
+Add the bio harness to the pin's entrypoint, without touching what it already guarantees.
 
 The entrypoint of innoscale-opencode-runtime renders OpenCode's configuration from the Broker's
 environment and keeps what the runtime user must not change in a document of root's. The harness is

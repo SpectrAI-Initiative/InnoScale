@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Turn the bio harness's opencode.json into the fragment the image's entrypoint merges.
+"""HISTORICAL REFERENCE ONLY (v2.4.3-bio12..bio14 conversion script).
+
+DO NOT re-run blindly against `resource/bio-harness/` on `v2.4.3-bio17+`:
+`resource/bio-harness/harness-config.json` is already maintained in OpenCode 2.4.3
+format (including Tencent WSA `mcp.servers.web`). For building images, use
+`scripts/build-bio-image.py` with `Dockerfile.bio17` / `Dockerfile.incremental.example`.
+
+---
+Original docstring:
+Turn the bio harness's opencode.json into the fragment the image's entrypoint merges.
 
 The harness was written for OpenCode 2.1.4 and dropped into a benchmark workspace; the image runs
 OpenCode 2.4.3 and mounts the workspace from elsewhere. Three kinds of difference, and this script is

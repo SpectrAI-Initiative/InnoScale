@@ -7,7 +7,7 @@
 # 1. Command-line tools (apt, Ubuntu 24.04's own packages). The harness computes with Biopython and
 #    primer3-py and reaches NCBI/Ensembl/UniProt over HTTP; it carries no local aligner, no local
 #    BLAST, nothing for reads or intervals. These are the standard ones, and they are what a research
-#    question beyond the four showcase cases is likely to reach for.
+#    question beyond the representative cases is likely to reach for.
 #
 # 2. Python packages the image's own skills need. Of the 229 skills baked in, about 200 open with
 #    `from mcp import ClientSession` or `from fastmcp import Client` -- the MCP client libraries --
@@ -19,8 +19,8 @@
 #   seqkit   not in Ubuntu's archive, and seqtk covers the common FASTA/FASTQ work
 #   FastQC, SPAdes, PyMOL, GROMACS, TeX Live: each is hundreds of MB to GBs; this stays light
 #
-# The model is NOT told any of this: AGENTS.md and the agents' tool lists are untouched, so the four
-# showcase cases see exactly the prompt they were measured with. A question that runs `blastp` or
+# The model is NOT told any of this: AGENTS.md and the agents' tool lists are untouched, so the
+# evaluation cases see exactly the prompt they were measured with. A question that runs `blastp` or
 # `samtools` from `shell` finds it; nothing suggests it should.
 #
 # BIO_SOFTWARE_PART does one part, so the build can make each an image layer of its own:
@@ -28,6 +28,7 @@
 #   cli         the command-line tools
 #   py-clients  the MCP client libraries and python-pptx
 #   py-chem     rdkit
+#   py-cloning  pydna (constrained to existing venv versions)
 #   fonts       the CJK fonts a Chinese chart needs, and matplotlib's default font list (see below)
 #   styles      the CJK families appended to the style sheets that override that list (see below)
 #   pycache     byte-compile whatever in the venv is still missing its .pyc (see below)
@@ -41,7 +42,7 @@
 set -euo pipefail
 
 VENV="${VENV:-/opt/innoscale/bio-python/venv}"
-PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}"
+PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 PART="${BIO_SOFTWARE_PART:-all}"
 
 CLI_PACKAGES=(

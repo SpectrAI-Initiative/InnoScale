@@ -41,10 +41,22 @@ import urllib.parse
 import urllib.request
 
 PIN_BINARY_SHA256 = "7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109"
+HTTP_TIMEOUT_S = 30
 LAYER_WARN_MIB = 150.0
 LAYER_FAIL_MIB = 200.0
 DIGEST_LINE_RE = re.compile(r"digest:\s*(sha256:[0-9a-f]{64})")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+WWW_AUTH_PARAM_RE = re.compile(r'([A-Za-z0-9_-]+)=(?:"([^"]*)"|([^,\s]*))')
+
+
+def configure_stdio() -> None:
+    """Prevent UnicodeEncodeError on Windows GBK/non-UTF-8 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
 
 
 def rmtree_force(path: str) -> None:
@@ -70,24 +82,40 @@ MANIFEST_ACCEPT = ", ".join([
 
 
 def parse_remote_ref(remote: str) -> tuple[str, str, str]:
-    if "/" not in remote:
+    ref = remote.strip()
+    if "/" not in ref:
         raise ValueError(f"remote ref must include registry and repository: {remote}")
-    registry, rest = remote.split("/", 1)
+    registry, rest = ref.split("/", 1)
     if "@" in rest:
         raise ValueError(f"remote ref must specify a :tag, not a @digest: {remote}")
     if ":" not in rest:
         raise ValueError(f"remote ref must include an explicit :tag: {remote}")
     repo, tag = rest.rsplit(":", 1)
-    if not registry or not repo or not tag:
+    if not registry or not repo or not tag or "/" in tag:
         raise ValueError(f"invalid remote image reference: {remote}")
     return registry, repo, tag
 
 
 def parse_www_authenticate(header: str) -> dict[str, str]:
     params: dict[str, str] = {}
-    for key, val in re.findall(r'([a-zA-Z0-9_]+)="([^"]*)"', header):
-        params[key.lower()] = val
+    for key, quoted_val, unquoted_val in WWW_AUTH_PARAM_RE.findall(header):
+        params[key.lower()] = quoted_val if quoted_val != "" else unquoted_val
     return params
+
+
+def format_http_error(action: str, exc: urllib.error.HTTPError) -> RuntimeError:
+    """Format an HTTPError with a bounded body snippet without leaking auth headers."""
+    snippet = ""
+    try:
+        raw = exc.read(512)
+        if raw:
+            snippet = " ".join(raw.decode("utf-8", errors="replace").split())
+    except OSError:
+        snippet = ""
+    detail = f"{action} failed with HTTP {exc.code} ({exc.reason})"
+    if snippet:
+        detail += f": {snippet}"
+    return RuntimeError(detail)
 
 
 def get_registry_bearer_token(registry: str, repo: str, user: str, password: str, scope_actions: str = "pull") -> str:
@@ -96,13 +124,13 @@ def get_registry_bearer_token(registry: str, repo: str, user: str, password: str
     realm = f"https://{registry}/service/token"
     service = registry
     try:
-        with urllib.request.urlopen(urllib.request.Request(base_url, method="GET"), timeout=15) as resp:
+        with urllib.request.urlopen(urllib.request.Request(base_url, method="GET"), timeout=HTTP_TIMEOUT_S) as resp:
             _ = resp.read()
             return ""
     except urllib.error.HTTPError as exc:
         if exc.code != 401:
-            raise
-        www_auth = exc.headers.get("Www-Authenticate") or exc.headers.get("WWW-Authenticate") or ""
+            raise format_http_error("registry challenge", exc) from None
+        www_auth = (exc.headers.get("Www-Authenticate") or "") if exc.headers else ""
         parsed = parse_www_authenticate(www_auth)
         realm = parsed.get("realm", realm)
         service = parsed.get("service", service)
@@ -114,8 +142,11 @@ def get_registry_bearer_token(registry: str, repo: str, user: str, password: str
     token_url = f"{realm}?{query}" if "?" not in realm else f"{realm}&{query}"
     basic = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
     req = urllib.request.Request(token_url, headers={"Authorization": f"Basic {basic}"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise format_http_error("registry token exchange", exc) from None
     token = payload.get("token") or payload.get("access_token") or ""
     if not token:
         raise RuntimeError("registry token service returned an empty token")
@@ -129,13 +160,13 @@ def fetch_manifest(registry: str, repo: str, reference: str, token: str) -> tupl
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
             body = json.loads(resp.read().decode("utf-8"))
             return resp.status, body
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return 404, None
-        raise
+        raise format_http_error(f"manifest fetch for {reference}", exc) from None
 
 
 def verify_remote_layers(registry: str, repo: str, digest: str, user: str, password: str) -> None:
@@ -145,7 +176,8 @@ def verify_remote_layers(registry: str, repo: str, digest: str, user: str, passw
     if status != 200 or not manifest:
         raise RuntimeError(f"failed to fetch manifest for {digest} (HTTP {status})")
 
-    # Resolve OCI index / Docker manifest list to linux/amd64 image manifest when needed
+    # Resolve OCI index / Docker manifest list to linux/amd64 image manifest when needed,
+    # skipping BuildKit attestation entries (platform os/arch == "unknown").
     if "manifests" in manifest and "layers" not in manifest:
         chosen = None
         for item in manifest["manifests"]:
@@ -153,6 +185,12 @@ def verify_remote_layers(registry: str, repo: str, digest: str, user: str, passw
             if plat.get("os") == "linux" and plat.get("architecture") == "amd64":
                 chosen = item["digest"]
                 break
+        if not chosen:
+            for item in manifest["manifests"]:
+                plat = item.get("platform") or {}
+                if plat.get("os") not in (None, "", "unknown") and plat.get("architecture") not in (None, "", "unknown"):
+                    chosen = item["digest"]
+                    break
         if not chosen and manifest["manifests"]:
             chosen = manifest["manifests"][0]["digest"]
         if not chosen:
@@ -220,6 +258,36 @@ def push_with_retries(docker_cmd: list[str], cfg_dir: str, remote_tag: str, retr
     raise RuntimeError(f"docker push failed after {retries} attempts")
 
 
+def pull_with_retries(docker_cmd: list[str], cfg_dir: str, image_ref: str, retries: int) -> None:
+    delay = 5
+    for attempt in range(1, retries + 1):
+        print(f"== pulling back by digest: {image_ref} (attempt {attempt}/{retries})")
+        proc = subprocess.Popen(
+            [*docker_cmd, "--config", cfg_dir, "pull", image_ref],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        rc = proc.wait()
+        if rc == 0:
+            return
+        if attempt < retries:
+            print(
+                f"   pullback attempt {attempt} exited {rc} (possible transient CCR EOF/timeout); retrying in {delay}s...",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
+
+    raise RuntimeError(f"docker pull failed after {retries} attempts for {image_ref}")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Push a verified bio runtime image to Tencent Cloud CCR with ephemeral auth and pullback check."
@@ -241,6 +309,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     args = parse_args(argv)
     if args.retries < 1:
         print("ERROR: --retries must be >= 1", file=sys.stderr)
@@ -315,16 +384,17 @@ def main(argv: list[str] | None = None) -> int:
         verify_remote_layers(registry, repo, digest, ccr_user, ccr_pass)
 
         by_digest = f"{registry}/{repo}@{digest}"
-        print(f"== pulling back by digest: {by_digest}")
         if args.local != args.remote:
             subprocess.run([*docker_cmd, "--config", cfg_dir, "rmi", args.remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        subprocess.run([*docker_cmd, "--config", cfg_dir, "pull", by_digest], check=True)
+        pull_with_retries(docker_cmd, cfg_dir, by_digest, args.retries)
 
         sha_proc = subprocess.run(
             [*docker_cmd, "run", "--rm", "--entrypoint", "sha256sum", by_digest, "/usr/local/bin/opencode"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         got_sha = sha_proc.stdout.strip().split()[0]

@@ -21,6 +21,31 @@ import sys
 PIN_BINARY_SHA256 = "7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109"
 EXPECTED_PIN = "v2.4.3"
 EXPECTED_OPENCODE_VERSION = "2.4.3"
+EXPECTED_ROOT_CHECKS = (
+    "2.opencode-sha256",
+    "3.opt-permissions",
+    "4.bio-cases",
+    "5.harness-integrity",
+    "6.secret-and-leak-scan",
+)
+EXPECTED_OPENCODE_CHECKS = (
+    "7a.opencode-python-venv",
+    "7b.admet-ai-smoke",
+    "7c.bio-tools-cli",
+    "7d.skills-readability",
+    "7e.cjk-fonts",
+    "7f.cli-tools",
+)
+
+
+def configure_stdio() -> None:
+    """Prevent UnicodeEncodeError on Windows GBK/non-UTF-8 consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
 
 
 class Report:
@@ -49,19 +74,19 @@ def run_cmd(cmd: list[str], stdin_text: str | None = None, timeout: int = 180) -
     )
 
 
-def parse_marker_lines(stdout: str, report: Report) -> bool:
-    found_any = False
+def parse_marker_lines(stdout: str, report: Report) -> set[str]:
+    seen: set[str] = set()
     for raw in stdout.splitlines():
         line = raw.strip()
         if line.startswith("CHECK_PASS|"):
-            found_any = True
             _, name, detail = (line.split("|", 2) + ["", ""])[:3]
+            seen.add(name)
             report.record(True, name, detail)
         elif line.startswith("CHECK_FAIL|"):
-            found_any = True
             _, name, detail = (line.split("|", 2) + ["", ""])[:3]
+            seen.add(name)
             report.record(False, name, detail)
-    return found_any
+    return seen
 
 
 def check_metadata(docker_cmd: list[str], image: str, expected_tag: str | None, report: Report) -> dict | None:
@@ -438,13 +463,22 @@ def check_layers_local(docker_cmd: list[str], image: str, info: dict | None, rep
         True,
         "8.layers",
         f"{len(rootfs_layers)} OCI layers ({len(nonzero)} non-empty); largest uncompressed: {top3} "
-        "(use push-ccr.py to verify compressed OCI blobs < 150 MiB)",
+        "(use pull-ccr.py --inspect-only or push-ccr.py to verify compressed OCI blobs < 150 MiB)",
     )
 
 
 def parse_docker_size_mb(size_str: str) -> float:
     s = size_str.strip()
-    units = [("GB", 1024.0), ("GiB", 1024.0), ("MB", 1.0), ("MiB", 1.0), ("kB", 1 / 1024.0), ("KiB", 1 / 1024.0), ("B", 1 / (1024.0 * 1024.0))]
+    units = [
+        ("GB", 1024.0),
+        ("GiB", 1024.0),
+        ("MB", 1.0),
+        ("MiB", 1.0),
+        ("KB", 1 / 1024.0),
+        ("kB", 1 / 1024.0),
+        ("KiB", 1 / 1024.0),
+        ("B", 1 / (1024.0 * 1024.0)),
+    ]
     for suffix, mult in units:
         if s.endswith(suffix):
             try:
@@ -478,6 +512,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     args = parse_args(argv)
     docker_cmd = shlex.split(args.docker_bin)
     report = Report()
@@ -495,9 +530,18 @@ def main(argv: list[str] | None = None) -> int:
         stdin_text=root_script,
         timeout=180,
     )
-    if not parse_marker_lines(proc_root.stdout.decode("utf-8", errors="replace"), report):
+    seen_root = parse_marker_lines(proc_root.stdout.decode("utf-8", errors="replace"), report)
+    missing_root = [cid for cid in EXPECTED_ROOT_CHECKS if cid not in seen_root]
+    if not seen_root:
         err = proc_root.stderr.decode("utf-8", errors="replace").strip()
         report.record(False, "root-checks", f"container check produced no results (rc={proc_root.returncode}): {err}")
+    elif missing_root or proc_root.returncode != 0:
+        err = proc_root.stderr.decode("utf-8", errors="replace").strip()
+        report.record(
+            False,
+            "root-checks",
+            f"incomplete root check run (rc={proc_root.returncode}, missing={missing_root}): {err or 'no stderr'}",
+        )
 
     # uid 1000 (`opencode`) runtime checks (7a..7f) — zero bind mounts
     proc_user = run_cmd(
@@ -505,9 +549,18 @@ def main(argv: list[str] | None = None) -> int:
         stdin_text=OPENCODE_CHECK_SCRIPT,
         timeout=240,
     )
-    if not parse_marker_lines(proc_user.stdout.decode("utf-8", errors="replace"), report):
+    seen_user = parse_marker_lines(proc_user.stdout.decode("utf-8", errors="replace"), report)
+    missing_user = [cid for cid in EXPECTED_OPENCODE_CHECKS if cid not in seen_user]
+    if not seen_user:
         err = proc_user.stderr.decode("utf-8", errors="replace").strip()
         report.record(False, "opencode-checks", f"uid 1000 check produced no results (rc={proc_user.returncode}): {err}")
+    elif missing_user or proc_user.returncode != 0:
+        err = proc_user.stderr.decode("utf-8", errors="replace").strip()
+        report.record(
+            False,
+            "opencode-checks",
+            f"incomplete uid 1000 check run (rc={proc_user.returncode}, missing={missing_user}): {err or 'no stderr'}",
+        )
 
     if args.check_layers:
         check_layers_local(docker_cmd, args.image, info, report)

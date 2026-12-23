@@ -31,7 +31,7 @@ flowchart LR
 
 | 路径 | 职责说明 |
 |---|---|
-| `deploy/opencode-bio/README.md` | 本工程手册（架构、基线清单、三条构建路径、7 条硬规范、门禁、CCR 推送与排障） |
+| `deploy/opencode-bio/README.md` | 本工程手册（架构、基线清单、CCR 拉取与三条构建路径、7 条硬规范、门禁与本地冒烟、CCR 推送与排障） |
 | `deploy/opencode-bio/Dockerfile.bio15` | 从 `v2.4.3` Pin Digest 重建 `v2.4.3-bio15` 的全量 Dockerfile（分层 pip、生信 CLI、中文字体、只读权限与 `T01..T10` `input/`-only 构建期断言） |
 | `deploy/opencode-bio/Dockerfile.bio17` | 基于 `BASE_IMAGE`（默认 `v2.4.3-bio15`）构建 `v2.4.3-bio17`：`torch/lib` 多阶段拆层、`bio16-overlay`（ADMET-AI）、6 层通用 CLI（无 `docker`）、`bio17` harness、`entrypoint.bio17.sh` 与 `opencode` 用户构建期自检 |
 | `deploy/opencode-bio/Dockerfile.incremental.example` | 供日常构建 `v2.4.3-bio18+` 的标准增量模板（含 apt 分层、pip 约束安装、R 包、micromamba/conda、harness/skill 热修与必跑自检） |
@@ -39,13 +39,14 @@ flowchart LR
 | `deploy/opencode-bio/entrypoint.base.sh` | 上游 `v2.4.3` Pin 原始入口脚本（历史对照参考） |
 | `deploy/opencode-bio/entrypoint.bio17.sh` | `v2.4.3-bio17` 正式入口脚本（root 渲染只读配置、Tencent WSA MCP 凭据隔离、workspace 补种、自动降权 `uid 1000`） |
 | `deploy/opencode-bio/bio16-overlay/` | ADMET-AI 2.0.1 / `chemprop` / `torch==2.15.0+cpu` 依赖锁、`innoscale-admet` CLI、`innoscale_mcp_compat.py` 兼容垫片、重写后的 ADMET 技能与构建期校验脚本 |
+| `deploy/opencode-bio/scripts/pull-ccr.py` | 跨平台私有 CCR 拉取与只读检视脚本：零硬编码凭据、临时 `--config`（禁用 `docker login`）、支持 `:tag` 与 `@sha256:...` 退避重试拉取、`--tag-as` 本地重打标签、`--inspect-only` 远端层体积只读审计、`--list-tags` 查全量标签 |
 | `deploy/opencode-bio/scripts/build-bio-image.py` | 跨平台（Linux / macOS / Windows）统一构建器：临时目录 staging、自动 LF 转换、构建前全量语法与防泄题检查、`--bio-tag` 标签管理、`--dry-run` 预演 |
 | `deploy/opencode-bio/scripts/build-bio17.sh` | 调用 `build-bio-image.py` 的轻量 Bash 包装脚本（自动探测 `python3`/`python` 3.10+，支持 `DOCKER_BIN` 覆盖） |
 | `deploy/opencode-bio/scripts/verify-image.py` | 跨平台交付门禁脚本：**零宿主机挂载**，8 大项端到端校验镜像元数据、二进制哈希、权限、防泄题、无密钥、ADMET-AI 与 `uid 1000` 运行态（向前兼容 `bio18+` 新增技能与插件） |
-| `deploy/opencode-bio/scripts/push-ccr.py` | 跨平台 CCR 推送与回拉校验脚本：零硬编码凭据、临时 `--config`、重试退避、远端 OCI 压缩层体积校验、按 `@sha256` 回拉校验 |
-| `deploy/opencode-bio/scripts/push.sh` | 加固版 Bash CCR 推送脚本（同样使用临时 `DOCKER_CONFIG`，不污染 `~/.docker/config.json`） |
-| `deploy/opencode-bio/scripts/{make-harness-config,patch-entrypoint,patch-plugins}.py` | 早期 `bio12`–`bio15` 演进阶段用于将上游 harness 转换为 OpenCode `2.4.3` 格式的历史参考脚本 |
-| `deploy/opencode-bio/test/` | 保留的离线 scripted-relay 行为回归套件与说明（见 [test/README.md](test/README.md)） |
+| `deploy/opencode-bio/scripts/push-ccr.py` | 跨平台 CCR 推送与回拉校验脚本：零硬编码凭据、临时 `--config`、重试退避、远端 OCI 压缩层体积校验、按 `@sha256` 退避回拉校验 |
+| `deploy/opencode-bio/scripts/push.sh` | 加固版 Bash CCR 推送脚本（同样通过 `docker --config <tmpdir>` 隔离凭据，支持 `DOCKER="sudo -n docker"`，不污染 `~/.docker/config.json`） |
+| `deploy/opencode-bio/scripts/{make-harness-config,patch-entrypoint,patch-plugins}.py` | 早期 `bio12`–`bio14` 演进阶段将上游 OpenCode 2.1.4 harness 转换为 2.4.3 格式的**历史参考脚本**（**严禁**对已打补丁的 `bio17` 插件/配置/入口重复运行） |
+| `deploy/opencode-bio/test/` | 保留的离线 scripted-relay 行为回归套件与 `bio17+` 兼容性说明（见 [test/README.md](test/README.md)） |
 
 ---
 
@@ -57,7 +58,7 @@ flowchart LR
 |---|---|---|
 | **v2.4.3 Pin 基镜像** | Ubuntu 24.04、OpenCode `2.4.3`（固定 SHA256）、`envd v0.5.14`、`tini`、`jq`、`curl`、`git`、`bash`、`opencode` (`uid 1000`) | 复用底层全部 Pin 层（约 731 MB 展开） |
 | **bio15 Python venv** (`/opt/innoscale/bio-python/venv`) | Python 3.12：`numpy`、`scipy`、`pandas`、`matplotlib`、`biopython`、`primer3-py`、`pymupdf` (`fitz`)、`pillow`、`beautifulsoup4`、`lxml`、`httpx`、`requests`、`openpyxl`、`python-docx`、`pyxlsb`、`xlrd`、`mcp`、`fastmcp`、`python-pptx`、`rdkit`、`pydna==5.5.16` + 完整 `.pyc` 缓存 | 分 4 层基础 pip + 3 层 bio-software pip + 1 层 pycache（均 `< 150 MiB` 压缩） |
-| **bio15 生信 CLI 工具** (18 个) | `blastn` / `blastp` / `makeblastdb` (`ncbi-blast+`)、`hmmsearch` / `hmmbuild` (`hmmer`)、`mafft`、`muscle`、`clustalo`、`fasttree`、`needle` / `transeq` / `infoseq` (`emboss`，已清理 450 MB TAXONOMY/OBO 索引)、`seqtk`、`primer3_core`、`samtools`、`bcftools`、`tabix`、`bedtools`、`bwa`、`minimap2`、`fastp` | 1 层 `bio-software.sh cli` |
+| **bio15 生信 CLI 工具** (16 个 apt 包，21+ 个核心工具) | `blastn` / `blastp` / `makeblastdb` (`ncbi-blast+`)、`hmmsearch` / `hmmbuild` (`hmmer`)、`mafft`、`muscle`、`clustalo`、`fasttree`、`needle` / `transeq` / `infoseq` (`emboss`，已清理 450 MB TAXONOMY/OBO 索引)、`seqtk`、`primer3_core`、`samtools`、`bcftools`、`tabix`、`bedtools`、`bwa`、`minimap2`、`fastp` | 1 层 `bio-software.sh cli` |
 | **bio15 中文字体与绘图** | `fonts-noto-cjk`（Noto Sans/Serif/Mono CJK SC）、`fonts-wqy-microhei`、`fonts-droid-fallback`，`matplotlibrc` 与 7 个内置 style sheet 已配置中文回退（`MPLCONFIGDIR=/tmp/.matplotlib`） | 2 层（`fonts` + `styles`） |
 | **bio15 资产与隔离样例** | `/opt/innoscale/bio-harness/`（8 插件、`bio_tools.py`、`stage-case.py`、`AGENTS.md`）、`/opt/innoscale/bio-python/`（`sitecustomize.py` + `site/imgfit.py`）、`/opt/innoscale/skills/`（229 技能）、`/opt/innoscale/bio-cases/`（`T01..T10` 严格仅 `input/`） | root 只读（`tests=0700`、`README.md=0600`） |
 | **bio17 ADMET-AI + PyTorch** | `torch==2.15.0+cpu`（多阶段拆成 `torch/lib` ~122 MiB 压缩 + 其余 ~76 MiB 压缩）、`admet_ai==2.0.1`、`chemprop==2.2.4`、`scikit-learn`、`seaborn`、`lightning`、`innoscale-admet` CLI、`innoscale_mcp_compat.py` + `.pth`、重写 2 个 ADMET 技能 + 194 个 SCP Hub 不可用提示 | 3 个核心包层 + 技能/脚本小层 |
@@ -79,7 +80,60 @@ flowchart LR
 
 ---
 
-## 5. 三条打包路径（可直接执行）
+## 5. 端到端打包路径（先拉基镜像，再按需构建）
+
+### Step 0：拉取私有 CCR 基础镜像（禁用 `docker login`）
+
+`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime` 为私有镜像仓库，且**直接运行 `docker login ccr.ccs.tencentyun.com` 会报 `401 unauthorized: no scope specify`**。在新机器上执行 `docker build` 之前，必须先用 `scripts/pull-ccr.py` 拉取所需基础镜像（仅从环境变量读取 `CCR_USER` / `CCR_PASS`，使用临时 `docker --config <tmpdir>` 并在 `finally` 中自动销毁，不污染 `~/.docker/config.json`）：
+
+> **安全提醒**：`CCR_USER` 与 `CCR_PASS` 仅通过环境变量临时传入，**严禁**硬编码进命令历史脚本、Dockerfile 或 Git 仓库。
+
+**Linux / macOS（按需选择对应路径的基础镜像）**：
+
+```bash
+# 路径 A（日常增量迭代 bio18+）：拉取 v2.4.3-bio17 基线
+CCR_USER="<your-ccr-account-id>" CCR_PASS="<your-ccr-password>" \
+python3 deploy/opencode-bio/scripts/pull-ccr.py \
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
+
+# 路径 B（复现 v2.4.3-bio17）：拉取 v2.4.3-bio15 并可同步打本地短标签
+CCR_USER="<your-ccr-account-id>" CCR_PASS="<your-ccr-password>" \
+python3 deploy/opencode-bio/scripts/pull-ccr.py \
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15 \
+  --tag-as innoscale-opencode-runtime:v2.4.3-bio15
+
+# 路径 C（--mode full 从 v2.4.3 Pin 全量重打）：按不可变 @sha256 digest 拉取 Pin 基镜像
+CCR_USER="<your-ccr-account-id>" CCR_PASS="<your-ccr-password>" \
+python3 deploy/opencode-bio/scripts/pull-ccr.py \
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime@sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec
+
+# 只读检视远端 OCI manifest 与压缩层体积（不下载 blob，快速核对最大单层是否 < 150 MiB）
+CCR_USER="<your-ccr-account-id>" CCR_PASS="<your-ccr-password>" \
+python3 deploy/opencode-bio/scripts/pull-ccr.py --inspect-only \
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
+
+# 只读列出 CCR 仓库已有标签（按字母排序，便于确认最新版本号）
+CCR_USER="<your-ccr-account-id>" CCR_PASS="<your-ccr-password>" \
+python3 deploy/opencode-bio/scripts/pull-ccr.py --list-tags
+```
+
+**Windows PowerShell**：
+
+```powershell
+$env:CCR_USER = "<your-ccr-account-id>"
+$env:CCR_PASS = "<your-ccr-password>"
+python deploy/opencode-bio/scripts/pull-ccr.py `
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
+# 只读检视远端层体积 / 列出远端标签：
+python deploy/opencode-bio/scripts/pull-ccr.py --inspect-only `
+  --image ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
+python deploy/opencode-bio/scripts/pull-ccr.py --list-tags
+Remove-Item Env:CCR_USER, Env:CCR_PASS
+```
+
+> **提示**：如遇偶发 CCR 拉取超时或 EOF，`pull-ccr.py` 默认自动指数退避重试 5 次（可用 `--retries N` 调整，需 `sudo` 时传 `--docker-bin "sudo -n docker"`）。
+
+---
 
 ### 路径 A（推荐，日常增量迭代如 `v2.4.3-bio18`）
 
@@ -125,7 +179,9 @@ cp deploy/opencode-bio/Dockerfile.incremental.example deploy/opencode-bio/Docker
          chown -R root:root /opt/innoscale/conda && chmod -R a+rX,go-w /opt/innoscale/conda
      ```
 
-3. 使用 BuildKit 构建并打上新标签（**绝不要覆盖 `:v2.4.3`**；若需要 `COPY` `resource/bio-harness/` 或 `skills/` 中的文件，上下文传仓库根目录 `.`，根目录 `.dockerignore` 已自动排除 `.git/` 与本地密钥）：
+3. 使用 BuildKit 构建并打上新标签（**绝不要覆盖 `:v2.4.3`**；若需要 `COPY` `resource/bio-harness/` 或 `skills/` 中的特定文件，上下文传仓库根目录 `.`，根目录 `.dockerignore` 已自动排除 `.git/` 与本地密钥）：
+
+> **⚠️ 严防评测答案泄漏（重要）**：仓库根目录 `.dockerignore` **不会排除** `resource/bio-harness/cases/`（该目录下含 `eval_only/` 评测参考答案）。若以仓库根目录 `.` 为构建上下文做热更，**只能逐文件 `COPY` 特定白名单文件**（如 `resource/bio-harness/bio_tools.py`、`resource/bio-harness/AGENTS.md`），**严禁执行** `COPY resource/bio-harness/ /opt/innoscale/bio-harness/`（否则会把 `cases/*/eval_only/` 评测答案直接打进镜像！）。`Dockerfile.incremental.example` 末尾已内置构建期防泄题断言。
 
 ```bash
 DOCKER_BUILDKIT=1 docker build \
@@ -258,7 +314,46 @@ python3 deploy/opencode-bio/scripts/verify-image.py \
 | 7 | `uid 1000` (`opencode`) 运行态 | venv 18 个核心包导入 + `.pyc >= 700`、`innoscale-admet` 推理冒烟、`bio_tools.py --help`、`>= 229` skills 全量可读、CJK 字体、29 个生信与通用 CLI 全在 PATH 且 `docker` 不存在 |
 | 8 | 层结构概览（`--check-layers`） | 输出本地层数与最大未压缩层（真实压缩大小在推送时由 `push-ccr.py` 对远端 OCI manifest 强制校核） |
 
-> 如需在 Linux/macOS 上针对插件行为（`budget-guard`、`config-tamper`、`verifier` 等）做离线 Mock Relay 回归，参见 [test/README.md](test/README.md)（运行 `bash deploy/opencode-bio/test/run-all.sh <image>`）。
+> 如需进一步验证 26 项生信 CLI 真实计算（零宿主机挂载，Linux / macOS / Windows 通用），可直接通过 stdin 运行 `test/tools.sh`：
+> ```bash
+> docker run --rm -i --user 1000:1000 --entrypoint /bin/sh \
+>   innoscale-opencode-runtime:v2.4.3-bio17 -s < deploy/opencode-bio/test/tools.sh
+> ```
+> 如需在 Linux/macOS 上针对插件行为（`budget-guard`、`config-tamper`、`verifier` 等）做离线 Mock Relay 回归，参见 [test/README.md](test/README.md)。
+
+### 本地容器运行态冒烟验证（零宿主机挂载，Windows / Linux / macOS 通用）
+
+门禁脚本通过后，建议本地拉起容器验证 `entrypoint.bio17.sh`、`/api/info` 健康检查与 `stage-case.py` 样例布题（无需任何 `-v` 宿主机挂载）：
+
+> **变量名提醒**：容器内 Basic Auth 口令变量名为 **`OPENCODE_SERVER_PASSWORD`**（`OPENCODE_PASSWORD` 仅用于控制面派生单箱口令，传入容器会被忽略导致启动退出码 `64`）。以下全部密钥均请使用本地临时测试值或短效令牌，切勿写入脚本提交。
+
+```bash
+# 1. 启动本地容器（可选传入 INNOSCALE_DEFAULT_AGENT=bioresearch 启用 229+ skills；
+#    如需验证 Tencent WSA 联网检索，可追加 TENCENT_WSA_SECRET_ID / TENCENT_WSA_SECRET_KEY
+#    或控制面代理 INNOSCALE_SEARCH_URL / INNOSCALE_SEARCH_API_KEY）
+docker run -d --name bio-smoke -p 127.0.0.1:4096:4096 \
+  -e INNOSCALE_RELAY_BASE_URL="https://<your-openai-compatible-relay>/v1" \
+  -e INNOSCALE_RELAY_API_KEY="<your-short-lived-relay-key>" \
+  -e INNOSCALE_RELAY_MODEL="<your-model-id>" \
+  -e OPENCODE_SERVER_PASSWORD="<your-local-smoke-password>" \
+  -e INNOSCALE_DEFAULT_AGENT="bioresearch" \
+  innoscale-opencode-runtime:v2.4.3-bio17
+
+# 2. 查看启动日志（核对 pin、harness、229 skills、agents、search 模式与 root 只读配置路径）
+docker logs bio-smoke
+
+# 3. 校验 GET /api/info 健康检查（任选其一：宿主机 curl 或容器内置 healthcheck）
+curl -fsS -u "opencode:<your-local-smoke-password>" http://127.0.0.1:4096/api/info
+docker exec bio-smoke /usr/local/bin/innoscale-opencode-healthcheck && echo "healthcheck OK"
+
+# 4. 以 uid 1000 在容器内布题验证 stage-case.py（零挂载，跨平台）
+docker exec -u 1000 bio-smoke python3 /opt/innoscale/bio-harness/stage-case.py \
+  /opt/innoscale/bio-cases/T01_lab_seqqa2_gibson_retrieve /workspace
+docker exec -u 1000 bio-smoke head -n 5 /workspace/solver-prompt.txt
+
+# 5. 验证完成后清理测试容器
+docker rm -f bio-smoke
+```
 
 ---
 
@@ -272,7 +367,7 @@ python3 deploy/opencode-bio/scripts/verify-image.py \
 401 unauthorized: no scope specify
 ```
 
-而带 `scope=repository:<repo>:pull,push` 的 `docker push` / `docker pull` 可以正常拿到短效令牌。因此推送脚本不调用 `docker login`，而是把 Base64 凭据写入**临时目录**的 `config.json`，通过 `docker --config <tmpdir>`（或 `DOCKER_CONFIG=<tmpdir>`）传入，执行完毕在 `finally` / `trap` 中彻底销毁，**既不会报错，也不会污染 `~/.docker/config.json` 或 `/root/.docker/config.json`**。
+而带 `scope=repository:<repo>:pull,push` 的 `docker push` / `docker pull` 可以正常拿到短效令牌。因此拉取脚本（`pull-ccr.py`）与推送脚本（`push-ccr.py` / `push.sh`）均不调用 `docker login`，而是把 Base64 凭据写入**临时目录**的 `config.json`，通过 `docker --config <tmpdir>` 传入（同时兼容 `sudo -n docker`），执行完毕在 `finally` / `trap` 中彻底销毁，**既不会报错，也不会污染 `~/.docker/config.json` 或 `/root/.docker/config.json`**。
 
 ### 标准推送方式（推荐：`push-ccr.py`）
 
@@ -346,8 +441,8 @@ bash deploy/opencode-bio/scripts/push.sh \
 
 | 现象 / 报错 | 根因 | 解决方案 |
 |---|---|---|
-| `docker push` 报 `502 Bad Gateway`（集中在某个大层 PUT 结束时） | 腾讯云 CCR 拒绝 `~200 MiB` 以上的单层压缩 blob（常见于未拆层的 `torch`、一次性安装多个重型 `apt` 包，或对 `/opt/innoscale/bio-python/venv` 误执行了 `chown -R` 触发 copy-up） | 把大包拆到多阶段 `COPY`（参考 `Dockerfile.bio17` 的 `torch/lib` 拆层）或拆分为多个 `RUN` 层，确保**每层压缩 `< 150 MiB`**；若是偶发 `EOF` / 短暂 502，直接重试或调大 `push-ccr.py --retries` |
-| `docker login ccr.ccs.tencentyun.com` 报 `401 unauthorized: no scope specify` | CCR 鉴权端点不接受无 `scope` 的登录请求 | **不要运行 `docker login`**；使用 `scripts/push-ccr.py` 或 `scripts/push.sh` 通过临时 `docker --config <tmpdir>` 进行带 `scope` 的推拉 |
+| `docker push` 报 `502 Bad Gateway`（集中在某个大层 PUT 结束时） | 腾讯云 CCR 拒绝 `~200 MiB` 以上的单层压缩 blob（常见于未拆层的 `torch`、一次性安装多个重型 `apt` 包，或对 `/opt/innoscale/bio-python/venv` 误执行了 `chown -R` 触发 copy-up） | 把大包拆到多阶段 `COPY`（参考 `Dockerfile.bio17` 的 `torch/lib` 拆层）或拆分为多个 `RUN` 层，确保**每层压缩 `< 150 MiB`**；若是偶发 `EOF` / 短暂 502，直接重试或调大 `push-ccr.py --retries`；已推送镜像可用 `pull-ccr.py --inspect-only` 随时复核远端压缩层体积 |
+| `docker login ccr.ccs.tencentyun.com` 报 `401 unauthorized: no scope specify` | CCR 鉴权端点不接受无 `scope` 的登录请求 | **不要运行 `docker login`**；拉取基础镜像/查标签/查层体积用 `scripts/pull-ccr.py`，推送镜像用 `scripts/push-ccr.py` 或 `scripts/push.sh`（全部通过临时 `docker --config <tmpdir>` 走带 `scope` 鉴权） |
 | 容器启动报 `/usr/bin/env: 'bash\r': No such file or directory` 或 `$'\r': command not found` | Windows 检出将 `.sh` / 脚本转为 CRLF（`\r\n`） | 始终通过 `scripts/build-bio-image.py` 构建（自动转 LF 并校验）；手写 `docker build` 时确保文件以 LF 保存 |
 | Windows 下执行 `docker run -v C:/...:/t:ro` 挂载失败或路径被 Git Bash 自动改写 | MSYS2 路径转换与 Docker Desktop Windows 挂载兼容性差异 | 使用零挂载的 `scripts/verify-image.py`（stdin 传入 UTF-8 LF 脚本）替代宿主机 `-v` 挂载脚本 |
 | `uid 1000` (`opencode`) 运行报 `Permission denied` 或 Python 每次导入变慢 | 新增文件未设为 `root:root` + `0644`/`0755`（被 `umask 077` 写成 `0600`），或新增 Python 包未预编译 `.pyc`（运行时 `/opt/innoscale` 只读无法写缓存） | `COPY` 显式加 `--chown=root:root --chmod=0644`（可执行用 `0755`），新增 Python 包后跑 `"$VENV/bin/python" -m compileall -q`，并在 Dockerfile 末尾用 `su -s /bin/sh opencode -c ...` 实测 |

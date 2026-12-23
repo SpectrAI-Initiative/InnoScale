@@ -8,7 +8,7 @@
 #                                     `python` and `python3` of AGENTS.md are this one and have its
 #                                     imports. The base image carries a python3 with no packages.
 #   * /opt/innoscale/bio-harness      bio_tools.py, the literature search MCP server, AGENTS.md, and
-#                                     the seven plugins (one of them patched; see patch-plugins.py).
+#                                     the eight plugins (two of them patched; see patch-plugins.py).
 #   * /opt/innoscale/skills           the skill library, as folders of SKILL.md. Registered through
 #                                     the `skills` key of the configuration, which is the whole of the
 #                                     "skills were not mounted" fix: nothing has to be mounted now.
@@ -57,7 +57,7 @@ ENV VENV=/opt/innoscale/bio-python/venv
 # -- while small blobs finish at once. Four layers of 40 to 70 MB push where one of 203 MB does not,
 # and a failure costs one of them instead of everything.
 RUN python3 -m venv "$VENV" \
-  && "$VENV/bin/pip" install --no-cache-dir --upgrade pip
+  && "$VENV/bin/pip" install --no-cache-dir --index-url "$PIP_INDEX_URL" --upgrade pip
 
 # ── Stage 2: the runtime ─────────────────────────────────────────────────────────
 FROM ${BASE_IMAGE} AS runtime
@@ -105,9 +105,9 @@ RUN "$VENV/bin/pip" install --no-cache-dir --index-url "$PIP_INDEX_URL" -r /tmp/
 # environment above is four. It comes before
 # the harness and the skills are copied, so changing those does not rebuild any of it.
 # WITH_BIO_SOFTWARE=0 leaves all of it out, for an image that has to reach the registry with as few
-# bytes as possible; the harness and the four cases do not use any of it (the model is not even told
-# it is there), so that image is the same demo, without the extra ground a research question beyond
-# the four cases might want.
+# bytes as possible; the core harness and representative cases do not depend on the extra apt CLIs
+# (the model is not even told they are there), so that image is a minimal build without the extra
+# command-line tools a broader research question might want.
 ARG WITH_BIO_SOFTWARE=1
 COPY bio-software.sh /tmp/bio-software.sh
 RUN if [ "$WITH_BIO_SOFTWARE" = 1 ]; then BIO_SOFTWARE_PART=cli bash /tmp/bio-software.sh; \
@@ -157,10 +157,9 @@ RUN for tree in /opt/innoscale/bio-harness /opt/innoscale/skills /opt/innoscale/
 
 # No answer key ships. The cases carry their question and attachments and nothing else: anything under
 # a case other than input/ would be readable by the uid the model's own shell runs as.
-# build.sh stages only input/, so this passes there. A hand-rolled `docker build -f Dockerfile .context`
-# over a context that still has output/ and the trajectories will fail here, on purpose: the local
-# .context/cases copy keeps them (test/replay*.py read the trajectories from it, and since the upstream
-# checkouts are gone it is the only copy) and that material must not travel into the image.
+# build-bio-image.py stages only input/, so this passes there. A hand-rolled `docker build` over
+# a context that still contains eval_only/, output/, or trajectories will fail here, on purpose:
+# that material stays in source control for offline evaluation only and must never travel into the image.
 RUN set -eu; \
     top_nondir="$(find /opt/innoscale/bio-cases -mindepth 1 -maxdepth 1 ! -type d -print)"; \
     if [ -n "$top_nondir" ]; then echo "non-directory at top level of /opt/innoscale/bio-cases:" >&2; echo "$top_nondir" >&2; exit 1; fi; \
