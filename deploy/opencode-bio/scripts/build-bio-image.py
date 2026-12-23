@@ -47,6 +47,12 @@ LOCAL_BIO15_INTERMEDIATE_TAG = "innoscale-opencode-runtime:v2.4.3-bio15-local"
 EXPECTED_ENTRYPOINT_BIO17_SHA256 = (
     "e773f8addc5ceb2c1a709b23af8ef66fecf9953963da83ae50da1b24cf6430c3"
 )
+# bio17 pin plus one line: INNOSCALE_RELAY_API_KEY in the list of variables the
+# entrypoint passes to the search MCP server. Without it the server gets an
+# address and no credential, and the proxy answers 401.
+EXPECTED_ENTRYPOINT_BIO19_SHA256 = (
+    "b6ac01184036021a2c8d18927fbcd7dbc69bcee61f006343f7edb7d9bbeb0061"
+)
 
 TEXT_EXTENSIONS = {
     ".sh", ".py", ".js", ".mjs", ".cjs", ".ts", ".json", ".jsonc",
@@ -236,7 +242,12 @@ def validate_staging(
 
     # 2. Check entrypoint.bio17.sh SHA256 (informational note if customized)
     ep_sha = hashlib.sha256((staging / "entrypoint.bio17.sh").read_bytes()).hexdigest()
-    ep_note = "matches v2.4.3-bio17 pin" if ep_sha == EXPECTED_ENTRYPOINT_BIO17_SHA256 else "customized"
+    if ep_sha == EXPECTED_ENTRYPOINT_BIO17_SHA256:
+        ep_note = "matches v2.4.3-bio17 pin"
+    elif ep_sha == EXPECTED_ENTRYPOINT_BIO19_SHA256:
+        ep_note = "matches v2.4.3-bio19 pin (bio17 + the relay credential in the search allowlist)"
+    else:
+        ep_note = "customized -- neither pin; if this was not deliberate, the search MCP may lose its credential"
     print(f"   [INFO] entrypoint.bio17.sh sha256={ep_sha[:16]}... ({ep_note})")
 
     # 3. bash -n on shell scripts

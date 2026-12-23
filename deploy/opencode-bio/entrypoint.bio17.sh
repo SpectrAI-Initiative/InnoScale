@@ -310,6 +310,13 @@ document() {
                 (.key | IN(
                   "INNOSCALE_SEARCH_URL",
                   "INNOSCALE_SEARCH_API_KEY",
+                  # The credential the gateway mode authenticates with.
+                  # INNOSCALE_SEARCH_API_KEY above cannot reach a sandbox at
+                  # all: the control-plane gate refuses any name ending in
+                  # _API_KEY. Without this line the search server is handed an
+                  # address and no way to prove who it is, and the proxy
+                  # answers 401 -- measured on bio19 before this line existed.
+                  "INNOSCALE_RELAY_API_KEY",
                   "TENCENT_WSA_API_KEY",
                   "TENCENT_WSA_SECRET_ID",
                   "TENCENT_WSA_SECRET_KEY",
