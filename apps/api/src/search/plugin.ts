@@ -55,6 +55,18 @@ const VALID_CNTS = [10, 20, 30, 40, 50] as const;
 const MAX_QUERY_CHARS = 512;
 const MAX_SITE_CHARS = 253;
 
+/**
+ * Take the sandbox credential out of a URL before it is written down.
+ *
+ * The credential travels in the query string because the image can send it no
+ * other way, and Fastify logs req.url verbatim: without this, every search
+ * writes a live per-sandbox token into the log. That happened on the first
+ * end-to-end call, which is why this exists.
+ */
+export function redactSearchCredential(url: string): string {
+  return url.replace(/([?&]k=)[^&]*/gi, "$1<redacted>");
+}
+
 function bearer(header: string | undefined): string | undefined {
   const match = /^Bearer\s+(.+)$/i.exec(header ?? "");
   return match?.[1]?.trim() || undefined;

@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
 
 import { issueRelayToken } from "../broker/credentials";
-import { searchPlugin, type SearchOptions } from "./plugin";
+import { redactSearchCredential, searchPlugin, type SearchOptions } from "./plugin";
 
 const RELAY_KEY = "relay-shared-key";
 // Deliberately not shaped like a real SecretId. A 36-character AKID string,
@@ -191,5 +191,30 @@ describe("search proxy request shape", () => {
     );
     expect(seen[0].body).toEqual({ Query: "crispr", Mode: 0, Cnt: 10, Site: "nature.com" });
     await app.close();
+  });
+});
+
+describe("credential redaction", () => {
+  // The token below is the shape the broker issues: isr1.<base64url>.<sig>.
+  const TOKEN = "isr1.eyJzaWQiOiJzYnhfMSIsInVpZCI6InUxIiwiZXhwIjo5OTk5fQ.AbCdEf_-123";
+
+  it("takes the credential out of the URL a log would record", () => {
+    for (const url of [
+      `/search/v1/SearchPro?k=${TOKEN}`,
+      `/search/v1/SearchPro?a=1&k=${TOKEN}`,
+      `/search/v1/SearchPro?k=${TOKEN}&a=1`,
+      `/search/v1/SearchPro?K=${TOKEN}`,
+    ]) {
+      const out = redactSearchCredential(url);
+      expect(out).not.toContain(TOKEN);
+      expect(out).not.toContain("isr1.");
+      expect(out).toMatch(/k=<redacted>/i);
+    }
+  });
+
+  it("leaves a URL without a credential alone", () => {
+    expect(redactSearchCredential("/search/v1/SearchPro")).toBe("/search/v1/SearchPro");
+    expect(redactSearchCredential("/scp/v1/mcp/2/DrugSDA-Tool")).toBe("/scp/v1/mcp/2/DrugSDA-Tool");
+    expect(redactSearchCredential("")).toBe("");
   });
 });

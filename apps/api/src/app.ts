@@ -11,7 +11,7 @@ import { productPlugin } from "./product/plugin";
 import { publicHttpError } from "./public-error";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 import { scpPlugin } from "./scp/plugin";
-import { searchPlugin } from "./search/plugin";
+import { redactSearchCredential, searchPlugin } from "./search/plugin";
 
 export interface AppOptions {
   config: Config;
@@ -30,7 +30,25 @@ export interface AppOptions {
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { config, deps } = options;
   const app = Fastify({
-    logger: options.logger === false ? false : { level: config.LOG_LEVEL },
+    logger:
+      options.logger === false
+        ? false
+        : {
+            level: config.LOG_LEVEL,
+            serializers: {
+              // A sandbox presents its credential in the search URL, because the
+              // image can send it no other way (see SearchOptions).
+              req(request) {
+                return {
+                  method: request.method,
+                  url: redactSearchCredential(request.url ?? ""),
+                  host: request.headers?.host,
+                  remoteAddress: request.ip,
+                  remotePort: request.socket?.remotePort,
+                };
+              },
+            },
+          },
     bodyLimit: 32 * 1024 * 1024,
   });
 
