@@ -25,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio18-clean";
+const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio19-clean";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14098, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
 // The question comes out of the image, which is what is shipped. T09 is the
@@ -38,6 +38,11 @@ const CASE_PROMPT = "/opt/innoscale/bio-cases/T09_see_immunology_5opt_rgba/input
 // AGENTS.md is in every system prompt -- so matching on that would pass
 // whether or not the note was ever sent.
 const RULE = "[harness] This question asks for every statement that holds";
+// The rule for a question that never says how many to pick. Unique to
+// UNDECLARED_COUNT_NOTE, and absent from AGENTS.md -- asserting on wording the
+// system prompt also carries is how the earlier version of this test passed
+// while the rule reached nothing.
+const UNDECLARED = "[harness] This question does not say how many options to pick";
 
 const docker = (args) => spawnSync(DOCKER[0], [...DOCKER.slice(1), ...args], { encoding: "utf8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -170,6 +175,36 @@ const single = await run({
 console.log(`\nD: a conversation that asks for one letter:\n    ${single.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
 check("a single-answer conversation is left alone", !single.bodies.includes(RULE),
   single.bodies.includes(RULE) ? "the rule was sent anyway" : "the rule was not sent");
+
+// E. The shape the real cases actually have: options, and a question that names
+// no number. On bio18 this reached the model with no rule at all -- neither cue
+// matched "判断下列...的是", which is how T07..T10 were answered as if one letter
+// were wanted. The rule that fires here must be the undeclared-count one, and
+// must not be the every-letter one, whose claim that the answer "may well be
+// more than one" is wrong for T07.
+const undeclared = await run({
+  stageBefore: false, label: "undeclared", seqEnv: false, agent: "bioresearch",
+  ask: [
+    "Please answer the following question. If it is a choice question, it may",
+    "be either single-choice or multiple-choice.",
+    "",
+    "[Question text]:",
+    "根据图 3，判断下列说法中正确的是：",
+    "",
+    "[Options]:",
+    "A. 敲除后靶分子水平下降",
+    "B. 定位未发生改变",
+    "C. 对照组与实验组无差异",
+    "D. 图中误差棒为标准差",
+  ].join("\n"),
+});
+console.log(`\nE: a question that states no count:\n    ${undeclared.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("a question that states no count gets the per-option rule",
+  undeclared.bodies.includes(UNDECLARED),
+  undeclared.bodies.includes(UNDECLARED) ? "found in what the relay received" : "NOT in any request body");
+check("and is not told to expect more than one letter",
+  !undeclared.bodies.includes(RULE),
+  undeclared.bodies.includes(RULE) ? "the every-letter rule was sent too" : "the every-letter rule was not sent");
 
 const failed = checks.filter((c) => !c.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`);
