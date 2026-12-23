@@ -55,10 +55,11 @@ RUN set -eu; \
     su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
     ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
     grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
     seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
     grep -q "countUndeclared" "$seq"; \
     grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
     ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"
 
 LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
-      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,undeclared-count-rule,search-relay-credential"
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,undeclared-count-rule,search-relay-credential,search-header-auth"

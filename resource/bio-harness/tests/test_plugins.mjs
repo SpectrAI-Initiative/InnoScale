@@ -544,6 +544,73 @@ async function testSelectionRuleOnRealCases() {
   return `${checks} checks, ${prompts.size} shipped prompts read`
 }
 
+
+// Suite 8. The search credential has to clear three independent filters, each
+// in a different file, and nothing made them agree. bio19 shipped with the
+// gateway fallback and the proxy both correct and still answered 401, because
+// the entrypoint never passed the variable the fallback reads. The three:
+//
+//   1. the control-plane gate  (apps/api/src/broker/config.ts) decides which
+//      names may enter a sandbox at all
+//   2. the entrypoint allowlist decides which of those reach the search server
+//   3. tencent_search_mcp.py decides which one it reads
+//
+// A name has to clear all three, and the gate refuses every other name the
+// allowlist carries. So this is not one guard among many -- it is the only
+// path, and that is what this suite pins.
+function testSearchCredentialPath() {
+  const root = resolve(HARNESS_DIR, "..", "..")
+  const entrypoint = readFileSync(
+    join(root, "deploy", "opencode-bio", "entrypoint.bio17.sh"), "utf8")
+  const mcp = readFileSync(join(HARNESS_DIR, "tencent_search_mcp.py"), "utf8")
+  const gate = readFileSync(
+    join(root, "apps", "api", "src", "broker", "config.ts"), "utf8")
+
+  // The allowlist jq passes to the search MCP server.
+  const block = entrypoint.match(/\(\.key \| IN\(([\s\S]*?)\)\)/)
+  assert.ok(block, "cannot find the entrypoint allowlist -- it was renamed or restructured")
+  const allowed = [...block[1].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1])
+  assert.ok(allowed.length >= 5, `allowlist looks truncated: ${allowed.join(",")}`)
+
+  // The names the MCP reads for its credential, in the gateway branch.
+  const read = [...mcp.matchAll(/environ\.get\('(INNOSCALE_[A-Z0-9_]+)'\)/g)].map((m) => m[1])
+  assert.ok(read.length > 0, "tencent_search_mcp.py reads no INNOSCALE_* credential")
+
+  // Rebuild the gate from config.ts rather than restating it, so a change
+  // there is a change here.
+  const pat = (name) => {
+    const m = gate.match(new RegExp(`const ${name} = (/[^\\n]*/)[a-z]*;`))
+    assert.ok(m, `cannot find ${name} in broker/config.ts`)
+    return new RegExp(m[1].slice(1, m[1].lastIndexOf("/")))
+  }
+  const shaped = pat("SECRET_SHAPED"), sub = pat("SECRET_SUBSTRING"), pre = pat("SECRET_PREFIX")
+  const refused = (k) => shaped.test(k) || sub.test(k) || pre.test(k)
+  const exempt = (k) => k.startsWith("INNOSCALE_RELAY_")
+  const canEnter = (k) => exempt(k) || !refused(k)
+
+  // INNOSCALE_SEARCH_URL is an address, not a credential: counting it here is
+  // how the first version of this suite stayed green with the entrypoint line
+  // removed -- the exact state that answered 401 in a sandbox.
+  const ADDRESS = "INNOSCALE_SEARCH_URL"
+  const usable = read.filter((k) => k !== ADDRESS && allowed.includes(k) && canEnter(k))
+  assert.ok(usable.length > 0,
+    `no credential can reach the search server -- it would get an address and 401.\n` +
+    `  entrypoint passes : ${allowed.join(", ")}\n` +
+    `  the MCP reads     : ${read.join(", ")}\n` +
+    `  of those, able to enter a sandbox: ${read.filter(canEnter).join(", ") || "(none)"}`)
+
+  // And state the shape of the trap, so removing the one working name fails
+  // here rather than in a sandbox: every other allowlisted name is refused.
+  const others = allowed.filter((k) => k !== ADDRESS && !usable.includes(k))
+  assert.ok(others.length > 0 && others.every(refused),
+    `expected every other allowlisted name to be refused by the gate; ` +
+    `these are not: ${others.filter((k) => !refused(k)).join(", ")}`)
+
+  console.log(`     allowlist ${allowed.length} 个, MCP 读 ${read.join("/")}, 可用 ${usable.join("/")}`)
+  console.log(`     其余 ${others.length} 个全部被门禁拒绝,所以这条路是唯一的`)
+  return `${allowed.length} allowlisted, ${usable.length} can carry the credential, ${others.length} refused`
+}
+
 const suites = [
   ["Suite 1: budget-guard Non-Sequential (subDeny@51, fin@55, subLock@56, hardLock@62)", testBudgetGuardNonSequential],
   ["Suite 2: budget-guard Sequential (subAllow@58, subDeny@59, fin@61, subLock@61, hardLock@63)", testBudgetGuardSequential],
@@ -552,6 +619,7 @@ const suites = [
   ["Suite 5: seq-options (inactiveRemindAtCall=0, montage handoff, 3-layer isolation)", testSeqOptions],
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
+  ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
 ]
 
 let failed = 0
