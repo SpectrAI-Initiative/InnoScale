@@ -312,6 +312,18 @@ async function testBudgetGuardPostSubagentNoFalseStall() {
 // ===========================================================================
 // Suite 5: seq-options (inactiveRemindAtCall=0 disabled, montage handoff, 3-layer blind isolation)
 // ===========================================================================
+const toolTurn = (text) => ({
+  role: "tool",
+  content: [{ type: "tool-result", result: { type: "text", value: text } }],
+})
+
+const lastToolText = (messages) => {
+  const last = messages[messages.length - 1]
+  const item = last && Array.isArray(last.content) ? last.content[last.content.length - 1] : null
+  const res = item && item.result
+  return res && typeof res.value === "string" ? res.value : ""
+}
+
 async function testSeqOptions() {
   let checks = 0
   assert.equal(DEFAULT_REVEAL_ALL_AT, 0.78); checks++
@@ -339,6 +351,56 @@ async function testSeqOptions() {
     assert.equal(ctx.hooks.tool["execute.before"], undefined, "inactiveRemindAtCall=0 MUST register 0 tool hooks in inactive mode"); checks++
   } finally {
     rmSync(dirIn, { recursive: true, force: true })
+  }
+
+  // The selection rule does not wait for BIOAGENT_SEQ_OPTIONS: a conversation is
+  // where it is needed, and no conversation sets that variable. Without it and
+  // without the option, the plugin still registers nothing.
+  const dirNoEnv = mkdtempSync(join(tmpdir(), "bio-harness-seq-noenv-"))
+  try {
+    delete process.env.BIOAGENT_SEQ_OPTIONS
+
+    const bare = makeMockCtx({ inactiveRemindAtCall: 0 }, dirNoEnv)
+    await seqOptions.setup(bare)
+    assert.equal(bare.hooks.session.context, undefined, "no env and no option MUST register nothing"); checks++
+
+    const ctx = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true }, dirNoEnv)
+    await seqOptions.setup(ctx)
+    assert.ok(typeof ctx.hooks.session.context === "function", "multiSelectNote MUST arm without the env var"); checks++
+    const multi = { messages: [{ role: "user", content: "Which statements about Figure 3 are correct?" }, toolTurn("ok")], sessionID: "S0" }
+    await ctx.hooks.session.context(multi)
+    assert.ok(lastToolText(multi.messages).includes("criterion -> marked letters -> final letters"),
+      "the rule MUST reach the turn without the env var"); checks++
+  } finally {
+    process.env.BIOAGENT_SEQ_OPTIONS = "1"
+    rmSync(dirNoEnv, { recursive: true, force: true })
+  }
+
+  // Inactive mode with multiSelectNote -> the selection rule reaches a turn that
+  // asks for every letter, and only such a turn.
+  const dirMs = mkdtempSync(join(tmpdir(), "bio-harness-seq-ms-"))
+  try {
+    writeFileSync(join(dirMs, "solver-prompt.txt"), "[Question text]:\nExplain Figure 1.\n")
+    const ctx = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true }, dirMs)
+    await seqOptions.setup(ctx)
+    assert.ok(typeof ctx.hooks.session.context === "function", "multiSelectNote MUST register a session hook"); checks++
+
+    const multi = { messages: [{ role: "user", content: "下列关于图 2 的叙述，正确的有哪些？" }, toolTurn("ok")], sessionID: "S0" }
+    await ctx.hooks.session.context(multi)
+    assert.ok(lastToolText(multi.messages).includes("criterion -> marked letters -> final letters"),
+      "a multi-select turn MUST carry the selection rule"); checks++
+
+    const single = { messages: [{ role: "user", content: "下列关于图 2 的叙述，哪一项是正确的？" }, toolTurn("ok")], sessionID: "S0" }
+    await ctx.hooks.session.context(single)
+    assert.ok(!lastToolText(single.messages).includes("criterion -> marked letters"),
+      "an explicit single-answer turn MUST NOT carry it"); checks++
+
+    const plain = { messages: [{ role: "user", content: "Explain Figure 1." }, toolTurn("ok")], sessionID: "S0" }
+    await ctx.hooks.session.context(plain)
+    assert.ok(!lastToolText(plain.messages).includes("criterion -> marked letters"),
+      "a turn with no selection cue MUST NOT carry it"); checks++
+  } finally {
+    rmSync(dirMs, { recursive: true, force: true })
   }
 
   // Active mode: sequential option lock + montage handoff + Layer 1-3 blind isolation

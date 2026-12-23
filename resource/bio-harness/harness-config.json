@@ -272,7 +272,8 @@
         "paceFactor": 2.0,
         "slowRevealEstReqS": 115,
         "slowTurnThresholdS": 100,
-        "slowTurnMinCount": 2
+        "slowTurnMinCount": 2,
+        "multiSelectNote": true
       }
     },
     {

@@ -81,6 +81,44 @@ const SENT_SPLIT = /(?:[。！？!?；;\n]+|(?<!\b(?:Fig|Figs|Tab|No|Vol|Ref|Eq|
 export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确的有|不正确的有|错误的有|select\s+all|which\s+statements/i
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
 
+/**
+ * The conversation's own text, for the modes that have no solver-prompt.txt.
+ * Only user turns are read: what the model already wrote must not decide
+ * whether it is reminded of the selection rule.
+ */
+export function userTextOf(messages) {
+  if (!Array.isArray(messages)) return ""
+  const out = []
+  for (const m of messages) {
+    if (!m || typeof m !== "object" || m.role !== "user") continue
+    const c = m.content
+    if (typeof c === "string") { out.push(c); continue }
+    if (!Array.isArray(c)) continue
+    for (const part of c) {
+      if (part && part.type === "text" && typeof part.text === "string") out.push(part.text)
+    }
+  }
+  return out.join("\n")
+}
+
+/**
+ * Whether a turn asks for every statement that holds rather than the single
+ * best one. An explicit single-answer cue wins: "哪一项" with a list of
+ * statements is still one letter.
+ */
+export function wantsEveryLetter(text) {
+  if (typeof text !== "string" || !text) return false
+  return MULTI_CUE.test(text) && !SINGLE_EXPLICIT.test(text)
+}
+
+export const MULTI_SELECT_NOTE =
+  "[harness] This question asks for every statement that holds, so its answer is a set of letters and " +
+  "may well be more than one. Judge each option on its own against the evidence -- one option being " +
+  "clearly right never settles the rest -- and build the final set mechanically from those verdicts: " +
+  "every letter you judged on the asked-for side goes in, none that you judged on the other side does. " +
+  "Before the final answer write one line `criterion -> marked letters -> final letters`, and if the " +
+  "three disagree, fix the answer, not the line."
+
 const medianOf = (arr) => {
   if (!arr.length) return 0
   const sorted = [...arr].sort((a, b) => a - b)
@@ -380,8 +418,17 @@ export default {
       } catch (e) { log(`restore failed: ${e}`) }
     }
     try {
-      if (process.env.BIOAGENT_SEQ_OPTIONS !== "1") { removeSelf(); return }
       const opt = (ctx && ctx.options) || {}
+      // The one-at-a-time review is an evaluation mode: it rewrites
+      // solver-prompt.txt, which only a staged case has, and BIOAGENT_SEQ_OPTIONS
+      // is how an evaluation run asks for it. The selection rule of
+      // multiSelectNote is not that mode -- it is for the conversations an
+      // evaluation run never sees -- so it does not wait for that variable.
+      // Setting the variable image-wide would not do instead: budget-guard reads
+      // the same name and would put every session on the evaluation budget.
+      const multiSelectNote = opt.multiSelectNote === true || opt.multiSelectNote === "1" || opt.multiSelectNote === 1
+      if (process.env.BIOAGENT_SEQ_OPTIONS !== "1" && !multiSelectNote) { removeSelf(); return }
+      const seqMode = process.env.BIOAGENT_SEQ_OPTIONS === "1"
       const env = process.env
       const pos = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d }
       const revealAllAt = pos(opt.revealAllAt, DEFAULT_REVEAL_ALL_AT)
@@ -405,15 +452,20 @@ export default {
       // Lightweight inactive-mode hook (BIOAGENT_SEQ_OPTIONS=1, no sequential option block):
       // One-shot non-blocking early-verifier reminder at call 12 if no subagent has run yet.
       const registerInactiveHooks = async (reason) => {
-        if (inactiveRemindAtCall <= 0) {
-          log(`${reason}; inactive-mode verifier reminder disabled (remindAt=0)`)
+        // Nothing asked for: register nothing. Inactive mode is meant to cost a
+        // session that is not a proposition MCQ exactly zero hooks.
+        if (inactiveRemindAtCall <= 0 && !multiSelectNote) {
+          log(`${reason}; inactive mode registers nothing (remindAt=0, multiSelectNote off)`)
           return
         }
-        log(`${reason}; inactive-mode verifier reminder armed (remindAt=${inactiveRemindAtCall})`)
+        log(
+          `${reason}; inactive mode armed (remindAt=${inactiveRemindAtCall}, multiSelectNote=${multiSelectNote})`,
+        )
         let primarySID = null
         let inactiveCalls = 0
         let seenSubagent = false
         let reminderSent = false
+        let multiSelectLogged = false
         const isNonPrim = (ev) => {
           if (!ev || typeof ev !== "object") return false
           if (ev.agent && String(ev.agent).toLowerCase() === "verifier") return true
@@ -443,6 +495,18 @@ export default {
             if (isNonPrim(ev)) { seenSubagent = true; return }
             if (!primarySID && typeof ev.sessionID === "string" && ev.sessionID) primarySID = ev.sessionID
             inactiveCalls += 1
+            // No options block here, so the one-at-a-time review cannot run: a
+            // conversation carries its question in the message, not in a
+            // solver-prompt.txt this plugin could mask. The rule it would have
+            // enforced is restated instead, on every call rather than once, so
+            // that it is still in front of the model at the turn it answers --
+            // AGENTS.md carries the same rule in the system prompt, where it
+            // has been read and then not followed.
+            if (multiSelectNote && wantsEveryLetter(userTextOf(ev.messages))) {
+              if (injectTrailingText(ev.messages, MULTI_SELECT_NOTE)) {
+                if (!multiSelectLogged) { multiSelectLogged = true; log(`multi-select note injected at call ${inactiveCalls}`) }
+              }
+            }
             if (inactiveRemindAtCall > 0 && !seenSubagent && !reminderSent && inactiveCalls >= inactiveRemindAtCall) {
               reminderSent = true
               injectTrailingText(ev.messages, formatInactiveVerifierReminder(hasWorkspaceFiguresInDir(dir)))
@@ -456,6 +520,7 @@ export default {
       const verdictPath = join(dir, "option_verdicts.md")
       const hiddenDir = join(dir, ".tmp")
       const hiddenVerdictPath = join(hiddenDir, ".seq-options-verdicts.md")
+      if (!seqMode) { await registerInactiveHooks("BIOAGENT_SEQ_OPTIONS not set"); removeSelf(); return }
       try { full = readFileSync(promptPath, "utf8") } catch { await registerInactiveHooks("no solver-prompt.txt"); removeSelf(); return }
       const start = full.indexOf(MARK_START)
       const end = start < 0 ? -1 : full.indexOf(MARK_END, start)
