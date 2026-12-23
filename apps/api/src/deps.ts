@@ -234,6 +234,13 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       relayKey: config.RELAY_KEY,
       opencodePassword: config.OPENCODE_PASSWORD,
       ttlSec: Number(process.env.SANDBOX_CREDENTIAL_TTL_SEC) || undefined,
+      // Only when the search proxy has a credential to attach: an address with
+      // nothing behind it would turn every search into a 503 the model has to
+      // read, and the image falls back to its built-in websearch without one.
+      searchBaseUrl:
+        config.WSA_SECRET_ID && config.WSA_SECRET_KEY
+          ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() || `http://api:${config.PORT}/search/v1`
+          : undefined,
     });
     // The password a sandbox was given: its own when it got per-sandbox
     // credentials, the process password for one created before them.

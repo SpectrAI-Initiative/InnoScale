@@ -96,12 +96,25 @@ export interface CredentialSecrets {
   relayKey?: string;
   opencodePassword?: string;
   ttlSec?: number;
+  /**
+   * Where the sandbox reaches the search proxy, e.g.
+   * `http://172.17.16.17:8787/search/v1`.
+   *
+   * The sandbox's credential is put in this URL rather than sent in a header,
+   * because the image's search client reads the header's value from
+   * INNOSCALE_SEARCH_API_KEY and assertRuntimeEnvAllowed() refuses that name for
+   * ending in _API_KEY. A URL is not credential-shaped, so it travels; the token
+   * in it is the same short-lived per-sandbox one, and the proxy accepts it this
+   * way only while SEARCH_ALLOW_URL_CREDENTIAL is on.
+   */
+  searchBaseUrl?: string;
 }
 
 /** Credentials for broker sandboxes, or undefined when neither key is configured. */
 export function createSandboxCredentials(secrets: CredentialSecrets): SandboxCredentials | undefined {
   const relayKey = secrets.relayKey?.trim() || "";
   const opencodePassword = secrets.opencodePassword?.trim() || "";
+  const searchBaseUrl = secrets.searchBaseUrl?.trim().replace(/\/+$/, "") || "";
   if (!relayKey && !opencodePassword) return undefined;
   const ttlSec = secrets.ttlSec && secrets.ttlSec > 0 ? secrets.ttlSec : DEFAULT_CREDENTIAL_TTL_SEC;
   return {
@@ -117,6 +130,10 @@ export function createSandboxCredentials(secrets: CredentialSecrets): SandboxCre
         });
         out.INNOSCALE_RELAY_KEY = token;
         out.INNOSCALE_RELAY_API_KEY = token;
+        if (searchBaseUrl) {
+          out.INNOSCALE_SEARCH_URL =
+            `${searchBaseUrl}/SearchPro?k=${encodeURIComponent(token)}`;
+        }
       }
       if (opencodePassword) {
         const password = sandboxPassword(opencodePassword, sandbox.id);

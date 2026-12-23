@@ -11,6 +11,7 @@ import { productPlugin } from "./product/plugin";
 import { publicHttpError } from "./public-error";
 import { parseModelMap, relayPlugin } from "./relay/plugin";
 import { scpPlugin } from "./scp/plugin";
+import { searchPlugin } from "./search/plugin";
 
 export interface AppOptions {
   config: Config;
@@ -55,6 +56,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     upstreamApiKey: config.SCP_HUB_API_KEY ?? "",
     verifyToken: deps?.verifyRelayToken,
     requestTimeoutMs: config.SCP_REQUEST_TIMEOUT_MS,
+  });
+
+  // The search proxy sits beside the SCP proxy for the same reason: the sandbox
+  // may not hold the upstream credential, so it presents the one it already has
+  // and this route attaches ours.
+  await app.register(searchPlugin, {
+    prefix: "/search/v1",
+    relayKey: config.RELAY_KEY ?? "",
+    upstreamBaseUrl: config.WSA_BASE_URL,
+    secretId: config.WSA_SECRET_ID ?? "",
+    secretKey: config.WSA_SECRET_KEY ?? "",
+    verifyToken: deps?.verifyRelayToken,
+    allowUrlCredential: config.SEARCH_ALLOW_URL_CREDENTIAL,
+    requestTimeoutMs: config.SEARCH_REQUEST_TIMEOUT_MS,
   });
 
   if (deps) {
