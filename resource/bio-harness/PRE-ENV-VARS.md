@@ -118,6 +118,7 @@
 | `RELAY_MAX_RETRIES` | 控制面 | 否 | 否 | Relay 上游失败最大重试次数（`0..10`），默认 `2` |
 | `SANDBOX_RELAY_BASE_URL` | 控制面 | 预发必填 | 否 | 控制面注入给沙箱的 `INNOSCALE_RELAY_BASE_URL`（如 `http://<预发机内网IP>:8787/relay/v1`），默认 `http://api:${PORT}/relay/v1` |
 | `SANDBOX_RELAY_MODEL` | 控制面 | 否 | 否 | 控制面注入给沙箱的 `INNOSCALE_RELAY_MODEL`，缺省取 `LLM_MODEL` |
+| `SANDBOX_SCP_BASE_URL` | 控制面 | **预发/线上必填** | 否 | 控制面注入给沙箱的 `INNOSCALE_SCP_BASE_URL`（如 `http://<预发机内网IP>:8787/scp/v1`），默认 `http://api:${PORT}/scp/v1`。**默认值对 AGS 沙箱不成立**：`api` 是 compose 服务名，只在控制面所在的 compose 网络内可解析，而 AGS 沙箱经 VPC 连接器访问私网 IP；沙箱又带着 `HTTP_PROXY=http://<内网IP>:3128`，于是该请求被交给 squid，squid 解析不了 `api`，**skill 侧看到的是 403，不是连接失败**。2026-12-23 实测：补此变量后同一调用返回 200。`NO_PROXY` 已含该内网 IP，所以填私网地址即直连、不过 squid |
 | `SANDBOX_CREDENTIAL_TTL_SEC` | 控制面 | 否 | 否 | `broker/credentials.ts` 签发短效 Relay Token 的有效期秒数，默认 `86400`（到期前 10% 或 10 分钟触发换箱续期） |
 | `OPENCODE_PASSWORD` | 控制面（SSM） | 必填（未纯 Ticket 前） | **是（主密钥严禁原样进沙箱）** | 控制面按 `sandboxId` HMAC 派生单箱口令 `sbp_*` 的主密钥 |
 | `OPENCODE_BASE_URL` | 控制面（仅静态 sidecar） | 否 | 否 | 非 Broker 模式下固定 sidecar 地址，默认 `http://opencode:4096` |
