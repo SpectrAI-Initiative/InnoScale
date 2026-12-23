@@ -492,9 +492,6 @@ export default {
         try {
           await ctx.session.hook("context", (ev) => {
             if (!ev || !Array.isArray(ev.messages)) return
-            if (isNonPrim(ev)) { seenSubagent = true; return }
-            if (!primarySID && typeof ev.sessionID === "string" && ev.sessionID) primarySID = ev.sessionID
-            inactiveCalls += 1
             // No options block here, so the one-at-a-time review cannot run: a
             // conversation carries its question in the message, not in a
             // solver-prompt.txt this plugin could mask. The rule it would have
@@ -502,11 +499,24 @@ export default {
             // that it is still in front of the model at the turn it answers --
             // AGENTS.md carries the same rule in the system prompt, where it
             // has been read and then not followed.
-            if (multiSelectNote && wantsEveryLetter(userTextOf(ev.messages))) {
+            //
+            // This goes before the primary-session bookkeeping below, and is not
+            // gated on it: that bookkeeping calls every session after the
+            // container's first one non-primary, and a sandbox serves more than
+            // one -- the rule belongs to whichever turn asks for every letter,
+            // not to the first turn the container happened to see. The blind
+            // verifier is the exception: it is handed the question by its parent
+            // and audits every option already, and how the parent was told to
+            // answer is not something an independent audit should be given.
+            const verifierSession = Boolean(ev.agent) && String(ev.agent).toLowerCase() === "verifier"
+            if (multiSelectNote && !verifierSession && wantsEveryLetter(userTextOf(ev.messages))) {
               if (injectTrailingText(ev.messages, MULTI_SELECT_NOTE)) {
-                if (!multiSelectLogged) { multiSelectLogged = true; log(`multi-select note injected at call ${inactiveCalls}`) }
+                if (!multiSelectLogged) { multiSelectLogged = true; log(`multi-select note injected`) }
               }
             }
+            if (isNonPrim(ev)) { seenSubagent = true; return }
+            if (!primarySID && typeof ev.sessionID === "string" && ev.sessionID) primarySID = ev.sessionID
+            inactiveCalls += 1
             if (inactiveRemindAtCall > 0 && !seenSubagent && !reminderSent && inactiveCalls >= inactiveRemindAtCall) {
               reminderSent = true
               injectTrailingText(ev.messages, formatInactiveVerifierReminder(hasWorkspaceFiguresInDir(dir)))

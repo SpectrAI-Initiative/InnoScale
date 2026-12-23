@@ -25,11 +25,19 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio10";
+const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio18-clean";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14098, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
-// The question comes out of the image, which is what is shipped.
-const CASE_PROMPT = "/opt/innoscale/bio-cases/case-03-multimodal-see/input/prompt.txt";
+// The question comes out of the image, which is what is shipped. T09 is the
+// five-option one, so its block is the widest reveal the plugin has to do.
+const CASE_PROMPT = "/opt/innoscale/bio-cases/T09_see_immunology_5opt_rgba/input/prompt.txt";
+// The opening of MULTI_SELECT_NOTE, which the plugin restates in a conversation
+// where the one-at-a-time review cannot run. It has to be a phrase of the note
+// and of nothing else: the note ends by asking for a `criterion -> marked
+// letters -> final letters` line, but AGENTS.md asks for that line too, and
+// AGENTS.md is in every system prompt -- so matching on that would pass
+// whether or not the note was ever sent.
+const RULE = "[harness] This question asks for every statement that holds";
 
 const docker = (args) => spawnSync(DOCKER[0], [...DOCKER.slice(1), ...args], { encoding: "utf8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,19 +56,28 @@ const check = (name, ok, detail) => {
 };
 
 /** Runs one container with the question staged before or after the first session; returns its log. */
-async function run({ stageBefore }) {
-  const name = `bio-seq-test-${process.pid}-${stageBefore ? "before" : "after"}`;
+async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask = null }) {
+  const name = `bio-seq-test-${process.pid}-${label ?? (stageBefore ? "before" : "after")}`;
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "seq-ws-"));
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "seq-dt-"));
   fs.chmodSync(workspace, 0o777);
   fs.chmodSync(data, 0o777);
-  const question = docker(["run", "--rm", "--entrypoint", "cat", IMAGE, CASE_PROMPT]);
-  if (question.status !== 0 || !question.stdout.includes("[Options]:")) {
-    throw new Error(`could not read ${CASE_PROMPT} out of the image: ${question.stderr.slice(0, 200)}`);
+  let stageQuestion = () => {};
+  if (stageBefore || !ask) {
+    const question = docker(["run", "--rm", "--entrypoint", "cat", IMAGE, CASE_PROMPT]);
+    if (question.status !== 0 || !question.stdout.includes("[Options]:")) {
+      throw new Error(`could not read ${CASE_PROMPT} out of the image: ${question.stderr.slice(0, 200)}`);
+    }
+    stageQuestion = () => {
+      const staged = path.join(workspace, "solver-prompt.txt");
+      fs.writeFileSync(staged, question.stdout);
+      // The plugin rewrites this file in place, as uid 1000 inside the
+      // container. Whoever runs this test owns it on the host -- root, when the
+      // test is run under sudo to reach docker -- so the mode has to say that
+      // the container's user may write it, or the plugin cannot arm.
+      fs.chmodSync(staged, 0o666);
+    };
   }
-  const stageQuestion = () => {
-    fs.writeFileSync(path.join(workspace, "solver-prompt.txt"), question.stdout);
-  };
   if (stageBefore) stageQuestion();
 
   const relay = await startRelay({ apiKey: RELAY_KEY, model: MODEL });
@@ -69,8 +86,14 @@ async function run({ stageBefore }) {
   docker(["run", "-d", "--name", name, "--network", "host",
     "-e", `OPENCODE_SERVER_PASSWORD=${PASSWORD}`, "-e", `INNOSCALE_RELAY_BASE_URL=${url}`,
     "-e", `INNOSCALE_RELAY_API_KEY=${RELAY_KEY}`, "-e", `INNOSCALE_RELAY_MODEL=${MODEL}`,
-    "-e", `PORT=${PORT}`, "-e", "BIOAGENT_SEQ_OPTIONS=1",
-    "-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`, IMAGE]);
+    "-e", `PORT=${PORT}`, ...(seqEnv ? ["-e", "BIOAGENT_SEQ_OPTIONS=1"] : []),
+    "-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`,
+    // SEQ_PLUGIN=<host path to index.js> runs that copy of the plugin in place
+    // of the image's, for narrowing down why a hook did or did not fire.
+    ...(process.env.SEQ_PLUGIN
+      ? ["-v", `${process.env.SEQ_PLUGIN}:/opt/innoscale/bio-harness/plugins/seq-options/index.js:ro`]
+      : []),
+    IMAGE]);
   try {
     for (let i = 0; i < 90; i += 1) {
       const r = await call("GET", "/api/info").catch(() => ({ status: 0 }));
@@ -95,32 +118,58 @@ async function run({ stageBefore }) {
     const made = await call("POST", "/api/session", {
       location: { directory: "/workspace" },
       model: { providerID: "innoscale", id: MODEL },
-      agent: "bioeval",
+      agent,
     });
-    const sessionID = JSON.parse(made.text).data.id;
+    const parsedSession = JSON.parse(made.text);
+    if (!parsedSession.data) throw new Error(`session refused: ${made.status} ${made.text.slice(0, 200)}`);
+    const sessionID = parsedSession.data.id;
+    const script = JSON.stringify({ steps: [{ tool: "shell", input: { command: "echo seq" } }] });
     await call("POST", `/api/session/${sessionID}/prompt`, {
-      text: `[[bio]]${JSON.stringify({ steps: [{ tool: "shell", input: { command: "echo seq" } }] })}`,
+      text: ask ? `${ask}\n\n[[bio]]${script}` : `[[bio]]${script}`,
     });
     await sleep(30_000);
-    return (docker(["logs", name]).stdout + docker(["logs", name]).stderr)
+    const log = (docker(["logs", name]).stdout + docker(["logs", name]).stderr)
       .split("\n")
       .filter((line) => line.includes("seq-options:"))
       .join("\n");
+    return { log, bodies: relay.bodies.join("\n") };
   } finally {
     docker(["rm", "-f", name]);
     await relay.close();
   }
 }
 
-const before = await run({ stageBefore: true });
+const before = (await run({ stageBefore: true })).log;
 console.log(`A: the question staged before the container's first session:\n    ${before.replace(/\n/g, "\n    ") || "(nothing)"}`);
 check("armed: seq-options takes over the option reveal", /active: \d+ options/.test(before), /active: \d+ options/.exec(before)?.[0]);
 
-const after = await run({ stageBefore: false });
+const after = (await run({ stageBefore: false })).log;
 console.log(`\nB: the question staged after a session had already run:\n    ${after.replace(/\n/g, "\n    ") || "(nothing)"}`);
 check("silent: a question that arrives after the first session does not arm it",
   /no solver-prompt.txt/.test(after) && !/active: \d+ options/.test(after),
   "so a sequential question needs its own container, staged before its first session");
+
+// C. A conversation asking for every statement that holds. There is no
+// solver-prompt.txt and no BIOAGENT_SEQ_OPTIONS, so the one-at-a-time review
+// cannot run -- the rule it would have enforced has to reach the model anyway,
+// and the relay is where that is proved: it records what was actually sent.
+const multi = await run({
+  stageBefore: false, label: "multi", seqEnv: false, agent: "bioresearch",
+  ask: "Looking at Figure 3, which statements about the knockout are correct?",
+});
+console.log(`\nC: a conversation that asks for every letter:\n    ${multi.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("the selection rule reaches the model in a conversation", multi.bodies.includes(RULE),
+  multi.bodies.includes(RULE) ? "found in what the relay received" : "NOT in any request body");
+
+// D. The same container shape, asking for one letter. The rule must not appear:
+// restating it on a single-answer question is how an answer gets padded.
+const single = await run({
+  stageBefore: false, label: "single", seqEnv: false, agent: "bioresearch",
+  ask: "Looking at Figure 3, which one of the following is correct?",
+});
+console.log(`\nD: a conversation that asks for one letter:\n    ${single.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("a single-answer conversation is left alone", !single.bodies.includes(RULE),
+  single.bodies.includes(RULE) ? "the rule was sent anyway" : "the rule was not sent");
 
 const failed = checks.filter((c) => !c.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`);
