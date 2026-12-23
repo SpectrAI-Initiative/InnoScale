@@ -78,6 +78,23 @@ const TRAIL_TAG = /(?:[\s。！？!?；;：:（）()]|多选|单选)+$/
 const LEAD_TAG = /^(?:[？?。！!；;：:（）()\s]|多选|单选)*/
 const SENT_SPLIT = /(?:[。！？!?；;\n]+|(?<!\b(?:Fig|Figs|Tab|No|Vol|Ref|Eq|Dr|Mr|Ms|Mrs|Prof|Suppl))\.(?=\s+[A-Z][a-z]))/
 
+/**
+ * Whether a turn says it wants every letter that holds.
+ *
+ * Measured against the ten bio-cases on 2026-12-23: NONE of the four see-case
+ * questions matches. They ask 判断下列错误的是 / 推断下列错误的是, where 的是
+ * carries no number -- Chinese states neither one answer nor several, and the
+ * cases say which it is only in the line under [Options], a line a conversation
+ * never carries. T07..T10 are exactly the questions whose answers came back
+ * short, so in a conversation this cue does not fire on the questions that
+ * need it, and the note below them is not what fixes them.
+ *
+ * Matching more words will not close that: the signal is absent from the
+ * question, not missing from this list. Making it work means either arming on
+ * the presence of an options block whatever the wording, or asking the model to
+ * decide how many the question wants before it answers -- neither of which is
+ * a regex, and neither of which is measured yet.
+ */
 export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确的有|不正确的有|错误的有|select\s+all|which\s+statements/i
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
 
