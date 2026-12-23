@@ -99,15 +99,19 @@ export interface CredentialSecrets {
   /**
    * Where the sandbox reaches the search proxy, e.g.
    * `http://172.17.16.17:8787/search/v1`.
-   *
-   * The sandbox's credential is put in this URL rather than sent in a header,
-   * because the image's search client reads the header's value from
-   * INNOSCALE_SEARCH_API_KEY and assertRuntimeEnvAllowed() refuses that name for
-   * ending in _API_KEY. A URL is not credential-shaped, so it travels; the token
-   * in it is the same short-lived per-sandbox one, and the proxy accepts it this
-   * way only while SEARCH_ALLOW_URL_CREDENTIAL is on.
    */
   searchBaseUrl?: string;
+  /**
+   * Put the sandbox's credential in that URL instead of leaving it to a header.
+   *
+   * Needed only for an image whose search client reads the header's value from
+   * INNOSCALE_SEARCH_API_KEY, a name assertRuntimeEnvAllowed() refuses for
+   * ending in _API_KEY -- there the request would otherwise arrive with no
+   * credential at all. From the image that falls back to
+   * INNOSCALE_RELAY_API_KEY this is off, and the token stops travelling in a
+   * URL where a log can record it.
+   */
+  searchCredentialInUrl?: boolean;
 }
 
 /** Credentials for broker sandboxes, or undefined when neither key is configured. */
@@ -115,6 +119,7 @@ export function createSandboxCredentials(secrets: CredentialSecrets): SandboxCre
   const relayKey = secrets.relayKey?.trim() || "";
   const opencodePassword = secrets.opencodePassword?.trim() || "";
   const searchBaseUrl = secrets.searchBaseUrl?.trim().replace(/\/+$/, "") || "";
+  const searchCredentialInUrl = secrets.searchCredentialInUrl === true;
   if (!relayKey && !opencodePassword) return undefined;
   const ttlSec = secrets.ttlSec && secrets.ttlSec > 0 ? secrets.ttlSec : DEFAULT_CREDENTIAL_TTL_SEC;
   return {
@@ -131,8 +136,9 @@ export function createSandboxCredentials(secrets: CredentialSecrets): SandboxCre
         out.INNOSCALE_RELAY_KEY = token;
         out.INNOSCALE_RELAY_API_KEY = token;
         if (searchBaseUrl) {
-          out.INNOSCALE_SEARCH_URL =
-            `${searchBaseUrl}/SearchPro?k=${encodeURIComponent(token)}`;
+          out.INNOSCALE_SEARCH_URL = searchCredentialInUrl
+            ? `${searchBaseUrl}/SearchPro?k=${encodeURIComponent(token)}`
+            : `${searchBaseUrl}/SearchPro`;
         }
       }
       if (opencodePassword) {

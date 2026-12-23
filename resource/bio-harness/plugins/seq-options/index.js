@@ -128,6 +128,59 @@ export function wantsEveryLetter(text) {
   return MULTI_CUE.test(text) && !SINGLE_EXPLICIT.test(text)
 }
 
+/**
+ * An options block: the bracketed heading the cases use, or a run of lettered
+ * lines for the formats that have no heading.
+ */
+export function hasOptionBlock(text) {
+  if (typeof text !== "string" || !text) return false
+  if (/^\s*\[Options\]\s*:?/m.test(text)) return true
+  return (text.match(/^\s*[A-H][.、)]\s+\S/gm) || []).length >= 3
+}
+
+/**
+ * The question comes with options but never says how many to pick.
+ *
+ * Measured on the ten cases: T07..T10 each carry four or five options and ask
+ * "判断下列...的是" / "推断下列错误的是", which names no number, and their
+ * preamble says outright that the question "may be either single-choice or
+ * multiple-choice". Neither MULTI_CUE nor SINGLE_EXPLICIT matches any of them,
+ * so nothing was injected and the model answered as if one letter were asked.
+ *
+ * The count cannot be read off the wording, and must not be guessed: T07's key
+ * is the single letter A while T08 and T10 are ABC and T09 is CE, and all four
+ * are phrased the same way. So this arms a rule about method -- judge every
+ * option, then let the verdicts decide the count -- and never one about how
+ * many letters to produce.
+ */
+export const COUNT_PREAMBLE =
+  /may\s+be\s+(?:either\s+)?single[- ]choice\s+or\s+multiple[- ]choice|单选或多选|不定项|可能(?:是|为)单选/i
+export const LIST_JUDGEMENT =
+  /(?:下列|以下|上述)[^。\n]{0,24}(?:正确|错误|不正确|不恰当|不符合|符合|属于)[^。\n]{0,8}的(?:是|有)/
+
+export function countUndeclared(text) {
+  if (typeof text !== "string" || !text) return false
+  if (!hasOptionBlock(text)) return false
+  if (SINGLE_EXPLICIT.test(text)) return false
+  if (MULTI_CUE.test(text)) return false
+  return COUNT_PREAMBLE.test(text) || LIST_JUDGEMENT.test(text)
+}
+
+/**
+ * Deliberately says nothing about how many letters to produce. Telling a model
+ * the answer "may well be more than one" is right for a question that asked for
+ * every statement and wrong for T07, whose key is one letter and whose wording
+ * is identical; what both need is that no option goes unexamined.
+ */
+export const UNDECLARED_COUNT_NOTE =
+  "[harness] This question does not say how many options to pick, so the count is something you work " +
+  "out rather than assume: it may be one letter or several. Judge each option on its own against the " +
+  "evidence and record a verdict for every one of them -- finding one option that fits never settles " +
+  "the others, and stopping early is how options get missed. Then build the final answer mechanically " +
+  "from those verdicts: every letter you judged on the asked-for side goes in, and no letter you judged " +
+  "on the other side does. Before the final answer write one line " +
+  "`criterion -> per-option verdicts -> final letters`, and if they disagree, fix the answer, not the line."
+
 export const MULTI_SELECT_NOTE =
   "[harness] This question asks for every statement that holds, so its answer is a set of letters and " +
   "may well be more than one. Judge each option on its own against the evidence -- one option being " +
@@ -526,9 +579,21 @@ export default {
             // and audits every option already, and how the parent was told to
             // answer is not something an independent audit should be given.
             const verifierSession = Boolean(ev.agent) && String(ev.agent).toLowerCase() === "verifier"
-            if (multiSelectNote && !verifierSession && wantsEveryLetter(userTextOf(ev.messages))) {
-              if (injectTrailingText(ev.messages, MULTI_SELECT_NOTE)) {
-                if (!multiSelectLogged) { multiSelectLogged = true; log(`multi-select note injected`) }
+            if (multiSelectNote && !verifierSession) {
+              const userText = userTextOf(ev.messages)
+              // An explicit "every statement that holds" gets the stronger note;
+              // a question that never states its count gets the one that asks
+              // for a verdict per option and nothing about how many letters.
+              const note = wantsEveryLetter(userText)
+                ? MULTI_SELECT_NOTE
+                : countUndeclared(userText)
+                  ? UNDECLARED_COUNT_NOTE
+                  : null
+              if (note && injectTrailingText(ev.messages, note)) {
+                if (!multiSelectLogged) {
+                  multiSelectLogged = true
+                  log(note === MULTI_SELECT_NOTE ? `multi-select note injected` : `undeclared-count note injected`)
+                }
               }
             }
             if (isNonPrim(ev)) { seenSubagent = true; return }

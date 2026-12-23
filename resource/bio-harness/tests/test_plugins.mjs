@@ -1,7 +1,7 @@
 // Standalone Node.js unit-test suite for resource/bio-harness (v65-oc-qw4 finalized release)
 // Run: node resource/bio-harness/tests/test_plugins.mjs
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -487,6 +487,63 @@ async function testHygieneAndConfig() {
   return `${checks} assertions passed (0 leak terms, portable python3, 3 models, 14/14 mapped files, 8 plugins)`
 }
 
+/**
+ * The selection rule, measured against the questions it is for.
+ *
+ * The earlier version of this rule was tested only on sentences written for the
+ * test, and passed while firing on none of the real cases: all four choice
+ * cases ask "判断下列...的是" with no number, which matched neither cue. So this
+ * suite reads the shipped prompts instead of inventing wording.
+ */
+async function testSelectionRuleOnRealCases() {
+  let checks = 0
+  const seq = await import("../plugins/seq-options/index.js")
+  const casesDir = join(HARNESS_DIR, "cases")
+  const prompts = new Map()
+  for (const name of readdirSync(casesDir).sort()) {
+    const file = join(casesDir, name, "input", "prompt.txt")
+    if (existsSync(file)) prompts.set(name, readFileSync(file, "utf8"))
+  }
+  assert.ok(prompts.size >= 10, `expected the ten cases, found ${prompts.size}`); checks++
+
+  // The four that carry options get the rule; the six lab cases must not.
+  for (const [name, text] of prompts) {
+    const hasOptions = seq.hasOptionBlock(text)
+    const armed = seq.wantsEveryLetter(text) || seq.countUndeclared(text)
+    if (/_see_/.test(name)) {
+      assert.ok(hasOptions, `${name} MUST be seen to carry an options block`); checks++
+      assert.ok(armed, `${name} MUST arm the selection rule`); checks++
+    } else {
+      assert.ok(!armed, `${name} MUST NOT arm the selection rule`); checks++
+    }
+  }
+
+  // The count is not guessable from the wording: T07's key is one letter and
+  // T08/T10 are three, with the same phrasing. So the rule that fires on them
+  // must not tell the model to expect more than one.
+  const t07 = prompts.get("T07_see_biophysics_single")
+  assert.ok(t07 && seq.countUndeclared(t07), "T07 MUST take the undeclared-count rule"); checks++
+  assert.ok(!seq.wantsEveryLetter(t07), "T07 MUST NOT take the every-letter rule"); checks++
+  assert.ok(!/more than one/i.test(seq.UNDECLARED_COUNT_NOTE),
+    "the undeclared-count rule MUST NOT predict the number of letters"); checks++
+  assert.ok(/verdict for every one of them/i.test(seq.UNDECLARED_COUNT_NOTE),
+    "the undeclared-count rule MUST ask for a verdict per option"); checks++
+
+  // An explicit single-answer question keeps its single answer, and an explicit
+  // every-statement question still gets the stronger rule.
+  const single = "下列说法中，哪一项是正确的？\n[Options]:\nA. a\nB. b\nC. c\nD. d"
+  assert.ok(!seq.countUndeclared(single) && !seq.wantsEveryLetter(single),
+    "an explicit single-answer question MUST arm nothing"); checks++
+  const every = "下列叙述正确的有哪些？\n[Options]:\nA. a\nB. b\nC. c\nD. d"
+  assert.ok(seq.wantsEveryLetter(every), "an explicit every-statement question MUST arm the stronger rule"); checks++
+
+  // Options are what make a question a selection; prose alone is not.
+  assert.ok(!seq.countUndeclared("判断下列说法中正确的是：请展开论述。"),
+    "a judgement phrase without options MUST arm nothing"); checks++
+
+  return `${checks} checks, ${prompts.size} shipped prompts read`
+}
+
 const suites = [
   ["Suite 1: budget-guard Non-Sequential (subDeny@51, fin@55, subLock@56, hardLock@62)", testBudgetGuardNonSequential],
   ["Suite 2: budget-guard Sequential (subAllow@58, subDeny@59, fin@61, subLock@61, hardLock@63)", testBudgetGuardSequential],
@@ -494,6 +551,7 @@ const suites = [
   ["Suite 4: budget-guard Post-Subagent No False Stall (sawSubagentSinceLastPrimary)", testBudgetGuardPostSubagentNoFalseStall],
   ["Suite 5: seq-options (inactiveRemindAtCall=0, montage handoff, 3-layer isolation)", testSeqOptions],
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
+  ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
 ]
 
 let failed = 0

@@ -241,6 +241,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         config.WSA_SECRET_ID && config.WSA_SECRET_KEY
           ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() || `http://api:${config.PORT}/search/v1`
           : undefined,
+      searchCredentialInUrl: config.SEARCH_ALLOW_URL_CREDENTIAL,
     });
     // The password a sandbox was given: its own when it got per-sandbox
     // credentials, the process password for one created before them.

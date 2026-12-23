@@ -212,10 +212,20 @@ def _resolve_auth():
         parsed = urlsplit(proxy_url)
         if parsed.scheme not in ('http', 'https') or not parsed.netloc:
             return None, 'Invalid INNOSCALE_SEARCH_URL configuration.'
+        # INNOSCALE_SEARCH_API_KEY cannot reach a sandbox: the control plane's
+        # assertRuntimeEnvAllowed() refuses any name ending in _API_KEY, so this
+        # read was always empty and the gateway got no credential at all. Fall
+        # back to the credential the sandbox does carry, which is the one the
+        # proxy checks -- the same fallback the skills use.
+        api_key = (
+            os.environ.get('INNOSCALE_SEARCH_API_KEY')
+            or os.environ.get('INNOSCALE_RELAY_API_KEY')
+            or ''
+        ).strip()
         return {
             'mode': 'gateway',
             'url': proxy_url,
-            'api_key': (os.environ.get('INNOSCALE_SEARCH_API_KEY') or '').strip(),
+            'api_key': api_key,
         }, None
 
     wsa_api_key = (os.environ.get('TENCENT_WSA_API_KEY') or '').strip()
