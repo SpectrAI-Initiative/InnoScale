@@ -11,6 +11,20 @@ export interface SessionUsage {
   tokens: SessionTokens;
   /** Epoch ms at which the runtime last went idle (turn finished), or 0. */
   idle: number;
+  /** Runtime outcome of the last turn: "succeeded" | "failed" | "interrupted" | undefined while running. */
+  outcome?: string;
+}
+
+/**
+ * Outcomes that must never be charged. A turn that ended in error, was
+ * interrupted by the user, or was cancelled produced no usable answer, so the
+ * gateway ledger charges nothing for it. Only `succeeded` (and legacy sessions
+ * where the field is absent) are billable.
+ */
+const NON_BILLABLE_OUTCOMES = new Set(["failed", "error", "interrupted", "cancelled", "canceled", "aborted"]);
+
+export function isBillableOutcome(outcome: string | undefined): boolean {
+  return !outcome || !NON_BILLABLE_OUTCOMES.has(outcome.toLowerCase());
 }
 
 function count(value: unknown): number {
@@ -34,6 +48,8 @@ export function readSessionUsage(json: unknown): SessionUsage | null {
   const rawTime = (data as { time?: unknown }).time;
   const time = rawTime && typeof rawTime === "object" ? (rawTime as Record<string, unknown>) : {};
   const idle = typeof time.idle === "number" && Number.isFinite(time.idle) ? time.idle : 0;
+  const rawOutcome = (data as { outcome?: unknown }).outcome;
+  const outcome = typeof rawOutcome === "string" ? rawOutcome : undefined;
   return {
     tokens: {
       input: count(t.input),
@@ -42,6 +58,7 @@ export function readSessionUsage(json: unknown): SessionUsage | null {
       cache: { read: count(cache.read), write: count(cache.write) },
     },
     idle,
+    outcome,
   };
 }
 

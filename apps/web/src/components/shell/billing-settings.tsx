@@ -93,10 +93,6 @@ export function SubscriptionSettings({ userId }: { userId?: string }) {
         </div>
       </div>
       <ContactCard contact={data.contact} />
-      <p className="bl2-footnote">
-        在线支付、自助购包与发票功能暂未开放；免费窗口结束后停止自动赠送，已发放余额不清零。
-        {data.contact.email && <a href={`mailto:${data.contact.email}`}>反馈问题</a>}
-      </p>
     </>}
   </section>;
 }

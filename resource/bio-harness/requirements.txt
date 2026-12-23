@@ -1,0 +1,18 @@
+# Python dependencies for bio_tools.py, sitecustomize.py, and pylib/imgfit.py
+# Install into your Python 3.10+ environment before running the OpenCode bio-harness.
+beautifulsoup4==4.15.0
+biopython
+certifi
+et-xmlfile==2.0.0
+httpx
+lxml==6.2.1
+numpy
+openpyxl==3.1.5
+pillow
+primer3-py
+pymupdf
+python-docx==1.2.0
+pyxlsb==1.0.10
+scipy
+soupsieve==4.1.4
+xlrd==2.0.2

@@ -90,6 +90,16 @@ npm run build
 
 `npm run build` builds `apps/web` (Vite) and then `apps/api` (tsup). `npx tsc --noEmit` is the fast type check of the root shared tree under `src/`. `npm run build` is the production check for the SPA and the control plane.
 
+## Dialogue Acceptance
+
+Browser acceptance for agent dialogues lives in `accept/dialogue-lifecycle-selenium`. Drive the real product UI with Selenium: select the session in the rail and click Continue (「启动沙箱并继续对话」). A page-injected API script is not this acceptance.
+
+- Concurrency N means N dialogues running at the same time inside one browser window. One window, one tab, N rail sessions.
+- Reuse a browser window or session cookie that is already signed in. A restart reuses that login; it does not open another login window.
+- Run the loop and fix what breaks in the same pass. When the run goes quiet, inspect the page and the log before continuing. The runner itself treats a long stretch with no new progress as stuck, records that, releases the sandbox, and moves on.
+- The build you are looking at has to be the one you just changed. Watch the local stack by running acceptance against local. Watch pre only after that change is deployed to pre. An edit that stays in the local accept scripts runs against the target environment directly.
+- Prove resume: leave a running dialogue, open the other, then come back. The same session continues.
+
 ## Database
 
 - `src/lib/db/schema.ts` is the schema source of truth.

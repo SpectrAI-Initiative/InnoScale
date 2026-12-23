@@ -6,6 +6,7 @@ import { getConfiguredModel, getConfiguredModelWithProvider, getModelFromOverrid
 import { modelSupportsVision } from "@/lib/ai/models";
 import { buildPaperSummarizationPrompt, buildQueryExpansionPrompt, MAX_EXPANDED_KEYWORDS } from "@/lib/ai/prompts";
 import { buildPaperQuickSummaryPrompt } from "@/lib/ai/paper-prompts";
+import { continueTruncatedResponse } from "@/lib/ai/continue-truncated";
 import { extractPaperFullContent } from "@/app/api/paper-study/extract-paper-content";
 import { trimArticlesForLLM } from "@/lib/ai/paper-utils";
 import { searchArticles, SEARCHABLE_ARTICLE_SOURCES, type ArticleSource } from "@/lib/article-search";
@@ -13,16 +14,58 @@ import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
 import { billingGate } from "@/lib/runtime/billing-contract/default";
 import { buildPaperModelContext } from "@/app/api/paper-study/paper-model-context";
 import type { PaperArticleRef } from "@/app/api/paper-study/article-ref";
-import { runFullIdeation } from "@/lib/research-ideation/orchestrator";
-import { runFullPaperDiscussion } from "@/lib/paper-discussion/orchestrator";
-import type { IdeationSharedContext, IdeationTurn } from "@/lib/research-ideation/types";
-import type { DiscussionTurn, PaperDiscussionSharedContext } from "@/lib/paper-discussion/types";
+import { runFullIdeation, type IdeationStreamEvent } from "@/lib/research-ideation/orchestrator";
+import { runFullPaperDiscussion, type DiscussionStreamEvent } from "@/lib/paper-discussion/orchestrator";
+import type { IdeationSharedContext } from "@/lib/research-ideation/types";
+import type { PaperDiscussionSharedContext } from "@/lib/paper-discussion/types";
 import type { AuthContext } from "@/types/auth";
 import { deepResearchErrorPayload } from "@/lib/deep-research/route-core";
-import { clientAbortSignal, withPaperBilling } from "./billing";
+import { withPaperBilling } from "./billing";
 import { readJson, requireUser, sendError, sendJson, type ProductRouteOptions } from "./http";
 
 const VALID_SOURCES = new Set<string>(SEARCHABLE_ARTICLE_SOURCES);
+
+// ---------------------------------------------------------------------------
+// 研究构思 / 讨论的服务端结果缓存。
+// 生成过程按 jobId 把每个 NDJSON 事件写入内存，前端切文章 / 切 tab / 刷新后
+// 凭同一个 jobId 通过 gen-state 拉回全部已产出内容并继续轮询，直到 done。
+// 这样浏览器断开只影响"这条流不再被消费"，绝不会中断后台生成或丢失结果。
+// ---------------------------------------------------------------------------
+type GenEvent = Record<string, unknown>;
+type GenJob = {
+  status: "running" | "done" | "error";
+  events: GenEvent[];
+  updatedAt: number;
+  running: boolean;
+  abort?: AbortController;
+};
+const genJobs = new Map<string, GenJob>();
+const GEN_JOB_TTL_MS = 1000 * 60 * 60; // 缓存 1 小时，足够覆盖一次完整构思/讨论
+
+function genJobIdFor(userId: string, jobId: string | undefined): string {
+  return `${userId}:${jobId ?? "default"}`;
+}
+
+function getOrCreateGenJob(key: string): GenJob {
+  const now = Date.now();
+  // 顺手清理过期任务，避免长期运行内存膨胀
+  if (genJobs.size > 200) {
+    for (const [k, job] of genJobs) if (now - job.updatedAt > GEN_JOB_TTL_MS) genJobs.delete(k);
+  }
+  let job = genJobs.get(key);
+  if (!job) {
+    job = { status: "running", events: [], updatedAt: now, running: false };
+    genJobs.set(key, job);
+  }
+  return job;
+}
+
+function recordGenEvent(job: GenJob, event: GenEvent) {
+  job.events.push(event);
+  job.updatedAt = Date.now();
+  // 单任务最多保留 5000 帧，防止异常长输出撑爆内存
+  if (job.events.length > 5000) job.events.splice(0, job.events.length - 5000);
+}
 
 function isRemoteOrIdentifier(reference: string): boolean {
   return (
@@ -189,13 +232,26 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
         const { model } = llmProvider && llmModel
           ? getModelFromOverride(llmProvider, llmModel)
           : { model: await getConfiguredModel() };
-        const { text } = await generateText({
+        const abortSignal = clientAbortSignal(request);
+        const systemPrompt = buildPaperSummarizationPrompt(trimArticlesForLLM(articles));
+        let result = await generateText({
           model,
-          system: buildPaperSummarizationPrompt(trimArticlesForLLM(articles)),
+          system: `${systemPrompt}\n\n请直接输出完整正文，不要把输出预算花在内部推理上；每个章节都要写完，避免句子中途截断。`,
           prompt: "Please analyze and summarize all the papers listed above.",
-          maxOutputTokens: 8192,
-          abortSignal: clientAbortSignal(request),
+          maxOutputTokens: 16384,
+          abortSignal,
         });
+        let text = result.text.trim();
+        if (result.finishReason === "length" && !abortSignal?.aborted) {
+          text = await continueTruncatedResponse({
+            model,
+            systemPrompt,
+            originalPrompt: "Please analyze and summarize all the papers listed above.",
+            partialResponse: text,
+            continuationTokens: 8192,
+            abortSignal,
+          });
+        }
         return sendJson(reply, 200, { summary: text, credits: await settle() });
       });
     } catch (error) {
@@ -251,16 +307,32 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
         const { model } = llmProvider && llmModel
           ? getModelFromOverride(llmProvider, llmModel)
           : { model: await getConfiguredModel() };
-        const systemPrompt =
+        const baseSystemPrompt =
           buildPaperQuickSummaryPrompt(articleInfo, contextText, content.figures ?? []) +
           "\n\n请把关键结论、关键数字、核心创新点与主要局限用 Markdown 加粗语法 **...** 标出；其余内容保持普通文字。";
-        const { text } = await generateText({
+        // 推理型模型会把输出预算消耗在内部思考上，导致正文只写一段就断句。
+        const systemPrompt =
+          `${baseSystemPrompt}\n\n重要：直接输出完整正文，不要把 token 预算花在内部推理上；` +
+          "每个章节都要写完并保持句子完整，不要在中途停止。";
+        const abortSignal = clientAbortSignal(request);
+        let result = await generateText({
           model,
           system: systemPrompt,
           prompt: "请基于以上完整内容输出结构化中文总结。",
-          maxOutputTokens: 8192,
-          abortSignal: clientAbortSignal(request),
+          maxOutputTokens: 16384,
+          abortSignal,
         });
+        let text = result.text.trim();
+        if (result.finishReason === "length" && !abortSignal?.aborted) {
+          text = await continueTruncatedResponse({
+            model,
+            systemPrompt: baseSystemPrompt,
+            originalPrompt: "请基于以上完整内容输出结构化中文总结。",
+            partialResponse: text,
+            continuationTokens: 8192,
+            abortSignal,
+          });
+        }
         return sendJson(reply, 200, { summary: text, basis, credits: await settle() });
       });
     } catch (error) {
@@ -271,6 +343,37 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
 
   app.post("/api/paper-study/ideate", async (request, reply) => streamDiscussion(request, reply, options, "研究构思", "ideate"));
   app.post("/api/paper-study/discuss", async (request, reply) => streamDiscussion(request, reply, options, "讨论", "discuss"));
+
+  // 前端切页/切文章/刷新后凭 jobId 拉回已产出的全部事件并继续轮询，直到 done。
+  app.get("/api/paper-study/gen-state", async (request, reply) => {
+    const auth = await requireUser(options, request, reply);
+    if (!auth) return;
+    const jobId = (request.query as { jobId?: string } | undefined)?.jobId ?? "";
+    if (!jobId) return sendJson(reply, 200, { status: "missing", events: [] });
+    const job = genJobs.get(genJobIdFor(auth.user.id, jobId));
+    if (!job) return sendJson(reply, 200, { status: "missing", events: [] });
+    return sendJson(reply, 200, { status: job.status, events: job.events });
+  });
+
+  // 用户主动停止：中止后台生成（若仍在跑），并立即把状态写成 done，
+  // 避免下次拉状态时仍显示"进行中"。
+  app.post("/api/paper-study/gen-stop", async (request, reply) => {
+    const auth = await requireUser(options, request, reply);
+    if (!auth) return;
+    const body = await readJson<{ jobId?: string }>(request);
+    const jobId = body.jobId ?? "";
+    if (jobId) {
+      const job = genJobs.get(genJobIdFor(auth.user.id, jobId));
+      if (job) {
+        job.abort?.abort();
+        if (job.status === "running") job.status = "done";
+        job.running = false;
+        job.abort = undefined;
+        job.updatedAt = Date.now();
+      }
+    }
+    return sendJson(reply, 200, { ok: true });
+  });
 
   // Retired UIMessage chat endpoints (I7). SPA uses discuss/ideate NDJSON instead.
   const gone = async (_request: FastifyRequest, reply: FastifyReply) =>
@@ -288,17 +391,30 @@ async function streamDiscussion(
 ) {
   const auth = await requireUser(options, request, reply);
   if (!auth) return;
-  const signal = clientAbortSignal(request);
+  // 生成本身用独立的 job abort，不监听客户端断连——这样浏览器切文章/切 tab/
+  // 刷新断开连接时后台仍继续跑完并写入缓存；账单会话也跟随该信号（停止即中断）。
   try {
+    // 先读一次 body 拿到 jobId（withPaperBilling 内部还会再读，Fastify 已缓存原始 body）。
+    const preBody = await readJson<{ jobId?: string }>(request);
+    const jobKey = genJobIdFor(auth.user.id, preBody.jobId);
+    const job = getOrCreateGenJob(jobKey);
+    // 复用已有任务：同 jobId 正在跑就不重复发起，直接把缓存回放给新连接。
+    const isOwner = !job.running;
+    const jobController = isOwner ? new AbortController() : job.abort!;
+    if (isOwner) {
+      job.abort = jobController;
+      job.running = true;
+      job.status = "running";
+      job.events = [];
+      job.updatedAt = Date.now();
+    }
+    const signal = jobController.signal;
+
     return await withPaperBilling(auth.user.id, label, signal, async (settle) => {
-      const body = await readJson<{
-        article?: ArticleBody;
-        mode?: string;
-        locale?: string;
-        userSeed?: string;
-        llmProvider?: string;
-        llmModel?: string;
-      }>(request);
+      const body = preBody as typeof preBody & {
+        article?: ArticleBody; mode?: string; locale?: string; userSeed?: string;
+        llmProvider?: string; llmModel?: string;
+      };
       const article = body.article;
       const mode = body.mode ?? "quick";
       const locale = body.locale ?? "en";
@@ -333,10 +449,48 @@ async function streamDiscussion(
       const encoder = new TextEncoder();
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
+          let streamOpen = true;
+          // 事件先写服务端缓存（供切页回来恢复），再尝试推给当前连接。
+          // 客户端已断开时 enqueue 会抛 ERR_INVALID_STATE —— 吞掉即可，生成不中断。
           const enqueue = (value: unknown) => {
-            controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+            if (!streamOpen) return;
+            try {
+              const event = value as GenEvent;
+              if (!isOwner) return; // 非 owner 连接只回放缓存，不重复记录事件
+              recordGenEvent(job, event);
+              controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+            } catch {
+              streamOpen = false;
+            }
+          };
+          // 阶段开始 / 增量文本 / 阶段完成三种事件走同一个 NDJSON 流，
+          // 前端据此逐字追加渲染，实现"边生成边看到内容"。
+          const emitStreamEvent = (event: IdeationStreamEvent | DiscussionStreamEvent) => {
+            if (event.type === "stage_start") {
+              enqueue({ type: "gen_stage_start", stageId: event.stageId, roleId: event.roleId });
+            } else if (event.type === "delta") {
+              enqueue({ type: "gen_delta", text: event.text });
+            } else {
+              enqueue(event.turn);
+            }
+          };
+          const closeStream = () => {
+            if (!streamOpen) return;
+            streamOpen = false;
+            try { controller.close(); } catch { /* 已关闭 */ }
           };
           try {
+            if (!isOwner) {
+              // 同 jobId 已有生成在跑/已完成：把缓存里的事件原样回放给这条新连接，
+              // 不重复发起 LLM、不重复扣费。前端据此重建进度并继续轮询 gen-state。
+              for (const event of job.events) {
+                if (!streamOpen) break;
+                controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+              }
+              closeStream();
+              return;
+            }
+
             const pages = (withVision.paperContext.paperContent ?? [])
               .filter((part) => part.type === "image")
               .map((part) => ({ pageNumber: part.pageNumber, data: part.data, mimeType: part.mimeType }));
@@ -352,11 +506,14 @@ async function streamDiscussion(
                 paperContent: withVision.paperContext.paperContent,
                 retrievedEvidence: withVision.paperContext.retrievedEvidence,
               };
-              const turns = await runFullIdeation(context, model, (turn: IdeationTurn) => enqueue(turn), signal);
+              const turns = await runFullIdeation(context, model, emitStreamEvent, signal);
               if (!signal.aborted && turns.length > 0 && turns.every((turn) => !turn.error)) {
                 const credits = await settle();
                 if (credits !== undefined) enqueue({ type: "billing_usage", credits });
               }
+              job.status = "done";
+              job.running = false;
+              job.abort = undefined;
             } else {
               const context: PaperDiscussionSharedContext = {
                 article: withVision.contextArticle,
@@ -366,19 +523,30 @@ async function streamDiscussion(
                 paperContent: withVision.paperContext.paperContent,
                 retrievedEvidence: withVision.paperContext.retrievedEvidence,
               };
-              const turns = await runFullPaperDiscussion(context, model, (turn: DiscussionTurn) => enqueue(turn), signal);
+              const turns = await runFullPaperDiscussion(context, model, emitStreamEvent, signal);
               if (!signal.aborted && turns.length > 0 && turns.every((turn) => !turn.error)) {
                 const credits = await settle();
                 if (credits !== undefined) enqueue({ type: "billing_usage", credits });
               }
+              job.status = "done";
+              job.running = false;
+              job.abort = undefined;
             }
-            controller.close();
+            job.updatedAt = Date.now();
+            closeStream();
           } catch (error) {
-            if (signal.aborted) {
-              controller.close();
-              return;
+            // 生成异常：写进缓存并优雅关闭，绝不 controller.error（那会变成 500 network error）。
+            job.status = "error";
+            job.running = false;
+            job.abort = undefined;
+            job.updatedAt = Date.now();
+            if (!signal.aborted) {
+              recordGenEvent(job, { type: "gen_error", message: error instanceof Error ? error.message : String(error) });
+              if (streamOpen) {
+                try { controller.enqueue(encoder.encode(`${JSON.stringify({ type: "gen_error", message: error instanceof Error ? error.message : String(error) })}\n`)); } catch { /* 断开 */ }
+              }
             }
-            controller.error(error);
+            closeStream();
           }
         },
       });

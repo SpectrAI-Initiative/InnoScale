@@ -68,6 +68,17 @@ describe("history helpers", () => {
     ])).toBe("新对话2");
   });
 
+  it("fills from 1 instead of continuing a high historical number", () => {
+    // Regression (2026-12-17): history had 新对话11/12/13 so new sessions
+    // started at 14. User expects numbering from 1 sequentially.
+    expect(nextAgentName([
+      { id: "a", name: "新对话11", createdAt: "", updatedAt: "", messageCount: 0 },
+      { id: "b", name: "新对话", createdAt: "", updatedAt: "", messageCount: 0 },
+      { id: "c", name: "新对话12", createdAt: "", updatedAt: "", messageCount: 0 },
+      { id: "d", name: "新对话13", createdAt: "", updatedAt: "", messageCount: 0 },
+    ])).toBe("新对话1");
+  });
+
   it("treats empty indexes as migratable", () => {
     expect(indexIsMigratable(null)).toBe(true);
     expect(indexIsMigratable({

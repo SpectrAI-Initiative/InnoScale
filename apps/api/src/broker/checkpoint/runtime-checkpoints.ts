@@ -183,12 +183,22 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     return { checkpointId };
   }
 
+  /**
+   * Free the provider state (AGS snapshot) still held by the session's newest
+   * checkpoint. Called once the session is permanently closed; the COS objects
+   * are left in place, and `load` degrades to a fresh start if anything ever
+   * points at them again (broker §5.3.3).
+   */
+  async forget(target: CheckpointTarget): Promise<void> {
+    if (!this.options.provider.dropState) return;
+    const state = await this.latestProviderState(target);
+    if (!state) return;
+    await this.options.provider.dropState(state);
+  }
+
   /** Free any provider-native snapshot held for a closed/deleted session (U59). */
   async purgeProviderState(target: CheckpointTarget): Promise<void> {
-    if (!this.options.provider.dropState) return;
-    const existing = await this.latestProviderState(target);
-    if (!existing) return;
-    await this.options.provider.dropState(existing).catch((error: unknown) => {
+    await this.forget(target).catch((error: unknown) => {
       console.warn("[sandbox-broker] could not purge provider state for closed session", {
         sessionId: target.sessionId,
         message: error instanceof Error ? error.message : String(error),

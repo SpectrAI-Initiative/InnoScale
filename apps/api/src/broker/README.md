@@ -193,7 +193,7 @@ networks:
 | `SANDBOX_MAX_PER_USER` | `2` | 限免期上限 2，配置更大会启动失败 |
 | `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
 | `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
-| `SANDBOX_PAUSED_TTL_SEC` | `1800` | 已暂停（paused）沙箱的保留时长（秒）；超时后 `reapIdle` 自动终止清理；设为 `0` 关闭 |
+| `SANDBOX_PAUSED_TTL_SEC` | `86400` | 已暂停（paused）沙箱的保留时长（秒）；超时后 `reapIdle` 自动终止清理；设为 `0` 关闭 |
 | `SANDBOX_CREDENTIAL_TTL_SEC` | `86400` | 沙箱中继令牌有效期；到期前 10 分钟（或 TTL 的 1/10）起，下一次 continue 换新沙箱 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
 | `SANDBOX_CHECKPOINTS` | `auto` | `auto`：配了 `COS_*` 就开；`cos`：必须开（没配 COS 启动失败）；`off`：不做 |

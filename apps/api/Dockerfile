@@ -1,4 +1,5 @@
-# syntax=docker.1ms.run/docker/dockerfile:1.7
+# syntax=docker.io/docker/dockerfile:1.7
+# Prefer docker.io over docker.1ms.run — the mirror rate-limits the syntax image.
 # Control plane image (apps/api). Built from the repository root so it can
 # compile shared modules under src/lib. Runtime also ships drizzle/ (startup
 # migrations) and skills/ (default skill sync on GET /api/skills):

@@ -76,6 +76,74 @@ export async function getUsage(userId: string) {
   };
 }
 
+export interface SettledTurn { tokens: number; credits: number; at: string }
+
+/**
+ * Historical ledger rows may have been written while a dedicated billing
+ * instance still had bigint credit columns: MySQL rounded 3.1 to 3 and 0.1 to 0.
+ * Token counts were always exact, so prefer recomputing display credits from
+ * tokens. Rows without tokens (manual adjustments) keep their stored amount.
+ */
+export function settledCreditsForRow(row: { credits: number; tokens: number | null }): number {
+  const stored = Math.max(0, Math.round(Number(row.credits ?? 0) * 10) / 10);
+  if (row.tokens !== null && row.tokens !== undefined && row.tokens > 0) {
+    return tokensToCredits(row.tokens);
+  }
+  return stored;
+}
+
+/**
+ * Normalize raw ledger rows (newest first) into clean, one-decimal settled
+ * turns plus totals. Kept pure so the authoritative-credit path is testable
+ * without a database: each row is one gateway turn, never re-rounded into a
+ * different number than the ledger charged.
+ */
+export function summarizeSettledTurns(rows: Array<{ credits: number; tokens: number | null; at: string | null }>): {
+  tokens: number;
+  credits: number;
+  turns: SettledTurn[];
+} {
+  const turns = rows.map((row) => ({
+    tokens: Math.max(0, Math.floor(Number(row.tokens ?? 0)) || 0),
+    credits: Math.max(0, Math.round(Number(row.credits ?? 0) * 10) / 10),
+    at: String(row.at ?? ""),
+  }));
+  return {
+    tokens: turns.reduce((sum, turn) => sum + turn.tokens, 0),
+    credits: Math.round(turns.reduce((sum, turn) => sum + turn.credits, 0) * 10) / 10,
+    turns,
+  };
+}
+
+/**
+ * Authoritative compute already settled for one OpenCode session, as the sum
+ * of the gateway's usage ledger rows (`reason = opencode:<sid>`). The chat view
+ * uses this instead of estimating credits from message tokens, so the number a
+ * user sees on a reply is exactly what the ledger charged — one decimal, no
+ * double counting across the agent's intermediate steps.
+ */
+export async function getSessionSettledUsage(userId: string, opencodeSessionId: string): Promise<{
+  tokens: number;
+  credits: number;
+  turns: Array<{ tokens: number; credits: number; at: string }>;
+}> {
+  const sid = opencodeSessionId?.trim();
+  if (!sid) return { tokens: 0, credits: 0, turns: [] };
+  const reason = `opencode:${sid}`;
+  // Newest first; each row is one gateway-settled turn with its own delta.
+  const rows = await db.select({
+    credits: sql<number>`-${billingLedger.deltaCredits}`.mapWith(Number),
+    tokens: billingLedger.tokens,
+    at: billingLedger.createdAt,
+  }).from(billingLedger)
+    .where(and(eq(billingLedger.userId, userId), eq(billingLedger.reason, reason), eq(billingLedger.kind, "usage")))
+    .orderBy(sql`${billingLedger.createdAt} desc`, sql`${billingLedger.id} desc`);
+  return summarizeSettledTurns(rows.map((row) => ({
+    ...row,
+    credits: settledCreditsForRow(row),
+  })));
+}
+
 /** The billing accounts an administrator has suspended, newest first. */
 export async function listSuspendedAccounts(): Promise<Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }>> {
   const rows = await db.select({

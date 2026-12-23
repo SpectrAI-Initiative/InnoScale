@@ -20,6 +20,7 @@ describe("Keycloak mode", () => {
   it("builds logout only from trusted server configuration", () => {
     vi.stubEnv("AUTH_OIDC_ENABLED", "true");
     vi.stubEnv("AUTH_OIDC_PROVIDER", "keycloak");
+    vi.stubEnv("CONTROL_PLANE_ENV", "daily");
     vi.stubEnv("AUTH_OIDC_ISSUER", "http://localhost:8280/realms/innoscale");
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "innoscale-local");
     vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");
@@ -35,6 +36,7 @@ describe("Keycloak mode", () => {
   it("keeps same-origin /auth issuer for browser logout", () => {
     vi.stubEnv("AUTH_OIDC_ENABLED", "true");
     vi.stubEnv("AUTH_OIDC_PROVIDER", "keycloak");
+    vi.stubEnv("CONTROL_PLANE_ENV", "daily");
     vi.stubEnv("AUTH_OIDC_ISSUER", "http://127.0.0.1:3000/auth/realms/innoscale");
     vi.stubEnv("AUTH_OIDC_CLIENT_ID", "innoscale-daily");
     vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");
@@ -55,5 +57,34 @@ describe("Keycloak mode", () => {
     const url = new URL(keycloakLogoutUrl()!);
     expect(url.origin).toBe("http://127.0.0.1:3000");
     expect(url.pathname).toBe("/auth/realms/innoscale/protocol/openid-connect/logout");
+  });
+
+  it("uses pre authorize origin for logout while issuer stays prod iss", () => {
+    vi.stubEnv("AUTH_OIDC_ENABLED", "true");
+    vi.stubEnv("AUTH_OIDC_PROVIDER", "keycloak");
+    vi.stubEnv("CONTROL_PLANE_ENV", "pre");
+    vi.stubEnv("AUTH_OIDC_ISSUER", "https://innoscale.cn/auth/realms/innoscale");
+    vi.stubEnv("AUTH_OIDC_CLIENT_ID", "innoscale-prod");
+    vi.stubEnv("AUTH_OIDC_CLIENT_SECRET", "test-secret");
+    vi.stubEnv("AUTH_OIDC_REDIRECT_URI", "https://pre.innoscale.cn/api/auth/oidc/callback");
+    vi.stubEnv(
+      "AUTH_OIDC_AUTHORIZE_URL",
+      "https://pre.innoscale.cn/auth/realms/innoscale/protocol/openid-connect/auth",
+    );
+    vi.stubEnv(
+      "AUTH_OIDC_TOKEN_URL",
+      "http://172.17.16.3:8280/realms/innoscale/protocol/openid-connect/token",
+    );
+    vi.stubEnv(
+      "AUTH_OIDC_JWKS_URL",
+      "http://172.17.16.3:8280/realms/innoscale/protocol/openid-connect/certs",
+    );
+    vi.stubEnv("AUTH_OIDC_ALLOW_HTTP", "true");
+    const url = new URL(keycloakLogoutUrl()!);
+    expect(url.origin).toBe("https://pre.innoscale.cn");
+    expect(url.pathname).toBe("/auth/realms/innoscale/protocol/openid-connect/logout");
+    expect(url.searchParams.get("state")).toBe("innoscale-signed-out");
+    // Not registered on innoscale-prod yet — omit to avoid 无效的跳转链接.
+    expect(url.searchParams.get("post_logout_redirect_uri")).toBeNull();
   });
 });

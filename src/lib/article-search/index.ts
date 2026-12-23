@@ -36,11 +36,11 @@ const cache = new SearchCache<Article[]>(15);
  * 整体检索预算（毫秒）。外网数据源可能长时间挂起（429 退避重试、代理超时等），
  * 若等所有源完成，个别慢源会拖垮整个检索。超过该预算就把仍未完成的源标记为超时，
  * 立即用已成功源的结果返回。
- * 25s 是平衡点：PubMed/PubChem 等快速源 1~3s 即可返回，慢源（arXiv 403、
- * HuggingFace 超时、S2 429 退避）最多等到 25s 就被截断，用户最迟 25s 看到结果。
- * 必须小于前端 library-view 的 90s abort 时间，留足网络余量。
+ * 2026-12-17：HF / bioRxiv 恢复后可搜，单源请求超时统一 30s；聚合预算设为 36s，
+ * 比单源多 6s 余量，确保 30s 的慢源能跑完再返回，而不是被聚合层提前截断。
+ * 仍小于前端 library-view 的 90s abort 时间，留足网络余量。
  */
-const SEARCH_BUDGET_MS = 25_000;
+const SEARCH_BUDGET_MS = 36_000;
 
 interface SourceOutcome {
   source: ArticleSource;

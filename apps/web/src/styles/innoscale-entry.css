@@ -2348,10 +2348,8 @@ html.dark .viewbody .ib-assistant-avatar svg {
    ========================================================================== */
 html.dark .app,
 html.dark .ib-auth,
-html.dark .wl-page,
 html.dark .app img,
-html.dark .ib-auth img,
-html.dark .wl-page img {
+html.dark .ib-auth img {
   filter: none !important;
 }
 

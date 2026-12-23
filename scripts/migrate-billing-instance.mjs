@@ -50,7 +50,7 @@ try {
       const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
       for (const name of files) {
         const ddl = await readFile(new URL(name, dir), "utf8");
-        const statements = ddl.split(";\n")
+        const statements = ddl.replaceAll("--> statement-breakpoint", "\n").split(";\n")
           .map((text) => text.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").replace(/;\s*$/, "").trim())
           .filter(Boolean);
         for (const statement of statements) {

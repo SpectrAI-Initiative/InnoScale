@@ -93,3 +93,4 @@ SecretKey.csv
 /resource/opencode/upstream/
 /resource/opencode/dist-app/
 /public/opencode-app/
+resource/bio-harness/**/__pycache__/

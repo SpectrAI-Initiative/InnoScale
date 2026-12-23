@@ -924,7 +924,7 @@ describe("OpencodeChat lifecycle edges (U31, U44)", () => {
     expect(promptSpy).not.toHaveBeenCalled();
   });
 
-  it("U36: stays frozen on trailing single-turn delta but unfreezes for a new external turn", async () => {
+  it("U36: accepts late single-turn update without freezing and syncs a new external turn", async () => {
     fetchAgentSessionDetailMock.mockResolvedValue(emptyDetail("prod_u36"));
     const transcript: Array<ReturnType<typeof makeMsg>> = [];
     vi.useFakeTimers();
@@ -976,7 +976,7 @@ describe("OpencodeChat lifecycle edges (U31, U44)", () => {
       expect(screen.getByText("Reply-A-36")).toBeTruthy();
       expect(screen.getByTestId("opencode-chat").getAttribute("data-turn-active")).toBe("false");
 
-      // Trailing delta with the same user message count must stay frozen.
+      // Late update on Turn 1 must appear cleanly rather than getting frozen out.
       transcript[1] = makeMsg({
         id: "a1_36",
         role: "assistant",
@@ -986,7 +986,7 @@ describe("OpencodeChat lifecycle edges (U31, U44)", () => {
         finish: "stop",
       });
       await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
-      expect(screen.queryByText("Reply-A-36-TRAILING")).toBeNull();
+      expect(screen.getByText("Reply-A-36-TRAILING")).toBeTruthy();
 
       // External Tab B adds a second turn: transcript unfreezes and renders both turns in order.
       transcript.push(

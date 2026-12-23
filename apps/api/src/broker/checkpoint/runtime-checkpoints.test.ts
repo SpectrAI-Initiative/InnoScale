@@ -75,6 +75,28 @@ describe("RuntimeCheckpoints", () => {
     expect((await cps.load(record))?.providerState).toEqual({ kind: "ags-snapshot", snapshotId: "snap-2" });
   });
 
+  it("frees the newest checkpoint's provider state when the session is forgotten", async () => {
+    const { provider } = sandboxShell();
+    provider.snapshotState = vi.fn(async () => ({ kind: "ags-snapshot", snapshotId: "snap-last" }));
+    const dropState = vi.fn(async () => {});
+    provider.dropState = dropState;
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.checkpoint({ record, reason: "pre_reclaim" });
+    await cps.forget(record);
+    expect(dropState).toHaveBeenCalledExactlyOnceWith({ kind: "ags-snapshot", snapshotId: "snap-last" });
+  });
+
+  it("forgetting a session that never checkpointed frees nothing", async () => {
+    const { provider } = sandboxShell();
+    const dropState = vi.fn(async () => {});
+    provider.dropState = dropState;
+    const cps = new RuntimeCheckpoints({ provider, blobs: new MemoryBlobStore(), keyPrefix: "agent", statePaths: [] });
+
+    await cps.forget(record);
+    expect(dropState).not.toHaveBeenCalled();
+  });
+
   it("keeps the new checkpoint when freeing the old provider state fails", async () => {
     const { provider } = sandboxShell();
     let n = 0;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config";
-import { SandboxCapacityError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
-import { activeSessionNames, l1SyncLimits, retryLaterRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
+import { SandboxCapacityError, SandboxCheckpointError, SandboxCircuitOpenError, SandboxDisabledError, SandboxProviderError, SandboxQuotaExceededError } from "./broker/errors";
+import { activeSessionNames, l1SyncLimits, retryLaterRefusal, sandboxErrorRefusal, sandboxRuntimeEnv, sandboxWorkdir } from "./deps";
 
 const config = { RELAY_KEY: "relay-key", OPENCODE_PASSWORD: "runtime-password", PORT: 8787 } as Config;
 
@@ -54,6 +54,30 @@ describe("retryLaterRefusal", () => {
     expect(retryLaterRefusal(new SandboxProviderError("boom"))).toBeNull();
     expect(retryLaterRefusal(new SandboxQuotaExceededError(2, []))).toBeNull();
     expect(retryLaterRefusal(new Error("plain"))).toBeNull();
+  });
+});
+
+describe("sandboxErrorRefusal", () => {
+  it("sends the checkpoint failure, its code, and the provider cause", () => {
+    const error = new SandboxCheckpointError(
+      "The sandbox was kept because its checkpoint failed.",
+      new Error("CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10"),
+    );
+    expect(sandboxErrorRefusal(error)).toEqual({
+      status: 409,
+      body: {
+        error: "The sandbox was kept because its checkpoint failed.: CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10",
+        code: "sandbox_checkpoint_failed",
+      },
+    });
+  });
+
+  it("keeps a provider failure's own status instead of turning it into a 500", () => {
+    expect(sandboxErrorRefusal(new SandboxProviderError("The sandbox stopped responding. Try again."))).toEqual({
+      status: 502,
+      body: { error: "The sandbox stopped responding. Try again.", code: "sandbox_provider_error" },
+    });
+    expect(sandboxErrorRefusal(new Error("plain"))).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
@@ -26,6 +26,7 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
+import { readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
 import { SidebarResizeHandle } from "./sidebar-resize-handle";
 import { useWorkspaceSidebarLayout } from "./use-workspace-sidebar-layout";
 import type { SettingsSection } from "./settings-nav";
@@ -77,6 +78,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const [railReady, setRailReady] = useState(false);
   const [railResizing, setRailResizing] = useState(false);
   const confirm = useConfirmDialog();
+  const executingRef = useRef(false);
+  const stopTurnRef = useRef<(() => Promise<void>) | null>(null);
+  const onExecutingChange = useCallback((executing: boolean) => {
+    executingRef.current = executing;
+  }, []);
+  const onBindStop = useCallback((stop: (() => Promise<void>) | null) => {
+    stopTurnRef.current = stop;
+  }, []);
   const tCommon = useTranslations("common");
   const workspaceContainer = useRef<HTMLDivElement>(null);
   const {
@@ -122,6 +131,14 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
   const sessionsReady = hydrated || sessions.length > 0;
+
+  // The chat remounts on session / runtime changes; its `onFirstPrompt` callback
+  // must read the freshest session list, not the render snapshot it captured.
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const autoRenamedRef = useRef<Set<string>>(new Set());
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
   // Rapid clicks on "new session" create one session, not a burst of empty ones (U40).
@@ -245,6 +262,36 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     })();
   };
 
+  const selectAgentSession = async (sessionId: string) => {
+    const reasoning = executingRef.current;
+    const currentId = activeSession?.id;
+    if (reasoning && currentId && currentId !== sessionId) {
+      const quota = await readSandboxQuota();
+      const quotaFull = Boolean(quota && quota.used >= quota.limit);
+      if (shouldConfirmSessionSwitch(reasoning, quotaFull, currentId, sessionId) && quota) {
+        const name = activeSession?.name ?? "";
+        const ok = await confirm.ask({
+          title: t("switchRunningTitle"),
+          description: t("switchRunningBody", { name }),
+          details: [
+            t("switchRunningQuota", { used: quota.used, limit: quota.limit }),
+            t("switchRunningTask", { name }),
+          ],
+          confirmLabel: t("switchRunningConfirm"),
+          cancelLabel: tCommon("cancel"),
+        });
+        if (!ok) return;
+        try {
+          await stopTurnRef.current?.();
+        } catch {
+          /* The dialogue still changes; the turn already left the page. */
+        }
+      }
+    }
+    setActiveSessionId(sessionId);
+    go({ ...surface, view: "agent", previewPath: null });
+  };
+
   const headerTitle =
     surface.view === "agent" ? (activeSession?.name ?? t("agentGroup")) :
     surface.view === "research" ? (researchSessions.find((i) => i.id === surface.researchSessionId)?.title ?? t("researchGroup")) :
@@ -330,7 +377,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             }
           })();
         }}
-        onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
+        onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
         onRenameSession={(session) => {
           void (async () => {
             const name = await confirm.ask({
@@ -448,25 +495,37 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
-              onSelectSession={(sessionId) => { setActiveSessionId(sessionId); go({ ...surface, view: "agent", previewPath: null }); }}
+              onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
+              onExecutingChange={onExecutingChange}
+              onBindStop={onBindStop}
               onOpenPreview={(path) => go(openPreview(surface, path))}
               onSessionGone={() => retrySessions()}
               onFirstPrompt={(text) => {
                 // Only default "新对话N" names are replaced by the first question,
-                // mirroring the Deep Research intake behaviour.
-                const current = sessions.find((s) => s.id === activeSession.id) ?? activeSession;
-                if (!isDefaultSessionName(current.name)) return;
+                // mirroring the Deep Research intake behaviour. Read the freshest
+                // sessions/active id from refs: the chat remounts on runtime changes
+                // and a captured render snapshot can still hold the pre-rename name.
+                const latest = sessionsRef.current;
+                const id = activeSessionIdRef.current || latest[0]?.id;
+                const current = latest.find((s) => s.id === id) ?? activeSession;
+                if (!current || !isDefaultSessionName(current.name)) return;
+                if (autoRenamedRef.current.has(current.id)) return;
                 const next = deriveSessionTitle(text);
                 if (!next || next === current.name) return;
-                void renameSession(current.id, next).catch(() => { /* keep default name on failure */ });
+                autoRenamedRef.current.add(current.id);
+                void renameSession(current.id, next).catch(() => {
+                  // Allow a retry on a later turn if the first rename failed.
+                  autoRenamedRef.current.delete(current.id);
+                });
               }}
             />
           )}
           <Suspense fallback={<ViewFallback />}>
             {surface.view === "skills" && <SkillsView workspaceId={workspace.id} />}
-            {surface.view === "library" && (
-              <LibraryView />
-            )}
+            {/* 文献库常驻挂载：切到设置页/其他视图时不卸载。进行中的研究构思/讨论
+                在后台继续跑完并写回状态与 localStorage，回来原样保留结果，
+                不重跑、不重复扣算力。用 active 控制显隐，避免条件渲染导致组件卸载。 */}
+            <LibraryView active={surface.view === "library"} />
             {surface.view === "research" && (
               <DeepResearchPanel
                 workspaceId={workspace.id}

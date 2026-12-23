@@ -15,7 +15,12 @@ const auth = vi.hoisted(() => ({
   isAuthDisabled: false,
   mutate: vi.fn(),
 }));
+const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/hooks/use-auth", () => ({ useAuthUser: () => auth }));
+vi.mock("react-router", async () => {
+  const actual = await vi.importActual<typeof import("react-router")>("react-router");
+  return { ...actual, useNavigate: () => navigate };
+});
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 /** BroadcastChannel is not in jsdom. The first instance is the one the module keeps. */
@@ -72,6 +77,7 @@ beforeEach(() => {
   auth.isLoading = false;
   auth.isAuthDisabled = false;
   auth.mutate = vi.fn();
+  navigate.mockClear();
   vi.mocked(toast.success).mockClear();
   // Makes sure the module's channel exists and belongs to this test's class.
   broadcastAuth({ type: "logout" });
@@ -161,6 +167,16 @@ describe("AuthSync", () => {
     act(() => FakeChannel.instances[0].receive({ type: "logout" }));
 
     expect(auth.mutate).toHaveBeenCalledWith(undefined, { revalidate: false });
+    expect(navigate).toHaveBeenCalledWith("/?signed_out=1&state=innoscale-signed-out", { replace: true });
+  });
+
+  it("does not navigate away from a public page on logout elsewhere", () => {
+    renderSync("/");
+
+    act(() => FakeChannel.instances[0].receive({ type: "logout" }));
+
+    expect(auth.mutate).toHaveBeenCalledWith(undefined, { revalidate: false });
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("asks the control plane again when the session ended in another tab", () => {

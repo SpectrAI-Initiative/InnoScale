@@ -21,6 +21,10 @@ import "@/styles/innoscale-account.css";
 // 本地组件特有的少量类名适配（st-on 选中态、oc-chat 对话流），不影响线上权威样式。
 import "@/styles/local-compat.css";
 
+// 首页样式优化集中覆盖层：配色统一/字号层级/任务模板卡/侧栏层级等。
+// 置于最后加载，依赖级联顺序覆盖上方权威样式；删除本行即可整体回退。
+import "@/styles/local-home-polish.css";
+
 import { App } from "./app/app";
 
 const container = document.getElementById("root");

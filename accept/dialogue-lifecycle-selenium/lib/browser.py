@@ -40,6 +40,14 @@ def create_driver(cfg: AcceptConfig) -> webdriver.Remote:
 
     if browser in {"chrome", "chromium"}:
         options = ChromeOptions()
+        # Attach to an already-running Chrome (no new window):
+        #   chrome --remote-debugging-port=9222 --user-data-dir=...
+        #   ACCEPT_CHROME_DEBUGGER_ADDRESS=127.0.0.1:9222
+        if cfg.chrome_debugger_address:
+            options.add_experimental_option("debuggerAddress", cfg.chrome_debugger_address)
+            service = ChromeService(executable_path=cfg.chromedriver) if cfg.chromedriver else None
+            return webdriver.Chrome(options=options, service=service) if service else webdriver.Chrome(options=options)
+
         if cfg.headless:
             options.add_argument("--headless=new")
         options.add_argument("--window-size=1440,960")
@@ -49,6 +57,10 @@ def create_driver(cfg: AcceptConfig) -> webdriver.Remote:
         options.set_capability("goog:loggingPrefs", {"browser": "ALL", "performance": "ALL"})
         if _http_remote(cfg):
             options.add_argument(NO_HTTPS_UPGRADE)
+        # Persistent profile keeps the Keycloak session across restarts so we do
+        # not pop a fresh login window every time the accept script is relaunched.
+        if cfg.chrome_user_data_dir:
+            options.add_argument(f"--user-data-dir={cfg.chrome_user_data_dir}")
         # A pinned Chrome for Testing build (ACCEPT_CHROME_BINARY + ACCEPT_CHROMEDRIVER)
         # makes runs reproducible and avoids Selenium Manager downloads.
         if cfg.chrome_binary:

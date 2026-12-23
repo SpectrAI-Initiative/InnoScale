@@ -18,7 +18,7 @@ describe("readBrokerConfig", () => {
       maxPerUser: 2,
       defaultTier: "general",
       idleTtlSec: 1800,
-      pausedTtlSec: 1800,
+      pausedTtlSec: 86_400,
       ags: { maxSnapshots: 10, maxPaused: 10 },
     });
     expect(readBrokerConfig({ SANDBOX_AGS_MAX_SNAPSHOTS: "9" }).ags.maxSnapshots).toBe(9);

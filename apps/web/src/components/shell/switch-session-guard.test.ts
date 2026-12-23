@@ -1,0 +1,32 @@
+import { describe, expect, it, vi } from "vitest";
+import { countActiveSandboxes, readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
+
+describe("shouldConfirmSessionSwitch", () => {
+  it("asks only when quota is full and this turn is still reasoning", () => {
+    expect(shouldConfirmSessionSwitch(true, true, "a", "b")).toBe(true);
+    expect(shouldConfirmSessionSwitch(true, false, "a", "b")).toBe(false);
+    expect(shouldConfirmSessionSwitch(false, true, "a", "b")).toBe(false);
+    expect(shouldConfirmSessionSwitch(true, true, "a", "a")).toBe(false);
+    expect(shouldConfirmSessionSwitch(true, true, null, "b")).toBe(false);
+  });
+});
+
+describe("sandbox quota for the switch prompt", () => {
+  it("counts creating, bound and busy, and ignores paused", () => {
+    expect(countActiveSandboxes([
+      { status: "bound" },
+      { status: "busy" },
+      { status: "creating" },
+      { status: "paused" },
+      { status: "terminated" },
+    ])).toBe(3);
+  });
+
+  it("reads used and limit from /api/sandbox/me", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ sandboxes: [{ status: "busy" }, { status: "paused" }] }),
+    });
+    await expect(readSandboxQuota(fetchImpl as unknown as typeof fetch)).resolves.toEqual({ used: 1, limit: 2 });
+  });
+});

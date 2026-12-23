@@ -49,19 +49,19 @@ export function isDefaultResearchName(name: string | undefined): boolean {
   return /^新研究\d*$/.test(trimmed) || /^研究\d+$/.test(trimmed) || /^任务\d+$/.test(trimmed);
 }
 
-/** 按已有名称推导下一个「新研究 / 新研究N」，用于新建深度研究的初始名。 */
+/** 按已有名称推导下一个「新研究 / 新研究N」，用于新建深度研究的初始名。
+ *  2026-12-17：与对话命名对齐，从 1 起找第一个空位，避免历史高峰值导致跳号。 */
 export function nextResearchName(names: Array<string | undefined>): string {
+  const used = new Set<number>();
   let hasBase = false;
-  let max = 0;
   for (const name of names) {
     const trimmed = name?.trim() ?? "";
-    if (trimmed === "新研究") {
-      hasBase = true;
-      continue;
-    }
+    if (trimmed === "新研究") { hasBase = true; continue; }
     const match = trimmed.match(/^新研究(\d+)$/);
-    if (match) max = Math.max(max, parseInt(match[1], 10));
+    if (match) used.add(parseInt(match[1], 10));
   }
-  if (!hasBase) return "新研究";
-  return `新研究${max + 1}`;
+  if (!hasBase && used.size === 0) return "新研究";
+  let n = 1;
+  while (used.has(n)) n += 1;
+  return `新研究${n}`;
 }

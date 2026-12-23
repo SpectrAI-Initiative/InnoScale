@@ -1,0 +1,437 @@
+// Standalone Node.js unit-test suite for resource/bio-harness (v65-oc-qw4 finalized release)
+// Run: node resource/bio-harness/tests/test_plugins.mjs
+import assert from "node:assert/strict"
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+import budgetGuard, {
+  FINALIZE_NOTICE,
+  LOCK_NOTICE,
+  SUBAGENT_LOCK_NOTICE,
+} from "../plugins/budget-guard/index.js"
+import seqOptions, {
+  DEFAULT_REVEAL_ALL_AT,
+  DEFAULT_VERIFY_READY_MAX_CALLS,
+  DEFAULT_INACTIVE_REMIND_AT_CALL,
+  VERIFY_READY_TAG,
+  REDACTED_VERDICT_LINE,
+  formatInactiveVerifierReminder,
+  hasWorkspaceFiguresInDir,
+  redactVerdictText,
+  referencesVerdictsFile,
+} from "../plugins/seq-options/index.js"
+import {
+  NOTICE as BENCH_NOTICE,
+  TLS_NOTICE as BENCH_TLS_NOTICE,
+} from "../plugins/bench-guard/index.js"
+
+const HARNESS_DIR = resolve(fileURLToPath(new URL("..", import.meta.url)))
+
+const BENCH_TAG_UPPER_RE = /\b(LAB|SEE)\b/g
+const BENCH_LEAK_TERM_RE = /\b(labbench|lab-bench|futurehouse|edisonscientific|seqqa|figqa|tableqa|suppqa|protocolqa|litqa|dbqa|patentqa|see-bio|bixbench)[a-z0-9_-]*/gi
+
+function findLeakTerms(text) {
+  const hits = []
+  for (const m of String(text || "").matchAll(BENCH_TAG_UPPER_RE)) hits.push(m[0])
+  for (const m of String(text || "").matchAll(BENCH_LEAK_TERM_RE)) hits.push(m[0])
+  return hits
+}
+
+function extractStringLiterals(jsSrc) {
+  const stripped = jsSrc.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1 ")
+  const lits = []
+  const re = /(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1/g
+  for (const m of stripped.matchAll(re)) lits.push(m[0])
+  return lits.join("\n")
+}
+
+function makeMockCtx(options = {}, directory = undefined) {
+  const hooks = { session: {}, tool: {}, permission: {} }
+  return {
+    options,
+    directory,
+    hooks,
+    session: { hook: async (name, fn) => { hooks.session[name] = fn } },
+    tool: { hook: async (name, fn) => { hooks.tool[name] = fn } },
+    permission: { hook: async (name, fn) => { hooks.permission[name] = fn } },
+  }
+}
+
+function getResultText(ev) {
+  const c = ev && ev.result && ev.result.content
+  if (typeof c === "string") return c
+  if (Array.isArray(c)) return c.map((p) => (p && typeof p.text === "string" ? p.text : "")).join("\n")
+  return ""
+}
+
+function lastMsgText(ev) {
+  const m = ev && Array.isArray(ev.messages) && ev.messages[ev.messages.length - 1]
+  if (!m) return ""
+  if (typeof m.content === "string") return m.content
+  if (Array.isArray(m.content)) return m.content.map((p) => (p && typeof p.text === "string" ? p.text : "")).join("\n")
+  return ""
+}
+
+// ===========================================================================
+// Suite 1: budget-guard Non-Sequential (subDeny@51, fin@55, subLock@56, hardLock@62)
+// ===========================================================================
+async function testBudgetGuardNonSequential() {
+  let checks = 0
+  const origSeq = process.env.BIOAGENT_SEQ_OPTIONS
+  delete process.env.BIOAGENT_SEQ_OPTIONS
+  let fakeNow = 1_700_000_000_000
+  const origNow = Date.now
+  Date.now = () => fakeNow
+  try {
+    const startMs = fakeNow
+    const ctx = makeMockCtx({
+      maxRequests: 64,
+      timeLimitSeconds: 3600,
+      deadlineUnix: Math.floor((startMs + 3600 * 1000) / 1000),
+      lockMode: "remove",
+    })
+    await budgetGuard.setup(ctx)
+    fakeNow = startMs + 900 * 1000
+
+    for (let c = 1; c <= 50; c++) {
+      const ev = { sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+      ctx.hooks.session.context(ev)
+      assert.ok(!lastMsgText(ev).includes("without running blind"), "verifierNudge must never fire")
+    }
+    const perm50 = { action: "subagent", sessionID: "S0" }
+    ctx.hooks.permission.evaluate(perm50)
+    assert.notEqual(perm50.effect, "deny", "call 50 (callsLeft=14) MUST allow subagent spawn"); checks++
+
+    ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: 51 }, () => ({ role: "user", content: "x" })), tools: { shell: {} } })
+    const perm51 = { action: "subagent", sessionID: "S0" }
+    ctx.hooks.permission.evaluate(perm51)
+    assert.equal(perm51.effect, "deny", "call 51 (callsLeft=13 < 14) MUST deny subagent spawn"); checks++
+
+    for (let c = 52; c <= 54; c++) {
+      const ev = { sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+      ctx.hooks.session.context(ev)
+      assert.ok(!lastMsgText(ev).includes(FINALIZE_NOTICE), `call ${c} must NOT finalize`)
+    }
+    checks++
+
+    const ev55 = { sessionID: "S0", messages: Array.from({ length: 55 }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+    ctx.hooks.session.context(ev55)
+    assert.ok(lastMsgText(ev55).includes(FINALIZE_NOTICE), "call 55 MUST finalize"); checks++
+
+    const s1_56 = { sessionID: "S1", messages: [{ role: "user", content: "v1" }], tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(s1_56)
+    assert.equal(Object.keys(s1_56.tools).length, 0, "Non-sequential MUST subLock S1 at call 56 (callsLeft=8)"); checks++
+    assert.ok(lastMsgText(s1_56).includes(SUBAGENT_LOCK_NOTICE)); checks++
+
+    for (let c = 57; c <= 61; c++) {
+      const ev = { sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+      ctx.hooks.session.context(ev)
+      assert.equal(Object.keys(ev.tools).length, 1, `call ${c} must NOT hardLock primary yet`)
+    }
+    checks++
+
+    const ev62 = { sessionID: "S0", messages: Array.from({ length: 62 }, () => ({ role: "user", content: "x" })), tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(ev62)
+    assert.equal(Object.keys(ev62.tools).length, 0, "Non-sequential MUST hardLock at call 62 (callsLeft=2)"); checks++
+    assert.ok(lastMsgText(ev62).includes(LOCK_NOTICE)); checks++
+  } finally {
+    Date.now = origNow
+    if (origSeq !== undefined) process.env.BIOAGENT_SEQ_OPTIONS = origSeq
+  }
+  return `${checks} assertions passed`
+}
+
+// ===========================================================================
+// Suite 2: budget-guard Sequential (subAllow@58, subDeny@59, fin@61, subLock@61, hardLock@63)
+// ===========================================================================
+async function testBudgetGuardSequential() {
+  let checks = 0
+  const origSeq = process.env.BIOAGENT_SEQ_OPTIONS
+  process.env.BIOAGENT_SEQ_OPTIONS = "1"
+  let fakeNow = 1_700_000_000_000
+  const origNow = Date.now
+  Date.now = () => fakeNow
+  try {
+    const startMs = fakeNow
+    const ctx = makeMockCtx({
+      maxRequests: 64,
+      timeLimitSeconds: 3600,
+      deadlineUnix: Math.floor((startMs + 3600 * 1000) / 1000),
+      lockMode: "remove",
+    })
+    await budgetGuard.setup(ctx)
+    fakeNow = startMs + 900 * 1000
+
+    for (let c = 1; c <= 58; c++) {
+      const ev = { sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+      ctx.hooks.session.context(ev)
+      assert.ok(!lastMsgText(ev).includes(FINALIZE_NOTICE), `seq call ${c} must NOT finalize`)
+    }
+    const perm58 = { action: "subagent", sessionID: "S0" }
+    ctx.hooks.permission.evaluate(perm58)
+    assert.notEqual(perm58.effect, "deny", "seq call 58 (callsLeft=6) MUST allow subagent spawn"); checks++
+
+    const ev59 = { sessionID: "S0", messages: Array.from({ length: 59 }, () => ({ role: "user", content: "x" })), tools: { shell: {} } }
+    ctx.hooks.session.context(ev59)
+    assert.ok(!lastMsgText(ev59).includes(FINALIZE_NOTICE), "seq call 59 must NOT finalize"); checks++
+    const perm59 = { action: "subagent", sessionID: "S0" }
+    ctx.hooks.permission.evaluate(perm59)
+    assert.equal(perm59.effect, "deny", "seq call 59 (callsLeft=5 < 6) MUST deny subagent spawn"); checks++
+
+    const s1_60 = { sessionID: "S1", messages: [{ role: "user", content: "v1" }], tools: { shell: {} } }
+    ctx.hooks.session.context(s1_60)
+    assert.equal(Object.keys(s1_60.tools).length, 1, "seq call 60 (callsLeft=4 > 3) keeps S1 unlocked"); checks++
+
+    const s1_61 = { sessionID: "S1", messages: [{ role: "user", content: "v1" }, { role: "assistant", content: "v2" }], tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(s1_61)
+    assert.equal(Object.keys(s1_61.tools).length, 0, "seq call 61 (callsLeft=3 <= 3) MUST subLock S1"); checks++
+    assert.ok(lastMsgText(s1_61).includes(SUBAGENT_LOCK_NOTICE)); checks++
+
+    const s0_62 = { sessionID: "S0", messages: Array.from({ length: 60 }, () => ({ role: "user", content: "x" })), tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(s0_62)
+    assert.equal(Object.keys(s0_62.tools).length, 2, "seq call 62 (callsLeft=2 > 1) keeps S0 unlocked"); checks++
+    assert.ok(lastMsgText(s0_62).includes(FINALIZE_NOTICE), "seq S0 gets independent FINALIZE_NOTICE"); checks++
+
+    const s0_63 = { sessionID: "S0", messages: Array.from({ length: 61 }, () => ({ role: "user", content: "x" })), tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(s0_63)
+    assert.equal(Object.keys(s0_63.tools).length, 0, "seq call 63 (callsLeft=1 <= 1) MUST hardLock"); checks++
+    assert.ok(lastMsgText(s0_63).includes(LOCK_NOTICE)); checks++
+  } finally {
+    Date.now = origNow
+    if (origSeq === undefined) delete process.env.BIOAGENT_SEQ_OPTIONS
+    else process.env.BIOAGENT_SEQ_OPTIONS = origSeq
+  }
+  return `${checks} assertions passed`
+}
+
+// ===========================================================================
+// Suite 3: budget-guard Measured-Stall Replay + Healthy Non-FP
+// ===========================================================================
+async function testBudgetGuardMeasuredStall() {
+  let checks = 0
+  const dir = mkdtempSync(join(tmpdir(), "bio-harness-stall-"))
+  const dbgPath = join(dir, "bg.jsonl")
+  const origDbg = process.env.BUDGET_GUARD_DEBUG_LOG
+  process.env.BUDGET_GUARD_DEBUG_LOG = dbgPath
+  let fakeNow = 1_700_000_000_000
+  const origNow = Date.now
+  Date.now = () => fakeNow
+  try {
+    const startMs = fakeNow
+    const ctx = makeMockCtx({
+      maxRequests: 64,
+      timeLimitSeconds: 3600,
+      deadlineUnix: Math.floor((startMs + 3600 * 1000) / 1000),
+      lockMode: "remove",
+    })
+    await budgetGuard.setup(ctx)
+    for (let c = 1; c <= 24; c++) {
+      ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } })
+      fakeNow += 30 * 1000
+      ctx.hooks.tool["execute.before"]({ sessionID: "S0", tool: "shell" })
+    }
+    fakeNow = startMs + 2900 * 1000
+    ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: 25 }, () => ({ role: "user", content: "x" })), tools: { shell: {} } })
+    fakeNow += 338 * 1000
+    ctx.hooks.tool["execute.before"]({ sessionID: "S0", tool: "shell" })
+
+    ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: 26 }, () => ({ role: "user", content: "x" })), tools: { shell: {} } })
+    fakeNow += 20 * 1000
+    ctx.hooks.tool["execute.before"]({ sessionID: "S0", tool: "shell" })
+
+    const ev27 = { sessionID: "S0", messages: Array.from({ length: 27 }, () => ({ role: "user", content: "x" })), tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(ev27)
+    assert.equal(Object.keys(ev27.tools).length, 0, "Measured stall (338s) at remainingS=342s MUST trigger post_stall_wall"); checks++
+    assert.ok(lastMsgText(ev27).includes(LOCK_NOTICE)); checks++
+    const logs = readFileSync(dbgPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    assert.ok(logs.some((d) => d.hardLockReason === "post_stall_wall"), "post_stall_wall logged"); checks++
+  } finally {
+    Date.now = origNow
+    if (origDbg === undefined) delete process.env.BUDGET_GUARD_DEBUG_LOG
+    else process.env.BUDGET_GUARD_DEBUG_LOG = origDbg
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return `${checks} assertions passed`
+}
+
+// ===========================================================================
+// Suite 4: budget-guard sawSubagentSinceLastPrimary Fix (380s verifier -> 0 false stall lock)
+// ===========================================================================
+async function testBudgetGuardPostSubagentNoFalseStall() {
+  let checks = 0
+  const dir = mkdtempSync(join(tmpdir(), "bio-harness-subgap-"))
+  const dbgPath = join(dir, "bg.jsonl")
+  const origDbg = process.env.BUDGET_GUARD_DEBUG_LOG
+  process.env.BUDGET_GUARD_DEBUG_LOG = dbgPath
+  let fakeNow = 1_700_000_000_000
+  const origNow = Date.now
+  Date.now = () => fakeNow
+  try {
+    const startMs = fakeNow
+    const ctx = makeMockCtx({
+      maxRequests: 64,
+      timeLimitSeconds: 3600,
+      deadlineUnix: Math.floor((startMs + 3600 * 1000) / 1000),
+      lockMode: "remove",
+    })
+    await budgetGuard.setup(ctx)
+    // Primary runs 6 healthy turns, then spawns verifier S1 without triggering execute.before on S0
+    for (let c = 1; c <= 6; c++) {
+      ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: c }, () => ({ role: "user", content: "x" })), tools: { shell: {} } })
+      fakeNow += 25 * 1000
+      ctx.hooks.tool["execute.before"]({ sessionID: "S0", tool: "shell" })
+    }
+    // Primary turn 7 dispatches subagent (note: measuredBySid[S0] stays false while S1 runs 380s!)
+    fakeNow = startMs + 2800 * 1000
+    ctx.hooks.session.context({ sessionID: "S0", messages: Array.from({ length: 7 }, () => ({ role: "user", content: "x" })), tools: { subagent: {} } })
+    // Verifier S1 executes 10 turns taking 380s total (38s each — completely healthy!)
+    for (let v = 1; v <= 10; v++) {
+      ctx.hooks.session.context({ sessionID: "S1", messages: Array.from({ length: v }, () => ({ role: "user", content: "v" })), tools: { shell: {} } })
+      fakeNow += 38 * 1000
+      ctx.hooks.tool["execute.before"]({ sessionID: "S1", tool: "shell" })
+    }
+    // Now elapsed = 3180s (remainingS = 420s <= postStallRemS=480s), primary S0 resumes!
+    // Without sawSubagentSinceLastPrimary, S0's unmeasured gap (380s >= 300s) would falsely trigger anyStallTurnSeen & post_stall_wall!
+    const evResume = { sessionID: "S0", messages: Array.from({ length: 8 }, () => ({ role: "user", content: "x" })), tools: { shell: {}, read: {} } }
+    ctx.hooks.session.context(evResume)
+    assert.equal(Object.keys(evResume.tools).length, 2, "Post-subagent primary resume MUST NOT falsely hard-lock S0"); checks++
+    const logs = readFileSync(dbgPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    assert.ok(logs.every((d) => !d.anyStallTurnSeen), "anyStallTurnSeen MUST remain false across 380s multi-turn verifier"); checks++
+    assert.ok(logs.every((d) => d.hardLockReason !== "post_stall_wall"), "post_stall_wall MUST NOT fire after healthy verifier"); checks++
+  } finally {
+    Date.now = origNow
+    if (origDbg === undefined) delete process.env.BUDGET_GUARD_DEBUG_LOG
+    else process.env.BUDGET_GUARD_DEBUG_LOG = origDbg
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return `${checks} assertions passed (0 false anyStallTurnSeen / post_stall_wall after 380s verifier)`
+}
+
+// ===========================================================================
+// Suite 5: seq-options (inactiveRemindAtCall=0 disabled, montage handoff, 3-layer blind isolation)
+// ===========================================================================
+async function testSeqOptions() {
+  let checks = 0
+  assert.equal(DEFAULT_REVEAL_ALL_AT, 0.78); checks++
+  assert.equal(DEFAULT_VERIFY_READY_MAX_CALLS, 58); checks++
+  assert.equal(DEFAULT_INACTIVE_REMIND_AT_CALL, 0, "inactiveRemindAtCall default MUST be 0 (disabled)"); checks++
+
+  const vMap = { A: { verdict: "false", ev: "Panel 2C shows decreased pERK phosphorylation under drug X" }, C: { verdict: "true", ev: "抑制率下降50%" } }
+  const rLeak = redactVerdictText("cat option_verdicts.md\nA: false | Panel 2C shows\nC: true | 抑制率下降50%", vMap)
+  assert.equal(rLeak.changed, true); checks++
+  assert.ok(rLeak.text.split("\n").every((l) => l === REDACTED_VERDICT_LINE)); checks++
+  assert.equal(redactVerdictText("A: true positive rate 0.85\nB. false discovery rate < 0.01", vMap).changed, false); checks++
+
+  const origEnv = process.env.BIOAGENT_SEQ_OPTIONS
+  process.env.BIOAGENT_SEQ_OPTIONS = "1"
+
+  // Inactive mode with inactiveRemindAtCall=0 -> exits cleanly with 0 hooks registered!
+  const dirIn = mkdtempSync(join(tmpdir(), "bio-harness-seq-in-"))
+  try {
+    writeFileSync(join(dirIn, "solver-prompt.txt"), "[Question text]:\nExplain Figure 1.\n")
+    writeFileSync(join(dirIn, "fig1.png"), Buffer.from([137, 80, 78, 71]))
+    assert.equal(hasWorkspaceFiguresInDir(dirIn), true); checks++
+    const ctx = makeMockCtx({ inactiveRemindAtCall: 0 }, dirIn)
+    await seqOptions.setup(ctx)
+    assert.equal(ctx.hooks.session.context, undefined, "inactiveRemindAtCall=0 MUST register 0 session hooks in inactive mode"); checks++
+    assert.equal(ctx.hooks.tool["execute.before"], undefined, "inactiveRemindAtCall=0 MUST register 0 tool hooks in inactive mode"); checks++
+  } finally {
+    rmSync(dirIn, { recursive: true, force: true })
+  }
+
+  // Active mode: sequential option lock + montage handoff + Layer 1-3 blind isolation
+  const dirAct = mkdtempSync(join(tmpdir(), "bio-harness-seq-act-"))
+  try {
+    const promptTxt = `[Question text]:\nWhich of the following statements is true?\n[Options]:\nA. Alpha holds.\nB. Beta holds.\nPlease first provide the analysis process`
+    writeFileSync(join(dirAct, "solver-prompt.txt"), promptTxt)
+    writeFileSync(join(dirAct, "fig1.png"), Buffer.from([137, 80, 78, 71]))
+    const ctx = makeMockCtx({ maxRequests: 64, timeLimitSeconds: 3600, deadlineUnix: Math.floor((Date.now() + 2500 * 1000) / 1000), revealAllAt: 0.99, verifyReadyMaxCalls: 58, inactiveRemindAtCall: 0 }, dirAct)
+    await seqOptions.setup(ctx)
+    ctx.hooks.session.context({ sessionID: "S0", messages: [{ role: "user", content: promptTxt }] })
+    writeFileSync(join(dirAct, "option_verdicts.md"), "A: true | Panel 1A shows clear 2-fold upregulation\n")
+    ctx.hooks.tool["execute.after"]({ sessionID: "S0", tool: "write", result: { content: "ok" } })
+    writeFileSync(join(dirAct, "option_verdicts.md"), "A: true | Panel 1A shows clear 2-fold upregulation\nB: false | Panel 1B shows no change (p=0.81)\n")
+    const evAll = { sessionID: "S0", tool: "write", result: { content: "ok" } }
+    ctx.hooks.tool["execute.after"](evAll)
+    assert.ok(getResultText(evAll).includes(VERIFY_READY_TAG) && getResultText(evAll).includes("--montage")); checks++
+    assert.ok(!existsSync(join(dirAct, "option_verdicts.md")) && existsSync(join(dirAct, ".tmp", ".seq-options-verdicts.md")), "Layer 1 archive+unlink"); checks++
+    assert.equal(referencesVerdictsFile({ command: "cat *.md" }), true); checks++
+    assert.throws(() => ctx.hooks.tool["execute.before"]({ sessionID: "S1", tool: "shell", command: "cat .tmp/.seq-options-verdicts.md" })); checks++
+  } finally {
+    rmSync(dirAct, { recursive: true, force: true })
+  }
+
+  if (origEnv === undefined) delete process.env.BIOAGENT_SEQ_OPTIONS
+  else process.env.BIOAGENT_SEQ_OPTIONS = origEnv
+
+  return `${checks} assertions passed (inactiveRemindAtCall=0, montage handoff, 3-layer isolation)`
+}
+
+// ===========================================================================
+// Suite 6: Hygiene (0 leak terms, 0 hardcoded internal paths), opencode.json & variant.json schema
+// ===========================================================================
+async function testHygieneAndConfig() {
+  let checks = 0
+  const agBuf = readFileSync(join(HARNESS_DIR, "AGENTS.md"))
+  const agTxt = agBuf.toString("utf8")
+  assert.ok(agBuf.length >= 20000 && agBuf.length <= 24576, `AGENTS.md must be 20KB..24.5KB (got ${agBuf.length}B)`); checks++
+  assert.deepEqual(findLeakTerms(agTxt), [], `AGENTS.md MUST have 0 benchmark/leak terms; found: ${findLeakTerms(agTxt).join(", ")}`); checks++
+
+  assert.deepEqual(findLeakTerms(BENCH_NOTICE + "\n" + BENCH_TLS_NOTICE), []); checks++
+  for (const plug of ["budget-guard", "seq-options", "search-guard", "img-fit", "pdf-guard", "flatten-alpha"]) {
+    const src = readFileSync(join(HARNESS_DIR, "plugins", plug, "index.js"), "utf8")
+    const hits = findLeakTerms(extractStringLiterals(src))
+    assert.deepEqual(hits, [], `plugins/${plug}/index.js MUST have 0 benchmark/leak terms; found: ${hits.join(", ")}`)
+    checks++
+  }
+  assert.deepEqual(findLeakTerms(formatInactiveVerifierReminder(true) + "\n" + formatInactiveVerifierReminder(false)), []); checks++
+
+  const ocRaw = readFileSync(join(HARNESS_DIR, "opencode.json"), "utf8")
+  assert.ok(!ocRaw.includes("/" + "mnt/"), "opencode.json MUST NOT contain hardcoded mount paths"); checks++
+  const oc = JSON.parse(ocRaw)
+  assert.equal(oc.mcp.servers.deepseek.command[0], "python3", "MCP python command must be portable 'python3'"); checks++
+  assert.ok(oc.provider.bioagent.models["DeepSeek-V4.1-Flash"], "DeepSeek-V4.1-Flash model defined"); checks++
+  assert.ok(oc.provider.bioagent.models["qwen4-35b-a3b"], "qwen4-35b-a3b model defined"); checks++
+  assert.ok(oc.provider.bioagent.models["qwen3.6-35b-a3b"], "qwen3.6-35b-a3b model defined"); checks++
+  assert.ok(oc.agents.bioeval && oc.agents.verifier && !oc.agents.tiebreaker, "bioeval + verifier only (no tiebreaker)"); checks++
+  const seqOpt = oc.plugins.find((p) => p.package === "./.oc-plugins/seq-options").options
+  assert.equal(seqOpt.inactiveRemindAtCall, 0, "opencode.json inactiveRemindAtCall must be 0"); checks++
+
+  const vj = JSON.parse(readFileSync(join(HARNESS_DIR, "variant.json"), "utf8"))
+  assert.equal(vj.name, "v65-oc-qw4"); checks++
+  assert.equal(vj.harness, "opencode"); checks++
+  let mapped = 0
+  for (const mapping of Object.values(vj.files)) {
+    for (const src of Object.keys(mapping)) {
+      assert.ok(existsSync(join(HARNESS_DIR, src)), `Missing mapped source in bio-harness: ${src}`)
+      mapped++
+    }
+  }
+  assert.equal(mapped, 13); checks++
+
+  return `${checks} assertions passed (0 leak terms, portable python3, 3 models, 13/13 mapped files)`
+}
+
+const suites = [
+  ["Suite 1: budget-guard Non-Sequential (subDeny@51, fin@55, subLock@56, hardLock@62)", testBudgetGuardNonSequential],
+  ["Suite 2: budget-guard Sequential (subAllow@58, subDeny@59, fin@61, subLock@61, hardLock@63)", testBudgetGuardSequential],
+  ["Suite 3: budget-guard Measured-Stall Replay (338s -> post_stall_wall)", testBudgetGuardMeasuredStall],
+  ["Suite 4: budget-guard Post-Subagent No False Stall (sawSubagentSinceLastPrimary)", testBudgetGuardPostSubagentNoFalseStall],
+  ["Suite 5: seq-options (inactiveRemindAtCall=0, montage handoff, 3-layer isolation)", testSeqOptions],
+  ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
+]
+
+let failed = 0
+for (const [name, fn] of suites) {
+  try {
+    const detail = await fn()
+    console.log(`[PASS] ${name} -> ${detail}`)
+  } catch (err) {
+    failed += 1
+    console.error(`[FAIL] ${name} -> ${err.stack || err}`)
+  }
+}
+console.log(`\nSummary: ${suites.length - failed}/${suites.length} suites passed`)
+process.exit(failed ? 1 : 0)
