@@ -12,16 +12,16 @@
 #   5. Never bake secrets/credentials or grading answers into the image.
 #   6. Always run final verification checks as `opencode` (uid 1000).
 #
-# Example build:
+# Example build (use `.` as context if COPYing from `resource/bio-harness/` or `skills/`;
+# the repository root `.dockerignore` already excludes `.git/`, `node_modules/`, and secrets):
 #   DOCKER_BUILDKIT=1 docker build \
 #     -f deploy/opencode-bio/Dockerfile.incremental.example \
 #     --build-arg BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17 \
 #     --build-arg BIO_TAG=v2.4.3-bio18 \
 #     -t innoscale-opencode-runtime:v2.4.3-bio18 \
-#     deploy/opencode-bio
+#     .
 
 ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
-ARG BIO_TAG=v2.4.3-bio18
 
 # ---------------------------------------------------------------------------
 # Optional staging stage: split large Python wheels (> 120 MiB compressed)
@@ -51,7 +51,6 @@ ARG BIO_TAG=v2.4.3-bio18
 FROM ${BASE_IMAGE}
 
 USER root
-ARG BIO_TAG=v2.4.3-bio18
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG CRAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/CRAN/
 ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
@@ -88,12 +87,24 @@ ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
 #     Rscript -e "options(repos = c(CRAN = '${CRAN_MIRROR}')); install.packages(c('ggplot2', 'data.table'), Ncpus = 2)" \
 #   && rm -rf /tmp/Rtmp*
 
+# 3b. (Optional) Install isolated bioconda/conda-forge tools via micromamba into /opt/innoscale/conda.
+#     Keep each micromamba env small (< 150 MiB compressed), clean caches in the same RUN, and expose
+#     only explicit symlinks in /usr/local/bin so conda Python never shadows /opt/innoscale/bio-python/venv.
+# RUN set -eu; \
+#     curl -fsSL https://micro.mamba.pm/api/micromamba/linux-64/latest \
+#       | tar -xj -C /usr/local/bin --strip-components=1 bin/micromamba; \
+#     micromamba create -y -p /opt/innoscale/conda/bioconda -c conda-forge -c bioconda seqkit=2.9.0; \
+#     micromamba clean -a -y; \
+#     ln -sf /opt/innoscale/conda/bioconda/bin/seqkit /usr/local/bin/seqkit; \
+#     chown -R root:root /opt/innoscale/conda && chmod -R a+rX,go-w /opt/innoscale/conda
+
 # 4. (Optional) Hotfix harness files, skills, or entrypoint with strict root-owned permissions.
 #    Use --chmod=0644 for data/scripts invoked via interpreter, and --chmod=0755 for executables.
+#    When copying from `resource/bio-harness/` or `skills/`, run `docker build` with `.` (repo root) as context.
 #    NEVER place runtime files under /workspace or /data.
-# COPY --chown=root:root --chmod=0644 path/to/bio_tools.py /opt/innoscale/bio-harness/bio_tools.py
-# COPY --chown=root:root --chmod=0644 path/to/SKILL.md /opt/innoscale/skills/my-skill/SKILL.md
-# COPY --chown=root:root --chmod=0755 path/to/entrypoint.sh /usr/local/bin/innoscale-opencode-entrypoint
+# COPY --chown=root:root --chmod=0644 resource/bio-harness/bio_tools.py /opt/innoscale/bio-harness/bio_tools.py
+# COPY --chown=root:root --chmod=0644 skills/my-skill/SKILL.md /opt/innoscale/skills/my-skill/SKILL.md
+# COPY --chown=root:root --chmod=0755 deploy/opencode-bio/entrypoint.bio17.sh /usr/local/bin/innoscale-opencode-entrypoint
 
 # 5. Mandatory build-time verification:
 #    - Pin OpenCode binary SHA256 unchanged
@@ -112,5 +123,8 @@ RUN set -eu; \
       || { echo "FAIL: docker binary must not be present in sandbox image" >&2; exit 1; }; \
     su -s /bin/sh opencode -c '"$VENV/bin/python" -c "import Bio, pydna, rdkit, admet_ai, torch; print(\"opencode uid=\" + str(__import__(\"os\").getuid()) + \" imports ok\")"'
 
+# Declared inside the final stage right before LABEL (an ARG before FROM goes out of scope after FROM;
+# placing it here also avoids invalidating earlier RUN caches when bumping BIO_TAG).
+ARG BIO_TAG=v2.4.3-bio18
 LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
       ai.innoscale.opencode.bio-adds="incremental-example-on-bio17"

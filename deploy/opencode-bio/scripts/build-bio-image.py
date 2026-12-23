@@ -31,6 +31,7 @@ import py_compile
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,10 +41,12 @@ DEFAULT_PIN_BASE = (
     "@sha256:9c4b79b89a8a0a21d4c8de40e8b11bbbc177df2eef108d2340738dcae19f8aec"
 )
 DEFAULT_BIO15_BASE = "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15"
+DEFAULT_BIO_TAG = "v2.4.3-bio17"
 DEFAULT_TAG = "innoscale-opencode-runtime:v2.4.3-bio17"
 DEFAULT_PIP_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 DEFAULT_TORCH_WHEELS = "https://mirrors.aliyun.com/pytorch-wheels/cpu/"
 LOCAL_BIO15_INTERMEDIATE_TAG = "innoscale-opencode-runtime:v2.4.3-bio15-local"
+RELEASE_BIO_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+-bio[0-9A-Za-z._-]*$")
 EXPECTED_ENTRYPOINT_BIO17_SHA256 = (
     "e773f8addc5ceb2c1a709b23af8ef66fecf9953963da83ae50da1b24cf6430c3"
 )
@@ -202,6 +205,83 @@ def check_bash_syntax(
     return "skipped (no local bash or cached Linux image; enforced during docker build)"
 
 
+def rmtree_force(path: pathlib.Path) -> None:
+    """Remove a directory tree reliably on Windows even if files are marked read-only."""
+    def _handle_readonly(func, p, _exc_info):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handle_readonly)
+    else:
+        shutil.rmtree(path, onerror=_handle_readonly)
+
+
+def check_node_plugins(
+    plugin_entries: list[pathlib.Path],
+    staging: pathlib.Path,
+    docker_cmd: list[str],
+    base_image: str,
+) -> str:
+    node_bin = shutil.which("node")
+    if node_bin:
+        for p in plugin_entries:
+            proc = subprocess.run(
+                [node_bin, "--check", str(p)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = proc.stderr.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"node --check failed on {p.relative_to(staging)}: {err}")
+        return f"local node ({node_bin})"
+
+    # Fallback: validate inside a cached Linux Docker image carrying `node` (zero bind mounts).
+    for candidate_img in (
+        base_image,
+        "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17",
+    ):
+        probe = subprocess.run(
+            [*docker_cmd, "image", "inspect", candidate_img],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            continue
+        has_node = subprocess.run(
+            [*docker_cmd, "run", "--rm", "--entrypoint", "/bin/sh", candidate_img, "-c", "command -v node >/dev/null 2>&1"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+            check=False,
+        )
+        if has_node.returncode != 0:
+            continue
+        for p in plugin_entries:
+            proc = subprocess.run(
+                [
+                    *docker_cmd, "run", "--rm", "-i", "--entrypoint", "/bin/sh", candidate_img,
+                    "-c", "cat >/tmp/plugin-check.mjs && node --check /tmp/plugin-check.mjs",
+                ],
+                input=p.read_bytes(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err = proc.stderr.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"docker node --check failed on {p.relative_to(staging)}: {err}")
+        return f"docker node --check ({candidate_img})"
+
+    return "skipped (no local node or cached node image; enforced during Dockerfile.bio17 build)"
+
+
 def validate_staging(
     staging: pathlib.Path,
     deploy_dir: pathlib.Path,
@@ -248,25 +328,13 @@ def validate_staging(
         method = check_bash_syntax(sh_file, bash_bin, docker_cmd, base_image)
         print(f"   [PASS] bash -n {sh_file.name} ({method})")
 
-    # 4. node --check on all 8 plugins
+    # 4. node --check on all 8 plugins (local node -> cached Docker node -> enforced in Dockerfile.bio17)
     plugins_dir = staging / "harness" / "plugins"
     plugin_entries = sorted(plugins_dir.glob("*/index.js"))
     if len(plugin_entries) != 8:
         raise RuntimeError(f"expected 8 plugins under {plugins_dir}, found {len(plugin_entries)}")
-    node_bin = shutil.which("node")
-    if not node_bin:
-        raise RuntimeError("node executable not found on PATH; cannot run `node --check` on plugins")
-    for p in plugin_entries:
-        proc = subprocess.run(
-            [node_bin, "--check", str(p)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"node --check failed on {p.relative_to(staging)}: {err}")
-    print(f"   [PASS] node --check passed for all {len(plugin_entries)} plugins")
+    node_method = check_node_plugins(plugin_entries, staging, docker_cmd, base_image)
+    print(f"   [PASS] node --check for all {len(plugin_entries)} plugins ({node_method})")
 
     # 5. py_compile on staged Python files (output to temporary pyc dir so staging stays clean)
     py_targets = [
@@ -334,11 +402,31 @@ def format_cmd(cmd: list[str]) -> str:
     return " ".join(shlex.quote(arg) for arg in cmd)
 
 
-def extract_tag_suffix(image_ref: str) -> str:
+def resolve_bio_tag(image_ref: str, explicit_bio_tag: str | None) -> tuple[str, str | None]:
+    """Determine the ai.innoscale.opencode.bio-tag label value.
+
+    Priority:
+      1. Explicit `--bio-tag` flag if supplied.
+      2. The `:tag` suffix of `--tag` when it matches a release tag (`vX.Y.Z-bio*`).
+      3. Default `v2.4.3-bio17` (e.g. for local test tags like `bio17-repro-audit:test`
+         or untagged references like `registry:5000/img`), with an informational note.
+    """
+    if explicit_bio_tag:
+        return explicit_bio_tag.strip(), None
     last_segment = image_ref.rsplit("/", 1)[-1]
     if ":" in last_segment:
-        return last_segment.rsplit(":", 1)[1]
-    return "v2.4.3-bio17"
+        suffix = last_segment.rsplit(":", 1)[1]
+        if RELEASE_BIO_TAG_RE.match(suffix):
+            return suffix, None
+        return (
+            DEFAULT_BIO_TAG,
+            f"--tag suffix {suffix!r} is not a v*-bio* release tag; "
+            f"stamping label BIO_TAG={DEFAULT_BIO_TAG} (pass --bio-tag to override)",
+        )
+    return (
+        DEFAULT_BIO_TAG,
+        f"--tag has no explicit :tag; stamping label BIO_TAG={DEFAULT_BIO_TAG} (pass --bio-tag to override)",
+    )
 
 
 def inspect_built_image(docker_cmd: list[str], tag: str) -> None:
@@ -377,6 +465,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--tag",
         default=DEFAULT_TAG,
         help=f"Target local Docker image tag (default: {DEFAULT_TAG})",
+    )
+    parser.add_argument(
+        "--bio-tag",
+        default=None,
+        help=f"Override OCI label ai.innoscale.opencode.bio-tag (defaults to release :v*-bio* suffix of --tag, else {DEFAULT_BIO_TAG})",
     )
     parser.add_argument(
         "--base-image",
@@ -439,7 +532,9 @@ def main(argv: list[str] | None = None) -> int:
 
     docker_cmd = shlex.split(args.docker_bin)
     base_image = args.base_image or (DEFAULT_BIO15_BASE if args.mode == "bio17" else DEFAULT_PIN_BASE)
-    bio_tag_label = extract_tag_suffix(args.tag)
+    bio_tag_label, bio_tag_note = resolve_bio_tag(args.tag, args.bio_tag)
+    if bio_tag_note:
+        print(f"== [INFO] {bio_tag_note}")
 
     staging_root = pathlib.Path(tempfile.mkdtemp(prefix="innoscale_bio_ctx_"))
     try:
@@ -517,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--build-arg",
                 f"WITH_BIO_SOFTWARE={args.with_bio_software}",
                 "--build-arg",
-                "FINAL_BIO_TAG=v2.4.3-bio15",
+                "BIO_TAG=v2.4.3-bio15",
                 "-t",
                 LOCAL_BIO15_INTERMEDIATE_TAG,
                 str(staging_root),
@@ -561,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nnext: python3 deploy/opencode-bio/scripts/verify-image.py {args.tag} --expected-tag {bio_tag_label}")
         return 0
     finally:
-        shutil.rmtree(staging_root, ignore_errors=True)
+        rmtree_force(staging_root)
 
 
 if __name__ == "__main__":

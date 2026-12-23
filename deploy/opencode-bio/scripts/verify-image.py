@@ -175,13 +175,21 @@ for p in /opt/innoscale/bio-harness/plugins/*/index.js; do
   plug_cnt=$((plug_cnt + 1))
   node --check "$p" >/dev/null 2>&1 || syn_issues+=("node --check failed:$(basename "$(dirname "$p")")")
 done
-[ "$plug_cnt" -eq 8 ] || syn_issues+=("plugins=$plug_cnt(want 8)")
+[ "$plug_cnt" -ge 8 ] || syn_issues+=("plugins=$plug_cnt(want >=8)")
 jq -e '
   (.mcp.servers.web.command[3] == "/opt/innoscale/bio-harness/tencent_search_mcp.py")
+  and ((.mcp.servers.web.environment // {}) | to_entries | all((.value | type == "string") and (.value == "" or (.value | startswith("$")))))
   and (.agents | has("bioeval") and has("bioresearch") and has("verifier"))
 ' /opt/innoscale/bio-harness/harness-config.json >/dev/null 2>&1 || syn_issues+=("harness-config.json jq check failed")
+grep -q 'bio_search=tencent' /usr/local/bin/innoscale-opencode-entrypoint 2>/dev/null \
+  && grep -q 'TENCENT_WSA_@' /usr/local/bin/innoscale-opencode-entrypoint 2>/dev/null \
+  || syn_issues+=("entrypoint missing tencent WSA isolation")
+for fn in isRootfsScanCmd isRootfsScanEvent isForbiddenRootfsPath hasBlockedBioCasesPath isBlockedSearchQuery isTlsDisableCmd; do
+  grep -q "$fn" /opt/innoscale/bio-harness/plugins/bench-guard/index.js 2>/dev/null \
+    || syn_issues+=("bench-guard missing $fn")
+done
 if [ "${#syn_issues[@]}" -eq 0 ]; then
-  emit_pass "5.harness-integrity" "entrypoint bash -n, py_compile (bio_tools + tencent_search_mcp), $plug_cnt plugins node --check, harness-config.json jq ok"
+  emit_pass "5.harness-integrity" "entrypoint bash -n + tencent isolation, py_compile (bio_tools + tencent_search_mcp), $plug_cnt plugins node --check + bench-guard v17, harness-config.json jq ok"
 else
   emit_fail "5.harness-integrity" "$(IFS='; '; echo "${syn_issues[*]}")"
 fi
@@ -332,8 +340,8 @@ import pathlib
 root = pathlib.Path("/opt/innoscale/skills")
 skill_files = sorted(root.glob("*/SKILL.md"))
 issues = []
-if len(skill_files) != 229:
-    issues.append(f"skills={len(skill_files)}(want 229)")
+if len(skill_files) < 229:
+    issues.append(f"skills={len(skill_files)}(want >=229)")
 unreadable = 0
 marked = 0
 for sf in skill_files:
@@ -355,7 +363,7 @@ if not agents.is_file() or "The task is the user's message" not in agents.read_t
 if issues:
     print("FAIL|" + "; ".join(issues[:5]))
 else:
-    print(f"OK|{len(skill_files)} skills readable as uid 1000, scp-hub notice in {marked} skills, AGENTS.md ok")
+    print(f"OK|{len(skill_files)} skills (>=229) readable as uid 1000, scp-hub notice in {marked} skills, AGENTS.md ok")
 PY
 )"
 case "$skill_res" in

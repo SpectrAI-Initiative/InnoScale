@@ -1,32 +1,28 @@
-# opencode-bio: the bio research sandbox image
+# bio16-overlay: ADMET-AI & SCP Hub Skill Overlay
 
-`Dockerfile` here builds `innoscale-opencode-runtime:v2.4.3-bio16`: the previous bio image (`v2.4.3-bio15`) plus a local ADMET-AI install and updated skills. The bio15 build tree is not part of this repository, so this adds layers on top of that image instead of rebuilding it.
+> **Note**: This directory preserves the `v2.4.3-bio16` ADMET-AI overlay consumed by [`../Dockerfile.bio17`](../Dockerfile.bio17) and `scripts/build-bio-image.py`. For the current `v2.4.3-bio17` and `bio18+` packaging pipeline, see [`../README.md`](../README.md).
 
-## What the image adds
+`Dockerfile` here builds the standalone `innoscale-opencode-runtime:v2.4.3-bio16` image on top of `v2.4.3-bio15` (archived reference; note that `../Dockerfile.bio17` splits `torch/lib` across two stages so every compressed OCI layer stays `< 150 MiB` for Tencent Cloud CCR).
+
+## What the overlay adds
 
 - **ADMET-AI** (`admet_ai` 2.0.1 with its trained models), `chemprop`, the CPU build of `torch` 2.15.0 and their dependencies, in the same Python environment the image already uses (`/opt/innoscale/bio-python/venv`). `LD50_Zhu`, `QED` and about a hundred other ADMET properties can be computed without `pip install` or a remote service. `bio16-requirements.txt` pins every package added; packages already in the base image keep their versions.
 - **`innoscale_mcp_compat.py`**: restores `mcp.client.streamable_http.streamablehttp_client`, the call the bundled skills were written against and that `mcp` 2.x renamed.
 - **Skills** under `skills/`: `drugsda-admet` and `admet_druglikeness_report` now use ADMET-AI and RDKit.
 - **`update_skills.py`**: adds a notice to every other skill that calls the SCP Hub (`scp.intern-ai.org.cn`), because the hub rejects the API key those skills carry.
 
-## Build
+## Standalone bio16 Reference Build
 
 Packages come from mirrors inside China: PyPI through TUNA, the CPU build of `torch` through Aliyun. The build loads the ADMET models and predicts a known molecule (`check_admet.py`); it fails if the prediction is off.
 
-```powershell
-docker build -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio16 deploy/opencode-bio
+```bash
+docker build -t innoscale-opencode-runtime:v2.4.3-bio16 deploy/opencode-bio/bio16-overlay
 ```
 
-To build on another base image, pass `--build-arg BASE_IMAGE=<image>`.
-
-## Use it
-
-Local: set `SANDBOX_RUNTIME_IMAGE` to the bio16 image in `.env.docker.local` before `scripts/docker-up-local.ps1`; the script keeps the value.
-
-Pre and production (provider `ags`): the sandbox runs the image named in the AGS tool template. Create a tool from the bio16 image, point `SANDBOX_AGS_TOOL_NAME` at it, and set `SANDBOX_RUNTIME_IMAGE` to the bio16 image as well. `SANDBOX_DEFAULT_AGENT=bioresearch` stays as it is.
+To build on another base image, pass `--build-arg BASE_IMAGE=<image>`. For `v2.4.3-bio17` (recommended), run `python3 deploy/opencode-bio/scripts/build-bio-image.py --mode bio17` instead.
 
 ## Still open
 
-The API key hard-coded in the 196 SCP Hub skills is rejected by the hub for every server tested. With a valid key supplied as `SCP_HUB_API_KEY`, the sample code in those skills runs again through the compatibility module. Without one, a skill that depends on a remote tool has to be replaced by local libraries.
+The API key hard-coded in the 194 SCP Hub skills is rejected by the hub for every server tested. With a valid key supplied as `SCP_HUB_API_KEY`, the sample code in those skills runs again through the compatibility module. Without one, a skill that depends on a remote tool has to be replaced by local libraries.
 
-`skills/` at the repository root is an older copy of the skill library and differs from the image for 132 files. The image keeps the base image's copies except for the two directories here.
+On `feature/bio-image-build`, `skills/` at the repository root is fully synchronized with `v2.4.3-bio15` (348/348 files, 229 skills), and applying this overlay (`skills/` + `update_skills.py`) reproduces `v2.4.3-bio17`'s `/opt/innoscale/skills/` byte-for-byte.

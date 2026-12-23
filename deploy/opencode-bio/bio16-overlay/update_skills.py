@@ -34,13 +34,13 @@ def add_notice(path: Path) -> bool:
         return False
     notice = ADMET_NOTICE if any(tool in text for tool in ADMET_TOOLS) else NOTICE
     if not text.startswith("---"):
-        path.write_text(notice + text, encoding="utf-8")
+        path.write_text(notice + text, encoding="utf-8", newline="\n")
         return True
     end = text.find("\n---", 3)
     if end < 0:
         return False
     end = text.index("\n", end + 1)
-    path.write_text(text[: end + 1] + notice + text[end + 1 :], encoding="utf-8")
+    path.write_text(text[: end + 1] + notice + text[end + 1 :], encoding="utf-8", newline="\n")
     return True
 
 

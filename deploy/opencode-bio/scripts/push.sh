@@ -22,6 +22,10 @@ PIN_BINARY_SHA256="7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa
 : "${CCR_PASS:?set CCR_PASS to the registry password}"
 
 case "$remote_tag" in
+  *@*)
+    echo "push: remote tag must specify :tag, not @digest (got: $remote_tag)" >&2
+    exit 1
+    ;;
   *:v2.4.3)
     echo "push: refusing to overwrite the delivered :v2.4.3 pin; choose a new tag" >&2
     exit 1
@@ -34,10 +38,10 @@ case "$remote_tag" in
 esac
 
 tmpcfg="$(mktemp -d)"
-push_log="$(mktemp)"
+push_log="$tmpcfg/push.log"
 chmod 700 "$tmpcfg"
 cleanup() {
-  rm -rf "$tmpcfg" "$push_log"
+  rm -rf "$tmpcfg"
 }
 trap cleanup EXIT
 
@@ -82,14 +86,19 @@ if [ "$pushed" -ne 1 ]; then
   exit 1
 fi
 
-digest="$(grep -o 'sha256:[0-9a-f]\{64\}' "$push_log" | tail -1 || true)"
+digest="$(sed -n 's/.*digest:[[:space:]]*\(sha256:[0-9a-f]\{64\}\).*/\1/p' "$push_log" | tail -1 || true)"
+if [ -z "$digest" ]; then
+  digest="$(grep -o 'sha256:[0-9a-f]\{64\}' "$push_log" | tail -1 || true)"
+fi
 [ -n "$digest" ] || { echo "push: the push output reported no sha256 digest" >&2; exit 1; }
 echo
 echo "registry reported digest: $digest"
 
 echo "== pulling back by digest and verifying pinned /usr/local/bin/opencode"
 by_digest="${remote_tag%:*}@${digest}"
-"${docker_arr[@]}" rmi "$remote_tag" >/dev/null 2>&1 || true
+if [ "$local_tag" != "$remote_tag" ]; then
+  "${docker_arr[@]}" rmi "$remote_tag" >/dev/null 2>&1 || true
+fi
 "${docker_arr[@]}" pull "$by_digest"
 
 got="$("${docker_arr[@]}" run --rm --entrypoint sha256sum "$by_digest" /usr/local/bin/opencode | awk '{print $1}')"

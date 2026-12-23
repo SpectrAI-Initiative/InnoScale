@@ -23,7 +23,7 @@ def main(path: str) -> int:
     if text.count(BEFORE) != 1:
         print(f"cannot find the task-file line to patch in {path}", file=sys.stderr)
         return 1
-    file.write_text(text.replace(BEFORE, AFTER), encoding="utf-8")
+    file.write_text(text.replace(BEFORE, AFTER), encoding="utf-8", newline="\n")
     return 0
 
 

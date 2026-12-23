@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,23 @@ import urllib.request
 PIN_BINARY_SHA256 = "7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109"
 LAYER_WARN_MIB = 150.0
 LAYER_FAIL_MIB = 200.0
+DIGEST_LINE_RE = re.compile(r"digest:\s*(sha256:[0-9a-f]{64})")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def rmtree_force(path: str) -> None:
+    """Remove a directory tree reliably on Windows even if files are marked read-only."""
+    def _handle_readonly(func, p, _exc_info):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_handle_readonly)
+    else:
+        shutil.rmtree(path, onerror=_handle_readonly)
 
 MANIFEST_ACCEPT = ", ".join([
     "application/vnd.oci.image.manifest.v1+json",
@@ -188,7 +205,7 @@ def push_with_retries(docker_cmd: list[str], cfg_dir: str, remote_tag: str, retr
         rc = proc.wait()
         last_output = "".join(lines)
         if rc == 0:
-            digests = DIGEST_RE.findall(last_output)
+            digests = DIGEST_LINE_RE.findall(last_output) or DIGEST_RE.findall(last_output)
             if not digests:
                 raise RuntimeError("docker push succeeded but reported no sha256 digest")
             return digests[-1]
@@ -299,7 +316,8 @@ def main(argv: list[str] | None = None) -> int:
 
         by_digest = f"{registry}/{repo}@{digest}"
         print(f"== pulling back by digest: {by_digest}")
-        subprocess.run([*docker_cmd, "--config", cfg_dir, "rmi", args.remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if args.local != args.remote:
+            subprocess.run([*docker_cmd, "--config", cfg_dir, "rmi", args.remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         subprocess.run([*docker_cmd, "--config", cfg_dir, "pull", by_digest], check=True)
 
         sha_proc = subprocess.run(
@@ -327,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     finally:
-        shutil.rmtree(cfg_dir, ignore_errors=True)
+        rmtree_force(cfg_dir)
 
 
 if __name__ == "__main__":
