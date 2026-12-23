@@ -26,7 +26,7 @@ class OrigeneClient:
 
     async def connect(self):
         try:
-            self.transport = streamablehttp_client(url=self.server_url, headers={"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]})
+            self.transport = streamablehttp_client(url=self.server_url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
             self._stack = AsyncExitStack()
             await self._stack.__aenter__()
             self.read, self.write, self.get_session_id = await self._stack.enter_async_context(self.transport)

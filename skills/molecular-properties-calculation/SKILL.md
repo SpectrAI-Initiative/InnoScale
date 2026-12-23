@@ -89,7 +89,7 @@ This workflow calculates fundamental molecular properties from SMILES strings, u
 ```python
 import os
 ## Initialize client
-HEADERS = {"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]}
+HEADERS = {"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])}
 
 client = ChemicalToolsClient(
     os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/31/SciToolAgent-Chem",

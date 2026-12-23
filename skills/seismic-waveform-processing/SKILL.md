@@ -33,7 +33,7 @@ class SeismicClient:
         try:
             self.transport = streamablehttp_client(
                 url=self.server_url,
-                headers={"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]}
+                headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])}
             )
             self._stack = AsyncExitStack()
             await self._stack.__aenter__()

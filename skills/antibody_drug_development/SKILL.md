@@ -60,7 +60,7 @@ SERVERS = {
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
