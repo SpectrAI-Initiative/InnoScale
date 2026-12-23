@@ -497,6 +497,20 @@ export default {
       // Setting the variable image-wide would not do instead: budget-guard reads
       // the same name and would put every session on the evaluation budget.
       const multiSelectNote = opt.multiSelectNote === true || opt.multiSelectNote === "1" || opt.multiSelectNote === 1
+      // The undeclared-count rule is off unless asked for. Measured on the ten
+      // shipped cases it moved T09 from wrong to right and T07 from right to
+      // wrong, twice over: it performs the sequential review's mechanical
+      // assembly step without the three that make that step safe -- options
+      // revealed one at a time, the choice instruction withheld, and every
+      // verdict defended in option_verdicts.md under a blind re-check.
+      // Assembling unvalidated verdicts turns one bad per-option call straight
+      // into a bad answer, and a single-answer question has no second chance to
+      // catch it. BIOAGENT_UNDECLARED_COUNT exists so the next measurement costs
+      // a restart rather than a new image; it wins over the config either way.
+      const undeclaredCountNote =
+        process.env.BIOAGENT_UNDECLARED_COUNT === "1" ? true
+        : process.env.BIOAGENT_UNDECLARED_COUNT === "0" ? false
+        : (opt.undeclaredCountNote === true || opt.undeclaredCountNote === "1" || opt.undeclaredCountNote === 1)
       if (process.env.BIOAGENT_SEQ_OPTIONS !== "1" && !multiSelectNote) { removeSelf(); return }
       const seqMode = process.env.BIOAGENT_SEQ_OPTIONS === "1"
       const env = process.env
@@ -586,7 +600,7 @@ export default {
               // for a verdict per option and nothing about how many letters.
               const note = wantsEveryLetter(userText)
                 ? MULTI_SELECT_NOTE
-                : countUndeclared(userText)
+                : (undeclaredCountNote && countUndeclared(userText))
                   ? UNDECLARED_COUNT_NOTE
                   : null
               if (note && injectTrailingText(ev.messages, note)) {

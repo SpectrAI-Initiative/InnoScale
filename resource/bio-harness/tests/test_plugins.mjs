@@ -522,7 +522,8 @@ async function testSelectionRuleOnRealCases() {
   // T08/T10 are three, with the same phrasing. So the rule that fires on them
   // must not tell the model to expect more than one.
   const t07 = prompts.get("T07_see_biophysics_single")
-  assert.ok(t07 && seq.countUndeclared(t07), "T07 MUST take the undeclared-count rule"); checks++
+  assert.ok(t07 && seq.countUndeclared(t07),
+    "T07 MUST still be detected -- the switch decides whether the rule runs, the detector must stay correct"); checks++
   assert.ok(!seq.wantsEveryLetter(t07), "T07 MUST NOT take the every-letter rule"); checks++
   assert.ok(!/more than one/i.test(seq.UNDECLARED_COUNT_NOTE),
     "the undeclared-count rule MUST NOT predict the number of letters"); checks++
@@ -538,6 +539,19 @@ async function testSelectionRuleOnRealCases() {
   assert.ok(seq.wantsEveryLetter(every), "an explicit every-statement question MUST arm the stronger rule"); checks++
 
   // Options are what make a question a selection; prose alone is not.
+  // The detector being right does not mean the rule runs. It is off unless
+  // asked for: measured on these same ten cases it fixed T09 and broke T07, so
+  // what ships is the detector plus a switch, not the behaviour.
+  const cfg = JSON.parse(readFileSync(join(HARNESS_DIR, "harness-config.json"), "utf8"))
+  const seqPlugin = cfg.plugins.find((pl) => JSON.stringify(pl).includes("seq-options"))
+  assert.equal(seqPlugin.options.undeclaredCountNote, false,
+    "the undeclared-count rule MUST ship off"); checks++
+  const src = readFileSync(join(HARNESS_DIR, "plugins", "seq-options", "index.js"), "utf8")
+  assert.ok(/undeclaredCountNote && countUndeclared\(userText\)/.test(src),
+    "the rule MUST be behind the switch at the injection site, not merely configurable"); checks++
+  assert.ok(/BIOAGENT_UNDECLARED_COUNT/.test(src),
+    "an env override MUST exist so re-measuring does not need a new image"); checks++
+
   assert.ok(!seq.countUndeclared("判断下列说法中正确的是：请展开论述。"),
     "a judgement phrase without options MUST arm nothing"); checks++
 

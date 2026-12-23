@@ -1,4 +1,4 @@
-# innoscale-opencode-runtime:v2.4.3-bio20
+# innoscale-opencode-runtime:v2.4.3-bio21
 #
 # Two harness fixes over bio18, both measured rather than reasoned:
 #
@@ -23,13 +23,13 @@
 # Build it on a bio17 built from THIS tree, never on the published bio17.
 #
 #   DOCKER_BUILDKIT=1 docker build \
-#     -f deploy/opencode-bio/Dockerfile.bio20 \
-#     --build-arg BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio20-chain \
-#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio20 \
+#     -f deploy/opencode-bio/Dockerfile.bio21 \
+#     --build-arg BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio21-chain \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21 \
 #     deploy/opencode-bio
 
-ARG BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio20-chain
-ARG BIO_TAG=v2.4.3-bio20
+ARG BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio21-chain
+ARG BIO_TAG=v2.4.3-bio21
 
 FROM ${BASE_IMAGE}
 ARG BIO_TAG
@@ -59,7 +59,10 @@ RUN set -eu; \
     seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
     grep -q "countUndeclared" "$seq"; \
     grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
-    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]
 
 LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
-      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,undeclared-count-rule,search-relay-credential,search-header-auth"
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF"

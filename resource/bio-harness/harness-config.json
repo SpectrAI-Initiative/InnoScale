@@ -273,7 +273,8 @@
         "slowRevealEstReqS": 115,
         "slowTurnThresholdS": 100,
         "slowTurnMinCount": 2,
-        "multiSelectNote": true
+        "multiSelectNote": true,
+        "undeclaredCountNote": false
       }
     },
     {

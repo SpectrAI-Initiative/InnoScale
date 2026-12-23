@@ -61,7 +61,7 @@ const check = (name, ok, detail) => {
 };
 
 /** Runs one container with the question staged before or after the first session; returns its log. */
-async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask = null }) {
+async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask = null, extraEnv = [] }) {
   const name = `bio-seq-test-${process.pid}-${label ?? (stageBefore ? "before" : "after")}`;
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "seq-ws-"));
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "seq-dt-"));
@@ -91,7 +91,7 @@ async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask =
   docker(["run", "-d", "--name", name, "--network", "host",
     "-e", `OPENCODE_SERVER_PASSWORD=${PASSWORD}`, "-e", `INNOSCALE_RELAY_BASE_URL=${url}`,
     "-e", `INNOSCALE_RELAY_API_KEY=${RELAY_KEY}`, "-e", `INNOSCALE_RELAY_MODEL=${MODEL}`,
-    "-e", `PORT=${PORT}`, ...(seqEnv ? ["-e", "BIOAGENT_SEQ_OPTIONS=1"] : []),
+    "-e", `PORT=${PORT}`, ...(seqEnv ? ["-e", "BIOAGENT_SEQ_OPTIONS=1"] : []), ...extraEnv,
     "-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`,
     // SEQ_PLUGIN=<host path to index.js> runs that copy of the plugin in place
     // of the image's, for narrowing down why a hook did or did not fire.
@@ -182,9 +182,7 @@ check("a single-answer conversation is left alone", !single.bodies.includes(RULE
 // were wanted. The rule that fires here must be the undeclared-count one, and
 // must not be the every-letter one, whose claim that the answer "may well be
 // more than one" is wrong for T07.
-const undeclared = await run({
-  stageBefore: false, label: "undeclared", seqEnv: false, agent: "bioresearch",
-  ask: [
+const undeclaredAsk = [
     "Please answer the following question. If it is a choice question, it may",
     "be either single-choice or multiple-choice.",
     "",
@@ -196,15 +194,34 @@ const undeclared = await run({
     "B. 定位未发生改变",
     "C. 对照组与实验组无差异",
     "D. 图中误差棒为标准差",
-  ].join("\n"),
+].join("\n");
+const undeclared = await run({
+  stageBefore: false, label: "undeclared", seqEnv: false, agent: "bioresearch",
+  ask: undeclaredAsk,
 });
 console.log(`\nE: a question that states no count:\n    ${undeclared.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
-check("a question that states no count gets the per-option rule",
-  undeclared.bodies.includes(UNDECLARED),
-  undeclared.bodies.includes(UNDECLARED) ? "found in what the relay received" : "NOT in any request body");
-check("and is not told to expect more than one letter",
+// The rule ships off: on these ten cases it fixed T09 and broke T07, twice
+// over, because it assembles per-option verdicts that nothing validated. What
+// the image must prove is that it stays silent -- and that the switch is real.
+check("a question that states no count is left alone by default",
+  !undeclared.bodies.includes(UNDECLARED),
+  undeclared.bodies.includes(UNDECLARED) ? "the rule was sent even though it ships off" : "no rule was sent");
+check("and no every-letter rule either",
   !undeclared.bodies.includes(RULE),
-  undeclared.bodies.includes(RULE) ? "the every-letter rule was sent too" : "the every-letter rule was not sent");
+  undeclared.bodies.includes(RULE) ? "the every-letter rule was sent" : "the every-letter rule was not sent");
+
+// F. The same question with the switch on. Without this the suite would pass
+// just as well if the rule had been deleted, and the next person measuring it
+// would have nothing to turn on.
+const switched = await run({
+  stageBefore: false, label: "undeclared-on", seqEnv: false, agent: "bioresearch",
+  extraEnv: ["-e", "BIOAGENT_UNDECLARED_COUNT=1"],
+  ask: undeclaredAsk,
+});
+console.log(`\nF: the same question with BIOAGENT_UNDECLARED_COUNT=1:\n    ${switched.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("the switch turns the per-option rule on",
+  switched.bodies.includes(UNDECLARED),
+  switched.bodies.includes(UNDECLARED) ? "found in what the relay received" : "NOT in any request body");
 
 const failed = checks.filter((c) => !c.ok);
 console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`);
