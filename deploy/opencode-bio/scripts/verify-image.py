@@ -325,15 +325,16 @@ else
   emit_fail "7c.bio-tools-cli" "bio_tools.py --help failed as uid 1000"
 fi
 
-# 7d. 229 skills count & readability as uid 1000 + AGENTS.md + SCP Hub notices
+# 7d. skill count & readability as uid 1000 + AGENTS.md + SCP Hub notices
 skill_res="$(python - <<'PY' 2>&1
 import pathlib
 
 root = pathlib.Path("/opt/innoscale/skills")
 skill_files = sorted(root.glob("*/SKILL.md"))
 issues = []
-if len(skill_files) != 229:
-    issues.append(f"skills={len(skill_files)}(want 229)")
+EXPECTED = __EXPECTED_SKILLS__
+if len(skill_files) != EXPECTED:
+    issues.append(f"skills={len(skill_files)}(want {EXPECTED})")
 unreadable = 0
 marked = 0
 for sf in skill_files:
@@ -342,11 +343,14 @@ for sf in skill_files:
     except OSError:
         unreadable += 1
         continue
-    if sf.parent.name not in ("drugsda-admet", "admet_druglikeness_report") and "scp.intern-ai.org.cn" in txt:
-        if "scp-hub-unavailable" not in txt:
-            issues.append(f"missing-scp-notice:{sf.parent.name}")
-        else:
-            marked += 1
+    # Every skill reaches the Hub through the proxy now, so the host must not
+    # appear at all -- not in code, and not in prose telling the model to avoid
+    # it. The build rewrote the two that used to say so.
+    if "intern-ai.org.cn" in txt:
+        issues.append(f"hub-host-in-skill:{sf.parent.name}")
+    # Skills the build kept but whose SCP servers are partly unavailable.
+    if "scp-server-unavailable" in txt:
+        marked += 1
 if unreadable:
     issues.append(f"unreadable={unreadable}")
 agents = pathlib.Path("/opt/innoscale/bio-harness/AGENTS.md")
@@ -355,7 +359,7 @@ if not agents.is_file() or "The task is the user's message" not in agents.read_t
 if issues:
     print("FAIL|" + "; ".join(issues[:5]))
 else:
-    print(f"OK|{len(skill_files)} skills readable as uid 1000, scp-hub notice in {marked} skills, AGENTS.md ok")
+    print(f"OK|{len(skill_files)} skills readable as uid 1000, {marked} marked partly-unavailable, zero Hub host, AGENTS.md ok")
 PY
 )"
 case "$skill_res" in
@@ -452,6 +456,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("image", help="Docker image reference (tag or @sha256 digest)")
     parser.add_argument(
+        "--expected-skills",
+        type=int,
+        default=182,
+        help=(
+            "How many skills the image must carry (default: 182). The build removes every skill "
+            "all of whose SCP Hub servers are unavailable, so this moves when a server recovers "
+            "and update_skills.py's UNAVAILABLE set is re-measured."
+        ),
+    )
+    parser.add_argument(
         "--expected-tag",
         default=None,
         help="Assert label ai.innoscale.opencode.bio-tag equals this value (e.g. v2.4.3-bio17)",
@@ -492,9 +506,10 @@ def main(argv: list[str] | None = None) -> int:
         report.record(False, "root-checks", f"container check produced no results (rc={proc_root.returncode}): {err}")
 
     # uid 1000 (`opencode`) runtime checks (7a..7f) — zero bind mounts
+    user_script = OPENCODE_CHECK_SCRIPT.replace("__EXPECTED_SKILLS__", str(args.expected_skills))
     proc_user = run_cmd(
         [*docker_cmd, "run", "--rm", "-i", "--user", "1000:1000", "--entrypoint", "/bin/bash", args.image, "-s"],
-        stdin_text=OPENCODE_CHECK_SCRIPT,
+        stdin_text=user_script,
         timeout=240,
     )
     if not parse_marker_lines(proc_user.stdout.decode("utf-8", errors="replace"), report):
