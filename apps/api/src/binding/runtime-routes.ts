@@ -217,7 +217,8 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
 
   app.get(route, async (request, reply) => {
     const { workspaceId, sessionId } = inputOf(request);
-    return look(request, reply, { workspaceId, productSessionId: sessionId }, false);
+    const verify = (request.query as { verify?: string } | undefined)?.verify === "1";
+    return look(request, reply, { workspaceId, productSessionId: sessionId }, verify);
   });
 
   app.post(route, async (request, reply) => {

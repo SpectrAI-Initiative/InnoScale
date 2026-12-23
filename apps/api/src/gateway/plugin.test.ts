@@ -208,6 +208,8 @@ describe("gateway", () => {
     });
 
     it("returns the sandbox error when the runtime cannot be reached, instead of an internal 500", async () => {
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onRuntimeUnreachable = unreachable;
       memory.deps.runtimeFor = async () => {
         throw new SandboxProviderError("Sandbox sbx_paused has no endpoint");
       };
@@ -215,13 +217,16 @@ describe("gateway", () => {
       expect(down.statusCode).toBe(502);
       expect(down.json()).toMatchObject({ code: "sandbox_provider_error" });
       expect(fake.requests).toHaveLength(0);
+      expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
 
+      unreachable.mockClear();
       memory.deps.runtimeFor = async () => {
         throw new SandboxQuotaExceededError(2, ["other"]);
       };
       const capped = await via("GET", "/api/session/ses_live");
       expect(capped.statusCode).toBe(429);
       expect(capped.json()).toMatchObject({ code: "sandbox_quota_exceeded" });
+      expect(unreachable).not.toHaveBeenCalled();
     });
 
     it("keeps the runtime session of the path to the binding", async () => {

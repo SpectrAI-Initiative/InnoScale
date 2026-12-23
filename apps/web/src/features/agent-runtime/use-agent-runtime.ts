@@ -27,6 +27,8 @@ interface UseAgentRuntimeOptions {
   sessionId: string;
   runtimeApi: AgentRuntimeApi;
   appLoader: OpenCodeAppLoader;
+  /** Set false when rendering native React chat so the legacy `@opencode/app` bundle is not fetched. */
+  loadApp?: boolean;
 }
 
 /**
@@ -40,7 +42,7 @@ interface UseAgentRuntimeOptions {
  * confirmed change from the control plane takes the App down; a check that
  * cannot reach the control plane is counted, not obeyed.
  */
-export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader }: UseAgentRuntimeOptions) {
+export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp = true }: UseAgentRuntimeOptions) {
   // Started from the browser's own connection state: a page opened offline says so from the first moment.
   const [state, dispatch] = useReducer(
     agentRuntimeReducer,
@@ -85,7 +87,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   const runtimePin = mountable && state.info?.state === "ready" ? state.info.runtimePin : null;
   const appFailed = state.status === "app_error";
   useEffect(() => {
-    if (!runtimePin || state.app || appFailed) return;
+    if (!loadApp || !runtimePin || state.app || appFailed) return;
     let cancelled = false;
     dispatch({ type: "app_loading" });
     appLoader(runtimePin).then(
@@ -99,29 +101,35 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
     return () => {
       cancelled = true;
     };
-  }, [appLoader, runtimePin, state.app, appFailed]);
+  }, [appLoader, loadApp, runtimePin, state.app, appFailed]);
 
   /** Asks the control plane what became of the runtime. One check at a time. */
-  const check = useCallback(async () => {
-    if (checkController.current) return;
-    const controller = new AbortController();
-    checkController.current = controller;
-    try {
-      let info = await runtimeApi.get(workspaceId, sessionId, { signal: controller.signal });
-      if (info.state === "starting" || info.state === "restoring") {
-        info = await awaitRuntimeSettled(info, workspaceId, sessionId, { signal: controller.signal });
+  const check = useCallback(
+    async (options?: { verify?: boolean }) => {
+      if (checkController.current) return;
+      const controller = new AbortController();
+      checkController.current = controller;
+      try {
+        let info = await runtimeApi.get(workspaceId, sessionId, {
+          signal: controller.signal,
+          ...(options?.verify ? { verify: true } : {}),
+        });
+        if (info.state === "starting" || info.state === "restoring") {
+          info = await awaitRuntimeSettled(info, workspaceId, sessionId, { signal: controller.signal });
+        }
+        if (!controller.signal.aborted) dispatch({ type: "runtime_changed", info });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // A refusal is a decision to show; anything else is a connection problem.
+        const failure = toRuntimeError(error, runtimePath(workspaceId, sessionId));
+        if (isRuntimeRefusal(failure.code)) dispatch({ type: "rejected", error: failure });
+        else dispatch({ type: "runtime_check_failed" });
+      } finally {
+        if (checkController.current === controller) checkController.current = null;
       }
-      if (!controller.signal.aborted) dispatch({ type: "runtime_changed", info });
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      // A refusal is a decision to show; anything else is a connection problem.
-      const failure = toRuntimeError(error, runtimePath(workspaceId, sessionId));
-      if (isRuntimeRefusal(failure.code)) dispatch({ type: "rejected", error: failure });
-      else dispatch({ type: "runtime_check_failed" });
-    } finally {
-      if (checkController.current === controller) checkController.current = null;
-    }
-  }, [runtimeApi, workspaceId, sessionId]);
+    },
+    [runtimeApi, workspaceId, sessionId],
+  );
 
   useEffect(() => {
     // The browser's own connection matters in every status: the banner also sits above the cards.
@@ -191,7 +199,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
         dispatch({ type: "gateway_signal", signal: signal.kind });
         return;
       }
-      void check();
+      void check({ verify: signal.status >= 500 || signal.status === 404 });
     },
     [check],
   );

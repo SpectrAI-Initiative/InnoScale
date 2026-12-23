@@ -40,8 +40,18 @@ export class SandboxCircuitOpenError extends SandboxError {
 }
 
 export class SandboxProviderError extends SandboxError {
-  constructor(message: string, readonly cause?: unknown) {
-    super(message, "sandbox_provider_error", 502);
+  constructor(message: string, readonly cause?: unknown, code = "sandbox_provider_error") {
+    super(message, code, 502);
+  }
+}
+
+/** AGS account paused instance quota exhausted or pausing disabled. */
+export class SandboxPausedQuotaError extends SandboxProviderError {
+  constructor(
+    message = "AGS paused sandbox instance quota exceeded and no reclaimable paused instances could be stopped.",
+    cause?: unknown,
+  ) {
+    super(message, cause, "sandbox_paused_quota_exceeded");
   }
 }
 

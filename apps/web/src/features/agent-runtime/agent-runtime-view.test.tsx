@@ -636,6 +636,19 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(screen.getByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
   });
 
+  it("asks control plane with verify=1 on Gateway 502 and transitions out of fake-ready to cold", async () => {
+    const api = runtimeApi({
+      get: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
+    });
+    gatewayResponse(502, { error: "Agent runtime is unavailable" });
+    await mountApp(api);
+    await throughGateway("/api/opencode/session/oc_ses-1/prompt");
+
+    expect(await screen.findByText(/对话进行中沙箱被回收了/)).toBeInTheDocument();
+    expect(api.get).toHaveBeenCalledWith("ws-1", "ses-1", expect.objectContaining({ verify: true }));
+    expect(document.getElementById("opencode-slot")).toBeNull();
+  });
+
   it("asks the control plane when the user tries the Gateway again by hand", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
     const { api } = await mountApp();
@@ -789,6 +802,35 @@ describe("AgentRuntimeView in default native OpencodeChat mode", () => {
     const chat = await screen.findByTestId("opencode-chat");
     expect(chat).toHaveAttribute("data-session-id", "oc_ses-1");
     expect(document.getElementById("opencode-slot")).toBeNull();
+  });
+
+  it("does not invoke appLoader in default native OpencodeChat mode even if probe manifest would 404", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/event")) {
+          return Promise.resolve(new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+        }
+        return Promise.resolve(new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+
+    const api = runtimeApi();
+    const failingLoader = vi.fn().mockRejectedValue(new Error("GET /opencode-app/2.4.3/manifest.json 404"));
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <LocaleProvider>
+          <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={failingLoader}>
+            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-1" />
+          </AgentRuntimeProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    const chat = await screen.findByTestId("opencode-chat");
+    expect(chat).toHaveAttribute("data-session-id", "oc_ses-1");
+    expect(failingLoader).not.toHaveBeenCalled();
   });
 
   it("keeps empty cold sessions cold without calling continue until user clicks", async () => {

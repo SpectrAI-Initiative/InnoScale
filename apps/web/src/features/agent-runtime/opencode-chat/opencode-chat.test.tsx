@@ -1415,4 +1415,46 @@ describe("OpencodeChat lifecycle edges (U31, U44)", () => {
     expect(localStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBeNull();
     expect(sessionStorage.getItem("innoscale:chat-draft:prod_u51_cos")).toBeNull();
   });
+
+  it("formats 502 and sandbox_not_found prompt failures cleanly without raw JSON", async () => {
+    fetchAgentSessionDetailMock.mockResolvedValue(emptyDetail("prod_502"));
+    let body = JSON.stringify({ error: "Agent runtime is unavailable" });
+    let status = 502;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/prompt")) {
+          return new Response(body, {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/message")) return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response("", { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }),
+    );
+
+    renderChat("prod_502", "oc_502");
+    await screen.findByTestId("opencode-chat");
+    const box = screen.getByTestId("oc-composer-input") as HTMLTextAreaElement;
+
+    fireEvent.change(box, { target: { value: "Hello 502" } });
+    fireEvent.click(screen.getByTestId("oc-send-btn"));
+    await waitFor(() => expect(screen.getByTestId("oc-chat-notice")).toBeInTheDocument());
+    let noticeText = screen.getByTestId("oc-chat-notice").textContent ?? "";
+    expect(noticeText).not.toContain("{");
+    expect(noticeText).not.toContain("Agent runtime is unavailable");
+    expect(noticeText).toMatch(/沙箱连接已断开或已被回收|Sandbox connection was lost or reclaimed/);
+
+    status = 404;
+    body = JSON.stringify({ error: "Sandbox missing", code: "sandbox_not_found" });
+    fireEvent.change(box, { target: { value: "Hello 404" } });
+    fireEvent.click(screen.getByTestId("oc-send-btn"));
+    await waitFor(() => expect(screen.getByTestId("oc-chat-notice")).toBeInTheDocument());
+    noticeText = screen.getByTestId("oc-chat-notice").textContent ?? "";
+    expect(noticeText).not.toContain("{");
+    expect(noticeText).not.toContain("sandbox_not_found");
+    expect(noticeText).toMatch(/沙箱连接已断开或已被回收|Sandbox connection was lost or reclaimed/);
+  });
 });

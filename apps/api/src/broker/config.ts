@@ -41,6 +41,8 @@ export interface AgsConfig {
   dataStorage?: AgsStorageConfig;
   /** Account-wide AGS snapshot cap used for LRU trimming (default 10). */
   maxSnapshots?: number;
+  /** Account-wide AGS paused instance cap used for LRU trimming (default 10; 0 disables pausing). */
+  maxPaused?: number;
 }
 
 export interface BrokerConfig {
@@ -54,6 +56,8 @@ export interface BrokerConfig {
   maxPerUser: number;
   maxInstances: number;
   idleTtlSec: number;
+  /** Seconds before paused sandboxes are retired via idle_ttl (0 disables). */
+  pausedTtlSec: number;
   checkpointIntervalSec: number;
   createTimeoutSec: number;
   runtime: RuntimeImage;
@@ -76,6 +80,7 @@ const envSchema = z.object({
   SANDBOX_MAX_PER_USER: int(FREE_PERIOD_MAX_PER_USER, 1),
   SANDBOX_MAX_INSTANCES: int(20, 1),
   SANDBOX_IDLE_TTL_SEC: int(1800, 60),
+  SANDBOX_PAUSED_TTL_SEC: int(1800, 0),
   SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
   SANDBOX_CHECKPOINTS: z.enum(["auto", "cos", "off"]).optional().default("auto"),
   SANDBOX_RUNTIME_STATE_PATHS: z.string().trim().optional().default(""),
@@ -103,6 +108,7 @@ const envSchema = z.object({
   SANDBOX_AGS_WORKSPACE_STORAGE: z.string().trim().optional(),
   SANDBOX_AGS_DATA_STORAGE: z.string().trim().optional(),
   SANDBOX_AGS_MAX_SNAPSHOTS: int(10, 1),
+  SANDBOX_AGS_MAX_PAUSED: int(10, 0),
 });
 
 function isMappedPath(value: string | undefined): boolean {
@@ -213,6 +219,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     maxPerUser: e.SANDBOX_MAX_PER_USER,
     maxInstances: e.SANDBOX_MAX_INSTANCES,
     idleTtlSec: e.SANDBOX_IDLE_TTL_SEC,
+    pausedTtlSec: e.SANDBOX_PAUSED_TTL_SEC,
     checkpointIntervalSec: e.SANDBOX_CHECKPOINT_INTERVAL_SEC,
     createTimeoutSec: e.SANDBOX_CREATE_TIMEOUT_SEC,
     runtime: {
@@ -247,6 +254,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       workspaceStorage: parseAgsStorage(e.SANDBOX_AGS_WORKSPACE_STORAGE, "SANDBOX_AGS_WORKSPACE_STORAGE"),
       dataStorage: dataStorageOrNone(parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE")),
       maxSnapshots: e.SANDBOX_AGS_MAX_SNAPSHOTS,
+      maxPaused: e.SANDBOX_AGS_MAX_PAUSED,
     },
   };
 }

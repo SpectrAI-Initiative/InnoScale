@@ -114,6 +114,47 @@ interface ReplyUsage {
 
 const TOKENS_PER_CREDIT = 20_000;
 const CREDIT_SCALE = 10;
+const RUNTIME_UNAVAILABLE_CODES = new Set([
+  "sandbox_not_found",
+  "sandbox_provider_error",
+  "sandbox_unreachable",
+]);
+
+/** Turns Gateway/Control-Plane error responses into concise localized notices. */
+function formatPromptError(status: number, rawBody: string, zh: boolean): string {
+  const trimmed = rawBody.trim();
+  let code = "";
+  let message = "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.code === "string") code = parsed.code;
+      if (typeof parsed.error === "string") message = parsed.error;
+      else if (typeof parsed.message === "string") message = parsed.message;
+    } catch {
+      // Fall back to plain text below.
+    }
+  }
+  if (code === "sandbox_paused_quota_exceeded") {
+    return zh
+      ? "休眠沙箱数量已达上限，当前对话已回收或释放，请重新启动沙箱后继续"
+      : "Paused sandbox quota exceeded; please restart the sandbox to continue";
+  }
+  if (status === 502 || RUNTIME_UNAVAILABLE_CODES.has(code) || message === "Agent runtime is unavailable") {
+    return zh
+      ? "沙箱连接已断开或已被回收，正在刷新运行状态，请稍后重试"
+      : "Sandbox connection was lost or reclaimed; refreshing runtime status";
+  }
+  if (status === 503) {
+    return zh
+      ? "当前算力资源繁忙或暂不可用，请稍后重试"
+      : "Sandbox runtime is temporarily unavailable; please try again shortly";
+  }
+  if (message && code) return `${message} (${code})`.slice(0, 200);
+  if (message) return message.slice(0, 200);
+  return trimmed.slice(0, 200) || `HTTP ${status}`;
+}
+
 /** Mirrors the server's tokensToCredits: round to one decimal, floor 0.1 for any usage. */
 function tokensToCredits(tokens: number): number {
   if (tokens <= 0) return 0;
@@ -2018,7 +2059,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       });
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
-        setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
+        setNotice(formatPromptError(response.status, errText, zh));
         dropLocalPlaceholder(placeholder.id);
         lastSentRef.current = 0;
         turnActiveRef.current = false;

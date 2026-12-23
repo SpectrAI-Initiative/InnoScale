@@ -10,6 +10,7 @@ import {
   SandboxError,
   SandboxNotFoundError,
   SandboxOwnershipError,
+  SandboxPausedQuotaError,
   SandboxProviderError,
   SandboxQuotaExceededError,
 } from "./errors";
@@ -722,16 +723,19 @@ export class SandboxBroker {
   }
 
   /**
-   * Whether the session currently has a usable sandbox (`creating`, `bound`,
-   * `busy`, or `paused`). When `verifyAlive` is set on a running sandbox, probes
-   * the provider and marks dead instances `failed` so callers see `cold`.
+   * Whether the session currently has an active running/creating sandbox
+   * (`creating`, `bound`, or `busy`). Paused sandboxes return false so `GET` /
+   * `open` stays `cold` and shows COS history without waking or stealing another
+   * session's slot; `continue` resumes them via `ensure`. When `verifyAlive` is
+   * set on a running sandbox, probes the provider and marks dead instances
+   * `failed` so callers see `cold`.
    */
   async hasUsableSandbox(
     sessionId: string,
     options: { verifyAlive?: boolean } = {},
   ): Promise<boolean> {
     const record = await this.store.findLiveBySession(sessionId);
-    if (!record) return false;
+    if (!record || !ACTIVE_STATUSES.includes(record.status)) return false;
     if (
       options.verifyAlive &&
       (record.status === "bound" || record.status === "busy") &&
@@ -775,14 +779,23 @@ export class SandboxBroker {
     const record = await this.findForRelease(input);
     const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
     await this.runBeforeRelease(record, input.reason);
+    return this.finalizeTerminated(record, input.reason, checkpointId, input.force === true, false);
+  }
 
+  private async finalizeTerminated(
+    record: SandboxRecord,
+    reason: ReleaseReason,
+    checkpointId: string | null,
+    force: boolean,
+    fallbackFromPause: boolean,
+  ): Promise<ReleaseResult> {
     if (record.providerRef) {
       try {
         await this.provider.destroy(record.providerRef);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         await this.event("release_failed", record.id, record.userId, record.sessionId, {
-          reason: input.reason,
+          reason,
           error: message.slice(0, 500),
         });
         throw new SandboxProviderError(`Could not release the sandbox: ${message}`, error);
@@ -792,14 +805,22 @@ export class SandboxBroker {
     const nowIso = this.now().toISOString();
     await this.store.update(record.id, {
       status: "terminated",
+      endpoint: null,
       releasedAt: nowIso,
-      releaseReason: input.reason,
+      releaseReason: reason,
       lastCheckpointId: checkpointId ?? record.lastCheckpointId,
       lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
       updatedAt: nowIso,
     });
-    await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
-    if (input.reason === "session_closed" && checkpointId === null) {
+    await this.event(
+      "released",
+      record.id,
+      record.userId,
+      record.sessionId,
+      { reason, force, ...(fallbackFromPause ? { fallbackFromPause: true } : {}) },
+      this.coreSeconds(record, nowIso),
+    );
+    if (reason === "session_closed" && checkpointId === null) {
       await this.purgeSessionSnapshot({
         userId: record.userId,
         workspaceId: record.workspaceId,
@@ -834,7 +855,18 @@ export class SandboxBroker {
     const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
-    await this.provider.pause(record.providerRef);
+    try {
+      await this.provider.pause(record.providerRef);
+    } catch (error) {
+      if (!(error instanceof SandboxPausedQuotaError)) throw error;
+      this.log.warn("pause fell back to release because paused quota is full or disabled", {
+        sandboxId: record.id,
+        sessionId: record.sessionId,
+        reason: input.reason,
+        message: error.message,
+      });
+      return this.finalizeTerminated(record, input.reason, checkpointId, input.force === true, true);
+    }
     const nowIso = this.now().toISOString();
     await this.store.update(record.id, {
       status: "paused",
@@ -1110,6 +1142,19 @@ export class SandboxBroker {
         summary.released.push(record.id);
       } catch (error) {
         summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+
+    if (this.config.pausedTtlSec > 0) {
+      const pausedCutoff = now - this.config.pausedTtlSec * 1000;
+      for (const record of await this.store.list(["paused"])) {
+        if (Date.parse(record.updatedAt) >= pausedCutoff) continue;
+        try {
+          await this.retire(record, "paused ttl expired", "idle_ttl");
+          summary.released.push(record.id);
+        } catch (error) {
+          summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
+        }
       }
     }
     return summary;

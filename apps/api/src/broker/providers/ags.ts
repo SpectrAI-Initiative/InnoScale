@@ -1,4 +1,4 @@
-import { SandboxConfigError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
+import { SandboxConfigError, SandboxPausedQuotaError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
 import type {
   LiveProviderInstance,
   ProviderCreateInput,
@@ -43,6 +43,8 @@ export interface AgsProviderConfig {
   dataStorage?: AgsStorage;
   /** Account-wide AGS snapshot cap used for proactive/reactive LRU eviction (default 10). */
   maxSnapshots?: number;
+  /** Account-wide AGS paused instance cap used for proactive/reactive LRU eviction (default 10; 0 disables pausing). */
+  maxPaused?: number;
 }
 
 export interface AgsLogger {
@@ -77,6 +79,7 @@ export interface AgsProviderOptions {
 interface AgsInstance {
   InstanceId: string;
   Status: string;
+  CreateTime?: string;
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
@@ -90,6 +93,7 @@ interface AgsSnapshotSummary {
 const SANDBOX_ID_KEY = "innoscale-sandbox-id";
 const AGS_SNAPSHOT_PREFIX = "innoscale-";
 const DEFAULT_MAX_SNAPSHOTS = 10;
+const DEFAULT_MAX_PAUSED = 10;
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -110,11 +114,23 @@ function isSnapshotQuotaError(error: unknown): boolean {
   );
 }
 
+function isPausedQuotaError(error: unknown): boolean {
+  if (!(error instanceof TencentApiError)) return false;
+  return (
+    /LimitExceeded\.PausedInstance|LimitExceeded.*Paused/i.test(error.code) ||
+    error.message.includes("LimitExceeded.PausedInstance")
+  );
+}
+
+function createdAtMs(createTime?: string): number {
+  if (!createTime) return 0;
+  const ms = Date.parse(createTime);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function snapshotCreatedMs(item: AgsSnapshotSummary): number {
-  if (item.CreateTime) {
-    const ms = Date.parse(item.CreateTime);
-    if (Number.isFinite(ms)) return ms;
-  }
+  const ms = createdAtMs(item.CreateTime);
+  if (ms > 0) return ms;
   const suffix = /-(\d{10,})$/.exec(item.SnapshotName ?? "");
   if (suffix) return Number(suffix[1]);
   return 0;
@@ -561,10 +577,119 @@ export class AgsSandboxProvider implements SandboxProvider {
     return this.probe(endpoint, await this.accessHeaders(providerRef));
   }
 
+  private async listOwnedPausedInstances(): Promise<AgsInstance[]> {
+    const out: AgsInstance[] = [];
+    let nextToken: string | undefined;
+    do {
+      const page = await this.api<{ InstanceSet?: AgsInstance[]; NextToken?: string }>("DescribeSandboxInstanceList", {
+        MaxResults: 100,
+        ...(nextToken ? { NextToken: nextToken } : {}),
+      });
+      for (const instance of page.InstanceSet ?? []) {
+        if (instance.Status !== "PAUSED") continue;
+        const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
+        if (!sandboxId) continue;
+        out.push(instance);
+      }
+      nextToken = page.NextToken || undefined;
+    } while (nextToken);
+    return out;
+  }
+
+  /**
+   * Stop oldest InnoScale-owned PAUSED instances so the account stays below
+   * Tencent AGS's 20-paused-instance limit. Foreign instances are never touched.
+   */
+  private async evictOldestPausedInstances(keepAtMost: number, minEvict = 0): Promise<number> {
+    const mine = await this.listOwnedPausedInstances();
+    const toEvict = Math.min(mine.length, Math.max(mine.length - Math.max(0, keepAtMost), minEvict));
+    if (toEvict <= 0) return 0;
+
+    mine.sort((a, b) => {
+      const diff = createdAtMs(a.CreateTime) - createdAtMs(b.CreateTime);
+      if (diff !== 0) return diff;
+      return a.InstanceId.localeCompare(b.InstanceId);
+    });
+
+    let evicted = 0;
+    for (const target of mine.slice(0, toEvict)) {
+      try {
+        await this.api("StopSandboxInstance", { InstanceId: target.InstanceId });
+        this.tokens.delete(target.InstanceId);
+        evicted += 1;
+        this.log.warn("[ags-paused] evicted oldest InnoScale paused instance to preserve AGS quota", {
+          instanceId: target.InstanceId,
+          createTime: target.CreateTime,
+          ownedBefore: mine.length,
+          keepAtMost,
+        });
+      } catch (error) {
+        if (isNotFoundError(error)) {
+          this.tokens.delete(target.InstanceId);
+          evicted += 1;
+          continue;
+        }
+        this.log.warn("[ags-paused] failed to evict oldest InnoScale paused instance", {
+          instanceId: target.InstanceId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return evicted;
+  }
+
   async pause(providerRef: string): Promise<void> {
-    // Disk-only pause: memory pauses are costlier and the runtime restarts cleanly.
-    await this.api("PauseSandboxInstance", { InstanceId: providerRef, Memory: false });
-    this.tokens.delete(providerRef);
+    const maxPaused = this.config.maxPaused ?? DEFAULT_MAX_PAUSED;
+    if (maxPaused <= 0) {
+      throw new SandboxPausedQuotaError("AGS pausing is disabled (SANDBOX_AGS_MAX_PAUSED=0)");
+    }
+    await this.evictOldestPausedInstances(maxPaused - 1).catch((error: unknown) => {
+      this.log.warn("[ags-paused] proactive paused trim failed; continuing to pause", {
+        providerRef,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    });
+
+    const pauseOnce = () =>
+      // Disk-only pause: memory pauses are costlier and the runtime restarts cleanly.
+      this.api("PauseSandboxInstance", { InstanceId: providerRef, Memory: false });
+
+    try {
+      await pauseOnce();
+    } catch (error) {
+      if (!isPausedQuotaError(error)) throw error;
+      this.log.error(
+        "[ags-paused] AGS paused instance quota exceeded (LimitExceeded.PausedInstance); attempting LRU eviction and retry",
+        {
+          providerRef,
+          code: error instanceof TencentApiError ? error.code : undefined,
+          maxPaused,
+        },
+      );
+      const evicted = await this.evictOldestPausedInstances(maxPaused - 1, 1).catch(() => 0);
+      if (evicted <= 0) {
+        this.log.error("[ags-paused] no reclaimable InnoScale paused instances could be stopped after LimitExceeded.PausedInstance", {
+          providerRef,
+          maxPaused,
+        });
+        throw new SandboxPausedQuotaError(undefined, error);
+      }
+      try {
+        await pauseOnce();
+      } catch (retryError) {
+        if (isPausedQuotaError(retryError)) {
+          this.log.error("[ags-paused] AGS paused instance quota remains exhausted after LRU eviction", {
+            providerRef,
+            evicted,
+            code: retryError instanceof TencentApiError ? retryError.code : undefined,
+          });
+          throw new SandboxPausedQuotaError(undefined, retryError);
+        }
+        throw retryError;
+      }
+    } finally {
+      this.tokens.delete(providerRef);
+    }
   }
 
   async resume(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance> {

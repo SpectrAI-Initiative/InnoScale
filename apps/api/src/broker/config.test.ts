@@ -18,9 +18,14 @@ describe("readBrokerConfig", () => {
       maxPerUser: 2,
       defaultTier: "general",
       idleTtlSec: 1800,
-      ags: { maxSnapshots: 10 },
+      pausedTtlSec: 1800,
+      ags: { maxSnapshots: 10, maxPaused: 10 },
     });
     expect(readBrokerConfig({ SANDBOX_AGS_MAX_SNAPSHOTS: "9" }).ags.maxSnapshots).toBe(9);
+    expect(readBrokerConfig({ SANDBOX_PAUSED_TTL_SEC: "600" }).pausedTtlSec).toBe(600);
+    expect(readBrokerConfig({ SANDBOX_PAUSED_TTL_SEC: "0" }).pausedTtlSec).toBe(0);
+    expect(readBrokerConfig({ SANDBOX_AGS_MAX_PAUSED: "6" }).ags.maxPaused).toBe(6);
+    expect(readBrokerConfig({ SANDBOX_AGS_MAX_PAUSED: "0" }).ags.maxPaused).toBe(0);
   });
 
   it("never allows more than two sandboxes per user during the free period", () => {

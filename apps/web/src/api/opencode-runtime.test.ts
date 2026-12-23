@@ -188,6 +188,17 @@ describe("controlPlaneRuntimeApi.get", () => {
     expect(fetchMock.mock.calls[0][1].method ?? "GET").toBe("GET");
   });
 
+  it("appends ?verify=1 when verify is requested", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, ready()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(controlPlaneRuntimeApi.get("ws-1", "ses-1", { verify: true })).resolves.toEqual(ready());
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${PATH}?verify=1`,
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
   it("turns any failure into an AgentRuntimeError, with the details the refusal carried", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Bad Gateway", { status: 502 })));
     await expect(controlPlaneRuntimeApi.get("ws-1", "ses-1")).rejects.toMatchObject({ name: "AgentRuntimeError", code: "failed", status: 502, path: PATH });

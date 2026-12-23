@@ -439,6 +439,21 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       });
       await restart();
 
+      const cachedLook = await get(app);
+      expect(cachedLook.statusCode).toBe(200);
+      expect(memory.deps.isSandboxUsable).toHaveBeenLastCalledWith({
+        productSessionId: "ses_example",
+        verifyAlive: false,
+      });
+
+      const verifiedLook = await get(app, alice, `${RUNTIME}?verify=1`);
+      expect(verifiedLook.statusCode).toBe(200);
+      expect(verifiedLook.json()).toEqual(fixture.cold);
+      expect(memory.deps.isSandboxUsable).toHaveBeenLastCalledWith({
+        productSessionId: "ses_example",
+        verifyAlive: true,
+      });
+
       const opened = await post(app, { intent: "open" });
       expect(opened.statusCode).toBe(200);
       expect(opened.json()).toEqual(fixture.cold);

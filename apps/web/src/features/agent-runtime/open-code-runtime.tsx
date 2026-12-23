@@ -54,7 +54,7 @@ interface OpenCodeRuntimeProps {
 export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
-  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
+  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat });
   const location = useLocation();
   const { resolvedTheme } = useTheme();
   const activeLocale = useLocale();

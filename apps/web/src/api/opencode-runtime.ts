@@ -256,6 +256,8 @@ export interface AgentRuntimeCallOptions {
   signal?: AbortSignal;
   /** Receives each `starting` / `restoring` snapshot, so the UI can show progress. */
   onProgress?: (info: AgentRuntimeInfo) => void;
+  /** Ask the control plane to verify sandbox liveness instead of trusting cached status. */
+  verify?: boolean;
 }
 
 export interface AgentRuntimeApi {
@@ -343,10 +345,12 @@ async function fetchRuntime(
   workspaceId: string,
   sessionId: string,
   init: { method: "GET" | "POST"; body?: { intent: AgentRuntimeIntent }; signal?: AbortSignal; timeoutMs?: number },
+  verify = false,
 ): Promise<AgentRuntimeInfo> {
   const path = runtimePath(workspaceId, sessionId);
+  const requestPath = verify && init.method === "GET" ? `${path}?verify=1` : path;
   try {
-    return parseAgentRuntimeInfo(await apiRequest<unknown>(path, init), path);
+    return parseAgentRuntimeInfo(await apiRequest<unknown>(requestPath, init), path);
   } catch (error) {
     // The caller navigating away is not a failure to show.
     if (init.signal?.aborted) throw error;
@@ -378,7 +382,12 @@ async function ensureRuntime(
 
 export const controlPlaneRuntimeApi: AgentRuntimeApi = {
   get: (workspaceId, sessionId, options) =>
-    fetchRuntime(workspaceId, sessionId, { method: "GET", signal: options?.signal, timeoutMs: RUNTIME_READ_TIMEOUT_MS }),
+    fetchRuntime(
+      workspaceId,
+      sessionId,
+      { method: "GET", signal: options?.signal, timeoutMs: RUNTIME_READ_TIMEOUT_MS },
+      options?.verify,
+    ),
   open: (workspaceId, sessionId, options) => ensureRuntime(workspaceId, sessionId, "open", options),
   continue: (workspaceId, sessionId, options) => ensureRuntime(workspaceId, sessionId, "continue", options),
 };

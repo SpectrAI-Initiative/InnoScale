@@ -327,6 +327,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     } catch (error) {
       if (reply.raw.destroyed) return reply;
       request.log.error({ err: error, productSessionId }, "runtime is not reachable");
+      if (!(error instanceof SandboxError && [402, 403, 429].includes(error.httpStatus))) {
+        await options.onRuntimeUnreachable?.(binding);
+      }
       if (error instanceof SandboxError) {
         return reply.code(error.httpStatus).send({ error: error.message, code: error.code });
       }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readBrokerConfig } from "../config";
-import { SandboxCheckpointError, SandboxConfigError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
+import { SandboxCheckpointError, SandboxConfigError, SandboxPausedQuotaError, SandboxProviderError, SandboxSnapshotQuotaError } from "../errors";
 import { createCheckpoints, createProvider } from "../index";
 import { GENERAL_TIER } from "../tiers";
 import type { ProviderCreateInput } from "../types";
@@ -233,6 +233,105 @@ describe("AgsSandboxProvider", () => {
     await expect(provider.destroy("ins-x")).resolves.toBeUndefined();
     await provider.pause("ins-1");
     expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-1", Memory: false });
+  });
+
+  it("proactively evicts oldest owned PAUSED instances before pause without touching foreign instances", async () => {
+    const stopped: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxInstanceList") {
+        return {
+          InstanceSet: [
+            { InstanceId: "ins-foreign", Status: "PAUSED", CreateTime: "2026-12-01T00:00:00Z" },
+            {
+              InstanceId: "ins-old",
+              Status: "PAUSED",
+              CreateTime: "2026-12-02T00:00:00Z",
+              Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_old" }],
+            },
+            {
+              InstanceId: "ins-mid",
+              Status: "PAUSED",
+              CreateTime: "2026-12-03T00:00:00Z",
+              Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_mid" }],
+            },
+          ],
+        };
+      }
+      if (action === "StopSandboxInstance") {
+        stopped.push(String(params.InstanceId));
+        return {};
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({
+      config: { ...config, maxPaused: 2 },
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+    });
+    await provider.pause("ins-new");
+    expect(stopped).toEqual(["ins-old"]);
+    expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-new", Memory: false });
+  });
+
+  it("reactively evicts an owned PAUSED instance on LimitExceeded.PausedInstance and retries pause", async () => {
+    let pauseAttempts = 0;
+    const stopped: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxInstanceList") {
+        if (pauseAttempts === 0) return { InstanceSet: [] };
+        return {
+          InstanceSet: [
+            {
+              InstanceId: "ins-old",
+              Status: "PAUSED",
+              CreateTime: "2026-12-01T00:00:00Z",
+              Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_old" }],
+            },
+          ],
+        };
+      }
+      if (action === "PauseSandboxInstance") {
+        pauseAttempts += 1;
+        if (pauseAttempts === 1) {
+          throw new TencentApiError(action, "LimitExceeded.PausedInstance", "paused limit reached");
+        }
+        return {};
+      }
+      if (action === "StopSandboxInstance") {
+        stopped.push(String(params.InstanceId));
+        return {};
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await provider.pause("ins-new");
+    expect(pauseAttempts).toBe(2);
+    expect(stopped).toEqual(["ins-old"]);
+  });
+
+  it("throws SandboxPausedQuotaError when PAUSED quota is full of foreign instances or maxPaused=0", async () => {
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") {
+        return {
+          InstanceSet: [{ InstanceId: "ins-foreign", Status: "PAUSED", CreateTime: "2026-12-01T00:00:00Z" }],
+        };
+      }
+      if (action === "PauseSandboxInstance") {
+        throw new TencentApiError(action, "LimitExceeded.PausedInstance", "paused limit reached");
+      }
+      return {};
+    });
+    const providerFull = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+    await expect(providerFull.pause("ins-new")).rejects.toBeInstanceOf(SandboxPausedQuotaError);
+
+    const noPauseCall = vi.fn(async () => ({}));
+    const providerDisabled = new AgsSandboxProvider({
+      config: { ...config, maxPaused: 0 },
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call: noPauseCall },
+    });
+    await expect(providerDisabled.pause("ins-new")).rejects.toBeInstanceOf(SandboxPausedQuotaError);
+    expect(noPauseCall).not.toHaveBeenCalledWith("PauseSandboxInstance", expect.anything());
   });
 
   it("U59: dropState ignores already-deleted snapshots", async () => {

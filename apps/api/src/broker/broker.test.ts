@@ -9,6 +9,7 @@ import {
   SandboxDisabledError,
   SandboxNotFoundError,
   SandboxOwnershipError,
+  SandboxPausedQuotaError,
   SandboxProviderError,
   SandboxQuotaExceededError,
   SandboxSnapshotQuotaError,
@@ -734,19 +735,21 @@ describe("SandboxBroker tools API", () => {
 });
 
 describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
-  it("keeps live and paused sandboxes usable, and marks dead containers failed on verifyAlive/reportUnreachable", async () => {
+  it("treats paused sandboxes as not usable on read, wakes them explicitly, and marks dead containers failed", async () => {
     const { broker, provider, store } = setup();
     const ensured = await broker.ensure(req("u1", "s1"));
 
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
 
-    // Paused sandboxes stay usable so Gateway runtimeFor can wake() them.
+    // Paused sandboxes must NOT report usable on open/look so cold history is shown instead of waking.
     await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
-    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(false);
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(false);
 
-    // Wake it back to bound, then kill the underlying container without telling the broker.
+    // Wake it back to bound explicitly, then kill the underlying container without telling the broker.
     await broker.wake("s1");
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
     await provider.destroy("fake-1");
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
     await expect(broker.reportUnreachable("s1")).resolves.toBe(true);
@@ -795,5 +798,46 @@ describe("U59 snapshot savings & quota preservation", () => {
     const err = await broker.release({ sessionId: "s-quota", reason: "idle_ttl" }).catch((e) => e);
     expect(err).toBeInstanceOf(SandboxSnapshotQuotaError);
     expect(err).toMatchObject({ code: "sandbox_snapshot_quota_exceeded", httpStatus: 409 });
+  });
+
+  it("falls back pause() to terminated without double checkpointing when SandboxPausedQuotaError is thrown", async () => {
+    const checkpoint = vi.fn(async () => ({ checkpointId: "cp_once" }));
+    const provider = new FakeSandboxProvider();
+    vi.spyOn(provider, "pause").mockRejectedValueOnce(new SandboxPausedQuotaError("paused quota full"));
+    const destroySpy = vi.spyOn(provider, "destroy");
+    const { broker, store } = setup({}, { checkpoints: { checkpoint } }, provider);
+
+    const ensured = await broker.ensure(req("u1", "s-pause-full"));
+    const recordBefore = await store.get(ensured.sandboxId);
+    const result = await broker.pause({ sessionId: "s-pause-full", reason: "quota_yield" });
+
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledWith(recordBefore?.providerRef);
+    expect(result).toMatchObject({ status: "terminated" });
+    await expect(store.get(ensured.sandboxId)).resolves.toMatchObject({
+      status: "terminated",
+      releaseReason: "quota_yield",
+    });
+  });
+
+  it("reaps expired paused sandboxes after pausedTtlSec and keeps them when SANDBOX_PAUSED_TTL_SEC=0", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_PAUSED_TTL_SEC: "300" });
+    const s1 = await broker.ensure(req("u1", "s-paused-exp"));
+    await broker.pause({ sessionId: "s-paused-exp", reason: "idle_ttl" });
+
+    advance(200_000);
+    await broker.reapIdle();
+    await expect(store.get(s1.sandboxId)).resolves.toMatchObject({ status: "paused" });
+
+    advance(150_000);
+    await broker.reapIdle();
+    await expect(store.get(s1.sandboxId)).resolves.toMatchObject({ status: "terminated", releaseReason: "idle_ttl" });
+
+    const unlimited = setup({ SANDBOX_PAUSED_TTL_SEC: "0" });
+    const s2 = await unlimited.broker.ensure(req("u1", "s-paused-forever"));
+    await unlimited.broker.pause({ sessionId: "s-paused-forever", reason: "idle_ttl" });
+    unlimited.advance(10_000_000);
+    await unlimited.broker.reapIdle();
+    await expect(unlimited.store.get(s2.sandboxId)).resolves.toMatchObject({ status: "paused" });
   });
 });
