@@ -13,8 +13,10 @@ import { LocaleProvider } from "@/i18n/locale-provider";
 import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
 import {
+  advanceQueuedLaunches,
   clearAllBackgroundLaunches,
   getQueuePosition,
+  hasHandingOffBackgroundLaunch,
   hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
 } from "./background-launches";
@@ -485,5 +487,60 @@ describe("background cold-launch across session switching", () => {
     expect(hasStartingBackgroundLaunch("ses-q2")).toBe(true);
     expect(hasQueuedBackgroundLaunch("ses-q3")).toBe(true);
     expect(getQueuePosition("ws-1", "ses-q3", api)).toEqual({ position: 1, total: 1 });
+  });
+
+  it("moves a starting launch with a pending prompt directly to optimistic running without flashing bound", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingContinue = deferred<AgentRuntimeInfo>();
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockReturnValueOnce(pendingContinue.promise);
+    const openFn = vi.fn<AgentRuntimeApi["open"]>(async (_ws, id) => coldInfo(id));
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo("ses-b", "oc_ses-b")),
+      open: openFn,
+      continue: continueFn,
+    };
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: 1,
+      hosts: [{ productSessionId: "ses-b", workspaceId: "ws-1", state: "starting", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true }],
+    }));
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "直接进 running" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByTestId("starting-footer")).toBeInTheDocument();
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(true);
+    expect(hasHandingOffBackgroundLaunch("ses-b")).toBe(false);
+
+    // Boot completes with pending prompt: immediately leaves starting and enters handing-off (running),
+    // skipping idle/bound even before Gateway markBusy lands in overview.
+    await act(async () => {
+      pendingContinue.resolve(readyInfo("ses-b", "oc_ses-b"));
+      await Promise.resolve();
+    });
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(false);
+    expect(hasHandingOffBackgroundLaunch("ses-b")).toBe(true);
+
+    // Once overview observes server-side `running`, the optimistic handoff marker clears cleanly.
+    act(() => {
+      advanceQueuedLaunches({
+        limit: 2,
+        activeCount: 1,
+        hosts: [{ productSessionId: "ses-b", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:45:00.000Z", readyAt: "2026-12-24T09:45:00.000Z", holdsSlot: true }],
+      });
+    });
+    expect(hasHandingOffBackgroundLaunch("ses-b")).toBe(false);
   });
 });
