@@ -360,8 +360,12 @@ export function createAgentHistoryStore(options: {
     ownerUserId: string,
     workspaceId: string,
   ): Promise<AgentHistoryIndex> {
-    const { index } = await mutateIndex(ownerUserId, workspaceId, (current) => current);
-    return index;
+    const { index } = await readIndex(ownerUserId, workspaceId);
+    if (index && index.sessions.length > 0 && index.sessions.some((s) => s.id === index.activeSessionId)) {
+      return index;
+    }
+    const { index: created } = await mutateIndex(ownerUserId, workspaceId, (current) => current);
+    return created;
   }
 
   return {

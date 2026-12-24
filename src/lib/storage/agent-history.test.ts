@@ -241,6 +241,28 @@ describe("createAgentHistoryStore", () => {
     expect(again.opencode?.format).toBe("opencode");
   });
 
+  it("does not rewrite index.json on listSessions or getSession once sessions exist", async () => {
+    const created = await store.createSession("user-a", "ws-1", "Session A");
+    const indexObj = cos.objects.get(store.indexKey("user-a", "ws-1"));
+    expect(indexObj).toBeTruthy();
+
+    let putCalls = 0;
+    const origPut = cos.putObject;
+    cos.putObject = async (...args) => {
+      putCalls += 1;
+      return origPut(...args);
+    };
+
+    const listed = await store.listSessions("user-a", "ws-1");
+    expect(listed.sessions.some((s) => s.id === created.session.id)).toBe(true);
+    await store.getSession("user-a", "ws-1", created.session.id);
+    const peeked = await store.peekSessions("user-a", "ws-1");
+    expect(peeked.some((s) => s.id === created.session.id)).toBe(true);
+
+    expect(putCalls).toBe(0);
+    expect(cos.objects.get(store.indexKey("user-a", "ws-1"))?.etag).toBe(indexObj!.etag);
+  });
+
   it("rejects ids that would escape the owner prefix", async () => {
     await expect(store.listSessions("../other", "ws-1")).rejects.toThrow(/Invalid owner/);
     await expect(store.getSession("user-a", "ws-1", "sess/../x")).rejects.toThrow(/Invalid session/);

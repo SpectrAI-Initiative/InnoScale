@@ -267,7 +267,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
             listSessions: async (workspaceId) => {
               const workspace = await access.findOwnedWorkspace(input.auth, workspaceId);
               if (!workspace) return [];
-              return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
+              return historyStore.peekSessions(history.historyOwnerId(workspace), workspaceId);
             },
           });
           const bySession = new Map(live.map((record) => [record.sessionId, record]));
@@ -385,7 +385,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
             listSessions: async (workspaceId) => {
               const workspace = await access.findOwnedWorkspace(authContext, workspaceId);
               if (!workspace) return [];
-              return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
+              return historyStore.peekSessions(history.historyOwnerId(workspace), workspaceId);
             },
           })
       : undefined,

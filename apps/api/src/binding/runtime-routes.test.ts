@@ -17,8 +17,8 @@ const fixture = JSON.parse(
 ) as {
   gateway: { sessionHeader: string };
   config: unknown;
-  cold: unknown;
-  ready: unknown;
+  cold: Record<string, unknown>;
+  ready: Record<string, unknown>;
   refusals: Record<
     "unauthorized" | "forbidden" | "historyUnavailable" | "runtimeUnavailable" | "billing" | "quota",
     { status: number; body: Record<string, unknown> }
