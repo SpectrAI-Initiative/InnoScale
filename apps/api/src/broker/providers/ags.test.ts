@@ -10,6 +10,7 @@ import { TencentApiError, tc3Authorization } from "./tencent-api";
 const config: AgsProviderConfig = {
   region: "ap-shanghai",
   toolName: "innoscale-runtime-daily",
+  controlPlane: "daily",
   domain: "ap-shanghai.tencentags.com",
   instanceTimeout: "24h",
   workspaceMount: "workspace",
@@ -72,7 +73,7 @@ describe("AgsSandboxProvider", () => {
       MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
     });
-    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id-daily", Value: "sbx_abc" });
     expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
     // Health checked with the instance Token, only after the instance was RUNNING.
     // TrafficToken is refused on a VPC tool's runtime port (401 AUTHENTICATION_FAILED).
@@ -459,6 +460,8 @@ describe("AgsSandboxProvider", () => {
     expect(() => provider.subPathFor("/research/../etc")).toThrow(SandboxConfigError);
   });
 
+  // The plain key predates per-control-plane namespacing; still read so a deploy
+  // does not lose track of instances an older build started.
   it("lists only instances it created and skips stopped ones", async () => {
     const { call } = fakeAgs({
       instances: [
@@ -469,6 +472,40 @@ describe("AgsSandboxProvider", () => {
     });
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
     await expect(provider.list()).resolves.toEqual([{ providerRef: "ins-a", sandboxId: "sbx_a", running: true }]);
+  });
+
+  it("leaves another control plane's instances out of the list, so reconcile cannot destroy them", async () => {
+    // pre, pre2, pre3 and prod share one Tencent account and DescribeSandboxInstanceList
+    // is account-wide; claiming a neighbour's instance makes reconcile() destroy it.
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxToolList") {
+        return { SandboxToolSet: [{ ToolId: "sdt-daily", ToolName: "innoscale-runtime-daily" }] };
+      }
+      if (action === "DescribeSandboxInstanceList") {
+        return {
+          InstanceSet: [
+            { InstanceId: "ins-mine", Status: "RUNNING", ToolId: "sdt-daily", Metadata: [{ Name: "innoscale-sandbox-id-daily", Value: "sbx_mine" }] },
+            { InstanceId: "ins-neighbour", Status: "RUNNING", ToolId: "sdt-pre2", Metadata: [{ Name: "innoscale-sandbox-id-pre2", Value: "sbx_theirs" }] },
+          ],
+        };
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+
+    await expect(provider.list()).resolves.toEqual([{ providerRef: "ins-mine", sandboxId: "sbx_mine", running: true }]);
+    const listed = call.mock.calls.find((c) => c[0] === "DescribeSandboxInstanceList")![1] as { ToolId?: string };
+    expect(listed.ToolId).toBe("sdt-daily");
+  });
+
+  it("marks new instances with a sandbox id key scoped to this control plane", async () => {
+    const { call } = fakeAgs();
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: vi.fn(async () => true), healthIntervalMs: 1 });
+
+    await provider.create(input());
+
+    const start = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as { Metadata: Array<{ Name: string; Value: string }> };
+    expect(start.Metadata.map((m) => m.Name)).not.toContain("innoscale-sandbox-id");
   });
 
   it("treats stopping a missing instance as done and pauses without memory", async () => {

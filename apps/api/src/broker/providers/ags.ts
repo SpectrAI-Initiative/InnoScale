@@ -30,6 +30,9 @@ export interface AgsProviderConfig {
   region: string;
   /** Sandbox tool (template) name for this environment. */
   toolName: string;
+  /** Which control plane owns the instances this provider manages. pre, pre2,
+   *  pre3 and prod share one Tencent account, so instances carry this name. */
+  controlPlane: string;
   /** Data-plane domain, default `{region}.tencentags.com`. */
   domain: string;
   /** AGS auto-stops an instance after this; the broker's idle TTL normally acts first. Max 24h. */
@@ -89,10 +92,23 @@ export interface AgsProviderOptions {
 interface AgsInstance {
   InstanceId: string;
   Status: string;
+  ToolId?: string;
+  ToolName?: string;
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
-const SANDBOX_ID_KEY = "innoscale-sandbox-id";
+/**
+ * Metadata key prefix for the broker's own sandbox id.
+ *
+ * The key carries the control-plane name because pre, pre2, pre3 and prod share
+ * one Tencent account and DescribeSandboxInstanceList is account-wide: with one
+ * shared key every control plane read another's instances as its own and
+ * destroyed them as orphans in reconcile(). Namespacing makes another control
+ * plane's instances read as "not ours" even to a build that predates this.
+ */
+const SANDBOX_ID_KEY_PREFIX = "innoscale-sandbox-id";
+/** Written before the namespacing above; still read, never written. */
+const LEGACY_SANDBOX_ID_KEY = SANDBOX_ID_KEY_PREFIX;
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -190,6 +206,8 @@ export class AgsSandboxProvider implements SandboxProvider {
   private readonly envdTokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly envdReady = new Set<string>();
   private readonly ports = new Map<string, number>();
+  /** undefined = not resolved yet, null = resolution failed or tool not found. */
+  private toolIdCache: string | null | undefined;
 
   constructor(options: AgsProviderOptions) {
     this.config = options.config;
@@ -224,6 +242,41 @@ export class AgsSandboxProvider implements SandboxProvider {
         error,
       );
     }
+  }
+
+  /** The metadata key this control plane writes and trusts. */
+  private get sandboxIdKey(): string {
+    return `${SANDBOX_ID_KEY_PREFIX}-${this.config.controlPlane}`;
+  }
+
+  /**
+   * DescribeSandboxInstanceList filters by ToolId, but the tool is configured by
+   * name, so resolve it once. A failure here is not fatal: list() then filters
+   * by ToolName on the records instead.
+   */
+  private async resolveToolId(): Promise<string | null> {
+    if (this.toolIdCache !== undefined) return this.toolIdCache;
+    try {
+      const page = await this.api<{ SandboxToolSet?: Array<{ ToolId?: string; ToolName?: string }> }>(
+        "DescribeSandboxToolList",
+        { Limit: 100 },
+      );
+      const hit = (page.SandboxToolSet ?? []).find((tool) => tool.ToolName === this.config.toolName);
+      this.toolIdCache = hit?.ToolId ?? null;
+    } catch {
+      this.toolIdCache = null;
+    }
+    return this.toolIdCache;
+  }
+
+  /**
+   * Reads this control plane's marker, falling back to the pre-namespacing key so
+   * instances created by an older build are still recognised. Safe because the
+   * caller has already restricted the list to this environment's own tool.
+   */
+  private readSandboxId(instance: AgsInstance): string | null {
+    const value = (name: string) => instance.Metadata?.find((m) => m.Name === name)?.Value || null;
+    return value(this.sandboxIdKey) ?? value(LEGACY_SANDBOX_ID_KEY);
   }
 
   private async api<T = Record<string, unknown>>(action: string, params: Record<string, unknown>): Promise<T> {
@@ -273,7 +326,7 @@ export class AgsSandboxProvider implements SandboxProvider {
           ? { MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }] }
           : {}),
         Metadata: [
-          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: this.sandboxIdKey, Value: input.sandboxId },
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -337,7 +390,7 @@ export class AgsSandboxProvider implements SandboxProvider {
             }
           : {}),
         Metadata: [
-          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          { Name: this.sandboxIdKey, Value: input.sandboxId },
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -521,16 +574,27 @@ export class AgsSandboxProvider implements SandboxProvider {
 
   async list(): Promise<LiveProviderInstance[]> {
     const out: LiveProviderInstance[] = [];
+    const toolId = await this.resolveToolId();
     let nextToken: string | undefined;
     do {
       const page = await this.api<{ InstanceSet?: AgsInstance[]; NextToken?: string }>("DescribeSandboxInstanceList", {
         MaxResults: 100,
+        // Without ToolId the list is account-wide, so a control plane sees the
+        // other environments' instances and reconcile() destroys them as orphans.
+        ...(toolId ? { ToolId: toolId } : {}),
         ...(nextToken ? { NextToken: nextToken } : {}),
       });
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
-        const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
-        // Instances without our metadata belong to someone else on the account; never touch them.
+        // Belt and braces: keep only this environment's own tool, whichever side filtered.
+        if (toolId) {
+          if (instance.ToolId && instance.ToolId !== toolId) continue;
+        } else if (instance.ToolName && instance.ToolName !== this.config.toolName) {
+          continue;
+        }
+        const sandboxId = this.readSandboxId(instance);
+        // Instances without our metadata belong to another control plane or
+        // another user of the account; never touch them.
         if (!sandboxId) continue;
         out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
       }
