@@ -7,6 +7,7 @@ import {
   type AgentRuntimeApi,
 } from "@/api/opencode-runtime";
 import type { GatewaySignal } from "./gateway-watch";
+import { useHostOverview } from "./host-overview-context";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
 import {
@@ -19,6 +20,8 @@ import {
 } from "./runtime-reducer";
 
 const ELAPSED_TICK_MS = 500;
+/** How often a queued conversation re-reads the host overview while waiting for a slot. */
+const SLOT_WAIT_POLL_MS = 3_000;
 /** How often the runtime is re-checked while the official App is mounted. */
 export const RUNTIME_MONITOR_MS = 10_000;
 
@@ -55,6 +58,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   stateRef.current = state;
   const busy = isRuntimeBusy(state.status);
   const mounted = isRuntimeMounted(state.status);
+  const hosts = useHostOverview();
 
   // Re-render twice a second while preparing, so the elapsed hint advances.
   useEffect(() => {
@@ -178,17 +182,66 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
       );
   }, [runtimeApi, workspaceId, sessionId]);
 
-  // 新建/打开会话若被判定为 cold（无运行中沙箱），自动启动沙箱进入对话，
-  // 不再让用户手动点「启动沙箱并继续对话」。每个 session 只自动触发一次，
-  // 之后即便启动失败也不重复，避免死循环；用户仍可用卡片上的按钮手动重试。
-  const autoContinuedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (state.status !== "cold") return;
-    const key = `${workspaceId}:${sessionId}`;
-    if (autoContinuedRef.current === key) return;
-    autoContinuedRef.current = key;
+  // A cold conversation is never started just because it was opened: that
+  // used to wake a sleeping host (and yield another conversation's slot) on
+  // every click in the rail. The history is shown with a working composer;
+  // the host starts or wakes when the user sends a message (`sendFromCold`)
+  // or presses 唤醒 (`continueSession`).
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const pendingPromptRef = useRef<string | null>(null);
+  pendingPromptRef.current = pendingPrompt;
+  const sendFromCold = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setColdDraft(null);
+    setPendingPrompt(trimmed);
     continueSession();
-  }, [state.status, workspaceId, sessionId, continueSession]);
+  }, [continueSession]);
+  /** The chat posted the carried-over message; it must not be sent twice. */
+  const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
+  // Back in the cold view with a message still unsent (the host could not
+  // start): it returns to the composer instead of being sent later by surprise.
+  const [coldDraft, setColdDraft] = useState<string | null>(null);
+  useEffect(() => {
+    if (state.status !== "cold" || !pendingPromptRef.current) return;
+    setColdDraft(pendingPromptRef.current);
+    setPendingPrompt(null);
+  }, [state.status]);
+
+  // "排队等待空位": after a quota refusal the user may wait instead of releasing
+  // another conversation. The shared host overview is polled; the moment a
+  // slot is free (a host finished its turn and became idle, or one was
+  // released), `continue` runs again by itself.
+  const [waitingForSlot, setWaitingForSlot] = useState(false);
+  // Only an overview read after the user chose to wait may release the queue.
+  const waitFromVersion = useRef(0);
+  const waitForSlot = useCallback(() => {
+    waitFromVersion.current = hosts.version;
+    setWaitingForSlot(true);
+  }, [hosts.version]);
+  const cancelWaitForSlot = useCallback(() => setWaitingForSlot(false), []);
+  const hostsRefresh = hosts.refresh;
+  useEffect(() => {
+    if (!waitingForSlot) return;
+    if (state.status !== "quota_exceeded") {
+      setWaitingForSlot(false);
+      return;
+    }
+    const timer = setInterval(() => void hostsRefresh(), SLOT_WAIT_POLL_MS);
+    void hostsRefresh();
+    return () => clearInterval(timer);
+  }, [waitingForSlot, state.status, hostsRefresh]);
+  const slotFree = !hosts.supported || (hosts.slotAvailableFor(sessionId) && hosts.version > waitFromVersion.current);
+  useEffect(() => {
+    if (!waitingForSlot || state.status !== "quota_exceeded" || !slotFree) return;
+    setWaitingForSlot(false);
+    continueSession();
+  }, [waitingForSlot, state.status, slotFree, continueSession]);
+
+  // Keep the rail dots and the capsule in step with what this conversation just did.
+  useEffect(() => {
+    if (state.status === "ready" || state.status === "cold" || state.status === "quota_exceeded") void hostsRefresh();
+  }, [state.status, hostsRefresh]);
 
   const retry = useCallback(() => {
     continueController.current?.abort();
@@ -232,6 +285,13 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
     elapsedMs,
     pinMismatch: isOpenCodePinMismatch(state),
     continueSession,
+    sendFromCold,
+    pendingPrompt,
+    consumePendingPrompt,
+    coldDraft,
+    waitingForSlot,
+    waitForSlot,
+    cancelWaitForSlot,
     retry,
     checkNow: check,
     onGatewaySignal,

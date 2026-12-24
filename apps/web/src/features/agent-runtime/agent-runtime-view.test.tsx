@@ -283,8 +283,20 @@ describe("AgentRuntimeView in opencode mode", () => {
     await screen.findByTestId("opencode-slot");
   });
 
+  it("names a quota refusal as busy hosts and retries with continue, not open", async () => {
+    const api = runtimeApi({
+      open: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
+      continue: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
+    });
+    renderView({ api });
+
+    expect(await screen.findByText("2 台主机都在忙")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "排队等待空位" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(api.continue).toHaveBeenCalledTimes(1));
+  });
+
   it.each([
-    ["quota_exceeded", "已达到并发上限"],
     ["forbidden", "无权访问这个会话的运行环境"],
     ["not_found", "控制面的 Agent 运行时接口尚未就绪"],
     ["timeout", "等待沙箱就绪超时"],

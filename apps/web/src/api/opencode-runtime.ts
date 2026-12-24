@@ -1,5 +1,6 @@
 import { resolveSafeRedirectPath } from "@/lib/auth/redirect-policy";
 import { ApiError, apiRequest } from "./http";
+import { parseHostState, type HostState } from "./sandbox-hosts";
 
 /**
  * contract(xinping-liu): control-plane endpoints for the per-session runtime,
@@ -48,9 +49,25 @@ export interface AgentBillingInfo {
 }
 
 /** contract(xinping-liu): who holds the sandboxes when the quota is hit. Rides on a 429 refusal. */
+export interface AgentQuotaHolder {
+  productSessionId: string;
+  name: string;
+  /** Present when the control plane says what the holder is doing. */
+  workspaceId?: string;
+  state?: HostState;
+  lastActiveAt?: string | null;
+  readyAt?: string | null;
+}
+
 export interface AgentQuotaInfo {
   limit: number;
-  active: Array<{ productSessionId: string; name: string }>;
+  active: AgentQuotaHolder[];
+}
+
+/** The session's host as the user sees it (启动中 / 运行中 / 待命中 / 已休眠 / none). */
+export interface AgentRuntimeHost {
+  state: HostState;
+  lastActiveAt: string | null;
 }
 
 export interface AgentRuntimeInfo {
@@ -69,6 +86,8 @@ export interface AgentRuntimeInfo {
   error: string | null;
   /** Billing state of the account, when the control plane reports it. */
   billing: AgentBillingInfo | null;
+  /** Host state, when the control plane has a broker. A cold answer with `sleeping` means "send to wake". */
+  host?: AgentRuntimeHost;
 }
 
 export type AgentRuntimeIntent = "open" | "continue";
@@ -173,9 +192,22 @@ export function parseAgentQuotaInfo(value: unknown): AgentQuotaInfo | null {
     active: quota.active.flatMap((item) => {
       const entry = record(item);
       const productSessionId = text(entry.productSessionId);
-      return productSessionId ? [{ productSessionId, name: text(entry.name) ?? productSessionId }] : [];
+      if (!productSessionId) return [];
+      const state = parseHostState(entry.state);
+      const holder: AgentQuotaHolder = { productSessionId, name: text(entry.name) ?? productSessionId };
+      if (text(entry.workspaceId)) holder.workspaceId = text(entry.workspaceId)!;
+      if (state) holder.state = state;
+      if ("lastActiveAt" in entry) holder.lastActiveAt = timestamp(entry.lastActiveAt);
+      if ("readyAt" in entry) holder.readyAt = timestamp(entry.readyAt);
+      return [holder];
     }),
   };
+}
+
+function parseRuntimeHost(value: unknown): AgentRuntimeHost | null {
+  const host = record(value);
+  const state = parseHostState(host.state);
+  return state ? { state, lastActiveAt: timestamp(host.lastActiveAt) } : null;
 }
 
 /** Accepts only a well-formed AgentRuntimeInfo; anything else is a contract break, not a state. */
@@ -189,6 +221,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
   if (!gatewayBaseUrl.startsWith("/") || gatewayBaseUrl.startsWith("//") || gatewayBaseUrl.includes("\\")) {
     throw new AgentRuntimeError("failed", `Runtime response has a non-same-origin gateway URL (${path})`, 200, path);
   }
+  const host = parseRuntimeHost(entry.host);
   return {
     productSessionId: text(entry.productSessionId) ?? "",
     opencodeSessionId: text(entry.opencodeSessionId),
@@ -198,6 +231,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     progress: text(entry.progress),
     error: text(entry.error),
     billing: parseAgentBillingInfo(entry.billing),
+    ...(host ? { host } : {}),
   };
 }
 

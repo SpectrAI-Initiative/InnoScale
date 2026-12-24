@@ -154,6 +154,36 @@ interface OpencodeChatProps {
   onExecutingChange?: (executing: boolean) => void;
   /** Lets the shell stop this turn before leaving the dialogue. */
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  /** A message typed in the cold view; sent once as soon as the chat is ready. */
+  initialPrompt?: string | null;
+  /** Called when `initialPrompt` has been handed to the runtime. */
+  onInitialPromptConsumed?: () => void;
+}
+
+/** What the user reads when the Gateway refuses a prompt. */
+function promptRefusalText(status: number, raw: string, zh: boolean): string {
+  let code = "";
+  let message = "";
+  try {
+    const parsed = JSON.parse(raw) as { code?: unknown; error?: unknown };
+    if (typeof parsed.code === "string") code = parsed.code;
+    if (typeof parsed.error === "string") message = parsed.error;
+  } catch {
+    message = raw.trim();
+  }
+  if (code === "sandbox_paused") {
+    return zh ? "主机已休眠，消息已退回输入框。再次发送即可唤醒并继续。" : "The host is asleep; your message is back in the box. Send again to wake it.";
+  }
+  if (code === "sandbox_stopped") {
+    return zh ? "主机已释放，消息已退回输入框。再次发送会重新启动主机。" : "The host was released; your message is back in the box. Send again to start it.";
+  }
+  if (code === "sandbox_starting") {
+    return zh ? "主机还在启动，请稍后再发送。" : "The host is still starting; try again in a moment.";
+  }
+  if (status === 502 || status === 503) {
+    return zh ? "主机暂时无法连接，正在刷新状态，消息已退回输入框。" : "The host cannot be reached right now; your message is back in the box.";
+  }
+  return (message || `HTTP ${status}`).slice(0, 200);
 }
 
 const POLL_MS = 2000;
@@ -1304,7 +1334,7 @@ function SkillParamDialog({
   );
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: OpencodeChatProps) {
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -1353,6 +1383,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const [mode, setMode] = useState("智能体");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [steerConfirm, setSteerConfirm] = useState(false);
+  // Follow-ups typed while a turn runs and chosen to "排队" instead of being
+  // injected now. They go out one by one as each turn settles. A user Stop
+  // holds the queue so it does not fire into a direction they just abandoned.
+  const [queued, setQueued] = useState<string[]>([]);
+  const [queueHeld, setQueueHeld] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const [paramSkill, setParamSkill] = useState<Skill | null>(null);
   const { skills } = useSkills(workspaceId || null);
@@ -1861,9 +1896,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [viewMessages, settledCredits]);
   const viewLast = finalMessages[finalMessages.length - 1];
 
-  const send = useCallback(async (opts?: { confirmedSteer?: boolean }) => {
-    const value = input.trim();
-    const hasImages = attachments.length > 0;
+  const send = useCallback(async (opts?: { confirmedSteer?: boolean; overrideText?: string }) => {
+    const fromComposer = opts?.overrideText === undefined;
+    const value = (opts?.overrideText ?? input).trim();
+    const sentAttachments = fromComposer ? attachments : [];
+    const hasImages = sentAttachments.length > 0;
     if (!value && !hasImages) return;
     // If an answer is still streaming, ask for a second confirmation (WorkBuddy
     // style) before injecting a follow-up. OpenCode delivers it as `steer`.
@@ -1872,9 +1909,17 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       return;
     }
     setSteerConfirm(false);
-    setInput("");
-    setAttachments([]);
+    setQueueHeld(false);
+    if (fromComposer) {
+      setInput("");
+      setAttachments([]);
+    }
     setNotice(null);
+    // A refused post gives the text back instead of losing it.
+    const restoreComposer = () => {
+      if (value) setInput((current) => current || value);
+      if (hasImages) setAttachments((current) => (current.length > 0 ? current : sentAttachments));
+    };
     const posting = !busy;
     if (posting) setBusy(true);
     const stamp = Date.now();
@@ -1885,7 +1930,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       blocks: value ? [{ id: `local-${stamp}-p`, type: "text", text: value }] : [],
       error: null,
       time: stamp,
-      attachments: hasImages ? attachments : undefined,
+      attachments: hasImages ? sentAttachments : undefined,
     };
     setMessages((current) => appendLocal(current, placeholder));
     // Open the thinking state NOW, before the POST round-trip, so the reply
@@ -1904,7 +1949,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     if (hasImages) {
       // Verified against opencode v2.1.4: files[].uri accepts a data URL and the
       // relay decodes it. Raw base64 is also accepted; data URL renders inline.
-      body.files = attachments.map((a) => ({ uri: a.uri, mime: a.mime, name: a.name }));
+      body.files = sentAttachments.map((a) => ({ uri: a.uri, mime: a.mime, name: a.name }));
     }
     try {
       const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/prompt`, {
@@ -1919,10 +1964,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       });
       if (!response.ok) {
         const errText = await response.text().catch(() => "");
-        setNotice(errText.slice(0, 200) || `HTTP ${response.status}`);
+        setNotice(promptRefusalText(response.status, errText, zh));
         setMessages((current) => current.filter((m) => m.id !== placeholder.id));
         turnActiveRef.current = false;
         setTurnActive(false);
+        restoreComposer();
         try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
       } else {
         // Keep the optimistic user bubble on screen until the poll's real
@@ -1941,11 +1987,39 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       setMessages((current) => current.filter((m) => m.id !== placeholder.id));
       turnActiveRef.current = false;
       setTurnActive(false);
+      restoreComposer();
       try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
     } finally {
       if (posting) setBusy(false);
     }
   }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt]);
+
+  // A message carried over from the cold view (typed while the host was
+  // asleep or off) goes out once, as soon as the transcript is loaded.
+  const initialSentRef = useRef(false);
+  useEffect(() => {
+    const text = initialPrompt?.trim();
+    if (!text || initialSentRef.current || !loaded) return;
+    initialSentRef.current = true;
+    onInitialPromptConsumed?.();
+    void send({ overrideText: text, confirmedSteer: true });
+  }, [initialPrompt, loaded, send, onInitialPromptConsumed]);
+
+  // Queued follow-ups: send the next one when the current turn has settled.
+  useEffect(() => {
+    if (streaming || busy || queueHeld || queued.length === 0 || !loaded) return;
+    const [next, ...rest] = queued;
+    setQueued(rest);
+    void send({ overrideText: next, confirmedSteer: true });
+  }, [streaming, busy, queueHeld, queued, loaded, send]);
+
+  const queueCurrentInput = useCallback(() => {
+    const value = input.trim();
+    if (!value) return;
+    setQueued((current) => [...current, value]);
+    setInput("");
+    setSteerConfirm(false);
+  }, [input]);
 
   // Stop the in-flight answer. OpenCode v2.1.4 exposes this as
   // POST /api/session/{id}/interrupt (verified: 200 {"interrupted":...}; the
@@ -1963,6 +2037,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     stoppingRef.current = true;
     const turn = turnStartRef.current || Date.now();
     setSteerConfirm(false);
+    setQueueHeld(true);
 
     // 1) 立即本地停止：先把 UI 从「思考中」切走，不等待任何网络往返。
     liveAbortRef.current?.abort();
@@ -2101,21 +2176,51 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       </div>
 
       {!awaitingHistory && <div className="oc-chat-composer">
+        {queued.length > 0 && (
+          <div className="oc-chat-queue" data-testid="oc-queue">
+            {queued.map((text, index) => (
+              <div className="oc-chat-queue-item" key={`${index}-${text}`} data-testid="oc-queue-item">
+                <span className="tag">{zh ? `排队 ${index + 1}` : `Queued ${index + 1}`}</span>
+                <span className="txt" title={text}>{text}</span>
+                <button type="button" onClick={() => { setInput(text); setQueued((current) => current.filter((_, i) => i !== index)); textareaRef.current?.focus(); }}>
+                  {zh ? "编辑" : "Edit"}
+                </button>
+                <button type="button" onClick={() => setQueued((current) => current.filter((_, i) => i !== index))} aria-label={zh ? "撤回" : "Remove"}>
+                  {zh ? "撤回" : "Remove"}
+                </button>
+              </div>
+            ))}
+            {queueHeld && !streaming && (
+              <div className="oc-chat-queue-item">
+                <span className="txt">{zh ? "已停止生成，排队的消息暂不发送" : "Stopped; queued messages are on hold"}</span>
+                <button type="button" data-testid="oc-queue-resume" onClick={() => setQueueHeld(false)}>{zh ? "发送下一条" : "Send next"}</button>
+              </div>
+            )}
+          </div>
+        )}
         {steerConfirm && (
-          <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"}>
+          <div className="oc-chat-steer-confirm" role="dialog" aria-label={zh ? "补充提问" : "Follow-up"} data-testid="oc-steer-confirm">
             <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
             <span className="oc-chat-steer-text">
-              {zh ? "当前回答还在进行中，要插入这条补充提问吗？" : "The answer is still streaming. Insert this follow-up?"}
+              {zh
+                ? "当前任务还在进行中：「修正」会立即插入并调整方向，「排队」会在本轮结束后自动发送"
+                : "A task is still running: Steer inserts this now; Queue sends it when this turn ends"}
             </span>
             <button type="button" className="oc-chat-steer-btn ghost" onClick={() => setSteerConfirm(false)}>
               {zh ? "取消" : "Cancel"}
             </button>
+            {attachments.length === 0 && (
+              <button type="button" className="oc-chat-steer-btn ghost" data-testid="oc-steer-queue" onClick={queueCurrentInput}>
+                {zh ? "排队" : "Queue"}
+              </button>
+            )}
             <button
               type="button"
               className="oc-chat-steer-btn primary"
+              data-testid="oc-steer-submit"
               onClick={() => void send({ confirmedSteer: true })}
             >
-              {zh ? "插入提问" : "Insert"}
+              {zh ? "修正" : "Steer"}
             </button>
           </div>
         )}
@@ -2389,6 +2494,174 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           />
         )}
       </div>}
+    </div>
+  );
+}
+
+interface ColdHistoryViewProps {
+  workspaceId: string;
+  sessionId: string;
+  locale: "zh" | "en";
+  /** What the host of this conversation is doing (sleeping / none). */
+  hostState: "sleeping" | "none" | "starting" | "running" | "idle";
+  /** A message the user typed and that is waiting for the host (restored into the box). */
+  draft?: string | null;
+  /** Start or wake the host and send `text` once it is ready. */
+  onSend: (text: string) => void;
+  /** Start or wake the host without sending anything. */
+  onWake: () => void;
+  onOpenPreview?: (path: string) => void;
+}
+
+/**
+ * A conversation whose host is asleep or off. The COS history is shown right
+ * away and the composer stays usable: sending a message is what wakes (or
+ * starts) the host, and the message goes out by itself once it is ready. No
+ * host is touched just because the conversation was opened, so browsing old
+ * conversations never takes a slot from one that is running.
+ */
+export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, draft, onSend, onWake, onOpenPreview }: ColdHistoryViewProps) {
+  const activeLocale = useLocale();
+  const zh = (activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale) === "zh";
+  const loadKey = `${workspaceId}:${sessionId}`;
+  const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[] } | null>(null);
+  const [text, setText] = useState(draft ?? "");
+  // A message that could not be sent comes back into the box (adjusting state
+  // while rendering, the React-recommended alternative to an effect).
+  const [seenDraft, setSeenDraft] = useState(draft ?? null);
+  if ((draft ?? null) !== seenDraft) {
+    setSeenDraft(draft ?? null);
+    if (draft && !text) setText(draft);
+  }
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAgentSessionDetail(workspaceId, sessionId)
+      .then((detail) => {
+        if (cancelled) return;
+        const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
+        const normalized = asArray(raw)
+          .map(normalizeMessage)
+          .filter((m): m is ChatMessage => m !== null)
+          .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
+        setLoaded({ key: loadKey, messages: mergeTurns(toDisplayOrder(normalized)) });
+      })
+      .catch(() => {
+        if (!cancelled) setLoaded({ key: loadKey, messages: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, sessionId, loadKey]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [loaded]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [text]);
+
+  const messages = loaded?.key === loadKey ? loaded.messages : [];
+  const resolved = loaded?.key === loadKey;
+  const asleep = hostState === "sleeping";
+  const submit = () => {
+    const value = text.trim();
+    if (!value) return;
+    setText("");
+    onSend(value);
+  };
+
+  return (
+    <div className={`oc-chat${resolved && messages.length === 0 ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
+      <div className="oc-chat-scroll" ref={scrollRef}>
+        <div className="oc-chat-inner">
+          {!resolved ? (
+            <div className="oc-chat-history-wait" role="status" aria-live="polite">
+              <p className="text-sm text-muted-foreground">{zh ? "正在打开这段对话…" : "Opening this conversation…"}</p>
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="oc-chat-empty">
+              <div className="oc-chat-empty-heading">
+                <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
+                <h2>{zh ? "今天想推进哪项研究？" : "What research would you like to advance today?"}</h2>
+              </div>
+              <p>{zh ? "发送第一个问题时会自动为这段对话启动主机。" : "A host starts for this conversation when you send the first question."}</p>
+            </div>
+          ) : (
+            <div className="oc-chat-thread">
+              {messages.map((message) => (
+                <MessageBubble
+                  key={message.id}
+                  message={message}
+                  streaming={false}
+                  zh={zh}
+                  onOpenPreview={onOpenPreview}
+                  onPrompt={(value) => { setText(value); textareaRef.current?.focus(); }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="oc-chat-composer">
+        <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
+          <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
+          <span className="oc-chat-steer-text">
+            {asleep
+              ? (zh ? "主机已休眠（不占名额）。直接发送消息即可唤醒并继续，现场与文件都在。" : "The host is asleep (holds no slot). Send a message to wake it and continue.")
+              : (zh ? "对话与文件都已保存。发送消息时会自动启动主机。" : "History and files are saved. A host starts when you send a message.")}
+          </span>
+          {messages.length > 0 && (
+            <button type="button" className="oc-chat-steer-btn ghost" data-testid="cold-wake-btn" onClick={onWake}>
+              {asleep ? (zh ? "仅唤醒" : "Wake only") : (zh ? "仅启动" : "Start only")}
+            </button>
+          )}
+        </div>
+        <form
+          className="oc-chat-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          <textarea
+            ref={textareaRef}
+            data-testid="cold-composer-input"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+            placeholder={asleep ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host") : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")}
+            rows={1}
+            aria-label={zh ? "输入消息" : "Message"}
+          />
+          <div className="oc-chat-tools">
+            <div className="oc-chat-tools-right">
+              <button
+                type="submit"
+                className="oc-chat-send"
+                data-testid="cold-send-btn"
+                disabled={!text.trim()}
+                title={zh ? "发送" : "Send"}
+                aria-label={zh ? "发送" : "Send"}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

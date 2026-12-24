@@ -10,7 +10,9 @@ import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bri
 import { ConnectionBanner } from "./connection-banner";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { OpenCodeSlot } from "./open-code-slot";
-import { OpencodeChat } from "./opencode-chat/opencode-chat";
+import { ColdHistoryView, OpencodeChat } from "./opencode-chat/opencode-chat";
+import { HostStrip } from "./host-strip";
+import { useHostOverview } from "./host-overview-context";
 import { appManifestUrl } from "./opencode/load-opencode-app";
 import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtime-reducer";
 import { QuotaCard } from "./quota-card";
@@ -49,6 +51,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
+  const hosts = useHostOverview();
   const location = useLocation();
   const { resolvedTheme } = useTheme();
   const activeLocale = useLocale();
@@ -69,6 +72,13 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   const runtimePin = runtime.info?.runtimePin ?? null;
   const appPin = runtime.appPin;
   const gatewayUrl = runtime.info?.gatewayBaseUrl ?? config.opencodeGatewayBaseUrl;
+  const zh = locale === "zh";
+  // Host state as the control plane last said for this conversation; the shared overview refines it.
+  const answeredHost = runtime.info?.host?.state ?? null;
+  const coldHost = hosts.hostOf(sessionId)?.state ?? answeredHost ?? "none";
+  const pendingNote = runtime.pendingPrompt
+    ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
+    : undefined;
 
   let content: ReactNode;
   if (runtime.pinMismatch) {
@@ -92,8 +102,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
           <RuntimeStatePanel
             kind="busy"
             scene="host"
-            title={t("startingTitle")}
-            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
+            title={coldHost === "sleeping" ? (zh ? "正在唤醒主机" : "Waking the host") : t("startingTitle")}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : pendingNote}
           />
         );
         break;
@@ -103,7 +113,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             kind="busy"
             scene="host"
             title={t("restoringTitle")}
-            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : pendingNote}
             progress={runtime.progress}
             elapsedSeconds={elapsedSeconds}
           />
@@ -129,6 +139,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}
             onBindStop={onBindStop}
+            initialPrompt={runtime.pendingPrompt}
+            onInitialPromptConsumed={runtime.consumePendingPrompt}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
@@ -147,20 +159,35 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         );
         break;
       case "cold":
+        // History first, composer always usable: sending is what wakes or
+        // starts the host. Opening never touches a host.
         content = (
-          <RuntimeStatePanel
-            kind="notice"
-            title={t("coldTitle")}
-            body={t(runtime.interrupted ? "coldInterruptedBody" : "coldBody")}
-            action={{
-              label: t(runtime.interrupted ? "coldRestoreAction" : "coldAction"),
-              onClick: runtime.continueSession,
-            }}
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            locale={locale}
+            hostState={coldHost}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
           />
         );
         break;
       case "quota_exceeded":
-        content = <QuotaCard quota={runtime.quota} interrupted={runtime.interrupted} onSelectSession={onSelectSession} onRetry={runtime.retry} />;
+        content = (
+          <QuotaCard
+            quota={runtime.quota}
+            interrupted={runtime.interrupted}
+            onSelectSession={onSelectSession}
+            onRetry={runtime.continueSession}
+            onWait={runtime.waitForSlot}
+            onCancelWait={runtime.cancelWaitForSlot}
+            waiting={runtime.waitingForSlot}
+            pendingPrompt={runtime.pendingPrompt}
+          />
+        );
         break;
       case "billing_rejected":
         content = <BillingCard billing={runtime.billing} interrupted={runtime.interrupted} workspaceId={workspaceId} onRetry={runtime.continueSession} />;
@@ -258,6 +285,15 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
       {banner && <ConnectionBanner reason={banner} />}
+      {(runtime.status === "ready" || runtime.status === "cold") && (
+        <HostStrip
+          productSessionId={sessionId}
+          fallbackState={runtime.status === "ready" ? (answeredHost ?? "idle") : coldHost}
+          onSleep={() => {
+            void hosts.sleep(sessionId).then(() => runtime.checkNow()).catch(() => undefined);
+          }}
+        />
+      )}
       {content}
       {runtime.mounted && runtime.gatewayFailures >= GATEWAY_FAILURE_THRESHOLD && (
         <GatewayUnavailable

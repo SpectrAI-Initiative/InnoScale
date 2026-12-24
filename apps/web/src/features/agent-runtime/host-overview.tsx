@@ -1,0 +1,118 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ApiError } from "@/api/http";
+import {
+  fetchHostOverview,
+  releaseHost,
+  sleepHost,
+  slotAvailableFor,
+  type HostOverview,
+} from "@/api/sandbox-hosts";
+import { HostOverviewContext, type HostOverviewValue } from "./host-overview-context";
+
+/**
+ * Provides the shared host overview (see host-overview-context.ts).
+ *
+ * Polls while the page is visible: fast while a host is starting or running
+ * (the states change on their own), slow otherwise, and at once on focus or
+ * after any action. A control plane without a broker answers 404: the store
+ * then reports `supported=false` and every host surface hides itself.
+ */
+const FAST_POLL_MS = 3_000;
+const SLOW_POLL_MS = 12_000;
+
+interface HostOverviewProviderProps {
+  children: ReactNode;
+  /** Injected in tests. */
+  fetchOverview?: (signal?: AbortSignal) => Promise<HostOverview>;
+  sleepImpl?: (productSessionId: string) => Promise<void>;
+  releaseImpl?: (productSessionId: string) => Promise<void>;
+  /** Disable the timer (tests drive refresh by hand). */
+  poll?: boolean;
+}
+
+export function HostOverviewProvider({
+  children,
+  fetchOverview = fetchHostOverview,
+  sleepImpl = sleepHost,
+  releaseImpl = releaseHost,
+  poll = true,
+}: HostOverviewProviderProps) {
+  const [overview, setOverview] = useState<HostOverview | null>(null);
+  const [version, setVersion] = useState(0);
+  const [supported, setSupported] = useState(true);
+  const inflight = useRef<Promise<HostOverview | null> | null>(null);
+  const supportedRef = useRef(true);
+
+  const refresh = useCallback(async () => {
+    if (!supportedRef.current) return null;
+    if (inflight.current) return inflight.current;
+    const run = (async () => {
+      try {
+        const next = await fetchOverview();
+        setOverview(next);
+        setVersion((value) => value + 1);
+        return next;
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+          supportedRef.current = false;
+          setSupported(false);
+        }
+        return null;
+      } finally {
+        inflight.current = null;
+      }
+    })();
+    inflight.current = run;
+    return run;
+  }, [fetchOverview]);
+
+  const lively = overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false;
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!poll || !supported) return;
+    const tick = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void refresh();
+    };
+    const timer = window.setInterval(tick, lively ? FAST_POLL_MS : SLOW_POLL_MS);
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [poll, supported, lively, refresh]);
+
+  const value = useMemo<HostOverviewValue>(() => {
+    const byId = new Map((overview?.hosts ?? []).map((host) => [host.productSessionId, host]));
+    return {
+      supported,
+      overview,
+      version,
+      hostOf: (id) => byId.get(id) ?? null,
+      stateOf: (id) => byId.get(id)?.state ?? "none",
+      slotAvailableFor: (id) => (overview ? slotAvailableFor(overview, id) : true),
+      refresh,
+      sleep: async (id) => {
+        try {
+          await sleepImpl(id);
+        } finally {
+          await refresh();
+        }
+      },
+      release: async (id) => {
+        try {
+          await releaseImpl(id);
+        } finally {
+          await refresh();
+        }
+      },
+    };
+  }, [overview, version, supported, refresh, sleepImpl, releaseImpl]);
+
+  return <HostOverviewContext.Provider value={value}>{children}</HostOverviewContext.Provider>;
+}

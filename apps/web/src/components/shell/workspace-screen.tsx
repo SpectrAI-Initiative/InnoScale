@@ -11,6 +11,9 @@ import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, M
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
+import { HostOverviewProvider } from "@/features/agent-runtime/host-overview";
+import { useHostOverview } from "@/features/agent-runtime/host-overview-context";
+import { HostCapsule } from "@/features/agent-runtime/host-capsule";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
@@ -50,10 +53,21 @@ function ViewFallback() {
   return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loading")}</div>;
 }
 
-export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenProps) {
+export function WorkspaceScreen(props: WorkspaceScreenProps) {
+  // One host overview for the whole workspace shell: rail dots, the host
+  // capsule, the conversation strip and the quota card all read it.
+  return (
+    <HostOverviewProvider>
+      <WorkspaceScreenInner {...props} />
+    </HostOverviewProvider>
+  );
+}
+
+function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProps) {
   const t = useTranslations("shell");
   const tHome = useTranslations("home");
   const router = useShellRouter();
+  const hosts = useHostOverview();
   const [searchParams] = useSearchParams();
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
   const { workspaces, mutate: mutateWorkspaces } = useWorkspaces();
@@ -129,6 +143,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     if (isAuthDisabled && scope) void seedDeepResearch(scope, workspace.id);
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
+  const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.id, session.name])), [sessions]);
 
   // The chat remounts on session / runtime changes; its `onFirstPrompt` callback
   // must read the freshest session list, not the render snapshot it captured.
@@ -301,6 +316,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         workspaces={workspaces}
         current={workspace}
         sessions={sessions}
+        hostStateOf={hosts.supported ? hosts.stateOf : undefined}
         activeSessionId={activeSession?.id ?? ""}
         researchSessions={researchSessions}
         activeResearchId={surface.researchSessionId}
@@ -450,6 +466,23 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             )}
             <span className="mtitle">{headerTitle}</span>
             <div className="tabs">
+              <HostCapsule
+                sessionNames={sessionNames}
+                currentSessionId={surface.view === "agent" ? (activeSession?.id ?? null) : null}
+                onOpenSession={(sessionId) => { void selectAgentSession(sessionId); }}
+                onOpenElsewhere={(host) => {
+                  if (host.workspaceId) router.push(`/workspace/${encodeURIComponent(host.workspaceId)}`);
+                }}
+                confirmRelease={(_host, name) =>
+                  confirm.ask({
+                    title: "释放正在运行的主机？",
+                    description: `「${name}」还在执行任务，释放会中断这一轮。对话记录与文件会保留。`,
+                    confirmLabel: "中断并释放",
+                    cancelLabel: tCommon("cancel"),
+                    tone: "destructive",
+                  }).then(Boolean)
+                }
+              />
               <button className={`pill${surface.view === "skills" ? " on" : ""}`} type="button" data-tip="技能库" onClick={() => showView("skills")}>
                 <Zap /><span>技能库</span>
               </button>
