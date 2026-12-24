@@ -239,7 +239,8 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       // read, and the image falls back to its built-in websearch without one.
       searchBaseUrl:
         config.WSA_SECRET_ID && config.WSA_SECRET_KEY
-          ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() || `http://api:${config.PORT}/search/v1`
+          ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() ||
+            controlPlaneRoute(config, process.env, "search/v1")
           : undefined,
       searchCredentialInUrl: config.SEARCH_ALLOW_URL_CREDENTIAL,
     });
@@ -587,6 +588,34 @@ export function sandboxWorkdir(provider: ProviderName, workdir = "/workspace"): 
  * (deploy/opencode/opencode.json) reads INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD,
  * the runtime image requires INNOSCALE_RELAY_API_KEY / OPENCODE_SERVER_PASSWORD.
  */
+/**
+ * Where the control plane serves `path`, for a sandbox that cannot resolve the
+ * compose service name.
+ *
+ * Relay, SCP and search are three routes of one api process on one origin. A
+ * deployment that said where its relay is has therefore already said where the
+ * other two are, and deriving them is what keeps a new environment from having
+ * to repeat the same host three times -- or from naming a host for one of them
+ * that is not serving the others. Each still takes an explicit override, for a
+ * deployment that really does split them.
+ */
+export function controlPlaneRoute(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  path: "search/v1" | "scp/v1",
+): string {
+  const fallback = `http://api:${config.PORT}/${path}`;
+  const relay = env.SANDBOX_RELAY_BASE_URL?.trim();
+  if (!relay) return fallback;
+  try {
+    return new URL(`/${path}`, relay).toString();
+  } catch {
+    // An unparseable relay address is the deployment's problem to fix, not
+    // ours to guess at: fall back rather than build a URL out of a typo.
+    return fallback;
+  }
+}
+
 export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   if (config.RELAY_KEY) {
@@ -600,7 +629,7 @@ export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = proce
   // INNOSCALE_RELAY_API_KEY it was already given.
   if (config.SCP_HUB_API_KEY) {
     out.INNOSCALE_SCP_BASE_URL =
-      env.SANDBOX_SCP_BASE_URL?.trim() || `http://api:${config.PORT}/scp/v1`;
+      env.SANDBOX_SCP_BASE_URL?.trim() || controlPlaneRoute(config, env, "scp/v1");
   }
   // The runtime image's entrypoint picks its default agent from this variable
   // and starts `bioeval`, which denies skills, when it is not sent. An image
