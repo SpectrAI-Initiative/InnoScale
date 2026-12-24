@@ -79,6 +79,9 @@ describe("classifyRuntimeError", () => {
   it("prefers the machine-readable code the server sends", () => {
     expect(classifyRuntimeError(new ApiError(403, "x", { code: "billing_rejected" }))).toBe("billing_rejected");
     expect(classifyRuntimeError(new ApiError(400, "x", { code: "quota_exceeded" }))).toBe("quota_exceeded");
+    expect(classifyRuntimeError(new ApiError(503, "x", { code: "sandbox_capacity" }))).toBe("quota_exceeded");
+    expect(classifyRuntimeError(new ApiError(503, "x", { code: "sandbox_quota_exceeded" }))).toBe("quota_exceeded");
+    expect(classifyRuntimeError(new ApiError(503, "x", { code: "failed" }))).toBe("failed");
   });
 
   it("treats a network failure or a timeout as such", () => {
@@ -247,8 +250,33 @@ describe("Billing and quota details", () => {
     expect(
       parseAgentQuotaInfo({ limit: 2, active: [{ productSessionId: "ses-a", name: "Agent 1" }, { name: "no id" }] }),
     ).toEqual({ limit: 2, active: [{ productSessionId: "ses-a", name: "Agent 1" }] });
+    expect(parseAgentQuotaInfo({ scope: "platform", limit: 4, activeCount: 4, active: [] })).toEqual({
+      scope: "platform",
+      limit: 4,
+      activeCount: 4,
+      active: [],
+    });
     expect(parseAgentQuotaInfo({ limit: 2 })).toBeNull();
     expect(parseAgentQuotaInfo(null)).toBeNull();
+  });
+
+  it("normalizes 503 sandbox_capacity into a platform quota refusal", () => {
+    const error = toRuntimeError(
+      new ApiError(503, "No sandbox capacity is available right now. Try again shortly.", {
+        code: "sandbox_capacity",
+        body: {
+          error: "No sandbox capacity is available right now. Try again shortly.",
+          code: "sandbox_capacity",
+          quota: { scope: "platform", limit: 4, activeCount: 4, active: [] },
+        },
+      }),
+      PATH,
+    );
+    expect(error).toMatchObject({
+      code: "quota_exceeded",
+      status: 503,
+      quota: { scope: "platform", limit: 4, activeCount: 4, active: [] },
+    });
   });
 
   it("attaches the details to the refusal the control plane sent", async () => {

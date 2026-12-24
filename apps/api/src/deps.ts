@@ -165,7 +165,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
-    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
       await Promise.all([
         import("./broker"),
         import("./broker/mysql-store"),
@@ -297,6 +297,27 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
                     };
                   }),
                 },
+              },
+            },
+          };
+        }
+        if (error instanceof SandboxCapacityError) {
+          return {
+            refusal: {
+              status: 503,
+              body: {
+                error: error.message,
+                code: "sandbox_capacity",
+                ...(error.limit !== undefined
+                  ? {
+                      quota: {
+                        scope: "platform",
+                        limit: error.limit,
+                        activeCount: error.active ?? error.limit,
+                        active: [],
+                      },
+                    }
+                  : {}),
               },
             },
           };

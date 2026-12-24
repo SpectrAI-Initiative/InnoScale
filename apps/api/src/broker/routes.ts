@@ -83,7 +83,11 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
           names = new Map();
         }
       }
-      return reply.send(presentOverview(records, options.broker.quotaLimit, names));
+      const platform =
+        typeof options.broker.platformCapacity === "function"
+          ? await options.broker.platformCapacity()
+          : undefined;
+      return reply.send(presentOverview(records, options.broker.quotaLimit, names, platform));
     } catch (error) {
       return sendSandboxError(reply, error);
     }

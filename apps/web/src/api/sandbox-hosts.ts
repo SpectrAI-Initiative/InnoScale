@@ -27,6 +27,8 @@ export interface HostOverview {
   limit: number;
   activeCount: number;
   hosts: HostView[];
+  /** Platform-wide active count and cap (aggregate numbers only). */
+  platform?: { limit: number; activeCount: number };
 }
 
 const HOST_STATES: readonly HostState[] = ["starting", "running", "idle", "sleeping", "none"];
@@ -59,7 +61,15 @@ export function parseHostOverview(value: unknown): HostOverview {
   });
   const limit = typeof body.limit === "number" && body.limit > 0 ? body.limit : 2;
   const activeCount = typeof body.activeCount === "number" ? body.activeCount : parsed.filter((h) => h.holdsSlot).length;
-  return { limit, activeCount, hosts: parsed };
+  const rawPlatform = (typeof body.platform === "object" && body.platform !== null ? body.platform : null) as Record<string, unknown> | null;
+  const platform =
+    rawPlatform && typeof rawPlatform.limit === "number" && rawPlatform.limit > 0
+      ? {
+          limit: rawPlatform.limit,
+          activeCount: typeof rawPlatform.activeCount === "number" ? rawPlatform.activeCount : rawPlatform.limit,
+        }
+      : undefined;
+  return { limit, activeCount, hosts: parsed, ...(platform ? { platform } : {}) };
 }
 
 export async function fetchHostOverview(signal?: AbortSignal): Promise<HostOverview> {
@@ -86,6 +96,9 @@ export async function releaseHost(productSessionId: string, force = true): Promi
 export function slotAvailableFor(overview: HostOverview, forSessionId: string): boolean {
   const own = overview.hosts.find((host) => host.productSessionId === forSessionId);
   if (own?.holdsSlot) return true;
+  if (overview.platform && overview.platform.activeCount >= overview.platform.limit) {
+    return false;
+  }
   if (overview.activeCount < overview.limit) return true;
   return overview.hosts.some((host) => host.state === "idle" && host.productSessionId !== forSessionId);
 }

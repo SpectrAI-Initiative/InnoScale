@@ -23,7 +23,11 @@ export class SandboxQuotaExceededError extends SandboxError {
 
 /** Platform-wide instance cap reached; not the user's fault. */
 export class SandboxCapacityError extends SandboxError {
-  constructor(message = "No sandbox capacity is available right now. Try again shortly.") {
+  constructor(
+    message = "No sandbox capacity is available right now. Try again shortly.",
+    readonly limit?: number,
+    readonly active?: number,
+  ) {
     super(message, "sandbox_capacity", 503);
   }
 }

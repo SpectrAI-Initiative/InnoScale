@@ -241,7 +241,7 @@ export class SandboxBroker {
           active: platformActive,
           maxInstances: this.config.maxInstances,
         });
-        throw new SandboxCapacityError();
+        throw new SandboxCapacityError(undefined, this.config.maxInstances, platformActive);
       }
       if (this.breaker.isOpen()) {
         const retryAfterSec = this.breaker.retryAfterSec();
@@ -310,7 +310,7 @@ export class SandboxBroker {
           maxInstances: this.config.maxInstances,
         });
         this.log.warn("platform sandbox cap reached", { active: platformActive });
-        throw new SandboxCapacityError();
+        throw new SandboxCapacityError(undefined, this.config.maxInstances, platformActive);
       }
       if (this.breaker.isOpen()) {
         const retryAfterSec = this.breaker.retryAfterSec();
@@ -1359,6 +1359,12 @@ export class SandboxBroker {
   /** Per-user active cap (creating + bound + busy). */
   get quotaLimit(): number {
     return this.config.maxPerUser;
+  }
+
+  /** Platform-wide active count and cap (aggregate numbers only; no tenant details). */
+  async platformCapacity(): Promise<{ activeCount: number; limit: number }> {
+    const activeCount = await this.store.countByStatus(ACTIVE_STATUSES);
+    return { activeCount, limit: this.config.maxInstances };
   }
 
   /** The session's live host record (any of creating/bound/busy/paused), or null. */

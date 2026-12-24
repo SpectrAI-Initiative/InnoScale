@@ -70,6 +70,8 @@ export interface HostOverview {
   activeCount: number;
   /** Every live host of the user (active + sleeping), newest activity first. */
   hosts: HostView[];
+  /** Platform-wide active count and cap (aggregate numbers only). */
+  platform?: { limit: number; activeCount: number };
 }
 
 const ORDER: Record<HostState, number> = { running: 0, starting: 1, idle: 2, sleeping: 3, none: 4 };
@@ -78,9 +80,15 @@ export function presentOverview(
   records: SandboxRecord[],
   limit: number,
   names: Map<string, string> = new Map(),
+  platform?: { limit: number; activeCount: number },
 ): HostOverview {
   const hosts = records
     .map((record) => presentHost(record, names.get(record.sessionId)))
     .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.lastActiveAt.localeCompare(a.lastActiveAt));
-  return { limit, activeCount: hosts.filter((host) => host.holdsSlot).length, hosts };
+  return {
+    limit,
+    activeCount: hosts.filter((host) => host.holdsSlot).length,
+    hosts,
+    ...(platform ? { platform } : {}),
+  };
 }

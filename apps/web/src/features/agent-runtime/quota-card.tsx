@@ -42,21 +42,37 @@ export function QuotaCard({ quota, interrupted, workspaceId, onSelectSession, on
   const [releasing, setReleasing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Prefer the live overview for each holder's state; fall back to the refusal's snapshot.
-  const holders: AgentQuotaHolder[] = (quota?.active ?? []).map((holder) => {
-    const live = hosts.hostOf(holder.productSessionId);
-    return live
-      ? {
-          ...holder,
-          workspaceId: live.workspaceId ?? holder.workspaceId,
-          state: live.state,
-          lastActiveAt: live.lastActiveAt,
-          readyAt: live.readyAt,
-        }
-      : holder;
-  });
+  const isPlatform = quota?.scope === "platform";
 
-  const limit = quota?.limit ?? 2;
+  // In platform capacity mode, never show other users' sessions; surface only the current
+  // account's own slot-holding hosts so the user can release one if desired.
+  const holders: AgentQuotaHolder[] = isPlatform
+    ? (hosts.overview?.hosts ?? [])
+        .filter((host) => host.holdsSlot)
+        .map((host) => ({
+          productSessionId: host.productSessionId,
+          name: host.name ?? host.productSessionId,
+          workspaceId: host.workspaceId,
+          state: host.state,
+          lastActiveAt: host.lastActiveAt,
+          readyAt: host.readyAt,
+        }))
+    : (quota?.active ?? []).map((holder) => {
+        const live = hosts.hostOf(holder.productSessionId);
+        return live
+          ? {
+              ...holder,
+              workspaceId: live.workspaceId ?? holder.workspaceId,
+              state: live.state,
+              lastActiveAt: live.lastActiveAt,
+              readyAt: live.readyAt,
+            }
+          : holder;
+      });
+
+  const limit = quota?.limit ?? hosts.overview?.limit ?? 2;
+  const platformLimit = (quota?.limit && quota.limit > 0 ? quota.limit : hosts.overview?.platform?.limit) ?? null;
+  const platformActive = hosts.overview?.platform?.activeCount ?? quota?.activeCount ?? platformLimit;
 
   const releaseAndContinue = async (holder: AgentQuotaHolder) => {
     setReleasing(holder.productSessionId);
@@ -75,13 +91,21 @@ export function QuotaCard({ quota, interrupted, workspaceId, onSelectSession, on
     queuePosition && queuePosition.total > 1
       ? (zh ? `（第 ${queuePosition.position}/${queuePosition.total} 位）` : ` (#${queuePosition.position} of ${queuePosition.total})`)
       : "";
-  const summary = waiting
-    ? (zh
-        ? `当前 ${limit} 台主机都在忙，已自动排队${queueBadge}，空闲后将${queueBadge ? "按顺序" : "自动"}开始${pendingPrompt ? "并发送消息" : ""}`
-        : `All ${limit} hosts are busy — queued${queueBadge}, will start ${queueBadge ? "in order " : ""}when one frees up${pendingPrompt ? " and send your message" : ""}`)
-    : (zh
-        ? `${interrupted ? "当前对话已暂停，" : ""}当前 ${limit} 台主机都在忙`
-        : `${interrupted ? "Conversation paused — " : ""}All ${limit} hosts are busy`);
+  const summary = isPlatform
+    ? (waiting
+        ? (zh
+            ? `${platformLimit ? `当前平台并发主机已达上限（${platformActive ?? platformLimit}/${platformLimit}）` : "当前平台并发主机已达上限"}，已自动排队${queueBadge}，有空闲名额后将${queueBadge ? "按顺序" : "自动"}开始${pendingPrompt ? "并发送消息" : ""}`
+            : `Platform capacity reached${platformLimit ? ` (${platformActive ?? platformLimit}/${platformLimit} active hosts)` : ""} — queued${queueBadge}, will start ${queueBadge ? "in order " : ""}when a slot opens${pendingPrompt ? " and send your message" : ""}`)
+        : (zh
+            ? `${interrupted ? "当前对话已暂停，" : ""}当前平台并发主机已达上限${platformLimit ? `（${platformActive ?? platformLimit}/${platformLimit}）` : ""}`
+            : `${interrupted ? "Conversation paused — " : ""}Platform capacity reached${platformLimit ? ` (${platformActive ?? platformLimit}/${platformLimit} active hosts)` : ""}`))
+    : (waiting
+        ? (zh
+            ? `当前 ${limit} 台主机都在忙，已自动排队${queueBadge}，空闲后将${queueBadge ? "按顺序" : "自动"}开始${pendingPrompt ? "并发送消息" : ""}`
+            : `All ${limit} hosts are busy — queued${queueBadge}, will start ${queueBadge ? "in order " : ""}when one frees up${pendingPrompt ? " and send your message" : ""}`)
+        : (zh
+            ? `${interrupted ? "当前对话已暂停，" : ""}当前 ${limit} 台主机都在忙`
+            : `${interrupted ? "Conversation paused — " : ""}All ${limit} hosts are busy`));
 
   return (
     <div className="quota-footer" data-testid="quota-footer">
@@ -124,7 +148,11 @@ export function QuotaCard({ quota, interrupted, workspaceId, onSelectSession, on
       </div>
       {expanded && holders.length > 0 && (
         <div className="quota-footer-panel" data-testid="quota-holders-panel">
-          <div className="quota-footer-panel-hd">{t("quotaActive", { limit })}</div>
+          <div className="quota-footer-panel-hd">
+            {isPlatform
+              ? (zh ? "当前账号占用的主机（释放可腾出平台名额）" : "Your active hosts (release one to free a platform slot)")
+              : t("quotaActive", { limit })}
+          </div>
           <ul className="quota-footer-list">
             {holders.map((holder) => {
               const state = holder.state ?? "running";

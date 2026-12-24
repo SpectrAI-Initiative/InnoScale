@@ -60,7 +60,11 @@ export interface AgentQuotaHolder {
 }
 
 export interface AgentQuotaInfo {
+  /** "user" (per-account cap, default) or "platform" (cluster-wide cap). */
+  scope?: "user" | "platform";
   limit: number;
+  /** Total active sandboxes counted against `limit`, when reported. */
+  activeCount?: number;
   active: AgentQuotaHolder[];
 }
 
@@ -186,10 +190,16 @@ export function parseAgentBillingInfo(value: unknown): AgentBillingInfo | null {
 /** Accepts a well-formed `quota` block; anything else is null. */
 export function parseAgentQuotaInfo(value: unknown): AgentQuotaInfo | null {
   const quota = record(value);
-  if (!Array.isArray(quota.active)) return null;
+  const scope = quota.scope === "platform" ? "platform" : quota.scope === "user" ? "user" : undefined;
+  if (scope !== "platform" && !Array.isArray(quota.active)) return null;
+  if (scope === "platform" && typeof quota.limit !== "number") return null;
+  const activeCount = typeof quota.activeCount === "number" ? quota.activeCount : undefined;
+  const rawActive = Array.isArray(quota.active) ? quota.active : [];
   return {
+    ...(scope ? { scope } : {}),
     limit: typeof quota.limit === "number" ? quota.limit : 2,
-    active: quota.active.flatMap((item) => {
+    ...(activeCount !== undefined ? { activeCount } : {}),
+    active: rawActive.flatMap((item) => {
       const entry = record(item);
       const productSessionId = text(entry.productSessionId);
       if (!productSessionId) return [];
@@ -239,6 +249,9 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
 export function classifyRuntimeError(error: unknown): AgentRuntimeErrorCode {
   if (error instanceof AgentRuntimeError) return error.code;
   if (error instanceof ApiError) {
+    if (error.code === "sandbox_capacity" || error.code === "sandbox_quota_exceeded") {
+      return "quota_exceeded";
+    }
     const code = KNOWN_CODES.find((candidate) => candidate === error.code);
     if (code) return code;
     switch (error.status) {
@@ -275,9 +288,13 @@ export function toRuntimeError(error: unknown, path: string): AgentRuntimeError 
   const serverCode = error instanceof ApiError && error.code && error.code !== classified ? error.code : "";
   const message = describeRuntimeError(error);
   const detail = serverCode && !message.includes(serverCode) ? `${serverCode}: ${message}` : message;
+  let quota = parseAgentQuotaInfo(body.quota);
+  if (!quota && error instanceof ApiError && error.code === "sandbox_capacity") {
+    quota = { scope: "platform", limit: 0, active: [] };
+  }
   return new AgentRuntimeError(classified, detail, status, path, {
     billing: parseAgentBillingInfo(body.billing),
-    quota: parseAgentQuotaInfo(body.quota),
+    quota,
   });
 }
 

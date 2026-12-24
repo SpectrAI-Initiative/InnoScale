@@ -252,4 +252,68 @@ describe("quota auto-resume", () => {
     fireEvent.click(localRow.querySelector("button.quota-footer-name")!);
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
   });
+
+  it("queues cleanly on 503 sandbox_capacity without showing failed card and resumes once platform capacity frees", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+
+    let platformActive = 4;
+    const now = "2026-12-24T09:30:00.000Z";
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 3,
+      activeCount: 1,
+      hosts: [{ productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true }],
+      platform: { limit: 4, activeCount: platformActive },
+    }));
+    const capacityRefusal = new AgentRuntimeError("quota_exceeded", "No sandbox capacity is available right now. Try again shortly.", 503, "/runtime", {
+      quota: { scope: "platform", limit: 4, activeCount: 4, active: [] },
+    });
+    const continueFn = vi
+      .fn<AgentRuntimeApi["continue"]>()
+      .mockRejectedValueOnce(capacityRefusal)
+      .mockResolvedValueOnce(readyInfo());
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo()),
+      open: vi.fn().mockResolvedValue(coldInfo()),
+      continue: continueFn,
+    };
+
+    mount(fetchOverview, api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "跨用户并发测试" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.queryByText("Agent 运行环境启动失败")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "queued");
+    expect(screen.getByTestId("quota-auto-waiting")).toHaveTextContent("当前平台并发主机已达上限（4/4），已自动排队");
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(true);
+    expect(continueFn).toHaveBeenCalledTimes(1);
+
+    // While platform stays at 4/4, 3s overview poll must NOT re-call continue (no retry flicker).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(1);
+
+    // Another user's sandbox releases -> platform drops to 3/4 -> auto-promotes on next poll.
+    platformActive = 3;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(false);
+    expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
+  });
 });

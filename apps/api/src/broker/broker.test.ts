@@ -167,7 +167,13 @@ describe("SandboxBroker.ensure", () => {
     const { broker } = setup({ SANDBOX_MAX_INSTANCES: "2" });
     await broker.ensure(req("u1", "s1"));
     await broker.ensure(req("u2", "s2"));
-    await expect(broker.ensure(req("u3", "s3"))).rejects.toBeInstanceOf(SandboxCapacityError);
+    await expect(broker.platformCapacity()).resolves.toEqual({ activeCount: 2, limit: 2 });
+    await expect(broker.ensure(req("u3", "s3"))).rejects.toMatchObject({
+      name: "SandboxCapacityError",
+      code: "sandbox_capacity",
+      limit: 2,
+      active: 2,
+    });
   });
 
   it("marks a failed create as failed and frees its slot", async () => {

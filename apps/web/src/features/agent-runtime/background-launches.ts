@@ -283,20 +283,28 @@ export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: str
 export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.now()): void {
   if (hasAnyStartingBackgroundLaunch()) return;
 
+  const liveHeldIds = new Set<string>();
   const liveBusyIds = new Set<string>();
   for (const host of overview.hosts) {
+    if (host.holdsSlot) liveHeldIds.add(host.productSessionId);
     if (host.state === "running" || host.state === "starting") {
       liveBusyIds.add(host.productSessionId);
     }
   }
+  let uncountedHandoffs = 0;
   for (const [sid, until] of handingOff) {
     if (liveBusyIds.has(sid) || fetchedAt >= until) {
       handingOff.delete(sid);
+    } else if (!liveHeldIds.has(sid)) {
+      uncountedHandoffs += 1;
     }
   }
 
   const freeSlots = overview.limit - (liveBusyIds.size + handingOff.size);
-  if (freeSlots <= 0) return;
+  const platformFreeSlots = overview.platform
+    ? overview.platform.limit - (overview.platform.activeCount + uncountedHandoffs)
+    : Infinity;
+  if (Math.min(freeSlots, platformFreeSlots) <= 0) return;
 
   const head = getActiveQueue()[0];
   if (!head) return;
