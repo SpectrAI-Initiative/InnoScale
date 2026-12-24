@@ -469,6 +469,51 @@ describe("SandboxBroker.release and pause", () => {
     expect((await store.get(sandboxId))!.status).toBe("terminated");
   });
 
+  it("skips creating a new L2 checkpoint when deleting a running (busy) session with session_closed, while still forgetting prior snapshots", async () => {
+    const checkpoint = vi.fn(async () => {
+      throw new SandboxProviderError("CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation");
+    });
+    const forget = vi.fn(async () => undefined);
+    const onBeforeRelease = vi.fn(async () => undefined);
+    const hooks: CheckpointHooks = { checkpoint, forget };
+    const { broker, provider, store } = setup({}, { checkpoints: hooks, onBeforeRelease });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+
+    await expect(broker.release({ sessionId: "s1", reason: "session_closed" })).resolves.toMatchObject({
+      status: "terminated",
+      checkpointId: null,
+    });
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(onBeforeRelease).not.toHaveBeenCalled();
+    expect(forget).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", sessionId: "s1" }));
+    expect((await store.get(sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "session_closed" });
+    expect(provider.destroyed).toContain("fake-1");
+  });
+
+  it("allows releasing a creating sandbox for session_closed while still blocking non-forced user release", async () => {
+    const provider = new FakeSandboxProvider();
+    provider.hang = true;
+    const { broker, store } = setup({ SANDBOX_CREATE_TIMEOUT_SEC: "5" }, {}, provider);
+    vi.useFakeTimers();
+    const pending = broker.ensure(req("u1", "s1")).catch(() => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(broker.release({ sessionId: "s1", reason: "user" })).rejects.toMatchObject({ code: "sandbox_starting" });
+      const released = await broker.release({ sessionId: "s1", reason: "session_closed" });
+      expect(released).toMatchObject({ status: "terminated" });
+      expect((await store.get(released.sandboxId))!).toMatchObject({
+        sessionId: "s1",
+        status: "terminated",
+        releaseReason: "session_closed",
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the sandbox when the checkpoint fails, unless forced", async () => {
     const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => { throw new Error("cos down"); }) };
     const { broker, provider, store } = setup({}, { checkpoints: hooks });

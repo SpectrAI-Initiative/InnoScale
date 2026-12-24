@@ -825,10 +825,13 @@ export class SandboxBroker {
 
   private async releaseInternal(input: ReleaseInput, skipCheckpoint: boolean): Promise<ReleaseResult> {
     const record = await this.findForRelease(input);
-    const checkpointId = skipCheckpoint
+    const skipSave = skipCheckpoint || input.reason === "session_closed";
+    const checkpointId = skipSave
       ? null
       : await this.checkpointGate(record, input.reason, input.force === true);
-    await this.runBeforeRelease(record, input.reason);
+    if (input.reason !== "session_closed") {
+      await this.runBeforeRelease(record, input.reason);
+    }
 
     if (record.providerRef) {
       try {
@@ -1090,7 +1093,7 @@ export class SandboxBroker {
     // Do not reveal other users' sandboxes.
     if (!record || (input.userId && record.userId !== input.userId)) throw new SandboxNotFoundError();
     if (!LIVE_STATUSES.includes(record.status)) throw new SandboxNotFoundError("Sandbox is already released");
-    if (record.status === "creating" && !input.force) {
+    if (record.status === "creating" && !input.force && input.reason !== "session_closed") {
       throw new SandboxError("The sandbox is still starting; try again shortly", "sandbox_starting", 409);
     }
     return record;

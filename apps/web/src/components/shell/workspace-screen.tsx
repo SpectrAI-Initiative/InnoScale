@@ -15,6 +15,7 @@ import { HostOverviewProvider } from "@/features/agent-runtime/host-overview";
 import { useHostOverview } from "@/features/agent-runtime/host-overview-context";
 import { HostCapsule } from "@/features/agent-runtime/host-capsule";
 import {
+  clearBackgroundLaunch,
   getBackgroundLaunchEpoch,
   hasHandingOffBackgroundLaunch,
   hasQueuedBackgroundLaunch,
@@ -422,6 +423,8 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
             if (!ok) return;
             try {
               await closeSession(session.id);
+              clearBackgroundLaunch(workspace.id, session.id);
+              void hosts.refresh();
               go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
             } catch {
