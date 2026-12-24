@@ -57,26 +57,15 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
     }
   };
 
-  if (waiting) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-6" data-testid="quota-waiting">
-        <div className="host-queue" role="status" aria-live="polite">
-          <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>
-            {zh
-              ? `排队等待空位中：任一运行中的任务结束后，这段对话会自动启动${pendingPrompt ? "并发送你的消息" : ""}。`
-              : `Waiting for a free slot: this conversation starts by itself as soon as a running task ends${pendingPrompt ? ", then sends your message" : ""}.`}
-          </span>
-          <button type="button" onClick={onCancelWait} data-testid="quota-cancel-wait">{zh ? "取消排队" : "Stop waiting"}</button>
-        </div>
-      </div>
-    );
-  }
-
-  const actions: RuntimePanelAction[] = [
-    ...(onWait ? [{ label: zh ? "排队等待空位" : "Wait for a slot", onClick: onWait }] : []),
-    { label: t("retry"), onClick: onRetry },
-  ];
+  const actions: RuntimePanelAction[] = waiting
+    ? [
+        ...(onCancelWait ? [{ label: zh ? "取消自动排队" : "Pause auto-wait", onClick: onCancelWait }] : []),
+        { label: zh ? "立即重试" : "Retry now", onClick: onRetry },
+      ]
+    : [
+        ...(onWait ? [{ label: zh ? "排队等待空位" : "Wait for a slot", onClick: onWait }] : []),
+        { label: t("retry"), onClick: onRetry },
+      ];
 
   return (
     <RuntimeNoticeCard
@@ -86,11 +75,28 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
         interrupted
           ? t("quotaInterruptedBody")
           : zh
-            ? "运行中、启动中的主机不会被自动挤掉。你可以排队等任一任务结束后自动开始，也可以释放其中一台立即开始。"
-            : "Running and starting hosts are never preempted. Wait for one to finish, or release one to start now."
+            ? "运行中、启动中的主机不会被自动挤掉。任一任务结束后会自动启动本对话，你也可以立即释放其中一台。"
+            : "Running and starting hosts are never preempted. This conversation will start automatically once any task finishes, or you can release one now."
       }
       actions={actions}
     >
+      {waiting && (
+        <NoticeRow label={zh ? "排队状态" : "Auto-wait"}>
+          <span
+            className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 dark:text-amber-300"
+            role="status"
+            aria-live="polite"
+            data-testid="quota-auto-waiting"
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {zh
+                ? `正在自动等待空位：任一主机转为待命中或释放后，将自动启动${pendingPrompt ? "并发送你的消息" : ""}`
+                : `Watching for a free slot: starts automatically as soon as any host becomes idle or is released${pendingPrompt ? ", then sends your message" : ""}`}
+            </span>
+          </span>
+        </NoticeRow>
+      )}
       {holders.length > 0 && (
         <NoticeRow label={t("quotaActive", { limit: quota?.limit ?? 2 })}>
           <ul className="flex flex-col gap-2 sm:items-end">

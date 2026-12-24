@@ -1,0 +1,190 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import {
+  AgentRuntimeError,
+  type AgentRuntimeApi,
+  type AgentRuntimeInfo,
+} from "@/api/opencode-runtime";
+import type { HostOverview } from "@/api/sandbox-hosts";
+import type { AgentRuntimeConfig } from "@/api/runtime-config";
+import { LOCALE_COOKIE } from "@/i18n";
+import { LocaleProvider } from "@/i18n/locale-provider";
+import { AgentRuntimeProvider } from "./agent-runtime-provider";
+import { AgentRuntimeView } from "./agent-runtime-view";
+import { HostOverviewProvider } from "./host-overview";
+
+const CONFIG: AgentRuntimeConfig = {
+  agentRuntime: "opencode",
+  opencodeGatewayBaseUrl: "/api/opencode",
+  opencodeAppBaseUrl: "/opencode-app",
+  activePin: "2.4.3",
+  source: "build",
+  warning: null,
+};
+
+function overview(aState: "running" | "idle", bState: "running" | "idle"): HostOverview {
+  const now = "2026-12-24T09:30:00.000Z";
+  return {
+    limit: 2,
+    activeCount: 2,
+    hosts: [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: aState, lastActiveAt: now, readyAt: now, holdsSlot: true },
+      { productSessionId: "ses-b", workspaceId: "ws-1", state: bState, lastActiveAt: now, readyAt: now, holdsSlot: true },
+    ],
+  };
+}
+
+function coldInfo(): AgentRuntimeInfo {
+  return {
+    productSessionId: "ses-c",
+    opencodeSessionId: null,
+    runtimePin: "2.4.3",
+    gatewayBaseUrl: "/api/opencode",
+    state: "cold",
+    progress: null,
+    error: null,
+    billing: null,
+    host: { state: "none", lastActiveAt: null },
+  };
+}
+
+function readyInfo(): AgentRuntimeInfo {
+  return {
+    productSessionId: "ses-c",
+    opencodeSessionId: "oc_ses-c",
+    runtimePin: "2.4.3",
+    gatewayBaseUrl: "/api/opencode",
+    state: "ready",
+    progress: null,
+    error: null,
+    billing: null,
+    host: { state: "idle", lastActiveAt: "2026-12-24T09:30:05.000Z" },
+  };
+}
+
+function quotaRefusal() {
+  return new AgentRuntimeError("quota_exceeded", "Sandbox quota exceeded", 429, "/runtime", {
+    quota: {
+      limit: 2,
+      active: [
+        { productSessionId: "ses-a", name: "会话 A", state: "running", lastActiveAt: "2026-12-24T09:28:00.000Z" },
+        { productSessionId: "ses-b", name: "会话 B", state: "running", lastActiveAt: "2026-12-24T09:29:00.000Z" },
+      ],
+    },
+  });
+}
+
+describe("quota auto-resume", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
+  });
+
+  function mount(fetchOverview: () => Promise<HostOverview>, api: AgentRuntimeApi) {
+    render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={fetchOverview}>
+            <AgentRuntimeProvider config={CONFIG} runtimeApi={api} appLoader={vi.fn()}>
+              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-c" />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it("auto-starts when a busy host becomes idle without clicking Wait", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+
+    let aState: "running" | "idle" = "running";
+    const fetchOverview = vi.fn(async () => overview(aState, "running"));
+    const continueFn = vi
+      .fn<AgentRuntimeApi["continue"]>()
+      .mockRejectedValueOnce(quotaRefusal())
+      .mockResolvedValueOnce(readyInfo());
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo()),
+      open: vi.fn().mockResolvedValue(coldInfo()),
+      continue: continueFn,
+    };
+
+    mount(fetchOverview, api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // User sends a message from the cold view while A and B are both busy.
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "帮我继续分析" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Quota card appears AND automatically enters auto-wait while keeping both holders visible.
+    expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
+    expect(screen.getByTestId("quota-holder-ses-a")).toBeInTheDocument();
+    expect(screen.getByTestId("quota-holder-ses-b")).toBeInTheDocument();
+    expect(continueFn).toHaveBeenCalledTimes(1);
+
+    // Host A finishes its turn and becomes idle (bound). On the next 3s poll,
+    // session C auto-continues without any user click and mounts the chat.
+    aState = "idle";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
+  });
+
+  it("lets the user pause auto-waiting and resume it later", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+    let aState: "running" | "idle" = "running";
+    const fetchOverview = vi.fn(async () => overview(aState, "running"));
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockResolvedValue(readyInfo());
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo()),
+      open: vi.fn().mockRejectedValue(quotaRefusal()),
+      continue: continueFn,
+    };
+
+    mount(fetchOverview, api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消自动排队" }));
+    expect(screen.queryByTestId("quota-auto-waiting")).toBeNull();
+
+    // Even after A becomes idle, paused waiting does not call continue.
+    aState = "idle";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_500);
+    });
+    expect(continueFn).not.toHaveBeenCalled();
+
+    // Clicking "排队等待空位" resumes watching and picks up the free slot on refresh.
+    fireEvent.click(screen.getByRole("button", { name: "排队等待空位" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(1);
+  });
+});

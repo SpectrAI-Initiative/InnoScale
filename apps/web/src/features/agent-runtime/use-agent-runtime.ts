@@ -61,6 +61,10 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const busy = isRuntimeBusy(state.status);
   const mounted = isRuntimeMounted(state.status);
   const hosts = useHostOverview();
+  const hostsVersionRef = useRef(hosts.version);
+  hostsVersionRef.current = hosts.version;
+  const waitFromVersion = useRef(0);
+  const autoTriggeredVersion = useRef(0);
 
   // Re-render twice a second while preparing, so the elapsed hint advances.
   useEffect(() => {
@@ -79,7 +83,10 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       })
       .then(
         (info) => dispatch({ type: "settled", info }),
-        (error: unknown) => dispatch({ type: "rejected", error }),
+        (error: unknown) => {
+          waitFromVersion.current = hostsVersionRef.current;
+          dispatch({ type: "rejected", error });
+        },
       );
     return () => controller.abort();
   }, [runtimeApi, workspaceId, sessionId, openAttempt]);
@@ -167,11 +174,15 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     };
   }, []);
 
+  const [waitPaused, setWaitPaused] = useState(false);
+
   const continueSession = useCallback(() => {
     continueController.current?.abort();
     checkController.current?.abort();
     const controller = new AbortController();
     continueController.current = controller;
+    setWaitPaused(false);
+    waitFromVersion.current = hostsVersionRef.current;
     dispatch({ type: "continue", now: Date.now() });
     runtimeApi
       .continue(workspaceId, sessionId, {
@@ -180,7 +191,10 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       })
       .then(
         (info) => dispatch({ type: "settled", info }),
-        (error: unknown) => dispatch({ type: "rejected", error }),
+        (error: unknown) => {
+          waitFromVersion.current = hostsVersionRef.current;
+          dispatch({ type: "rejected", error });
+        },
       );
   }, [runtimeApi, workspaceId, sessionId]);
 
@@ -210,35 +224,28 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     setPendingPrompt(null);
   }, [state.status]);
 
-  // "排队等待空位": after a quota refusal the user may wait instead of releasing
-  // another conversation. The shared host overview is polled; the moment a
-  // slot is free (a host finished its turn and became idle, or one was
-  // released), `continue` runs again by itself.
-  const [waitingForSlot, setWaitingForSlot] = useState(false);
-  // Only an overview read after the user chose to wait may release the queue.
-  const waitFromVersion = useRef(0);
+  // "自动排队等待空位": while on quota_exceeded with a supported broker,
+  // automatically watch the host overview (unless the user explicitly paused).
+  // The moment any busy host finishes (becomes idle/bound) or is released,
+  // `continueSession()` runs automatically so the user does not stay stuck.
+  const waitingForSlot = state.status === "quota_exceeded" && !waitPaused && hosts.supported;
   const waitForSlot = useCallback(() => {
-    waitFromVersion.current = hosts.version;
-    setWaitingForSlot(true);
-  }, [hosts.version]);
-  const cancelWaitForSlot = useCallback(() => setWaitingForSlot(false), []);
+    waitFromVersion.current = hostsVersionRef.current;
+    setWaitPaused(false);
+  }, []);
+  const cancelWaitForSlot = useCallback(() => setWaitPaused(true), []);
   const hostsRefresh = hosts.refresh;
   useEffect(() => {
     if (!waitingForSlot) return;
-    if (state.status !== "quota_exceeded") {
-      setWaitingForSlot(false);
-      return;
-    }
     const timer = setInterval(() => void hostsRefresh(), SLOT_WAIT_POLL_MS);
-    void hostsRefresh();
     return () => clearInterval(timer);
-  }, [waitingForSlot, state.status, hostsRefresh]);
-  const slotFree = !hosts.supported || (hosts.slotAvailableFor(sessionId) && hosts.version > waitFromVersion.current);
+  }, [waitingForSlot, hostsRefresh]);
+  const slotFree = waitingForSlot && hosts.version > waitFromVersion.current && hosts.slotAvailableFor(sessionId);
   useEffect(() => {
-    if (!waitingForSlot || state.status !== "quota_exceeded" || !slotFree) return;
-    setWaitingForSlot(false);
+    if (!slotFree || autoTriggeredVersion.current === hosts.version) return;
+    autoTriggeredVersion.current = hosts.version;
     continueSession();
-  }, [waitingForSlot, state.status, slotFree, continueSession]);
+  }, [slotFree, hosts.version, continueSession]);
 
   // Keep the rail dots and the capsule in step with what this conversation just did.
   useEffect(() => {
