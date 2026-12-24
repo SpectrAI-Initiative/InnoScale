@@ -92,6 +92,7 @@ const envSchema = z.object({
   SANDBOX_BREAKER_MIN_SAMPLES: int(20, 1),
   SANDBOX_BREAKER_COOLDOWN_SEC: int(60, 1),
   SANDBOX_DOCKER_ALLOWED: bool,
+  SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER: bool,
   SANDBOX_DOCKER_NETWORK: z.string().trim().optional().default("innoscale-sandbox"),
   SANDBOX_DOCKER_ENDPOINT: z.enum(["network", "published"]).optional().default("network"),
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
@@ -178,7 +179,11 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       'SANDBOX_MODE=local_exec is not supported; use SANDBOX_MODE=remote with SANDBOX_PROVIDER=docker for local work',
     );
   }
-  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER) {
+  const allowCustomPerUser =
+    e.SANDBOX_PROVIDER === "docker" &&
+    e.SANDBOX_DOCKER_ALLOWED &&
+    e.SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER;
+  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER && !allowCustomPerUser) {
     throw new SandboxConfigError(
       `SANDBOX_MAX_PER_USER cannot exceed ${FREE_PERIOD_MAX_PER_USER} during the free period`,
     );
