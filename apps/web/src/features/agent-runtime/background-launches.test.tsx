@@ -1,0 +1,305 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import {
+  AgentRuntimeError,
+  type AgentRuntimeApi,
+  type AgentRuntimeInfo,
+} from "@/api/opencode-runtime";
+import type { HostOverview } from "@/api/sandbox-hosts";
+import type { AgentRuntimeConfig } from "@/api/runtime-config";
+import { LOCALE_COOKIE } from "@/i18n";
+import { LocaleProvider } from "@/i18n/locale-provider";
+import { AgentRuntimeProvider } from "./agent-runtime-provider";
+import { AgentRuntimeView } from "./agent-runtime-view";
+import {
+  clearAllBackgroundLaunches,
+  hasStartingBackgroundLaunch,
+} from "./background-launches";
+import { HostOverviewProvider } from "./host-overview";
+
+const CONFIG: AgentRuntimeConfig = {
+  agentRuntime: "opencode",
+  opencodeGatewayBaseUrl: "/api/opencode",
+  opencodeAppBaseUrl: "/opencode-app",
+  activePin: "2.4.3",
+  source: "build",
+  warning: null,
+};
+
+function coldInfo(sessionId: string): AgentRuntimeInfo {
+  return {
+    productSessionId: sessionId,
+    opencodeSessionId: null,
+    runtimePin: "2.4.3",
+    gatewayBaseUrl: "/api/opencode",
+    state: "cold",
+    progress: null,
+    error: null,
+    billing: null,
+    host: { state: "none", lastActiveAt: null },
+  };
+}
+
+function readyInfo(sessionId: string, ocId: string): AgentRuntimeInfo {
+  return {
+    productSessionId: sessionId,
+    opencodeSessionId: ocId,
+    runtimePin: "2.4.3",
+    gatewayBaseUrl: "/api/opencode",
+    state: "ready",
+    progress: null,
+    error: null,
+    billing: null,
+    host: { state: "idle", lastActiveAt: "2026-12-24T09:45:00.000Z" },
+  };
+}
+
+function quotaRefusal() {
+  return new AgentRuntimeError("quota_exceeded", "Sandbox quota exceeded", 429, "/runtime", {
+    quota: {
+      limit: 2,
+      active: [
+        { productSessionId: "ses-a", name: "会话 A", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z" },
+        { productSessionId: "ses-x", name: "会话 X", state: "running", lastActiveAt: "2026-12-24T09:44:30.000Z" },
+      ],
+    },
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("background cold-launch across session switching", () => {
+  afterEach(() => {
+    cleanup();
+    clearAllBackgroundLaunches();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+    document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
+  });
+
+  function renderApp(options: {
+    sessionId: string;
+    api: AgentRuntimeApi;
+    fetchOverview: () => Promise<HostOverview>;
+    onFirstPrompt?: (text: string, productSessionId?: string) => void;
+  }) {
+    const view = render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={options.fetchOverview}>
+            <AgentRuntimeProvider config={CONFIG} runtimeApi={options.api} appLoader={vi.fn()}>
+              <AgentRuntimeView
+                workspaceId="ws-1"
+                sessionId={options.sessionId}
+                onFirstPrompt={options.onFirstPrompt}
+              />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+    return {
+      ...view,
+      switchTo(nextSessionId: string) {
+        view.rerender(
+          <MemoryRouter>
+            <LocaleProvider>
+              <HostOverviewProvider fetchOverview={options.fetchOverview}>
+                <AgentRuntimeProvider config={CONFIG} runtimeApi={options.api} appLoader={vi.fn()}>
+                  <AgentRuntimeView
+                    workspaceId="ws-1"
+                    sessionId={nextSessionId}
+                    onFirstPrompt={options.onFirstPrompt}
+                  />
+                </AgentRuntimeProvider>
+              </HostOverviewProvider>
+            </LocaleProvider>
+          </MemoryRouter>,
+        );
+      },
+    };
+  }
+
+  it("keeps booting B and posts its prompt + auto-titles B even if the user switched to C mid-boot", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingContinue = deferred<AgentRuntimeInfo>();
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockReturnValueOnce(pendingContinue.promise);
+    const openFn = vi.fn<AgentRuntimeApi["open"]>(async (_ws, id) => coldInfo(id));
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(coldInfo("ses-b")),
+      open: openFn,
+      continue: continueFn,
+    };
+    const onFirstPrompt = vi.fn();
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: 1,
+      hosts: [{ productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true }],
+    }));
+
+    const app = renderApp({ sessionId: "ses-b", api, fetchOverview, onFirstPrompt });
+    expect(await screen.findByTestId("cold-composer-input")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "帮我调研蛋白质折叠" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(screen.getByText("你的消息会在主机就绪后自动发送。")).toBeInTheDocument();
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(true);
+
+    // Switch immediately to C while B is still booting.
+    app.switchTo("ses-c");
+    expect(await screen.findByTestId("cold-history")).toHaveAttribute("data-host-state", "none");
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(true);
+
+    // B's continue finishes in the background while the user is still viewing C.
+    await act(async () => {
+      pendingContinue.resolve(readyInfo("ses-b", "oc_ses-b"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const promptCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/session/oc_ses-b/prompt"));
+      expect(promptCalls).toHaveLength(1);
+      const [, init] = promptCalls[0] as [string, RequestInit];
+      expect(init.method).toBe("POST");
+      expect((init.headers as Record<string, string>)["x-innoscale-session"]).toBe("ses-b");
+      expect(JSON.parse(String(init.body))).toEqual({ text: "帮我调研蛋白质折叠" });
+    });
+
+    expect(window.sessionStorage.getItem("innoscale:active-turn:oc_ses-b")).toBeTruthy();
+    expect(onFirstPrompt).toHaveBeenCalledWith("帮我调研蛋白质折叠", "ses-b");
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(false);
+  });
+
+  it("resumes showing the boot screen when switching back to B mid-boot and sends the prompt only once", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingContinue = deferred<AgentRuntimeInfo>();
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockReturnValueOnce(pendingContinue.promise);
+    const openFn = vi.fn<AgentRuntimeApi["open"]>(async (_ws, id) => coldInfo(id));
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo("ses-b", "oc_ses-b")),
+      open: openFn,
+      continue: continueFn,
+    };
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+
+    const app = renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await screen.findByTestId("cold-composer-input");
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "只发一次的提问" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await screen.findByText("正在创建对话，请稍候");
+    expect(openFn).toHaveBeenCalledTimes(1);
+
+    // Switch to C, then back to B while continue is still in flight.
+    app.switchTo("ses-c");
+    await screen.findByTestId("cold-history");
+    expect(openFn).toHaveBeenCalledTimes(2);
+
+    app.switchTo("ses-b");
+    // B jumps straight back to the starting panel without re-calling open() as cold.
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(screen.getByText("你的消息会在主机就绪后自动发送。")).toBeInTheDocument();
+    expect(openFn).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pendingContinue.resolve(readyInfo("ses-b", "oc_ses-b"));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const promptCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/session/oc_ses-b/prompt"));
+    expect(promptCalls).toHaveLength(1);
+  });
+
+  it("preserves B's prompt when continue hits 429 while away and auto-sends it once a slot frees up", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    let aState: "running" | "idle" = "running";
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: 2,
+      hosts: [
+        { productSessionId: "ses-a", workspaceId: "ws-1", state: aState, lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+        { productSessionId: "ses-x", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:30.000Z", readyAt: null, holdsSlot: true },
+      ],
+    }));
+
+    const pendingFirst = deferred<AgentRuntimeInfo>();
+    const continueFn = vi
+      .fn<AgentRuntimeApi["continue"]>()
+      .mockReturnValueOnce(pendingFirst.promise)
+      .mockResolvedValueOnce(readyInfo("ses-b", "oc_ses-b"));
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo("ses-b", "oc_ses-b")),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: continueFn,
+    };
+
+    const app = renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "排队后自动发送的问题" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Switch to C before B hits 429.
+    app.switchTo("ses-c");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    await act(async () => {
+      pendingFirst.reject(quotaRefusal());
+      await Promise.resolve();
+    });
+
+    // Switch back to B: sees quota card with auto-waiting.
+    app.switchTo("ses-b");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
+
+    // A turns idle: B auto-resumes and sends its preserved prompt.
+    aState = "idle";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    const promptCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/session/oc_ses-b/prompt"));
+    expect(promptCalls).toHaveLength(1);
+    const [, init] = promptCalls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ text: "排队后自动发送的问题" });
+  });
+});

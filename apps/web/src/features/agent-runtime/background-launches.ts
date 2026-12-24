@@ -1,0 +1,247 @@
+import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
+
+/**
+ * Cold-start & send-on-ready coordinator keyed by product session, outside
+ * React's mount tree.
+ *
+ * When a user types a question in a cold/new conversation B and switches to C
+ * before B's host finishes booting, unmounting B's component must NOT abort
+ * `continue` or drop the prompt: the launch finishes in the background, posts
+ * the first `/prompt`, records `active-turn` for when the user returns, and
+ * auto-titles B.
+ */
+export interface BackgroundLaunch {
+  key: string;
+  workspaceId: string;
+  sessionId: string;
+  runtimeApi: AgentRuntimeApi;
+  prompt: string | null;
+  status: "starting" | "rejected";
+  startedAt: number;
+  progressInfo: AgentRuntimeInfo | null;
+  error: unknown;
+}
+
+export type BackgroundLaunchEvent =
+  | { type: "progress"; info: AgentRuntimeInfo }
+  | { type: "settled"; info: AgentRuntimeInfo }
+  | { type: "rejected"; error: unknown };
+
+type StoreListener = () => void;
+type SessionListener = (event: BackgroundLaunchEvent) => void;
+
+const launches = new Map<string, BackgroundLaunch>();
+const storeListeners = new Set<StoreListener>();
+const sessionListeners = new Map<string, Set<SessionListener>>();
+let storeEpoch = 0;
+
+function activeTurnKey(opencodeSessionId: string): string {
+  return `innoscale:active-turn:${opencodeSessionId}`;
+}
+
+export function launchKey(workspaceId: string, sessionId: string): string {
+  return `${workspaceId}:${sessionId}`;
+}
+
+function notifyStore(): void {
+  storeEpoch += 1;
+  for (const listener of storeListeners) listener();
+}
+
+function notifySession(key: string, event: BackgroundLaunchEvent): void {
+  const listeners = sessionListeners.get(key);
+  if (!listeners) return;
+  for (const listener of listeners) listener(event);
+}
+
+/** Monotonic version for `useSyncExternalStore` (never allocates on read). */
+export function getBackgroundLaunchEpoch(): number {
+  return storeEpoch;
+}
+
+export function subscribeBackgroundLaunches(listener: StoreListener): () => void {
+  storeListeners.add(listener);
+  return () => {
+    storeListeners.delete(listener);
+  };
+}
+
+export function subscribeSessionLaunch(
+  workspaceId: string,
+  sessionId: string,
+  listener: SessionListener,
+): () => void {
+  const key = launchKey(workspaceId, sessionId);
+  let set = sessionListeners.get(key);
+  if (!set) {
+    set = new Set();
+    sessionListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = sessionListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) sessionListeners.delete(key);
+  };
+}
+
+/** Returns the launch for this session only when it came from the same `runtimeApi` instance. */
+export function getBackgroundLaunch(
+  workspaceId: string,
+  sessionId: string,
+  runtimeApi: AgentRuntimeApi,
+): BackgroundLaunch | null {
+  const entry = launches.get(launchKey(workspaceId, sessionId));
+  return entry && entry.runtimeApi === runtimeApi ? entry : null;
+}
+
+/** True while any launch for this product session is currently starting a host. */
+export function hasStartingBackgroundLaunch(productSessionId: string): boolean {
+  for (const entry of launches.values()) {
+    if (entry.sessionId === productSessionId && entry.status === "starting") return true;
+  }
+  return false;
+}
+
+export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
+  const key = launchKey(workspaceId, sessionId);
+  if (launches.delete(key)) notifyStore();
+}
+
+export function clearAllBackgroundLaunches(): void {
+  if (launches.size === 0) return;
+  launches.clear();
+  notifyStore();
+}
+
+interface StartLaunchInput {
+  workspaceId: string;
+  sessionId: string;
+  prompt: string | null;
+  runtimeApi: AgentRuntimeApi;
+  onHostChanged?: () => void;
+  onFirstPrompt?: (text: string, productSessionId: string) => void;
+}
+
+function dispatchPromptAfterBoot(
+  info: AgentRuntimeInfo,
+  productSessionId: string,
+  prompt: string,
+  callbacks: { onHostChanged?: () => void; onFirstPrompt?: (text: string, productSessionId: string) => void },
+): void {
+  const opencodeSessionId = info.opencodeSessionId;
+  if (!opencodeSessionId) return;
+  const gatewayBase = `${info.gatewayBaseUrl.replace(/\/+$/, "")}/api`;
+  const stamp = String(Date.now());
+  try {
+    window.sessionStorage.setItem(activeTurnKey(opencodeSessionId), stamp);
+  } catch {
+    /* ignore */
+  }
+  // Fire without awaiting: OpenCode's /prompt stream can stay open for the turn,
+  // and the UI must switch straight into OpencodeChat as soon as the host is ready.
+  void fetch(`${gatewayBase}/session/${encodeURIComponent(opencodeSessionId)}/prompt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "x-innoscale-session": productSessionId,
+    },
+    credentials: "same-origin",
+    body: JSON.stringify({ text: prompt }),
+  })
+    .then(
+      (response) => {
+        if (response.ok) {
+          callbacks.onFirstPrompt?.(prompt, productSessionId);
+          callbacks.onHostChanged?.();
+          return;
+        }
+        try {
+          window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
+        } catch {
+          /* ignore */
+        }
+      },
+      () => {
+        try {
+          window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
+        } catch {
+          /* ignore */
+        }
+      },
+    );
+  // Gateway's markBusy runs right before forwarding; refresh overview shortly
+  // after so the rail flips smoothly from starting (amber) to running (blue).
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => callbacks.onHostChanged?.(), 600);
+  }
+}
+
+/**
+ * Start (or reuse) a background `continue` for `workspaceId:sessionId`.
+ * Runs to completion regardless of whether the React view stays mounted.
+ */
+export function startBackgroundLaunch({
+  workspaceId,
+  sessionId,
+  prompt,
+  runtimeApi,
+  onHostChanged,
+  onFirstPrompt,
+}: StartLaunchInput): BackgroundLaunch {
+  const key = launchKey(workspaceId, sessionId);
+  const existing = launches.get(key);
+  if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") {
+    if (prompt && !existing.prompt) existing.prompt = prompt;
+    return existing;
+  }
+
+  const entry: BackgroundLaunch = {
+    key,
+    workspaceId,
+    sessionId,
+    runtimeApi,
+    prompt,
+    status: "starting",
+    startedAt: Date.now(),
+    progressInfo: null,
+    error: null,
+  };
+  launches.set(key, entry);
+  notifyStore();
+  onHostChanged?.();
+
+  void runtimeApi
+    .continue(workspaceId, sessionId, {
+      onProgress: (info) => {
+        if (launches.get(key) !== entry) return;
+        entry.progressInfo = info;
+        notifySession(key, { type: "progress", info });
+      },
+    })
+    .then(
+      (info) => {
+        if (launches.get(key) !== entry) return;
+        const pending = entry.prompt?.trim();
+        launches.delete(key);
+        if (pending && info.state === "ready" && info.opencodeSessionId) {
+          dispatchPromptAfterBoot(info, sessionId, pending, { onHostChanged, onFirstPrompt });
+        }
+        notifyStore();
+        notifySession(key, { type: "settled", info });
+        onHostChanged?.();
+      },
+      (error: unknown) => {
+        if (launches.get(key) !== entry) return;
+        entry.status = "rejected";
+        entry.error = error;
+        notifyStore();
+        notifySession(key, { type: "rejected", error });
+        onHostChanged?.();
+      },
+    );
+
+  return entry;
+}

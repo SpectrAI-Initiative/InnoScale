@@ -8,6 +8,12 @@ import {
 } from "@/api/opencode-runtime";
 import type { GatewaySignal } from "./gateway-watch";
 import { useHostOverview } from "./host-overview-context";
+import {
+  clearBackgroundLaunch,
+  getBackgroundLaunch,
+  startBackgroundLaunch,
+  subscribeSessionLaunch,
+} from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
 import {
@@ -32,6 +38,8 @@ interface UseAgentRuntimeOptions {
   appLoader: OpenCodeAppLoader;
   /** Set false when rendering native React chat so the legacy `@opencode/app` bundle is not fetched. */
   loadApp?: boolean;
+  /** Auto-title callback invoked when a background-launched cold prompt succeeds. */
+  onFirstPrompt?: (text: string, productSessionId?: string) => void;
 }
 
 /**
@@ -45,7 +53,7 @@ interface UseAgentRuntimeOptions {
  * confirmed change from the control plane takes the App down; a check that
  * cannot reach the control plane is counted, not obeyed.
  */
-export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp = true }: UseAgentRuntimeOptions) {
+export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp = true, onFirstPrompt }: UseAgentRuntimeOptions) {
   // Started from the browser's own connection state: a page opened offline says so from the first moment.
   const [state, dispatch] = useReducer(
     agentRuntimeReducer,
@@ -54,13 +62,16 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   );
   const [openAttempt, setOpenAttempt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const continueController = useRef<AbortController | null>(null);
   const checkController = useRef<AbortController | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const onFirstPromptRef = useRef(onFirstPrompt);
+  onFirstPromptRef.current = onFirstPrompt;
   const busy = isRuntimeBusy(state.status);
   const mounted = isRuntimeMounted(state.status);
   const hosts = useHostOverview();
+  const hostsRefreshRef = useRef(hosts.refresh);
+  hostsRefreshRef.current = hosts.refresh;
   const hostsVersionRef = useRef(hosts.version);
   hostsVersionRef.current = hosts.version;
   const waitFromVersion = useRef(0);
@@ -74,6 +85,17 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   }, [busy]);
 
   useEffect(() => {
+    const existing = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+    if (existing?.status === "starting") {
+      dispatch({ type: "continue", now: existing.startedAt });
+      if (existing.progressInfo) dispatch({ type: "progress", info: existing.progressInfo });
+      return;
+    }
+    if (existing?.status === "rejected") {
+      waitFromVersion.current = hostsVersionRef.current;
+      dispatch({ type: "rejected", error: existing.error });
+      return;
+    }
     const controller = new AbortController();
     dispatch({ type: "open", now: Date.now() });
     runtimeApi
@@ -168,51 +190,71 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   }, [mounted, check]);
 
   useEffect(() => {
+    // Only cancel passive status checks on unmount. An in-flight `continue`
+    // lives in background-launches so switching conversations mid-boot never
+    // kills the host start or drops the user's queued message.
     return () => {
-      continueController.current?.abort();
       checkController.current?.abort();
     };
   }, []);
 
   const [waitPaused, setWaitPaused] = useState(false);
 
-  const continueSession = useCallback(() => {
-    continueController.current?.abort();
-    checkController.current?.abort();
-    const controller = new AbortController();
-    continueController.current = controller;
-    setWaitPaused(false);
-    waitFromVersion.current = hostsVersionRef.current;
-    dispatch({ type: "continue", now: Date.now() });
-    runtimeApi
-      .continue(workspaceId, sessionId, {
-        signal: controller.signal,
-        onProgress: (info) => dispatch({ type: "progress", info }),
-      })
-      .then(
-        (info) => dispatch({ type: "settled", info }),
-        (error: unknown) => {
-          waitFromVersion.current = hostsVersionRef.current;
-          dispatch({ type: "rejected", error });
-        },
-      );
-  }, [runtimeApi, workspaceId, sessionId]);
-
   // A cold conversation is never started just because it was opened: that
   // used to wake a sleeping host (and yield another conversation's slot) on
   // every click in the rail. The history is shown with a working composer;
   // the host starts or wakes when the user sends a message (`sendFromCold`)
   // or presses 唤醒 (`continueSession`).
-  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(
+    () => getBackgroundLaunch(workspaceId, sessionId, runtimeApi)?.prompt ?? null,
+  );
   const pendingPromptRef = useRef<string | null>(null);
   pendingPromptRef.current = pendingPrompt;
+
+  useEffect(() => {
+    return subscribeSessionLaunch(workspaceId, sessionId, (event) => {
+      if (event.type === "progress") {
+        dispatch({ type: "progress", info: event.info });
+      } else if (event.type === "settled") {
+        // Any non-empty prompt has already been dispatched by background-launches.
+        setPendingPrompt(null);
+        dispatch({ type: "settled", info: event.info });
+      } else {
+        waitFromVersion.current = hostsVersionRef.current;
+        dispatch({ type: "rejected", error: event.error });
+      }
+    });
+  }, [workspaceId, sessionId]);
+
+  const launch = useCallback(
+    (prompt: string | null) => {
+      checkController.current?.abort();
+      setWaitPaused(false);
+      waitFromVersion.current = hostsVersionRef.current;
+      dispatch({ type: "continue", now: Date.now() });
+      startBackgroundLaunch({
+        workspaceId,
+        sessionId,
+        prompt,
+        runtimeApi,
+        onHostChanged: () => void hostsRefreshRef.current(),
+        onFirstPrompt: (text, productSessionId) => onFirstPromptRef.current?.(text, productSessionId),
+      });
+    },
+    [runtimeApi, workspaceId, sessionId],
+  );
+
+  const continueSession = useCallback(() => {
+    launch(pendingPromptRef.current);
+  }, [launch]);
+
   const sendFromCold = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     setColdDraft(null);
     setPendingPrompt(trimmed);
-    continueSession();
-  }, [continueSession]);
+    launch(trimmed);
+  }, [launch]);
   /** The chat posted the carried-over message; it must not be sent twice. */
   const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
   // Back in the cold view with a message still unsent (the host could not
@@ -253,10 +295,10 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   }, [state.status, hostsRefresh]);
 
   const retry = useCallback(() => {
-    continueController.current?.abort();
+    clearBackgroundLaunch(workspaceId, sessionId);
     checkController.current?.abort();
     setOpenAttempt((attempt) => attempt + 1);
-  }, []);
+  }, [workspaceId, sessionId]);
 
   /** What the App's own traffic met at the Gateway. The runtime check decides what it means. */
   const onGatewaySignal = useCallback(

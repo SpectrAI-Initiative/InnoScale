@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
@@ -14,6 +14,12 @@ import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
 import { HostOverviewProvider } from "@/features/agent-runtime/host-overview";
 import { useHostOverview } from "@/features/agent-runtime/host-overview-context";
 import { HostCapsule } from "@/features/agent-runtime/host-capsule";
+import {
+  getBackgroundLaunchEpoch,
+  hasStartingBackgroundLaunch,
+  subscribeBackgroundLaunches,
+} from "@/features/agent-runtime/background-launches";
+import type { HostState } from "@/api/sandbox-hosts";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
@@ -135,6 +141,14 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
   const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.id, session.name])), [sessions]);
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  const railHostStateOf = useCallback(
+    (sessionId: string): HostState => {
+      if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) return "starting";
+      return hosts.stateOf(sessionId);
+    },
+    [hosts, launchEpoch],
+  );
 
   // The chat remounts on session / runtime changes; its `onFirstPrompt` callback
   // must read the freshest session list, not the render snapshot it captured.
@@ -282,7 +296,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
         workspaces={workspaces}
         current={workspace}
         sessions={sessions}
-        hostStateOf={hosts.supported ? hosts.stateOf : undefined}
+        hostStateOf={hosts.supported ? railHostStateOf : undefined}
         activeSessionId={activeSession?.id ?? ""}
         researchSessions={researchSessions}
         activeResearchId={surface.researchSessionId}
@@ -472,13 +486,13 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
               sessionId={activeSession.id}
               onSelectSession={(sessionId) => selectAgentSession(sessionId)}
               onOpenPreview={(path) => go(openPreview(surface, path))}
-              onFirstPrompt={(text) => {
+              onFirstPrompt={(text, targetSessionId) => {
                 // Only default "新对话N" names are replaced by the first question,
                 // mirroring the Deep Research intake behaviour. Read the freshest
                 // sessions/active id from refs: the chat remounts on runtime changes
                 // and a captured render snapshot can still hold the pre-rename name.
                 const latest = sessionsRef.current;
-                const id = activeSessionIdRef.current || latest[0]?.id;
+                const id = targetSessionId || activeSessionIdRef.current || latest[0]?.id;
                 const current = latest.find((s) => s.id === id) ?? activeSession;
                 if (!current || !isDefaultSessionName(current.name)) return;
                 if (autoRenamedRef.current.has(current.id)) return;

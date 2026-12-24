@@ -34,7 +34,7 @@ interface OpenCodeRuntimeProps {
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
   /** First-question auto-title forwarded to the chat; parent renames default names. */
-  onFirstPrompt?: (text: string) => void;
+  onFirstPrompt?: (text: string, productSessionId?: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
   onExecutingChange?: (executing: boolean) => void;
@@ -52,7 +52,7 @@ interface OpenCodeRuntimeProps {
 export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
-  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat });
+  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat, onFirstPrompt });
   const hosts = useHostOverview();
   const location = useLocation();
   const { resolvedTheme } = useTheme();

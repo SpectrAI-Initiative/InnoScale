@@ -9,7 +9,7 @@ interface AgentRuntimeViewProps {
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
   /** First-question auto-title forwarded to the chat. */
-  onFirstPrompt?: (text: string) => void;
+  onFirstPrompt?: (text: string, productSessionId?: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
   onExecutingChange?: (executing: boolean) => void;
