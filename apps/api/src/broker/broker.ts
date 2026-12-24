@@ -369,7 +369,7 @@ export class SandboxBroker {
       case "wait":
         return this.waitForCreate(decision.record, input, allowRetry);
       case "resume":
-        return this.resume(decision.record);
+        return this.resume(decision.record, input, allowRetry);
       case "create":
         return this.create(decision.record, input, tier, env);
       case "retire":
@@ -608,9 +608,10 @@ export class SandboxBroker {
     }
   }
 
-  private async resume(record: SandboxRecord): Promise<EnsureResult> {
+  private async resume(record: SandboxRecord, input?: EnsureInput, allowRetry = false): Promise<EnsureResult> {
     if (!this.provider.resume || !record.providerRef) {
       await this.markFailed(record, "provider cannot resume");
+      if (input && allowRetry) return this.ensureOnce(input, false);
       throw new SandboxProviderError("This sandbox cannot be resumed");
     }
     try {
@@ -629,8 +630,9 @@ export class SandboxBroker {
       await this.event("resumed", record.id, record.userId, record.sessionId, null);
       return this.result(ready ?? record, false, "resumed");
     } catch (error) {
-      this.breaker.record(false);
       await this.markFailed(record, `resume failed: ${error instanceof Error ? error.message : error}`);
+      if (input && allowRetry) return this.ensureOnce(input, false);
+      this.breaker.record(false);
       throw new SandboxProviderError("The paused sandbox could not be resumed", error);
     }
   }

@@ -627,6 +627,33 @@ describe("SandboxBroker.release and pause", () => {
     expect(provider.created).toHaveLength(1);
   });
 
+  it("recreates a fresh sandbox via ensure when a paused instance vanished, while wake refuses to create", async () => {
+    const { broker, provider, store } = setup();
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+
+    // Simulate external deletion (e.g. host cleanup or expired paused AGS instance).
+    provider.instances.delete("fake-1");
+    provider.resume = vi.fn(async () => {
+      throw new Error("docker start failed: Error response from daemon: No such container: fake-1");
+    });
+
+    await expect(broker.wake("s1")).rejects.toBeInstanceOf(SandboxProviderError);
+    expect((await store.get(first.sandboxId))!.status).toBe("failed");
+
+    // Seed a second paused sandbox that vanishes before ensure() resumes it.
+    const second = await broker.ensure(req("u1", "s2"));
+    await broker.pause({ sessionId: "s2", reason: "idle_ttl" });
+    provider.instances.delete("fake-2");
+
+    const recreated = await broker.ensure(req("u1", "s2"));
+    expect(recreated.sandboxId).not.toBe(second.sandboxId);
+    expect(recreated.status).toBe("bound");
+    expect(recreated.reused).toBe(false);
+    expect((await store.get(second.sandboxId))!.status).toBe("failed");
+    expect((await store.get(recreated.sandboxId))!.status).toBe("bound");
+  });
+
   it("wakes a paused sandbox by yielding an idle slot at the active cap", async () => {
     const { broker, store, advance } = setup();
     const first = await broker.ensure(req("u1", "s1"));

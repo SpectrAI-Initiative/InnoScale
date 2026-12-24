@@ -167,6 +167,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--label", `${LABEL}.user=${input.userId}`,
       "--label", `${LABEL}.session=${input.sessionId}`,
       "--label", `${LABEL}.pin=${input.runtime.pinId ?? "unknown"}`,
+      "--label", `${LABEL}.network=${this.config.network}`,
       // PID 1 forwards stop signals and reaps zombies left by agent shell commands.
       "--init",
       "--network", this.config.network,
@@ -227,6 +228,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const out = await this.run([
       "ps", "--all",
       "--filter", `label=${LABEL}=1`,
+      "--filter", `label=${LABEL}.network=${this.config.network}`,
       "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}`,
     ]);
     return out

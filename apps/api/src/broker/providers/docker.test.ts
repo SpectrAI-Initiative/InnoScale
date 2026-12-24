@@ -68,6 +68,7 @@ describe("DockerSandboxProvider", () => {
     expect(flag("--network")).toBe("innoscale-sandbox");
     expect(flag("--mount")).toBe("type=bind,source=/data/innoscale/research/u1/proj,target=/workspace");
     expect(runArgs).toContain("innoscale.sandbox.id=sbx_abc");
+    expect(runArgs).toContain("innoscale.sandbox.network=innoscale-sandbox");
     expect(runArgs).toContain("INNOSCALE_RELAY_TOKEN=t");
     expect(runArgs).toContain("no-new-privileges");
     expect(runArgs).toContain("--init");
@@ -180,12 +181,18 @@ describe("DockerSandboxProvider", () => {
     ]);
   });
 
-  it("lists labelled containers for reconciliation", async () => {
+  it("lists labelled containers scoped to this network for reconciliation", async () => {
     const docker = fakeDocker({ ps: () => "innoscale-sbx_a\trunning\tsbx_a\ninnoscale-sbx_b\texited\t\n" });
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
     await expect(provider.list()).resolves.toEqual([
       { providerRef: "innoscale-sbx_a", running: true, sandboxId: "sbx_a" },
       { providerRef: "innoscale-sbx_b", running: false, sandboxId: null },
+    ]);
+    expect(docker.calls).toContainEqual([
+      "ps", "--all",
+      "--filter", "label=innoscale.sandbox=1",
+      "--filter", "label=innoscale.sandbox.network=innoscale-sandbox",
+      "--format", '{{.Names}}\t{{.State}}\t{{.Label "innoscale.sandbox.id"}}',
     ]);
   });
 
