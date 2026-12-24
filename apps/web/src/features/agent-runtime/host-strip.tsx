@@ -35,7 +35,7 @@ export function HostStrip({ productSessionId, fallbackState, onSleep }: HostStri
       <span className="host-strip-label">{zh ? `主机${copy.label}` : `Host ${copy.label.toLowerCase()}`}</span>
       <span className="host-strip-hint">{copy.hint}</span>
       {state === "idle" && onSleep && (
-        <button type="button" onClick={onSleep} data-testid="host-strip-sleep">{zh ? "休眠以释放名额" : "Sleep to free a slot"}</button>
+        <button type="button" onClick={onSleep} data-testid="host-strip-sleep">{zh ? "释放名额" : "Free slot"}</button>
       )}
       {overview && (
         <span className={`host-strip-slots${full ? " is-full" : ""}`}>

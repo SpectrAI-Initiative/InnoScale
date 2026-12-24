@@ -39,9 +39,25 @@ type StoreListener = () => void;
 type SessionListener = (event: BackgroundLaunchEvent) => void;
 
 const launches = new Map<string, BackgroundLaunch>();
+const bootedPrompts = new Map<string, { text: string; time: number }>();
 const storeListeners = new Set<StoreListener>();
 const sessionListeners = new Map<string, Set<SessionListener>>();
 let storeEpoch = 0;
+
+/**
+ * Remember the just-dispatched initial prompt for an OpenCode session so
+ * `OpencodeChat` can render it immediately on mount instead of flashing an
+ * empty-hero / loading card while `/message` & `/prompt` settle.
+ */
+export function getBootedPrompt(opencodeSessionId: string): { text: string; time: number } | null {
+  const entry = bootedPrompts.get(opencodeSessionId);
+  if (!entry) return null;
+  if (Date.now() - entry.time > 60_000) {
+    bootedPrompts.delete(opencodeSessionId);
+    return null;
+  }
+  return entry;
+}
 
 function activeTurnKey(opencodeSessionId: string): string {
   return `innoscale:active-turn:${opencodeSessionId}`;
@@ -226,6 +242,7 @@ export function clearBackgroundLaunch(workspaceId: string, sessionId: string): v
 }
 
 export function clearAllBackgroundLaunches(): void {
+  bootedPrompts.clear();
   if (launches.size === 0) return;
   launches.clear();
   notifyStore();
@@ -250,6 +267,7 @@ function dispatchPromptAfterBoot(
   if (!opencodeSessionId) return;
   const gatewayBase = `${info.gatewayBaseUrl.replace(/\/+$/, "")}/api`;
   const stamp = String(Date.now());
+  bootedPrompts.set(opencodeSessionId, { text: prompt, time: Number(stamp) });
   try {
     window.sessionStorage.setItem(activeTurnKey(opencodeSessionId), stamp);
   } catch {
@@ -274,6 +292,7 @@ function dispatchPromptAfterBoot(
           callbacks.onHostChanged?.();
           return;
         }
+        bootedPrompts.delete(opencodeSessionId);
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {
@@ -281,6 +300,7 @@ function dispatchPromptAfterBoot(
         }
       },
       () => {
+        bootedPrompts.delete(opencodeSessionId);
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {

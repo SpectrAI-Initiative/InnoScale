@@ -18,7 +18,7 @@ const OVERVIEW: HostOverview = {
 describe("HostCapsule", () => {
   afterEach(() => cleanup());
 
-  it("shows slots in use, lists every host with its state, and sleeps an idle one", async () => {
+  it("shows active slots in use, hides sleeping hosts, and releases a host", async () => {
     const fetchOverview = vi.fn().mockResolvedValue(OVERVIEW);
     const sleepImpl = vi.fn().mockResolvedValue(undefined);
     const releaseImpl = vi.fn().mockResolvedValue(undefined);
@@ -40,14 +40,13 @@ describe("HostCapsule", () => {
 
     expect(screen.getByTestId("host-row-ses-run")).toHaveAttribute("data-host-state", "running");
     expect(screen.getByTestId("host-row-ses-idle")).toHaveTextContent("Idle study");
-    expect(screen.getByTestId("host-row-ses-zz")).toHaveTextContent("Old study");
-    // Only an idle host can be put to sleep; a running one is never preempted from here.
-    expect(screen.queryByTestId("host-sleep-ses-run")).toBeNull();
+    expect(screen.queryByTestId("host-row-ses-zz")).toBeNull();
+    expect(screen.queryByTestId("host-sleep-ses-idle")).toBeNull();
 
     await act(async () => {
-      fireEvent.click(screen.getByTestId("host-sleep-ses-idle"));
+      fireEvent.click(screen.getByTestId("host-release-ses-idle"));
     });
-    expect(sleepImpl).toHaveBeenCalledWith("ses-idle");
+    expect(releaseImpl).toHaveBeenCalledWith("ses-idle");
     await waitFor(() => expect(fetchOverview).toHaveBeenCalledTimes(3));
   });
 
@@ -65,15 +64,17 @@ describe("HostCapsule", () => {
     expect(screen.queryByTestId("host-capsule")).toBeNull();
   });
 
-  it("renders a dedicated queueing icon for the queued state", () => {
+  it("renders a dedicated queueing icon for the queued state and nothing for sleeping", () => {
     render(
       <LocaleProvider>
         <HostDot state="queued" />
+        <HostDot state="sleeping" />
       </LocaleProvider>,
     );
-    const dot = screen.getByTestId("host-dot");
-    expect(dot).toHaveAttribute("data-host-state", "queued");
-    expect(dot).toHaveAttribute("aria-label", "排队中");
-    expect(dot.querySelector("svg")).not.toBeNull();
+    const dots = screen.getAllByTestId("host-dot");
+    expect(dots).toHaveLength(1);
+    expect(dots[0]).toHaveAttribute("data-host-state", "queued");
+    expect(dots[0]).toHaveAttribute("aria-label", "排队中");
+    expect(dots[0].querySelector("svg")).not.toBeNull();
   });
 });

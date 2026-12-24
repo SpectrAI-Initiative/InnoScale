@@ -42,7 +42,7 @@ import {
 } from "lucide-react";
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
-import { HostBootMotion } from "../runtime-state-panel";
+import { getBootedPrompt } from "../background-launches";
 import type { DisplayHostState } from "../host-copy";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
@@ -173,11 +173,8 @@ function promptRefusalText(status: number, raw: string, zh: boolean): string {
   } catch {
     message = raw.trim();
   }
-  if (code === "sandbox_paused") {
-    return zh ? "主机已休眠，消息已退回输入框。再次发送即可唤醒并继续。" : "The host is asleep; your message is back in the box. Send again to wake it.";
-  }
-  if (code === "sandbox_stopped") {
-    return zh ? "主机已释放，消息已退回输入框。再次发送会重新启动主机。" : "The host was released; your message is back in the box. Send again to start it.";
+  if (code === "sandbox_paused" || code === "sandbox_stopped") {
+    return zh ? "主机当前未启动，消息已退回输入框。再次发送即可继续。" : "The host is off; your message is back in the box. Send again to continue.";
   }
   if (code === "sandbox_starting") {
     return zh ? "主机还在启动，请稍后再发送。" : "The host is still starting; try again in a moment.";
@@ -1336,12 +1333,25 @@ function SkillParamDialog({
   );
 }
 
+function bootedSeedFor(ocSessionId: string): ChatMessage[] {
+  if (!ocSessionId) return [];
+  const booted = getBootedPrompt(ocSessionId);
+  if (!booted) return [];
+  return [{
+    id: `local-${booted.time}`,
+    role: "user",
+    blocks: [{ id: `local-${booted.time}-p`, type: "text", text: booted.text }],
+    error: null,
+    time: booted.time,
+  }];
+}
+
 export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: OpencodeChatProps) {
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
   const zh = chatLocale === "zh";
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => bootedSeedFor(sessionId));
   // Live answer built from the Gateway's SSE event stream. Its text grows as
   // OpenCode emits parts, so the reply is revealed line by line while the
   // message poll remains the source of truth for finished turns.
@@ -1352,7 +1362,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // `finish:"stop"` message). This is the single source of truth for "the
   // answer is still being produced", so the thinking indicator appears
   // immediately and never disappears during a long tool-running turn.
-  const [turnActive, setTurnActive] = useState(false);
+  const [turnActive, setTurnActive] = useState(() => Boolean(getBootedPrompt(sessionId)));
   // Non-zero when the user pressed Stop: records the interrupted turn's start
   // stamp so that turn's last assistant message is shown as a finished answer
   // even though OpenCode never emitted a terminal `finish:"stop"`.
@@ -1592,7 +1602,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     ++loadGen.current;
     // 有缓存就同步还原。没有缓存时保持未加载，欢迎页要等 Gateway / COS 确认是空会话才出现。
     const cached = sessionId ? transcriptCacheRef.current.get(sessionId) : undefined;
-    const initial = cached ? [...cached] : [];
+    const initial = cached ? [...cached] : bootedSeedFor(sessionId);
     setMessages(initial);
     messagesRef.current = initial;
     setLoaded(false);
@@ -2147,13 +2157,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
           {awaitingHistory ? (
-            <div className="oc-chat-history-wait" role="status" aria-live="polite">
-              <div className="runtime-host-boot-panel w-full max-w-md rounded-xl border border-border bg-card p-6 text-center text-card-foreground shadow-sm">
-                <HostBootMotion />
-                <p className="runtime-host-boot-title mt-4 text-base font-semibold text-foreground">
-                  {zh ? "正在打开这段对话" : "Opening this conversation"}
-                </p>
-              </div>
+            <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+              <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
           ) : isEmptyHero ? (
             <div className="oc-chat-empty">
@@ -2589,10 +2594,11 @@ export function ColdHistoryView({
 
   const messages = loaded?.key === loadKey ? loaded.messages : [];
   const resolved = loaded?.key === loadKey;
-  const asleep = hostState === "sleeping";
   const starting = hostState === "starting";
   const queued = hostState === "queued";
   const hasVisibleThread = messages.length > 0 || Boolean(queuedPrompt);
+  const waitingInitialLoad = !resolved && !queuedPrompt;
+  const hideComposer = waitingInitialLoad && !footer;
   const submit = () => {
     const value = text.trim();
     if (!value) return;
@@ -2601,12 +2607,12 @@ export function ColdHistoryView({
   };
 
   return (
-    <div className={`oc-chat${resolved && !hasVisibleThread ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
+    <div className={`oc-chat${!waitingInitialLoad && !hasVisibleThread ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
-          {!resolved ? (
-            <div className="oc-chat-history-wait" role="status" aria-live="polite">
-              <p className="text-sm text-muted-foreground">{zh ? "正在打开这段对话…" : "Opening this conversation…"}</p>
+          {waitingInitialLoad ? (
+            <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+              <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
           ) : !hasVisibleThread ? (
             <div className="oc-chat-empty">
@@ -2666,73 +2672,71 @@ export function ColdHistoryView({
           )}
         </div>
       </div>
-      <div className="oc-chat-composer">
-        {!starting && !queued && !footer && (
-          <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
-            <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
-            <span className="oc-chat-steer-text">
-              {asleep
-                ? (zh ? "主机已休眠（不占名额）。直接发送消息即可唤醒并继续，现场与文件都在。" : "The host is asleep (holds no slot). Send a message to wake it and continue.")
-                : (zh ? "对话与文件都已保存。发送消息时会自动启动主机。" : "History and files are saved. A host starts when you send a message.")}
-            </span>
-            {messages.length > 0 && (
-              <button type="button" className="oc-chat-steer-btn ghost" data-testid="cold-wake-btn" onClick={onWake}>
-                {asleep ? (zh ? "仅唤醒" : "Wake only") : (zh ? "仅启动" : "Start only")}
-              </button>
-            )}
-          </div>
-        )}
-        <form
-          className="oc-chat-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          <textarea
-            ref={textareaRef}
-            data-testid="cold-composer-input"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                submit();
-              }
-            }}
-            placeholder={
-              starting
-                ? queuedPrompt
-                  ? (zh ? "正在准备对话，可补充内容或稍候片刻…" : "Preparing conversation; add more context or wait a moment…")
-                  : (zh ? "正在准备对话，输入问题后将在就绪时自动发送" : "Preparing conversation; type a message to send automatically once ready")
-                : queued
-                  ? queuedPrompt
-                    ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
-                    : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
-                  : asleep
-                    ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host")
-                    : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
-            }
-            rows={1}
-            aria-label={zh ? "输入消息" : "Message"}
-          />
-          <div className="oc-chat-tools">
-            <div className="oc-chat-tools-right">
-              <button
-                type="submit"
-                className="oc-chat-send"
-                data-testid="cold-send-btn"
-                disabled={!text.trim()}
-                title={zh ? "发送" : "Send"}
-                aria-label={zh ? "发送" : "Send"}
-              >
-                <ArrowUp className="h-4 w-4" />
-              </button>
+      {!hideComposer && (
+        <div className="oc-chat-composer">
+          {!starting && !queued && !footer && (
+            <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
+              <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
+              <span className="oc-chat-steer-text">
+                {zh ? "对话与文件都已保存。发送消息时会自动启动主机。" : "History and files are saved. A host starts when you send a message."}
+              </span>
+              {messages.length > 0 && (
+                <button type="button" className="oc-chat-steer-btn ghost" data-testid="cold-wake-btn" onClick={onWake}>
+                  {zh ? "仅启动" : "Start only"}
+                </button>
+              )}
             </div>
-          </div>
-        </form>
-        {footer}
-      </div>
+          )}
+          <form
+            className="oc-chat-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submit();
+            }}
+          >
+            <textarea
+              ref={textareaRef}
+              data-testid="cold-composer-input"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  submit();
+                }
+              }}
+              placeholder={
+                starting
+                  ? queuedPrompt
+                    ? (zh ? "正在准备对话，可补充内容或稍候片刻…" : "Preparing conversation; add more context or wait a moment…")
+                    : (zh ? "正在准备对话，输入问题后将在就绪时自动发送" : "Preparing conversation; type a message to send automatically once ready")
+                  : queued
+                    ? queuedPrompt
+                      ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
+                      : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
+                    : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
+              }
+              rows={1}
+              aria-label={zh ? "输入消息" : "Message"}
+            />
+            <div className="oc-chat-tools">
+              <div className="oc-chat-tools-right">
+                <button
+                  type="submit"
+                  className="oc-chat-send"
+                  data-testid="cold-send-btn"
+                  disabled={!text.trim()}
+                  title={zh ? "发送" : "Send"}
+                  aria-label={zh ? "发送" : "Send"}
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </form>
+          {footer}
+        </div>
+      )}
     </div>
   );
 }

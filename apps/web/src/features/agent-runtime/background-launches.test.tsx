@@ -231,7 +231,9 @@ describe("background cold-launch across session switching", () => {
       await Promise.resolve();
     });
 
-    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    const chat = await screen.findByTestId("opencode-chat");
+    expect(chat).toHaveTextContent("只发一次的提问");
+    expect(screen.queryByText(/正在打开/)).toBeNull();
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
     });

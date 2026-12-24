@@ -11,7 +11,7 @@ export interface HostCopy {
   label: string;
   /** One short sentence on what this state means for the user. */
   hint: string;
-  tone: "running" | "starting" | "queued" | "idle" | "sleeping" | "none";
+  tone: "running" | "starting" | "queued" | "idle" | "none";
 }
 
 export function hostCopy(state: DisplayHostState, zh: boolean): HostCopy {
@@ -37,15 +37,10 @@ export function hostCopy(state: DisplayHostState, zh: boolean): HostCopy {
     case "idle":
       return {
         label: zh ? "待命中" : "Standby",
-        hint: zh ? "主机开着等你发下一句（0 秒响应），占用 1 个名额；新任务需要名额时会被自动休眠" : "Warm and waiting for your next message; holds a slot and is put to sleep when another task needs one",
+        hint: zh ? "主机开着等你发下一句（0 秒响应），占用 1 个名额；新任务需要名额时会自动腾出" : "Warm and waiting for your next message; holds a slot and yields automatically when another task needs one",
         tone: "idle",
       };
     case "sleeping":
-      return {
-        label: zh ? "已休眠" : "Asleep",
-        hint: zh ? "现场已保存，不占名额；发送消息即可唤醒（约几秒）" : "Saved and stopped; holds no slot. Send a message to wake it",
-        tone: "sleeping",
-      };
     default:
       return {
         label: zh ? "未启动" : "Off",

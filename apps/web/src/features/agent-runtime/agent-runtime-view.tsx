@@ -1,7 +1,5 @@
-import { useTranslations } from "@/i18n";
 import { useAgentRuntimeContext } from "./agent-runtime-context";
 import { OpenCodeRuntime } from "./open-code-runtime";
-import { RuntimeStatePanel } from "./runtime-state-panel";
 
 interface AgentRuntimeViewProps {
   workspaceId: string;
@@ -24,11 +22,14 @@ interface AgentRuntimeViewProps {
  * never done here.
  */
 export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat }: AgentRuntimeViewProps) {
-  const t = useTranslations("agentRuntime");
   const { config } = useAgentRuntimeContext();
 
   if (!config) {
-    return <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} />;
+    return (
+      <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+        <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
+      </div>
+    );
   }
 
   // One runtime state machine per session: switching sessions starts clean.

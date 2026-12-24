@@ -84,19 +84,13 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
     : undefined;
   const startingFooterText = runtime.status === "restoring"
     ? (zh
-        ? `正在恢复主机现场${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? "，就绪后将自动发送消息" : "…"}`
-        : `Restoring host${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? " — your message will send once ready" : "…"}`)
+        ? `正在恢复对话现场${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? "，就绪后将自动发送消息" : "…"}`
+        : `Restoring conversation${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? " — your message will send once ready" : "…"}`)
     : runtime.interrupted
-      ? (zh
-          ? (coldHost === "sleeping" ? "连接已中断，正在重新唤醒主机…" : "连接已中断，正在重新启动主机…")
-          : "Connection interrupted; restarting the host…")
-      : coldHost === "sleeping"
-        ? (zh
-            ? (runtime.pendingPrompt ? "正在唤醒主机，就绪后将自动发送消息" : "正在唤醒主机…")
-            : (runtime.pendingPrompt ? "Waking host — your message will send once ready" : "Waking host…"))
-        : (zh
-            ? (runtime.pendingPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
-            : (runtime.pendingPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
+      ? (zh ? "连接已中断，正在重新启动主机…" : "Connection interrupted; restarting the host…")
+      : (zh
+          ? (runtime.pendingPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
+          : (runtime.pendingPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
   const inlineStartingFooter = (
     <div className="quota-footer starting-footer" data-testid="starting-footer">
       <div className="quota-footer-bar">
@@ -105,6 +99,11 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
           <span>{startingFooterText}</span>
         </span>
       </div>
+    </div>
+  );
+  const blankWait = (
+    <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+      <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
     </div>
   );
 
@@ -121,7 +120,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   } else {
     switch (runtime.status) {
       case "resolving":
-        content = <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
+        content = useNativeChat
+          ? blankWait
+          : <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
         break;
       case "starting":
         content = useNativeChat ? (
@@ -143,7 +144,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
           <RuntimeStatePanel
             kind="busy"
             scene="host"
-            title={coldHost === "sleeping" ? (zh ? "正在唤醒主机" : "Waking the host") : t("startingTitle")}
+            title={t("startingTitle")}
             body={runtime.interrupted ? t("resumingInterruptedBody") : pendingNote}
           />
         );
@@ -210,7 +211,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             onGatewaySignal={runtime.onGatewaySignal}
             onAppPin={runtime.reportAppPin}
           />
-        ) : (
+        ) : useNativeChat ? blankWait : (
           <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />
         );
         break;
@@ -365,7 +366,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
       {banner && <ConnectionBanner reason={banner} />}
-      {(runtime.status === "ready" || runtime.status === "cold" || runtime.status === "starting" || runtime.status === "restoring" || runtime.status === "quota_exceeded") && (
+      {(runtime.status === "resolving" || runtime.status === "ready" || runtime.status === "cold" || runtime.status === "starting" || runtime.status === "restoring" || runtime.status === "quota_exceeded") && (
         <HostStrip
           productSessionId={sessionId}
           fallbackState={stripFallback}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock, Moon, Power, Server, X } from "lucide-react";
+import { Clock, Power, Server, X } from "lucide-react";
 import { toast } from "sonner";
 import type { HostView } from "@/api/sandbox-hosts";
 import { useLocale } from "@/i18n";
@@ -7,10 +7,10 @@ import { hostCopy, sinceLabel, type DisplayHostState } from "./host-copy";
 import { useHostOverview } from "./host-overview-context";
 import "./host-overview.css";
 
-/** Small status dot used in the rail and the drawer. `none` renders nothing. */
+/** Small status dot used in the rail and the drawer. `none` and `sleeping` render nothing. */
 export function HostDot({ state, className = "" }: { state: DisplayHostState; className?: string }) {
   const zh = useLocale() === "zh";
-  if (state === "none") return null;
+  if (state === "none" || state === "sleeping") return null;
   const copy = hostCopy(state, zh);
   return (
     <span
@@ -21,7 +21,7 @@ export function HostDot({ state, className = "" }: { state: DisplayHostState; cl
       aria-label={copy.label}
       role="img"
     >
-      {state === "sleeping" ? <Moon aria-hidden="true" /> : state === "queued" ? <Clock aria-hidden="true" /> : null}
+      {state === "queued" ? <Clock aria-hidden="true" /> : null}
     </span>
   );
 }
@@ -40,13 +40,12 @@ interface HostCapsuleProps {
 
 /**
  * "主机 1/2": always tells the user how many active slots they hold, and opens
- * a drawer where every host is listed with what it is doing and the actions
- * that make sense for it (打开 / 休眠 / 释放). This is what lets a user
- * understand — and act on — the 2-host limit before running into it.
+ * a drawer where active hosts are listed with what each is doing and how to
+ * open or release one before hitting the 2-host limit.
  */
 export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onOpenElsewhere, confirmRelease }: HostCapsuleProps) {
   const zh = useLocale() === "zh";
-  const { supported, overview, sleep, release, refresh } = useHostOverview();
+  const { supported, overview, release, refresh } = useHostOverview();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [, setNow] = useState(0);
@@ -73,23 +72,21 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
 
   if (!supported || !overview) return null;
   const full = overview.activeCount >= overview.limit;
-  const running = overview.hosts.filter((host) => host.state === "running").length;
+  const activeHosts = overview.hosts.filter((host) => host.state !== "sleeping" && host.state !== "none");
+  const running = activeHosts.filter((host) => host.state === "running").length;
   const nameOf = (host: HostView) =>
     host.name ?? sessionNames.get(host.productSessionId) ?? (zh ? "其他项目中的对话" : "Conversation in another project");
 
-  const act = async (host: HostView, kind: "sleep" | "release") => {
+  const act = async (host: HostView) => {
     const name = nameOf(host);
-    if (kind === "release" && host.state === "running" && confirmRelease) {
+    if (host.state === "running" && confirmRelease) {
       if (!(await confirmRelease(host, name))) return;
     }
     setPending(host.productSessionId);
     try {
-      if (kind === "sleep") await sleep(host.productSessionId);
-      else await release(host.productSessionId);
+      await release(host.productSessionId);
       toast.success(
-        kind === "sleep"
-          ? (zh ? `已休眠「${name}」，释放 1 个名额` : `“${name}” is asleep; one slot freed`)
-          : (zh ? `已释放「${name}」的主机，对话与文件仍保留` : `Released the host of “${name}”; history and files are kept`),
+        zh ? `已释放「${name}」的主机，对话与文件仍保留` : `Released the host of “${name}”; history and files are kept`,
       );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : (zh ? "操作失败，请重试" : "Action failed; try again"));
@@ -129,13 +126,13 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
               <X />
             </button>
           </div>
-          {overview.hosts.length === 0 ? (
+          {activeHosts.length === 0 ? (
             <div className="host-drawer-empty">
               {zh ? "暂无主机。发送消息时会自动为对话启动一台。" : "No hosts yet. One starts when you send a message."}
             </div>
           ) : (
             <ul className="host-drawer-list">
-              {overview.hosts.map((host) => {
+              {activeHosts.map((host) => {
                 const copy = hostCopy(host.state, zh);
                 const name = nameOf(host);
                 const busy = pending === host.productSessionId;
@@ -162,13 +159,8 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
                       </span>
                     </div>
                     <div className="host-row-acts">
-                      {host.state === "idle" && (
-                        <button type="button" disabled={busy} onClick={() => void act(host, "sleep")} data-testid={`host-sleep-${host.productSessionId}`}>
-                          <Moon aria-hidden="true" />{zh ? "休眠" : "Sleep"}
-                        </button>
-                      )}
                       {host.state !== "starting" && (
-                        <button type="button" className="danger" disabled={busy} onClick={() => void act(host, "release")} data-testid={`host-release-${host.productSessionId}`}>
+                        <button type="button" className="danger" disabled={busy} onClick={() => void act(host)} data-testid={`host-release-${host.productSessionId}`}>
                           <Power aria-hidden="true" />{zh ? "释放" : "Release"}
                         </button>
                       )}
@@ -179,7 +171,7 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
             </ul>
           )}
           <dl className="host-legend">
-            {(["running", "starting", "queued", "idle", "sleeping"] as const).map((state) => {
+            {(["running", "starting", "queued", "idle"] as const).map((state) => {
               const copy = hostCopy(state, zh);
               return (
                 <div key={state}>

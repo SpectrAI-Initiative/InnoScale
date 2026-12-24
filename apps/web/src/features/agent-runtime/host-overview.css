@@ -15,8 +15,6 @@
 .host-dot--queued { width: 13px; height: 13px; background: transparent; color: #7c3aed; animation: host-breathe 2s ease-in-out infinite; }
 .host-dot--queued svg { width: 12px; height: 12px; }
 .host-dot--idle { background: #16a34a; }
-.host-dot--sleeping { width: 12px; height: 12px; background: transparent; color: #8a8a94; }
-.host-dot--sleeping svg { width: 11px; height: 11px; }
 @keyframes host-pulse {
   0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, .45); }
   70% { box-shadow: 0 0 0 6px rgba(37, 99, 235, 0); }
@@ -64,8 +62,20 @@
 .host-chip--starting { background: #fffbeb; color: #b45309; }
 .host-chip--queued { background: #f5f3ff; color: #6d28d9; }
 .host-chip--idle { background: #f0fdf4; color: #15803d; }
-.host-chip--sleeping { background: #f4f4f5; color: #71717a; }
 .dark .host-chip--queued { background: rgba(124, 58, 237, .16); color: #c4b5fd; }
+
+/* Clean blank canvas with subtle 3-dot ellipsis before a conversation loads. */
+.oc-chat-blank-wait {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  background: var(--oc-canvas, #ffffff);
+}
+.dark .oc-chat-blank-wait {
+  background: var(--oc-canvas, #171a16);
+}
 .host-row-acts { display: flex; gap: 4px; flex: 0 0 auto; }
 .host-row-acts button {
   display: inline-flex; align-items: center; gap: 3px; height: 26px; padding: 0 8px; border: 1px solid #e4e4e7;
