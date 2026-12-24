@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Moon, Power, Server, X } from "lucide-react";
+import { Clock, Moon, Power, Server, X } from "lucide-react";
 import { toast } from "sonner";
-import type { HostState, HostView } from "@/api/sandbox-hosts";
+import type { HostView } from "@/api/sandbox-hosts";
 import { useLocale } from "@/i18n";
-import { hostCopy, sinceLabel } from "./host-copy";
+import { hostCopy, sinceLabel, type DisplayHostState } from "./host-copy";
 import { useHostOverview } from "./host-overview-context";
 import "./host-overview.css";
 
 /** Small status dot used in the rail and the drawer. `none` renders nothing. */
-export function HostDot({ state, className = "" }: { state: HostState; className?: string }) {
+export function HostDot({ state, className = "" }: { state: DisplayHostState; className?: string }) {
   const zh = useLocale() === "zh";
   if (state === "none") return null;
   const copy = hostCopy(state, zh);
@@ -21,7 +21,7 @@ export function HostDot({ state, className = "" }: { state: HostState; className
       aria-label={copy.label}
       role="img"
     >
-      {state === "sleeping" ? <Moon aria-hidden="true" /> : null}
+      {state === "sleeping" ? <Moon aria-hidden="true" /> : state === "queued" ? <Clock aria-hidden="true" /> : null}
     </span>
   );
 }
@@ -179,7 +179,7 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
             </ul>
           )}
           <dl className="host-legend">
-            {(["running", "idle", "sleeping"] as const).map((state) => {
+            {(["running", "starting", "queued", "idle", "sleeping"] as const).map((state) => {
               const copy = hostCopy(state, zh);
               return (
                 <div key={state}>

@@ -1,4 +1,5 @@
-import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
+import { classifyRuntimeError, type AgentRuntimeApi, type AgentRuntimeInfo } from "@/api/opencode-runtime";
+import { slotAvailableFor, type HostOverview } from "@/api/sandbox-hosts";
 
 /**
  * Cold-start & send-on-ready coordinator keyed by product session, outside
@@ -8,7 +9,9 @@ import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
  * before B's host finishes booting, unmounting B's component must NOT abort
  * `continue` or drop the prompt: the launch finishes in the background, posts
  * the first `/prompt`, records `active-turn` for when the user returns, and
- * auto-titles B.
+ * auto-titles B. When a 429 quota refusal puts a conversation in `queued`,
+ * it keeps waiting here across session switches and automatically starts as
+ * soon as a host slot frees up.
  */
 export interface BackgroundLaunch {
   key: string;
@@ -16,13 +19,18 @@ export interface BackgroundLaunch {
   sessionId: string;
   runtimeApi: AgentRuntimeApi;
   prompt: string | null;
-  status: "starting" | "rejected";
+  status: "starting" | "queued" | "rejected";
   startedAt: number;
+  queuedAt: number | null;
+  waitPaused: boolean;
   progressInfo: AgentRuntimeInfo | null;
   error: unknown;
+  onHostChanged?: () => void;
+  onFirstPrompt?: (text: string, productSessionId: string) => void;
 }
 
 export type BackgroundLaunchEvent =
+  | { type: "starting"; startedAt: number }
   | { type: "progress"; info: AgentRuntimeInfo }
   | { type: "settled"; info: AgentRuntimeInfo }
   | { type: "rejected"; error: unknown };
@@ -102,6 +110,110 @@ export function hasStartingBackgroundLaunch(productSessionId: string): boolean {
     if (entry.sessionId === productSessionId && entry.status === "starting") return true;
   }
   return false;
+}
+
+/** True while any launch for this product session is actively waiting in the queue. */
+export function hasQueuedBackgroundLaunch(productSessionId: string): boolean {
+  for (const entry of launches.values()) {
+    if (entry.sessionId === productSessionId && entry.status === "queued" && !entry.waitPaused) return true;
+  }
+  return false;
+}
+
+/** True while any session is starting or actively waiting in the queue. */
+export function hasActiveBackgroundLaunches(): boolean {
+  for (const entry of launches.values()) {
+    if (entry.status === "starting" || (entry.status === "queued" && !entry.waitPaused)) return true;
+  }
+  return false;
+}
+
+interface RegisterQueuedInput {
+  workspaceId: string;
+  sessionId: string;
+  prompt: string | null;
+  runtimeApi: AgentRuntimeApi;
+  error: unknown;
+  waitPaused?: boolean;
+  onHostChanged?: () => void;
+  onFirstPrompt?: (text: string, productSessionId: string) => void;
+}
+
+/** Record a quota-refused session in the queue so it can drive rail state and auto-advance across switches. */
+export function registerQueuedBackgroundLaunch({
+  workspaceId,
+  sessionId,
+  prompt,
+  runtimeApi,
+  error,
+  waitPaused = false,
+  onHostChanged,
+  onFirstPrompt,
+}: RegisterQueuedInput): void {
+  const key = launchKey(workspaceId, sessionId);
+  const existing = launches.get(key);
+  if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") return;
+  const preservedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
+  launches.set(key, {
+    key,
+    workspaceId,
+    sessionId,
+    runtimeApi,
+    prompt: preservedPrompt,
+    status: "queued",
+    startedAt: existing?.startedAt ?? Date.now(),
+    queuedAt: Date.now(),
+    waitPaused,
+    progressInfo: null,
+    error,
+    onHostChanged: onHostChanged ?? existing?.onHostChanged,
+    onFirstPrompt: onFirstPrompt ?? existing?.onFirstPrompt,
+  });
+  notifyStore();
+}
+
+export function setBackgroundLaunchWaitPaused(workspaceId: string, sessionId: string, paused: boolean): void {
+  const entry = launches.get(launchKey(workspaceId, sessionId));
+  if (!entry || entry.status !== "queued" || entry.waitPaused === paused) return;
+  entry.waitPaused = paused;
+  notifyStore();
+}
+
+export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: string, prompt: string): void {
+  const entry = launches.get(launchKey(workspaceId, sessionId));
+  if (!entry || entry.status !== "queued") return;
+  entry.prompt = prompt;
+  notifyStore();
+}
+
+/**
+ * Check freshly fetched host overview and auto-start the earliest queued launch
+ * whose slot is now free (if its `queuedAt` predates `fetchedAt`). Starts at most
+ * one queued conversation per overview refresh so concurrent queued sessions do not
+ * race for a single freed host.
+ */
+export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.now()): void {
+  const candidates = [...launches.values()]
+    .filter(
+      (entry) =>
+        entry.status === "queued" &&
+        !entry.waitPaused &&
+        (entry.queuedAt === null || fetchedAt >= entry.queuedAt),
+    )
+    .sort((a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0));
+
+  for (const entry of candidates) {
+    if (!slotAvailableFor(overview, entry.sessionId)) continue;
+    startBackgroundLaunch({
+      workspaceId: entry.workspaceId,
+      sessionId: entry.sessionId,
+      prompt: entry.prompt,
+      runtimeApi: entry.runtimeApi,
+      onHostChanged: entry.onHostChanged,
+      onFirstPrompt: entry.onFirstPrompt,
+    });
+    return;
+  }
 }
 
 export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
@@ -195,23 +307,34 @@ export function startBackgroundLaunch({
   const existing = launches.get(key);
   if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") {
     if (prompt && !existing.prompt) existing.prompt = prompt;
+    if (onHostChanged) existing.onHostChanged = onHostChanged;
+    if (onFirstPrompt) existing.onFirstPrompt = onFirstPrompt;
     return existing;
   }
+
+  const resolvedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
+  const hostChangedCb = onHostChanged ?? existing?.onHostChanged;
+  const firstPromptCb = onFirstPrompt ?? existing?.onFirstPrompt;
 
   const entry: BackgroundLaunch = {
     key,
     workspaceId,
     sessionId,
     runtimeApi,
-    prompt,
+    prompt: resolvedPrompt,
     status: "starting",
     startedAt: Date.now(),
+    queuedAt: null,
+    waitPaused: false,
     progressInfo: null,
     error: null,
+    onHostChanged: hostChangedCb,
+    onFirstPrompt: firstPromptCb,
   };
   launches.set(key, entry);
   notifyStore();
-  onHostChanged?.();
+  notifySession(key, { type: "starting", startedAt: entry.startedAt });
+  hostChangedCb?.();
 
   void runtimeApi
     .continue(workspaceId, sessionId, {
@@ -227,19 +350,28 @@ export function startBackgroundLaunch({
         const pending = entry.prompt?.trim();
         launches.delete(key);
         if (pending && info.state === "ready" && info.opencodeSessionId) {
-          dispatchPromptAfterBoot(info, sessionId, pending, { onHostChanged, onFirstPrompt });
+          dispatchPromptAfterBoot(info, sessionId, pending, {
+            onHostChanged: entry.onHostChanged,
+            onFirstPrompt: entry.onFirstPrompt,
+          });
         }
         notifyStore();
         notifySession(key, { type: "settled", info });
-        onHostChanged?.();
+        entry.onHostChanged?.();
       },
       (error: unknown) => {
         if (launches.get(key) !== entry) return;
-        entry.status = "rejected";
+        if (classifyRuntimeError(error) === "quota_exceeded") {
+          entry.status = "queued";
+          entry.queuedAt = Date.now();
+          entry.waitPaused = false;
+        } else {
+          entry.status = "rejected";
+        }
         entry.error = error;
         notifyStore();
         notifySession(key, { type: "rejected", error });
-        onHostChanged?.();
+        entry.onHostChanged?.();
       },
     );
 

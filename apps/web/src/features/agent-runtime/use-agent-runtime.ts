@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   awaitRuntimeSettled,
+  classifyRuntimeError,
   isRuntimeRefusal,
   runtimePath,
   toRuntimeError,
@@ -11,8 +12,11 @@ import { useHostOverview } from "./host-overview-context";
 import {
   clearBackgroundLaunch,
   getBackgroundLaunch,
+  registerQueuedBackgroundLaunch,
+  setBackgroundLaunchWaitPaused,
   startBackgroundLaunch,
   subscribeSessionLaunch,
+  updateQueuedBackgroundPrompt,
 } from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
@@ -70,12 +74,20 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const busy = isRuntimeBusy(state.status);
   const mounted = isRuntimeMounted(state.status);
   const hosts = useHostOverview();
+  const hostsSupportedRef = useRef(hosts.supported);
+  hostsSupportedRef.current = hosts.supported;
   const hostsRefreshRef = useRef(hosts.refresh);
   hostsRefreshRef.current = hosts.refresh;
   const hostsVersionRef = useRef(hosts.version);
   hostsVersionRef.current = hosts.version;
   const waitFromVersion = useRef(0);
   const autoTriggeredVersion = useRef(0);
+  const [waitPaused, setWaitPaused] = useState<boolean>(() => {
+    const existing = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+    return existing?.status === "queued" ? existing.waitPaused : false;
+  });
+  const waitPausedRef = useRef(waitPaused);
+  waitPausedRef.current = waitPaused;
 
   // Re-render twice a second while preparing, so the elapsed hint advances.
   useEffect(() => {
@@ -91,7 +103,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       if (existing.progressInfo) dispatch({ type: "progress", info: existing.progressInfo });
       return;
     }
-    if (existing?.status === "rejected") {
+    if (existing?.status === "queued" || existing?.status === "rejected") {
       waitFromVersion.current = hostsVersionRef.current;
       dispatch({ type: "rejected", error: existing.error });
       return;
@@ -107,6 +119,18 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
         (info) => dispatch({ type: "settled", info }),
         (error: unknown) => {
           waitFromVersion.current = hostsVersionRef.current;
+          if (classifyRuntimeError(error) === "quota_exceeded") {
+            registerQueuedBackgroundLaunch({
+              workspaceId,
+              sessionId,
+              prompt: pendingPromptRef.current,
+              runtimeApi,
+              error,
+              waitPaused: !hostsSupportedRef.current,
+              onHostChanged: () => void hostsRefreshRef.current(),
+              onFirstPrompt: (text, id) => onFirstPromptRef.current?.(text, id),
+            });
+          }
           dispatch({ type: "rejected", error });
         },
       );
@@ -198,8 +222,6 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     };
   }, []);
 
-  const [waitPaused, setWaitPaused] = useState(false);
-
   // A cold conversation is never started just because it was opened: that
   // used to wake a sleeping host (and yield another conversation's slot) on
   // every click in the rail. The history is shown with a working composer;
@@ -213,7 +235,10 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
 
   useEffect(() => {
     return subscribeSessionLaunch(workspaceId, sessionId, (event) => {
-      if (event.type === "progress") {
+      if (event.type === "starting") {
+        setWaitPaused(false);
+        dispatch({ type: "continue", now: event.startedAt });
+      } else if (event.type === "progress") {
         dispatch({ type: "progress", info: event.info });
       } else if (event.type === "settled") {
         // Any non-empty prompt has already been dispatched by background-launches.
@@ -251,10 +276,22 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const sendFromCold = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (stateRef.current.status === "quota_exceeded") {
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      setColdDraft(null);
+      setPendingPrompt(nextPrompt);
+      if (waitPausedRef.current || !getBackgroundLaunch(workspaceId, sessionId, runtimeApi)) {
+        launch(nextPrompt);
+      } else {
+        updateQueuedBackgroundPrompt(workspaceId, sessionId, nextPrompt);
+        void hostsRefreshRef.current();
+      }
+      return;
+    }
     setColdDraft(null);
     setPendingPrompt(trimmed);
     launch(trimmed);
-  }, [launch]);
+  }, [launch, runtimeApi, sessionId, workspaceId]);
   /** The chat posted the carried-over message; it must not be sent twice. */
   const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
   // Back in the cold view with a message still unsent (the host could not
@@ -274,8 +311,12 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const waitForSlot = useCallback(() => {
     waitFromVersion.current = hostsVersionRef.current;
     setWaitPaused(false);
-  }, []);
-  const cancelWaitForSlot = useCallback(() => setWaitPaused(true), []);
+    setBackgroundLaunchWaitPaused(workspaceId, sessionId, false);
+  }, [workspaceId, sessionId]);
+  const cancelWaitForSlot = useCallback(() => {
+    setWaitPaused(true);
+    setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
+  }, [workspaceId, sessionId]);
   const hostsRefresh = hosts.refresh;
   useEffect(() => {
     if (!waitingForSlot) return;

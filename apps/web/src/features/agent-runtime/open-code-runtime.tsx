@@ -179,15 +179,30 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         break;
       case "quota_exceeded":
         content = (
-          <QuotaCard
-            quota={runtime.quota}
-            interrupted={runtime.interrupted}
-            onSelectSession={onSelectSession}
-            onRetry={runtime.continueSession}
-            onWait={runtime.waitForSlot}
-            onCancelWait={runtime.cancelWaitForSlot}
-            waiting={runtime.waitingForSlot}
-            pendingPrompt={runtime.pendingPrompt}
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            locale={locale}
+            hostState={runtime.waitingForSlot ? "queued" : coldHost}
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={runtime.waitingForSlot}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={(
+              <QuotaCard
+                quota={runtime.quota}
+                interrupted={runtime.interrupted}
+                onSelectSession={onSelectSession}
+                onRetry={runtime.continueSession}
+                onWait={runtime.waitForSlot}
+                onCancelWait={runtime.cancelWaitForSlot}
+                waiting={runtime.waitingForSlot}
+                pendingPrompt={runtime.pendingPrompt}
+              />
+            )}
           />
         );
         break;

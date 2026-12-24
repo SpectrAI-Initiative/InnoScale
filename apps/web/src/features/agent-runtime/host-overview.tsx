@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ApiError } from "@/api/http";
 import {
   fetchHostOverview,
@@ -7,6 +7,12 @@ import {
   slotAvailableFor,
   type HostOverview,
 } from "@/api/sandbox-hosts";
+import {
+  advanceQueuedLaunches,
+  getBackgroundLaunchEpoch,
+  hasActiveBackgroundLaunches,
+  subscribeBackgroundLaunches,
+} from "./background-launches";
 import { HostOverviewContext, type HostOverviewValue } from "./host-overview-context";
 
 /**
@@ -42,15 +48,18 @@ export function HostOverviewProvider({
   const [supported, setSupported] = useState(true);
   const inflight = useRef<Promise<HostOverview | null> | null>(null);
   const supportedRef = useRef(true);
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
 
   const refresh = useCallback(async () => {
     if (!supportedRef.current) return null;
     if (inflight.current) return inflight.current;
+    const startedAt = Date.now();
     const run = (async () => {
       try {
         const next = await fetchOverview();
         setOverview(next);
         setVersion((value) => value + 1);
+        advanceQueuedLaunches(next, startedAt);
         return next;
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -66,7 +75,9 @@ export function HostOverviewProvider({
     return run;
   }, [fetchOverview]);
 
-  const lively = overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false;
+  const lively =
+    (overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false) ||
+    (launchEpoch >= 0 && hasActiveBackgroundLaunches());
 
   useEffect(() => {
     void refresh();

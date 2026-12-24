@@ -1,5 +1,8 @@
 import type { HostState } from "@/api/sandbox-hosts";
 
+/** UI-level host state including client-side quota queueing. */
+export type DisplayHostState = HostState | "queued";
+
 /**
  * The words and colours the product uses for a host. Never show the Broker's
  * own names (bound, paused…) to users.
@@ -8,10 +11,10 @@ export interface HostCopy {
   label: string;
   /** One short sentence on what this state means for the user. */
   hint: string;
-  tone: "running" | "starting" | "idle" | "sleeping" | "none";
+  tone: "running" | "starting" | "queued" | "idle" | "sleeping" | "none";
 }
 
-export function hostCopy(state: HostState, zh: boolean): HostCopy {
+export function hostCopy(state: DisplayHostState, zh: boolean): HostCopy {
   switch (state) {
     case "running":
       return {
@@ -24,6 +27,12 @@ export function hostCopy(state: HostState, zh: boolean): HostCopy {
         label: zh ? "启动中" : "Starting",
         hint: zh ? "正在准备主机或恢复现场，占用 1 个名额" : "Preparing or restoring the host; holds a slot",
         tone: "starting",
+      };
+    case "queued":
+      return {
+        label: zh ? "排队中" : "Queued",
+        hint: zh ? "已进入排队，任一任务完成后自动开始" : "Queued; starts automatically when a host frees up",
+        tone: "queued",
       };
     case "idle":
       return {

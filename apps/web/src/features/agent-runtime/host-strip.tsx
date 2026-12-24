@@ -1,14 +1,13 @@
-import type { HostState } from "@/api/sandbox-hosts";
 import { useLocale } from "@/i18n";
 import { HostDot } from "./host-capsule";
-import { hostCopy } from "./host-copy";
+import { hostCopy, type DisplayHostState } from "./host-copy";
 import { useHostOverview } from "./host-overview-context";
 import "./host-overview.css";
 
 interface HostStripProps {
   productSessionId: string;
   /** What the runtime answer said, used until the shared overview knows better. */
-  fallbackState?: HostState | null;
+  fallbackState?: DisplayHostState | null;
   /** Put this conversation's idle host to sleep (frees a slot). */
   onSleep?: () => void;
 }
@@ -23,7 +22,10 @@ export function HostStrip({ productSessionId, fallbackState, onSleep }: HostStri
   const { supported, overview, hostOf } = useHostOverview();
   if (!supported) return null;
   const host = hostOf(productSessionId);
-  const state: HostState = host?.state ?? fallbackState ?? "none";
+  const state: DisplayHostState =
+    fallbackState === "queued" && (!host || host.state === "sleeping" || host.state === "none")
+      ? "queued"
+      : (host?.state ?? fallbackState ?? "none");
   const copy = hostCopy(state, zh);
   const full = overview ? overview.activeCount >= overview.limit : false;
   return (

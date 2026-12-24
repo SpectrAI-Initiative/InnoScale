@@ -5,8 +5,6 @@ import { useLocale, useTranslations } from "@/i18n";
 import { HostDot } from "./host-capsule";
 import { durationLabel, hostCopy, sinceLabel } from "./host-copy";
 import { useHostOverview } from "./host-overview-context";
-import { NoticeRow, RuntimeNoticeCard } from "./runtime-notice-card";
-import type { RuntimePanelAction } from "./runtime-state-panel";
 import "./host-overview.css";
 
 interface QuotaCardProps {
@@ -26,15 +24,15 @@ interface QuotaCardProps {
 }
 
 /**
- * Every slot is held by a host that is running or starting (an idle one
- * would have been put to sleep automatically). The card says who holds them,
- * what each is doing and for how long, and offers the three ways out:
- * wait in line, release one now, or switch to it.
+ * Low-profile bottom quota note: keeps the customer inside their conversation
+ * while explaining in small text why the task is queued and letting them
+ * inspect, switch to, or release busy hosts on demand.
  */
 export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait, onCancelWait, waiting = false, pendingPrompt }: QuotaCardProps) {
   const t = useTranslations("agentRuntime");
   const zh = useLocale() === "zh";
   const hosts = useHostOverview();
+  const [expanded, setExpanded] = useState(false);
   const [releasing, setReleasing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,6 +41,8 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
     const live = hosts.hostOf(holder.productSessionId);
     return live ? { ...holder, state: live.state, lastActiveAt: live.lastActiveAt, readyAt: live.readyAt } : holder;
   });
+
+  const limit = quota?.limit ?? 2;
 
   const releaseAndContinue = async (holder: AgentQuotaHolder) => {
     setReleasing(holder.productSessionId);
@@ -57,60 +57,68 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
     }
   };
 
-  const actions: RuntimePanelAction[] = waiting
-    ? [
-        ...(onCancelWait ? [{ label: zh ? "取消自动排队" : "Pause auto-wait", onClick: onCancelWait }] : []),
-        { label: zh ? "立即重试" : "Retry now", onClick: onRetry },
-      ]
-    : [
-        ...(onWait ? [{ label: zh ? "排队等待空位" : "Wait for a slot", onClick: onWait }] : []),
-        { label: t("retry"), onClick: onRetry },
-      ];
+  const summary = waiting
+    ? (zh
+        ? `当前 ${limit} 台主机都在忙，已自动排队，空闲后将自动开始${pendingPrompt ? "并发送消息" : ""}`
+        : `All ${limit} hosts are busy — queued automatically, will start when one frees up${pendingPrompt ? " and send your message" : ""}`)
+    : (zh
+        ? `${interrupted ? "当前对话已暂停，" : ""}当前 ${limit} 台主机都在忙`
+        : `${interrupted ? "Conversation paused — " : ""}All ${limit} hosts are busy`);
 
   return (
-    <RuntimeNoticeCard
-      kind="error"
-      title={zh ? `${quota?.limit ?? 2} 台主机都在忙` : `All ${quota?.limit ?? 2} hosts are busy`}
-      body={
-        interrupted
-          ? t("quotaInterruptedBody")
-          : zh
-            ? "运行中、启动中的主机不会被自动挤掉。任一任务结束后会自动启动本对话，你也可以立即释放其中一台。"
-            : "Running and starting hosts are never preempted. This conversation will start automatically once any task finishes, or you can release one now."
-      }
-      actions={actions}
-    >
-      {waiting && (
-        <NoticeRow label={zh ? "排队状态" : "Auto-wait"}>
-          <span
-            className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 dark:text-amber-300"
-            role="status"
-            aria-live="polite"
-            data-testid="quota-auto-waiting"
-          >
-            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {zh
-                ? `正在自动等待空位：任一主机转为待命中或释放后，将自动启动${pendingPrompt ? "并发送你的消息" : ""}`
-                : `Watching for a free slot: starts automatically as soon as any host becomes idle or is released${pendingPrompt ? ", then sends your message" : ""}`}
-            </span>
-          </span>
-        </NoticeRow>
-      )}
-      {holders.length > 0 && (
-        <NoticeRow label={t("quotaActive", { limit: quota?.limit ?? 2 })}>
-          <ul className="flex flex-col gap-2 sm:items-end">
+    <div className="quota-footer" data-testid="quota-footer">
+      <div className="quota-footer-bar">
+        <span
+          className="quota-footer-main"
+          role="status"
+          aria-live="polite"
+          data-testid={waiting ? "quota-auto-waiting" : undefined}
+        >
+          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{summary}</span>
+        </span>
+        <div className="quota-footer-acts">
+          {holders.length > 0 && (
+            <button
+              type="button"
+              className="quota-footer-btn"
+              data-testid="quota-toggle-holders"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? (zh ? "收起" : "Hide") : (zh ? "查看占用" : "View busy")}
+            </button>
+          )}
+          {waiting && onCancelWait && (
+            <button type="button" className="quota-footer-btn" onClick={onCancelWait}>
+              {zh ? "取消排队" : "Pause queue"}
+            </button>
+          )}
+          {!waiting && onWait && (
+            <button type="button" className="quota-footer-btn" onClick={onWait}>
+              {zh ? "排队等待空位" : "Wait for a slot"}
+            </button>
+          )}
+          <button type="button" className="quota-footer-btn" onClick={onRetry}>
+            {t("retry")}
+          </button>
+        </div>
+      </div>
+      {expanded && holders.length > 0 && (
+        <div className="quota-footer-panel" data-testid="quota-holders-panel">
+          <div className="quota-footer-panel-hd">{t("quotaActive", { limit })}</div>
+          <ul className="quota-footer-list">
             {holders.map((holder) => {
               const state = holder.state ?? "running";
               const copy = hostCopy(state, zh);
               const since = state === "running" ? durationLabel(holder.lastActiveAt, zh) : sinceLabel(holder.lastActiveAt, zh);
               return (
-                <li key={holder.productSessionId} className="flex flex-wrap items-center justify-end gap-2" data-testid={`quota-holder-${holder.productSessionId}`}>
+                <li key={holder.productSessionId} className="quota-footer-row" data-testid={`quota-holder-${holder.productSessionId}`}>
                   <HostDot state={state} />
                   {onSelectSession ? (
                     <button
                       type="button"
-                      className="rounded px-1 text-primary underline-offset-2 hover:underline"
+                      className="quota-footer-name"
                       onClick={() => onSelectSession(holder.productSessionId)}
                     >
                       {t("quotaOpenSession", { name: holder.name })}
@@ -121,7 +129,7 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
                   <span className={`host-chip host-chip--${copy.tone}`}>{copy.label}{since ? ` · ${since}` : ""}</span>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                    className="quota-footer-row-release"
                     disabled={releasing !== null}
                     data-testid={`quota-release-${holder.productSessionId}`}
                     onClick={() => void releaseAndContinue(holder)}
@@ -133,9 +141,9 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
               );
             })}
           </ul>
-          {error && <p className="mt-1.5 text-xs text-destructive" role="alert">{error}</p>}
-        </NoticeRow>
+          {error && <p className="quota-footer-error" role="alert">{error}</p>}
+        </div>
       )}
-    </RuntimeNoticeCard>
+    </div>
   );
 }

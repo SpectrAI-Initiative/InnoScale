@@ -12,6 +12,7 @@ import { LOCALE_COOKIE } from "@/i18n";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
+import { clearAllBackgroundLaunches, hasQueuedBackgroundLaunch } from "./background-launches";
 import { HostOverviewProvider } from "./host-overview";
 
 const CONFIG: AgentRuntimeConfig = {
@@ -78,6 +79,7 @@ function quotaRefusal() {
 describe("quota auto-resume", () => {
   afterEach(() => {
     cleanup();
+    clearAllBackgroundLaunches();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
@@ -130,8 +132,19 @@ describe("quota auto-resume", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // Quota card appears AND automatically enters auto-wait while keeping both holders visible.
+    // Stays inside the normal conversation view with the submitted prompt visible,
+    // puts the quota note in the subtle bottom footer (holders collapsed until toggled),
+    // and marks session C as queued for the sidebar indicator.
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "queued");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("帮我继续分析");
+    expect(screen.getByTestId("cold-queued-status")).toHaveTextContent("已进入排队");
+    expect(screen.getByTestId("quota-footer")).toBeInTheDocument();
     expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(true);
+    expect(screen.queryByTestId("quota-holder-ses-a")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("quota-toggle-holders"));
     expect(screen.getByTestId("quota-holder-ses-a")).toBeInTheDocument();
     expect(screen.getByTestId("quota-holder-ses-b")).toBeInTheDocument();
     expect(continueFn).toHaveBeenCalledTimes(1);
@@ -144,6 +157,7 @@ describe("quota auto-resume", () => {
     });
 
     expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(false);
     expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
   });
 
@@ -170,8 +184,10 @@ describe("quota auto-resume", () => {
     });
 
     expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "取消自动排队" }));
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
     expect(screen.queryByTestId("quota-auto-waiting")).toBeNull();
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(false);
 
     // Even after A becomes idle, paused waiting does not call continue.
     aState = "idle";
@@ -182,6 +198,7 @@ describe("quota auto-resume", () => {
 
     // Clicking "排队等待空位" resumes watching and picks up the free slot on refresh.
     fireEvent.click(screen.getByRole("button", { name: "排队等待空位" }));
+    expect(hasQueuedBackgroundLaunch("ses-c")).toBe(true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_100);
     });

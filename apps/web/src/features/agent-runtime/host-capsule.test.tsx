@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostOverview } from "@/api/sandbox-hosts";
 import { LocaleProvider } from "@/i18n/locale-provider";
-import { HostCapsule } from "./host-capsule";
+import { HostCapsule, HostDot } from "./host-capsule";
 import { HostOverviewProvider } from "./host-overview";
 
 const OVERVIEW: HostOverview = {
@@ -63,5 +63,17 @@ describe("HostCapsule", () => {
     );
     await waitFor(() => expect(fetchOverview).toHaveBeenCalled());
     expect(screen.queryByTestId("host-capsule")).toBeNull();
+  });
+
+  it("renders a dedicated queueing icon for the queued state", () => {
+    render(
+      <LocaleProvider>
+        <HostDot state="queued" />
+      </LocaleProvider>,
+    );
+    const dot = screen.getByTestId("host-dot");
+    expect(dot).toHaveAttribute("data-host-state", "queued");
+    expect(dot).toHaveAttribute("aria-label", "排队中");
+    expect(dot.querySelector("svg")).not.toBeNull();
   });
 });

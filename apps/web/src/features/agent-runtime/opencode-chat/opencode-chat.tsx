@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -10,6 +10,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Gem,
   Loader2,
@@ -42,6 +43,7 @@ import {
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
 import { HostBootMotion } from "../runtime-state-panel";
+import type { DisplayHostState } from "../host-copy";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
 import { installGatewayWatch, type GatewaySignal } from "../gateway-watch";
@@ -2502,8 +2504,12 @@ interface ColdHistoryViewProps {
   workspaceId: string;
   sessionId: string;
   locale: "zh" | "en";
-  /** What the host of this conversation is doing (sleeping / none). */
-  hostState: "sleeping" | "none" | "starting" | "running" | "idle";
+  /** What the host of this conversation is doing (sleeping / none / queued). */
+  hostState: DisplayHostState;
+  /** A message the user typed and that is waiting for the host (shown in the queued thread). */
+  queuedPrompt?: string | null;
+  /** Whether this queued conversation is actively waiting for the next free host. */
+  queuedWaiting?: boolean;
   /** A message the user typed and that is waiting for the host (restored into the box). */
   draft?: string | null;
   /** Start or wake the host and send `text` once it is ready. */
@@ -2511,16 +2517,29 @@ interface ColdHistoryViewProps {
   /** Start or wake the host without sending anything. */
   onWake: () => void;
   onOpenPreview?: (path: string) => void;
+  /** Optional compact status strip rendered beneath the composer (e.g. quota queue note). */
+  footer?: ReactNode;
 }
 
 /**
- * A conversation whose host is asleep or off. The COS history is shown right
- * away and the composer stays usable: sending a message is what wakes (or
- * starts) the host, and the message goes out by itself once it is ready. No
- * host is touched just because the conversation was opened, so browsing old
- * conversations never takes a slot from one that is running.
+ * A conversation whose host is asleep, queued, or off. The COS history is shown
+ * right away and the composer stays usable: sending a message wakes, queues, or
+ * starts the host, and goes out automatically once ready. Opening a cold
+ * conversation never steals a slot from running ones.
  */
-export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, draft, onSend, onWake, onOpenPreview }: ColdHistoryViewProps) {
+export function ColdHistoryView({
+  workspaceId,
+  sessionId,
+  locale,
+  hostState,
+  queuedPrompt,
+  queuedWaiting = true,
+  draft,
+  onSend,
+  onWake,
+  onOpenPreview,
+  footer,
+}: ColdHistoryViewProps) {
   const activeLocale = useLocale();
   const zh = (activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale) === "zh";
   const loadKey = `${workspaceId}:${sessionId}`;
@@ -2559,7 +2578,7 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
   useEffect(() => {
     const element = scrollRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [loaded]);
+  }, [loaded, queuedPrompt]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -2571,6 +2590,8 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
   const messages = loaded?.key === loadKey ? loaded.messages : [];
   const resolved = loaded?.key === loadKey;
   const asleep = hostState === "sleeping";
+  const queued = hostState === "queued";
+  const hasVisibleThread = messages.length > 0 || Boolean(queuedPrompt);
   const submit = () => {
     const value = text.trim();
     if (!value) return;
@@ -2579,14 +2600,14 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
   };
 
   return (
-    <div className={`oc-chat${resolved && messages.length === 0 ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
+    <div className={`oc-chat${resolved && !hasVisibleThread ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
           {!resolved ? (
             <div className="oc-chat-history-wait" role="status" aria-live="polite">
               <p className="text-sm text-muted-foreground">{zh ? "正在打开这段对话…" : "Opening this conversation…"}</p>
             </div>
-          ) : messages.length === 0 ? (
+          ) : !hasVisibleThread ? (
             <div className="oc-chat-empty">
               <div className="oc-chat-empty-heading">
                 <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
@@ -2606,24 +2627,50 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
                   onPrompt={(value) => { setText(value); textareaRef.current?.focus(); }}
                 />
               ))}
+              {queuedPrompt && (
+                <>
+                  <div className="oc-chat-row oc-chat-row-user" data-testid="cold-queued-prompt">
+                    <div className="oc-chat-ask">
+                      <span>{queuedPrompt}</span>
+                    </div>
+                  </div>
+                  <div className="oc-chat-row oc-chat-row-assistant" data-testid="cold-queued-status">
+                    <div className="oc-chat-avatar oc-chat-avatar-bot" aria-hidden="true">
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </div>
+                    <div className="oc-chat-answer">
+                      <span className="oc-chat-queued-status">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {queuedWaiting
+                            ? (zh ? "已进入排队，空闲后将自动开始回复…" : "Queued; will reply automatically when a host frees up…")
+                            : (zh ? "已暂停自动排队，可在下方恢复排队或重试" : "Queue paused; resume below or retry")}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
       </div>
       <div className="oc-chat-composer">
-        <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
-          <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
-          <span className="oc-chat-steer-text">
-            {asleep
-              ? (zh ? "主机已休眠（不占名额）。直接发送消息即可唤醒并继续，现场与文件都在。" : "The host is asleep (holds no slot). Send a message to wake it and continue.")
-              : (zh ? "对话与文件都已保存。发送消息时会自动启动主机。" : "History and files are saved. A host starts when you send a message.")}
-          </span>
-          {messages.length > 0 && (
-            <button type="button" className="oc-chat-steer-btn ghost" data-testid="cold-wake-btn" onClick={onWake}>
-              {asleep ? (zh ? "仅唤醒" : "Wake only") : (zh ? "仅启动" : "Start only")}
-            </button>
-          )}
-        </div>
+        {!queued && !footer && (
+          <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
+            <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
+            <span className="oc-chat-steer-text">
+              {asleep
+                ? (zh ? "主机已休眠（不占名额）。直接发送消息即可唤醒并继续，现场与文件都在。" : "The host is asleep (holds no slot). Send a message to wake it and continue.")
+                : (zh ? "对话与文件都已保存。发送消息时会自动启动主机。" : "History and files are saved. A host starts when you send a message.")}
+            </span>
+            {messages.length > 0 && (
+              <button type="button" className="oc-chat-steer-btn ghost" data-testid="cold-wake-btn" onClick={onWake}>
+                {asleep ? (zh ? "仅唤醒" : "Wake only") : (zh ? "仅启动" : "Start only")}
+              </button>
+            )}
+          </div>
+        )}
         <form
           className="oc-chat-form"
           onSubmit={(event) => {
@@ -2642,7 +2689,15 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
                 submit();
               }
             }}
-            placeholder={asleep ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host") : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")}
+            placeholder={
+              queued
+                ? queuedPrompt
+                  ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
+                  : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
+                : asleep
+                  ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host")
+                  : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
+            }
             rows={1}
             aria-label={zh ? "输入消息" : "Message"}
           />
@@ -2661,6 +2716,7 @@ export function ColdHistoryView({ workspaceId, sessionId, locale, hostState, dra
             </div>
           </div>
         </form>
+        {footer}
       </div>
     </div>
   );

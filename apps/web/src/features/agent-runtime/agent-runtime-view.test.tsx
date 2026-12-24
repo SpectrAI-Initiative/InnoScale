@@ -14,6 +14,7 @@ import { useLocaleSwitch } from "@/i18n/locale-context";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
+import { clearAllBackgroundLaunches } from "./background-launches";
 import { GATEWAY_FAILURE_THRESHOLD } from "./runtime-reducer";
 import type { LoadedOpenCodeApp, OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
@@ -24,6 +25,7 @@ vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: theme.resolved
 
 afterEach(() => {
   cleanup();
+  clearAllBackgroundLaunches();
   vi.unstubAllGlobals();
   theme.resolved = undefined;
   // The locale lives in a cookie, which outlives a test.
@@ -283,14 +285,21 @@ describe("AgentRuntimeView in opencode mode", () => {
     await screen.findByTestId("opencode-slot");
   });
 
-  it("names a quota refusal as busy hosts and retries with continue, not open", async () => {
+  it("names a quota refusal as busy hosts in the bottom footer and retries with continue, not open", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
     const api = runtimeApi({
       open: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
       continue: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
     });
     renderView({ api });
 
-    expect(await screen.findByText("2 台主机都在忙")).toBeInTheDocument();
+    const footer = await screen.findByTestId("quota-footer");
+    expect(footer).toHaveTextContent("2 台主机都在忙");
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "排队等待空位" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(api.continue).toHaveBeenCalledTimes(1));
@@ -703,7 +712,11 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(loader).toHaveBeenCalledWith("v2.5.0");
   });
 
-  it("lists the sessions that hold the sandboxes on a quota refusal and switches to one", async () => {
+  it("lists the sessions that hold the sandboxes in the expandable quota footer and switches to one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
     const onSelectSession = vi.fn();
     const api = runtimeApi({
       open: vi.fn().mockRejectedValue(
@@ -717,8 +730,10 @@ describe("AgentRuntimeView while the App is mounted", () => {
     });
     renderView({ api, onSelectSession });
 
-    const card = await screen.findByTestId("agent-runtime-card");
-    expect(card).toHaveTextContent("正在推理的会话（上限 2 个）");
+    await screen.findByTestId("quota-footer");
+    fireEvent.click(screen.getByTestId("quota-toggle-holders"));
+    const panel = await screen.findByTestId("quota-holders-panel");
+    expect(panel).toHaveTextContent("正在推理的会话（上限 2 个）");
     fireEvent.click(screen.getByRole("button", { name: "切换到 Agent 2" }));
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
   });

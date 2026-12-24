@@ -13,7 +13,7 @@ import { isCompletedSessionStatus } from "@/lib/deep-research/session-status";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import type { Workspace } from "@/types";
-import type { HostState } from "@/api/sandbox-hosts";
+import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
 import { HostDot } from "@/features/agent-runtime/host-capsule";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
@@ -21,8 +21,8 @@ interface WorkspaceRailProps {
   workspaces: Workspace[];
   current: Workspace;
   sessions: AgentSession[];
-  /** Host state of each conversation (运行中 / 待命中 / 已休眠 …), when the control plane has a broker. */
-  hostStateOf?: (sessionId: string) => HostState;
+  /** Host state of each conversation (运行中 / 排队中 / 待命中 / 已休眠 …), when the control plane has a broker. */
+  hostStateOf?: (sessionId: string) => DisplayHostState;
   activeSessionId: string;
   researchSessions: DeepResearchSession[];
   activeResearchId: string | null;

@@ -14,6 +14,7 @@ import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
 import {
   clearAllBackgroundLaunches,
+  hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
 } from "./background-launches";
 import { HostOverviewProvider } from "./host-overview";
@@ -233,7 +234,7 @@ describe("background cold-launch across session switching", () => {
     expect(promptCalls).toHaveLength(1);
   });
 
-  it("preserves B's prompt when continue hits 429 while away and auto-sends it once a slot frees up", async () => {
+  it("marks B queued across session switches when hitting 429 and auto-sends its prompt even while viewing C", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -283,20 +284,31 @@ describe("background cold-launch across session switching", () => {
       await Promise.resolve();
     });
 
-    // Switch back to B: sees quota card with auto-waiting.
+    // While still on C, the background launch store reflects B as queued for the sidebar icon.
+    expect(hasQueuedBackgroundLaunch("ses-b")).toBe(true);
+    expect(hasStartingBackgroundLaunch("ses-b")).toBe(false);
+
+    // Switch back to B: sees the inline queued view (not a full-screen card) with prompt + bottom footer.
     app.switchTo("ses-b");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("排队后自动发送的问题");
     expect(screen.getByTestId("quota-auto-waiting")).toBeInTheDocument();
 
-    // A turns idle: B auto-resumes and sends its preserved prompt.
+    // Switch back to C again before host A turns idle: B STILL auto-resumes from queue in the background!
+    app.switchTo("ses-c");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
     aState = "idle";
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_100);
     });
 
     expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(hasQueuedBackgroundLaunch("ses-b")).toBe(false);
     const promptCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/session/oc_ses-b/prompt"));
     expect(promptCalls).toHaveLength(1);
     const [, init] = promptCalls[0] as [string, RequestInit];

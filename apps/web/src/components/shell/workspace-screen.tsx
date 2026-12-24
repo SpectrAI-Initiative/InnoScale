@@ -16,10 +16,11 @@ import { useHostOverview } from "@/features/agent-runtime/host-overview-context"
 import { HostCapsule } from "@/features/agent-runtime/host-capsule";
 import {
   getBackgroundLaunchEpoch,
+  hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
   subscribeBackgroundLaunches,
 } from "@/features/agent-runtime/background-launches";
-import type { HostState } from "@/api/sandbox-hosts";
+import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
@@ -143,8 +144,9 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
   const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.id, session.name])), [sessions]);
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
   const railHostStateOf = useCallback(
-    (sessionId: string): HostState => {
+    (sessionId: string): DisplayHostState => {
       if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) return "starting";
+      if (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId)) return "queued";
       return hosts.stateOf(sessionId);
     },
     [hosts, launchEpoch],
