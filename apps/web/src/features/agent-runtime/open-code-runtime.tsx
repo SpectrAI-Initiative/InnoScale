@@ -39,6 +39,8 @@ interface OpenCodeRuntimeProps {
   onOpenPreview?: (path: string) => void;
   onExecutingChange?: (executing: boolean) => void;
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  /** Override native chat vs official #opencode-slot mount (defaults to USE_NATIVE_CHAT). */
+  useNativeChat?: boolean;
 }
 
 /**
@@ -47,10 +49,10 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
-  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
+  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat });
   const hosts = useHostOverview();
   const location = useLocation();
   const { resolvedTheme } = useTheme();
@@ -123,7 +125,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         // Chat surface: the shell renders the conversation itself against the
         // same Gateway the official App uses. runtime.app / pins / state machine
         // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
-        content = runtime.info?.opencodeSessionId && USE_NATIVE_CHAT ? (
+        content = runtime.info?.opencodeSessionId && useNativeChat ? (
           <OpencodeChat
             // Remount on every product/OpenCode session pair so a rail switch
             // cannot reuse the previous transcript or a half-finished COS seed.

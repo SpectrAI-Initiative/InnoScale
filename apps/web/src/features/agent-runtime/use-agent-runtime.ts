@@ -30,6 +30,8 @@ interface UseAgentRuntimeOptions {
   sessionId: string;
   runtimeApi: AgentRuntimeApi;
   appLoader: OpenCodeAppLoader;
+  /** Set false when rendering native React chat so the legacy `@opencode/app` bundle is not fetched. */
+  loadApp?: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ interface UseAgentRuntimeOptions {
  * confirmed change from the control plane takes the App down; a check that
  * cannot reach the control plane is counted, not obeyed.
  */
-export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader }: UseAgentRuntimeOptions) {
+export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp = true }: UseAgentRuntimeOptions) {
   // Started from the browser's own connection state: a page opened offline says so from the first moment.
   const [state, dispatch] = useReducer(
     agentRuntimeReducer,
@@ -89,7 +91,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   const runtimePin = mountable && state.info?.state === "ready" ? state.info.runtimePin : null;
   const appFailed = state.status === "app_error";
   useEffect(() => {
-    if (!runtimePin || state.app || appFailed) return;
+    if (!loadApp || !runtimePin || state.app || appFailed) return;
     let cancelled = false;
     dispatch({ type: "app_loading" });
     appLoader(runtimePin).then(
@@ -103,7 +105,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
     return () => {
       cancelled = true;
     };
-  }, [appLoader, runtimePin, state.app, appFailed]);
+  }, [appLoader, loadApp, runtimePin, state.app, appFailed]);
 
   /** Asks the control plane what became of the runtime. One check at a time. */
   const check = useCallback(async () => {

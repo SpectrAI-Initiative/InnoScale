@@ -722,4 +722,18 @@ describe("AgentRuntimeView while the App is mounted", () => {
     fireEvent.click(screen.getByRole("button", { name: "切换到 Agent 2" }));
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
   });
+
+  it("renders native chat without fetching legacy @opencode/app manifest when appLoader would fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const api = runtimeApi({ open: vi.fn().mockResolvedValue(ready({ runtimePin: "2.4.3" })) });
+    const loader = vi.fn().mockRejectedValue(new OpenCodeAppError("not_found", "manifest missing"));
+    renderView({ api, loader });
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    expect(loader).not.toHaveBeenCalled();
+    expect(screen.queryByText("官方 OpenCode 界面的构建物尚未发布")).toBeNull();
+  });
 });
