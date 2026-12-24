@@ -131,7 +131,11 @@ function raiseConnectEndStream(payload: Buffer): void {
 
 async function probeWithHeaders(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
   try {
-    const response = await fetch(url, { headers, signal, redirect: "manual" });
+    const response = await fetch(url, {
+      headers,
+      signal: signal ?? AbortSignal.timeout(5_000),
+      redirect: "manual",
+    });
     await response.body?.cancel();
     return response.status < 500;
   } catch {
@@ -393,13 +397,28 @@ export class AgsSandboxProvider implements SandboxProvider {
   }
 
   async isAlive(providerRef: string, endpoint: string | null): Promise<boolean> {
+    let status: string | null;
     try {
-      const status = await this.status(providerRef);
-      if (status !== "RUNNING") return false;
-    } catch {
-      return false;
+      status = await this.status(providerRef);
+    } catch (error) {
+      if (error instanceof TencentApiError && /NotFound|NotExist/i.test(error.code)) return false;
+      await new Promise((r) => setTimeout(r, Math.min(this.healthIntervalMs, 250)));
+      try {
+        status = await this.status(providerRef);
+      } catch (retryError) {
+        if (retryError instanceof TencentApiError && /NotFound|NotExist/i.test(retryError.code)) return false;
+        // Transient DescribeSandboxInstanceList errors (network glitch, API throttling)
+        // are not proof the sandbox died; preserve the live instance.
+        return true;
+      }
     }
+    if (status !== "RUNNING") return false;
     if (!endpoint) return true;
+    if (await this.probe(endpoint, await this.accessHeaders(providerRef))) return true;
+    // Cached AGS tokens can become stale/invalidated before expiresAt; clear cache
+    // and retry once with a fresh token before treating the sandbox as unreachable.
+    this.tokens.delete(providerRef);
+    await new Promise((r) => setTimeout(r, Math.min(this.healthIntervalMs, 250)));
     return this.probe(endpoint, await this.accessHeaders(providerRef));
   }
 

@@ -234,6 +234,72 @@ describe("AgsSandboxProvider", () => {
     await provider.pause("ins-1");
     expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-1", Memory: false });
   });
+
+  it("isAlive retries transient DescribeSandboxInstanceList errors and preserves live sandboxes", async () => {
+    let attempts = 0;
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") {
+        attempts += 1;
+        if (attempts === 1) throw new TencentApiError(action, "RequestLimitExceeded", "throttled");
+        return { InstanceSet: [{ InstanceId: "ins-1", Status: "RUNNING" }] };
+      }
+      if (action === "AcquireSandboxInstanceToken") {
+        return { Token: "token-1", ExpiresAt: "2026-12-01T01:00:00Z" };
+      }
+      return {};
+    });
+    const probe = vi.fn(async () => true);
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe, healthIntervalMs: 1 });
+
+    await expect(provider.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(true);
+    expect(attempts).toBe(2);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    const alwaysThrottled = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") throw new TencentApiError(action, "InternalError", "temporary");
+      return {};
+    });
+    const resilient = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call: alwaysThrottled }, healthIntervalMs: 1 });
+    await expect(resilient.isAlive("ins-1", null)).resolves.toBe(true);
+
+    const notFound = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") throw new TencentApiError(action, "ResourceNotFound.Instance", "gone");
+      return {};
+    });
+    const missing = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call: notFound }, healthIntervalMs: 1 });
+    await expect(missing.isAlive("ins-1", null)).resolves.toBe(false);
+    expect(notFound).toHaveBeenCalledTimes(1);
+  });
+
+  it("isAlive invalidates cached token and retries probe once before declaring dead", async () => {
+    const { call } = fakeAgs({ statuses: ["RUNNING", "RUNNING"] });
+    const probe = vi.fn(async (_url: string, headers: Record<string, string>) => headers["X-Access-Token"] === "token-2");
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      probe,
+      healthIntervalMs: 1,
+      now: () => Date.parse("2026-12-01T00:00:00Z"),
+    });
+
+    // Warm the cached token ("token-1").
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
+    await expect(provider.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(true);
+    expect(probe).toHaveBeenNthCalledWith(1, "https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "token-1" });
+    expect(probe).toHaveBeenNthCalledWith(2, "https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "token-2" });
+
+    const deadProbe = vi.fn(async () => false);
+    const dead = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: fakeAgs({ statuses: ["RUNNING"] }),
+      probe: deadProbe,
+      healthIntervalMs: 1,
+    });
+    await expect(dead.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(false);
+    expect(deadProbe).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("COS workspace directory", () => {

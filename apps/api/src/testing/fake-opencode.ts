@@ -7,6 +7,14 @@ export interface FakeSession {
   parentID?: string;
   /** Epoch ms of the last idle (turn end); set by a prompt. */
   idle?: number;
+  /** When true, GET /api/session/active lists this session as running. */
+  running?: boolean;
+  /** When true, GET /api/session/:id omits `tokens` (simulates a brand-new session). */
+  omitTokens?: boolean;
+  /** Optional cumulative token counters returned by GET /api/session/:id. */
+  tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } };
+  /** When true, POST /prompt does not auto-set idle immediately. */
+  manualIdle?: boolean;
 }
 
 /** One request as the fake runtime received it. */
@@ -35,6 +43,8 @@ export interface FakeOpenCode {
   url: string;
   readonly requests: FakeRequest[];
   readonly sessions: FakeSession[];
+  /** Optional request hook for simulating errors/auth failures/dropped connections; cleared by reset(). */
+  intercept?: (request: FakeRequest, response: http.ServerResponse) => boolean;
   /** Puts the sessions and the stock of new ids back to a given state. */
   reset(state: Pick<FakeOpenCodeOptions, "sessions" | "nextIds">): void;
   /** Sends one event to every connected `/api/event` stream. */
@@ -102,7 +112,10 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       ? (JSON.parse(request.body.toString("utf8")) as Record<string, unknown>)
       : {};
 
+  let activeIntercept: FakeOpenCode["intercept"];
+
   function route(url: URL, request: FakeRequest, response: http.ServerResponse) {
+    if (activeIntercept?.(request, response)) return;
     const { path, method } = request;
 
     if (path === "/api/echo") {
@@ -191,26 +204,46 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       json(response, 200, { data: sessions.map((session) => ({ id: session.id })) });
       return;
     }
+    if (method === "GET" && path === "/api/session/active") {
+      const data: Record<string, { type: "running" }> = {};
+      for (const item of sessions) {
+        if (item.running) data[item.id] = { type: "running" };
+      }
+      json(response, 200, { data });
+      return;
+    }
 
     const session = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(path);
     if (session) {
       const current = sessions.find((item) => item.id === session[1]);
       const rest = session[2] ?? "";
       if (current && method === "GET" && rest === "") {
+        const tokens = current.tokens
+          ? {
+              input: current.tokens.input ?? 0,
+              output: current.tokens.output ?? 0,
+              reasoning: current.tokens.reasoning ?? 0,
+              cache: {
+                read: current.tokens.cache?.read ?? 0,
+                write: current.tokens.cache?.write ?? 0,
+              },
+            }
+          : { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
         json(response, 200, {
           data: {
             id: current.id,
             parentID: current.parentID,
             location: { directory: current.directory },
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            ...(current.omitTokens ? {} : { tokens }),
             time: { idle: current.idle ?? 0 },
           },
         });
         return;
       }
       if (current && method === "POST" && rest === "/prompt") {
-        // The fake answers at once and is idle right after, like a one-step turn.
-        current.idle = Date.now() + 1;
+        // The fake answers at once and is idle right after, like a one-step turn,
+        // unless `manualIdle` keeps the turn active across background polls.
+        if (!current.manualIdle) current.idle = Date.now() + 1;
         json(response, 200, { data: { id: `msg_${current.id}` } });
         return;
       }
@@ -265,7 +298,14 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     url: `http://127.0.0.1:${port}`,
     requests,
     sessions,
+    get intercept() {
+      return activeIntercept;
+    },
+    set intercept(hook) {
+      activeIntercept = hook;
+    },
     reset(state) {
+      activeIntercept = undefined;
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
     },
