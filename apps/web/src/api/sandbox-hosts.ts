@@ -28,7 +28,7 @@ export interface HostOverview {
   activeCount: number;
   hosts: HostView[];
   /** Platform-wide active count and cap (aggregate numbers only). */
-  platform?: { limit: number; activeCount: number };
+  platform?: { limit: number; activeCount: number; idleCount?: number };
 }
 
 const HOST_STATES: readonly HostState[] = ["starting", "running", "idle", "sleeping", "none"];
@@ -67,6 +67,7 @@ export function parseHostOverview(value: unknown): HostOverview {
       ? {
           limit: rawPlatform.limit,
           activeCount: typeof rawPlatform.activeCount === "number" ? rawPlatform.activeCount : rawPlatform.limit,
+          ...(typeof rawPlatform.idleCount === "number" ? { idleCount: rawPlatform.idleCount } : {}),
         }
       : undefined;
   return { limit, activeCount, hosts: parsed, ...(platform ? { platform } : {}) };
@@ -77,10 +78,10 @@ export async function fetchHostOverview(signal?: AbortSignal): Promise<HostOverv
 }
 
 /** 休眠：保存现场并停机，释放一个名额；回来发消息即可唤醒。 */
-export async function sleepHost(productSessionId: string): Promise<void> {
+export async function sleepHost(productSessionId: string, force = true): Promise<void> {
   await apiRequest<unknown>(`/api/sandbox/sessions/${encodeURIComponent(productSessionId)}/pause`, {
     method: "POST",
-    body: {},
+    body: { force },
   });
 }
 
@@ -96,9 +97,12 @@ export async function releaseHost(productSessionId: string, force = true): Promi
 export function slotAvailableFor(overview: HostOverview, forSessionId: string): boolean {
   const own = overview.hosts.find((host) => host.productSessionId === forSessionId);
   if (own?.holdsSlot) return true;
+  const ownHasIdle = overview.hosts.some((host) => host.state === "idle" && host.productSessionId !== forSessionId);
   if (overview.platform && overview.platform.activeCount >= overview.platform.limit) {
-    return false;
+    if (!ownHasIdle && (overview.platform.idleCount ?? 0) <= 0) {
+      return false;
+    }
   }
   if (overview.activeCount < overview.limit) return true;
-  return overview.hosts.some((host) => host.state === "idle" && host.productSessionId !== forSessionId);
+  return ownHasIdle;
 }

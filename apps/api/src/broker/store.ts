@@ -19,6 +19,8 @@ export interface SandboxStore {
   readonly controlPlane: string;
   /** Serialise quota decisions for one user across processes. */
   withUserLock<T>(userId: string, fn: () => Promise<T>): Promise<T>;
+  /** Serialise platform-wide quota/slot allocation across processes. */
+  withGlobalLock<T>(name: string, fn: () => Promise<T>, timeoutSec?: number): Promise<T>;
   /**
    * Run fn only if no other process holds the named lock right now
    * (e.g. one maintenance pass across all app instances).
@@ -26,6 +28,12 @@ export interface SandboxStore {
   tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }>;
   insert(record: SandboxRecord): Promise<void>;
   update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null>;
+  /** Atomically apply `patch` only if the row currently has one of `expectedStatuses`. */
+  updateIfStatus(
+    id: string,
+    expectedStatuses: readonly SandboxStatus[],
+    patch: SandboxPatch,
+  ): Promise<SandboxRecord | null>;
   get(id: string): Promise<SandboxRecord | null>;
   /** Newest non-final (creating/bound/busy/paused) sandbox of a session on this control plane. */
   findLiveBySession(sessionId: string): Promise<SandboxRecord | null>;
@@ -42,6 +50,7 @@ export class MemorySandboxStore implements SandboxStore {
   readonly events: SandboxEvent[] = [];
   readonly controlPlane: string;
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly globalLockQueues = new Map<string, Promise<unknown>>();
 
   constructor(controlPlane: string = readControlPlaneEnv(), records: Map<string, SandboxRecord> = new Map()) {
     this.controlPlane = controlPlane;
@@ -60,6 +69,21 @@ export class MemorySandboxStore implements SandboxStore {
       return await run;
     } finally {
       if (this.locks.get(userId) === settled) this.locks.delete(userId);
+    }
+  }
+
+  async withGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.globalLockQueues.get(name) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.globalLockQueues.set(name, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.globalLockQueues.get(name) === settled) this.globalLockQueues.delete(name);
     }
   }
 
@@ -83,6 +107,20 @@ export class MemorySandboxStore implements SandboxStore {
   async update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null> {
     const current = this.records.get(id);
     if (!current || current.controlPlane !== this.controlPlane) return null;
+    const next = { ...current, ...patch, controlPlane: this.controlPlane };
+    this.records.set(id, next);
+    return { ...next };
+  }
+
+  async updateIfStatus(
+    id: string,
+    expectedStatuses: readonly SandboxStatus[],
+    patch: SandboxPatch,
+  ): Promise<SandboxRecord | null> {
+    const current = this.records.get(id);
+    if (!current || current.controlPlane !== this.controlPlane || !expectedStatuses.includes(current.status)) {
+      return null;
+    }
     const next = { ...current, ...patch, controlPlane: this.controlPlane };
     this.records.set(id, next);
     return { ...next };

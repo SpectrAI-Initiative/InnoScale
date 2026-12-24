@@ -207,6 +207,19 @@ describe("sandbox HTTP routes", () => {
     expect(pause).toHaveBeenCalledTimes(1);
   });
 
+  it("forwards force:true on pause when requested", async () => {
+    hostOf.mockResolvedValueOnce({ id: "sb-2", userId: "alice", status: "bound" });
+    pause.mockResolvedValueOnce({ sandboxId: "sb-2", status: "paused", checkpointId: null });
+    const slept = await app.inject({
+      method: "POST",
+      url: "/api/sandbox/sessions/ses_idle/pause",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: JSON.stringify({ force: true }),
+    });
+    expect(slept.statusCode).toBe(200);
+    expect(pause).toHaveBeenCalledWith({ sessionId: "ses_idle", userId: "alice", reason: "user", force: true });
+  });
+
   it("releases instead when the provider cannot pause", async () => {
     hostOf.mockResolvedValueOnce({ id: "sb-2", userId: "alice", status: "bound" });
     pause.mockRejectedValueOnce(new SandboxError("no pause", "sandbox_pause_unsupported", 409));

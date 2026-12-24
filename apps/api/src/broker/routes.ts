@@ -102,7 +102,14 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
     async (request, reply) => {
       const auth = await requireUser(options, request, reply);
       if (!auth) return;
-      const target = { sessionId: request.params.sessionId, userId: auth.user.id, reason: "user" as const };
+      const body = (request.body ?? {}) as { force?: unknown };
+      const force = body.force === true;
+      const target = {
+        sessionId: request.params.sessionId,
+        userId: auth.user.id,
+        reason: "user" as const,
+        ...(force ? { force: true } : {}),
+      };
       try {
         const host = await options.broker.hostOf(target.sessionId);
         if (host && host.userId === auth.user.id && host.status === "busy") {

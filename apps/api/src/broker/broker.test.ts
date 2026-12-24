@@ -245,17 +245,47 @@ describe("SandboxBroker.ensure", () => {
     await expect(broker.ensure(req("u2", "shared"))).rejects.toBeInstanceOf(SandboxOwnershipError);
   });
 
-  it("returns 503 when the platform-wide cap is reached", async () => {
+  it("returns 503 when the platform-wide cap is reached with active busy hosts", async () => {
     const { broker } = setup({ SANDBOX_MAX_INSTANCES: "2" });
     await broker.ensure(req("u1", "s1"));
     await broker.ensure(req("u2", "s2"));
-    await expect(broker.platformCapacity()).resolves.toEqual({ activeCount: 2, limit: 2 });
+    await expect(broker.platformCapacity()).resolves.toEqual({ activeCount: 2, limit: 2, idleCount: 2 });
+    await broker.markBusy("s1");
+    await broker.markBusy("s2");
+    await expect(broker.platformCapacity()).resolves.toEqual({ activeCount: 2, limit: 2, idleCount: 0 });
     await expect(broker.ensure(req("u3", "s3"))).rejects.toMatchObject({
       name: "SandboxCapacityError",
       code: "sandbox_capacity",
       limit: 2,
       active: 2,
     });
+  });
+
+  it("yields the oldest idle sandbox across users when platform-wide cap is reached", async () => {
+    const { broker, store, advance } = setup({ SANDBOX_MAX_INSTANCES: "2" });
+    const first = await broker.ensure(req("u1", "s1"));
+    advance(1_000);
+    await broker.ensure(req("u2", "s2"));
+    await broker.markBusy("s2");
+
+    await expect(broker.ensure(req("u3", "s3"))).resolves.toMatchObject({ status: "bound", reused: false });
+    expect((await store.get(first.sandboxId))!).toMatchObject({ status: "paused" });
+    expect((await broker.hostOf("s2"))!).toMatchObject({ status: "busy" });
+  });
+
+  it("prevents concurrent ensures from different users from overshooting maxInstances", async () => {
+    const { broker, provider } = setup({ SANDBOX_MAX_INSTANCES: "2" });
+    provider.createDelayMs = 20;
+    const settled = await Promise.allSettled([
+      broker.ensure(req("u1", "s1")),
+      broker.ensure(req("u2", "s2")),
+      broker.ensure(req("u3", "s3")),
+    ]);
+    const ok = settled.filter((r) => r.status === "fulfilled");
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(ok).toHaveLength(2);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(SandboxCapacityError);
   });
 
   it("marks a failed create as failed and frees its slot", async () => {
@@ -1050,5 +1080,74 @@ describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
     await broker.release({ sessionId: "s-destroy", reason: "user" });
     expect(seenDestroyState).toBe("terminated");
     expect(broker.stoppingState(destroyedSbx.sandboxId)).toBeNull();
+  });
+
+  it("does not resurrect a creating sandbox when deleted mid-create even if provider finishes cleanly", async () => {
+    const provider = new FakeSandboxProvider();
+    let releaseCreate!: () => void;
+    const createStarted = new Promise<void>((res) => {
+      provider.create = vi.fn(async (input) => {
+        provider.created.push(input);
+        res();
+        await new Promise<void>((done) => {
+          releaseCreate = done;
+        });
+        const providerRef = "fake-late-1";
+        provider.instances.set(providerRef, { sandboxId: input.sandboxId, running: true, input });
+        return { providerRef, endpoint: `http://${providerRef}:4096` };
+      });
+    });
+    const { broker, store } = setup({}, {}, provider);
+    const ensuring = broker.ensure(req("u1", "s-close"));
+    await createStarted;
+
+    const released = await broker.release({ sessionId: "s-close", reason: "session_closed" });
+    expect(released.status).toBe("terminated");
+
+    releaseCreate();
+    await expect(ensuring).rejects.toBeInstanceOf(SandboxNotFoundError);
+    expect((await store.get(released.sandboxId))!).toMatchObject({
+      status: "terminated",
+      releaseReason: "session_closed",
+    });
+    expect(provider.destroyed).toContain("fake-late-1");
+    expect(await store.listByUser("u1")).toEqual([]);
+  });
+
+  it("aborts quota_yield pause cleanly when the victim becomes busy during checkpoint/L1 export", async () => {
+    let checkpointStartedResolve!: () => void;
+    let resumeCheckpoint!: () => void;
+    const checkpointStarted = new Promise<void>((res) => {
+      checkpointStartedResolve = res;
+    });
+    const checkpointGateHold = new Promise<void>((res) => {
+      resumeCheckpoint = res;
+    });
+    const provider = new FakeSandboxProvider();
+    const pauseSpy = vi.spyOn(provider, "pause");
+    const checkpoints: CheckpointHooks = {
+      checkpoint: vi.fn(async () => {
+        checkpointStartedResolve();
+        await checkpointGateHold;
+        return { checkpointId: "cp-race" };
+      }),
+    };
+    const { broker, store, advance } = setup({}, { checkpoints }, provider);
+    const s1 = await broker.ensure(req("u1", "s1"));
+    advance(1_000);
+    const s2 = await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s2");
+
+    // s3 selects s1 as quota_yield victim while s1 is bound.
+    const p3 = broker.ensure(req("u1", "s3"));
+    await checkpointStarted;
+    // Before checkpoint finishes, user sends a prompt on s1 -> markBusy("s1").
+    await broker.markBusy("s1");
+    resumeCheckpoint();
+
+    await expect(p3).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+    expect(pauseSpy).not.toHaveBeenCalled();
+    expect((await store.get(s1.sandboxId))!).toMatchObject({ status: "busy" });
+    expect((await store.get(s2.sandboxId))!).toMatchObject({ status: "busy" });
   });
 });

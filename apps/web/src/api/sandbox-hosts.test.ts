@@ -48,5 +48,29 @@ describe("host overview", () => {
     expect(slotAvailableFor(overview([host("a", "running"), host("b", "running"), host("c", "sleeping")]), "c")).toBe(false);
     // The conversation already holds a slot.
     expect(slotAvailableFor(overview([host("a", "running"), host("c", "idle")]), "c")).toBe(true);
+    // Platform cap reached: blocked only when neither user nor platform has idle hosts.
+    expect(
+      slotAvailableFor(
+        {
+          limit: 2,
+          activeCount: 1,
+          hosts: [host("a", "running")],
+          platform: { limit: 4, activeCount: 4, idleCount: 0 },
+        },
+        "c",
+      ),
+    ).toBe(false);
+    // Platform cap reached, but platform has an idle host that can be yielded.
+    expect(
+      slotAvailableFor(
+        {
+          limit: 2,
+          activeCount: 1,
+          hosts: [host("a", "running")],
+          platform: { limit: 4, activeCount: 4, idleCount: 1 },
+        },
+        "c",
+      ),
+    ).toBe(true);
   });
 });

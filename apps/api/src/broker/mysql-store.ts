@@ -98,6 +98,31 @@ export class MysqlSandboxStore implements SandboxStore {
     }
   }
 
+  async withGlobalLock<T>(
+    name: string,
+    fn: () => Promise<T>,
+    timeoutSec = USER_LOCK_TIMEOUT_SECONDS,
+  ): Promise<T> {
+    const lockName = `innoscale_sbx_${this.controlPlane}_${name}`.slice(0, 64);
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, ?) AS acquired", [
+        lockName,
+        timeoutSec,
+      ]);
+      if (rows[0]?.acquired !== 1) {
+        throw new Error(`Timed out waiting for global sandbox lock (${name})`);
+      }
+      try {
+        return await fn();
+      } finally {
+        await connection.query("SELECT RELEASE_LOCK(?)", [lockName]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
   async tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
     // Include the control plane so pre and prod maintenance can run in parallel.
     const lockName = `innoscale_sbx_${this.controlPlane}_${name}`.slice(0, 64);
@@ -132,6 +157,31 @@ export class MysqlSandboxStore implements SandboxStore {
         .set(values)
         .where(and(eq(sandboxInstances.id, id), eq(sandboxInstances.controlPlane, this.controlPlane)));
     }
+    return this.get(id);
+  }
+
+  async updateIfStatus(
+    id: string,
+    expectedStatuses: readonly SandboxStatus[],
+    patch: SandboxPatch,
+  ): Promise<SandboxRecord | null> {
+    if (expectedStatuses.length === 0) return null;
+    const values = toRowPatch(patch);
+    if (Object.keys(values).length === 0) {
+      const current = await this.get(id);
+      return current && expectedStatuses.includes(current.status) ? current : null;
+    }
+    const [result] = await this.db
+      .update(sandboxInstances)
+      .set(values)
+      .where(
+        and(
+          eq(sandboxInstances.id, id),
+          eq(sandboxInstances.controlPlane, this.controlPlane),
+          inArray(sandboxInstances.status, [...expectedStatuses]),
+        ),
+      );
+    if (result.affectedRows === 0) return null;
     return this.get(id);
   }
 
