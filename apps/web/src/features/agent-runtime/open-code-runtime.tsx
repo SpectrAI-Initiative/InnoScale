@@ -34,6 +34,8 @@ interface OpenCodeRuntimeProps {
   sessionId: string;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
+  /** Opens a session that lives in another workspace. */
+  onOpenElsewhere?: (workspaceId: string, productSessionId: string) => void;
   /** First-question auto-title forwarded to the chat; parent renames default names. */
   onFirstPrompt?: (text: string, productSessionId?: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
@@ -50,7 +52,7 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat, onFirstPrompt });
@@ -250,7 +252,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
               <QuotaCard
                 quota={runtime.quota}
                 interrupted={runtime.interrupted}
+                workspaceId={workspaceId}
                 onSelectSession={onSelectSession}
+                onOpenElsewhere={onOpenElsewhere}
                 onRetry={runtime.continueSession}
                 onWait={runtime.waitForSlot}
                 onCancelWait={runtime.cancelWaitForSlot}

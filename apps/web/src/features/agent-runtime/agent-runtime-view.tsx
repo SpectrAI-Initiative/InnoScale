@@ -6,6 +6,8 @@ interface AgentRuntimeViewProps {
   sessionId: string;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
+  /** Opens a session that lives in another workspace. */
+  onOpenElsewhere?: (workspaceId: string, productSessionId: string) => void;
   /** First-question auto-title forwarded to the chat. */
   onFirstPrompt?: (text: string, productSessionId?: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
@@ -21,7 +23,7 @@ interface AgentRuntimeViewProps {
  * the official App is mounted in `#opencode-slot`. Chat rendering itself is
  * never done here.
  */
-export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat }: AgentRuntimeViewProps) {
+export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat }: AgentRuntimeViewProps) {
   const { config } = useAgentRuntimeContext();
 
   if (!config) {
@@ -33,5 +35,5 @@ export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFi
   }
 
   // One runtime state machine per session: switching sessions starts clean.
-  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onExecutingChange={onExecutingChange} onBindStop={onBindStop} useNativeChat={useNativeChat} />;
+  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onOpenElsewhere={onOpenElsewhere} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onExecutingChange={onExecutingChange} onBindStop={onBindStop} useNativeChat={useNativeChat} />;
 }
