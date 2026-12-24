@@ -88,6 +88,8 @@ export interface DockerProviderOptions {
  */
 export class DockerSandboxProvider implements SandboxProvider {
   readonly name = "docker" as const;
+  snapshotState?: (providerRef: string) => Promise<unknown>;
+  dropState?: (state: unknown) => Promise<void>;
   private readonly config: DockerProviderConfig;
   private readonly run: DockerRunner;
   private readonly runBinary: DockerBinaryRunner;
@@ -105,6 +107,25 @@ export class DockerSandboxProvider implements SandboxProvider {
     this.runBinary = options.runBinary ?? defaultDockerBinaryRunner;
     this.probe = options.probe ?? defaultHealthProbe;
     this.healthIntervalMs = options.healthIntervalMs ?? 500;
+    if (this.config.snapshotMode === "fail_auth") {
+      this.snapshotState = async () => {
+        throw new SandboxProviderError(
+          "CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation: Unauthorized operation (simulated)",
+        );
+      };
+    } else if (this.config.snapshotMode === "fail_quota") {
+      this.snapshotState = async () => {
+        throw new SandboxProviderError(
+          "CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10 (simulated)",
+        );
+      };
+    } else if (this.config.snapshotMode === "mock_ok") {
+      this.snapshotState = async (providerRef) => ({
+        kind: "docker-mock-snapshot",
+        snapshotId: `snap-mock-${providerRef.slice(0, 20)}-${Date.now()}`,
+      });
+      this.dropState = async () => undefined;
+    }
   }
 
   /** Map the stored workspace path to the host directory to bind-mount (L0). */
