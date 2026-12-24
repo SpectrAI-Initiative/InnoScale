@@ -225,7 +225,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const { sessionId, binding, headers, runtime, userId, startedAt, log, beforeTotal: baselineTotal } = args;
     // Never double-charge tokens already settled for this session (e.g. a
     // retried prompt or two overlapping requests).
-    let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
+    const beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
 
     const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
     let finalTotal = beforeTotal;

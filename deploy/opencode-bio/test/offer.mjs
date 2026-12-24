@@ -87,7 +87,7 @@ const toolsOf = (mark) => {
   return [];
 };
 
-async function question(agent, script, ms = 180_000) {
+async function question(agent, script) {
   const made = await call("POST", "/api/session", { location: { directory: "/workspace" }, model: { providerID: "innoscale", id: MODEL }, ...(agent ? { agent } : {}) });
   if (made.s !== 200) throw new Error(`session ${made.s}: ${made.t.slice(0, 200)}`);
   const sid = JSON.parse(made.t).data.id;
@@ -205,7 +205,6 @@ try {
 
   // 5. the literature search with no credentials
   // 5. the search the model gets: OpenCode's own, with no credential anywhere.
-  const beforeSearch = relay.results.length;
   await question("bioeval", `[[bio]]{"steps":[{"tool":"websearch","input":{"query":"ADAR recruiting RNA editing"}}],"final":"searched"}`);
   for (let i = 0; i < 60; i += 1) {
     if (relay.resultsOf("websearch").length) break;

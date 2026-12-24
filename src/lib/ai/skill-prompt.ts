@@ -7,6 +7,9 @@ import type { Skill } from "@/types";
 function sanitizeParamValue(value: string): string {
   // Strip control characters (keep \n \r \t; remove \x0B vertical tab, \x0C form feed, C1 controls, and others)
   return value
+    // Stripping the control characters is what this line is for, so the
+    // rule has nothing useful to say about it.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g, "")
     .slice(0, 10_000); // limit length
 }

@@ -22,7 +22,6 @@ import { startRelay } from "./relay.mjs";
 const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio21-clean";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14099, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
-const CONFIG = "/opt/innoscale/bio-harness/harness-config.json";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const docker = (args) => spawnSync(DOCKER[0], [...DOCKER.slice(1), ...args], { encoding: "utf8", maxBuffer: 64 << 20 });

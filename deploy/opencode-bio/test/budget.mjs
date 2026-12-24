@@ -72,9 +72,9 @@ try {
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
-        for (const line of lines) if (line.startsWith("data:")) { try { events.push(JSON.parse(line.slice(5).trim())); } catch {} }
+        for (const line of lines) if (line.startsWith("data:")) { try { events.push(JSON.parse(line.slice(5).trim())); } catch { /* a truncated or non-JSON data: line; the next read finishes it */ } }
       }
-    } catch {}
+    } catch { /* the stream ends when the container goes; nothing left to read */ }
   })();
 
   const made = await call("POST", "/api/session", {

@@ -121,7 +121,6 @@ try {
   const emptyTools = sizes.filter((n) => n === 0).length;
   const subagentOffered = relay.toolLists.map((l) => l.includes("subagent"));
   const lastOffered = subagentOffered.lastIndexOf(true) + 1;
-  const firstWithheld = subagentOffered.findIndex((v, i) => !v && i > 0 && sizes[i] > 0) + 1;
 
   console.log(`\nthe question ran ${relay.bodies.length} model call(s) in ${seconds}s and ended ${ended}`);
   console.log(`tool list sizes, call by call: ${sizes.join(" ")}`);

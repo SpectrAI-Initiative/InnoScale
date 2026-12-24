@@ -11,9 +11,6 @@
  *   node test/verifier.mjs [image]
  */
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
 const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio14";
@@ -77,9 +74,9 @@ const es = await fetch(`http://127.0.0.1:${PORT}/api/event`, { headers: AUTH, si
       buf += dec.decode(value, { stream: true });
       const ls = buf.split("\n");
       buf = ls.pop() ?? "";
-      for (const l of ls) if (l.startsWith("data:")) { try { events.push({ at: Date.now(), e: JSON.parse(l.slice(5).trim()) }); } catch {} }
+      for (const l of ls) if (l.startsWith("data:")) { try { events.push({ at: Date.now(), e: JSON.parse(l.slice(5).trim()) }); } catch { /* a truncated or non-JSON data: line; the next read finishes it */ } }
     }
-  } catch {}
+  } catch { /* the stream ends when the container goes; nothing left to read */ }
 })();
 
 const sessionOf = (e) => e.data?.sessionID ?? e.data?.info?.sessionID ?? e.data?.info?.id;

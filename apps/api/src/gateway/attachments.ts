@@ -58,6 +58,9 @@ export function stagedPathFor(name: unknown): string | null {
   for (const segment of segments) {
     if (segment === "..") return null;
     // Drive letters, control characters and the separators a path cannot hold.
+    // Stripping the control characters out of a filename is this line's whole
+    // purpose, so the rule has nothing useful to say about it.
+    // eslint-disable-next-line no-control-regex
     const cleaned = segment.replace(/[\u0000-\u001f\u007f:*?"<>|]/g, "").trim();
     if (!cleaned || cleaned === "." || cleaned.length > MAX_SEGMENT_LENGTH) return null;
     safe.push(cleaned);
