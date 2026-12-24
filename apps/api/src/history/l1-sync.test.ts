@@ -54,7 +54,7 @@ describe("syncSandboxTranscript (L1 sync)", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
-      "http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=200&order=asc",
+      `http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=200&order=asc&location[directory]=${encodeURIComponent("/research/users/user_1/ws_1")}`,
     );
     expect(putOpenCodeSnapshot).toHaveBeenCalledTimes(1);
     const [ownerUserId, workspaceId, productSessionId, snapshot] = putOpenCodeSnapshot.mock.calls[0] as unknown as [
@@ -151,9 +151,10 @@ describe("syncSandboxTranscript (L1 sync)", () => {
       pageLimit: 50,
     });
 
+    const dirQuery = `location[directory]=${encodeURIComponent("/research/users/user_1/ws_1")}`;
     expect(urls).toEqual([
-      "http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=50&order=asc",
-      "http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=50&cursor=cur_2",
+      `http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=50&order=asc&${dirQuery}`,
+      `http://127.0.0.1:4096/api/session/ses_oc_1/message?limit=50&cursor=cur_2&${dirQuery}`,
     ]);
     expect(urls[1]).not.toContain("order=");
     const snapshot = (putOpenCodeSnapshot.mock.calls[0] as unknown[])[3] as OpenCodeTranscriptSnapshot;
@@ -231,5 +232,34 @@ describe("syncSandboxTranscript (L1 sync)", () => {
 
     expect(putOpenCodeSnapshot).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
+  });
+
+  it("L4: refreshes auth headers and retries once on 401/403 before exporting", async () => {
+    const putOpenCodeSnapshot = vi.fn(async () => undefined);
+    const refreshHeaders = vi.fn(async () => ({ "x-access-token": "fresh_tok" }));
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      if (headers["x-access-token"] === "stale_tok") {
+        return new Response("unauthorized", { status: 401 });
+      }
+      expect(headers["x-access-token"]).toBe("fresh_tok");
+      return new Response(
+        JSON.stringify({ data: [{ id: "msg_1", type: "assistant", text: "saved answer" }], cursor: {} }),
+        { status: 200 },
+      );
+    });
+
+    await syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      extraHeaders: { "x-access-token": "stale_tok" },
+      refreshHeaders,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(refreshHeaders).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(putOpenCodeSnapshot).toHaveBeenCalledTimes(1);
   });
 });

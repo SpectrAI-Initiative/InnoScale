@@ -228,7 +228,7 @@ export interface SandboxProvider {
   pause?(providerRef: string): Promise<void>;
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
   /** Auth headers for the runtime endpoint (AGS tokens); absent means none needed. */
-  accessHeaders?(providerRef: string): Promise<Record<string, string>>;
+  accessHeaders?(providerRef: string, options?: { forceRefresh?: boolean }): Promise<Record<string, string>>;
   /**
    * Basic-auth password this instance was started with. The process password
    * can change later; the instance keeps the one it was given. Absent when

@@ -241,6 +241,59 @@ describe("createAgentHistoryStore", () => {
     expect(again.opencode?.format).toBe("opencode");
   });
 
+  it("merges OpenCode snapshots across fresh sandbox rebuilds instead of overwriting prior turns", async () => {
+    const created = await store.createSession("user-a", "ws-1", "Queued session");
+    const sessionId = created.session.id;
+
+    await store.putOpenCodeSnapshot("user-a", "ws-1", sessionId, {
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-24T10:00:00.000Z",
+      messages: [
+        { id: "msg_1", role: "user", text: "first question", opencodeSessionId: "ses_oc_1" },
+        { id: "msg_2", role: "assistant", text: "first answer", opencodeSessionId: "ses_oc_1" },
+      ],
+    });
+
+    // Fresh replacement sandbox only holds messages for ses_oc_2.
+    await store.putOpenCodeSnapshot("user-a", "ws-1", sessionId, {
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-24T10:05:00.000Z",
+      messages: [
+        { id: "msg_3", role: "user", text: "queued question", opencodeSessionId: "ses_oc_2" },
+        { id: "msg_4", role: "assistant", text: "second answer", opencodeSessionId: "ses_oc_2" },
+      ],
+    });
+
+    const loaded = await store.getSession("user-a", "ws-1", sessionId);
+    expect(loaded.opencode?.messages.map((m) => (m as { id: string }).id)).toEqual([
+      "msg_1",
+      "msg_2",
+      "msg_3",
+      "msg_4",
+    ]);
+    expect(loaded.session.messageCount).toBe(4);
+
+    // Updating an existing message id in place must not create duplicates.
+    await store.putOpenCodeSnapshot("user-a", "ws-1", sessionId, {
+      version: 1,
+      format: "opencode",
+      syncedAt: "2026-12-24T10:06:00.000Z",
+      messages: [
+        { id: "msg_3", role: "user", text: "queued question", opencodeSessionId: "ses_oc_2" },
+        { id: "msg_4", role: "assistant", text: "second answer revised", opencodeSessionId: "ses_oc_2" },
+      ],
+    });
+    const updated = await store.getSession("user-a", "ws-1", sessionId);
+    expect(updated.opencode?.messages.map((m) => (m as { id: string; text: string }).text)).toEqual([
+      "first question",
+      "first answer",
+      "queued question",
+      "second answer revised",
+    ]);
+  });
+
   it("does not rewrite index.json on listSessions or getSession once sessions exist", async () => {
     const created = await store.createSession("user-a", "ws-1", "Session A");
     const indexObj = cos.objects.get(store.indexKey("user-a", "ws-1"));

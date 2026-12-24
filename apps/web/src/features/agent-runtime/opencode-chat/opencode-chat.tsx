@@ -1431,10 +1431,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // tool run and must never reveal the action bar / compute early.
   const sessionIdleRef = useRef(false);
   // Cold-path: seed once from COS L1 when Gateway returns an empty transcript
-  // after restore (blank sandbox still has the product session's export).
+  // or when resuming in a fresh sandbox (new opencodeSessionId) after queueing.
   // Bumps on every open and on cleanup, so an older poll cannot declare the
   // session empty while a newer read is still fetching history.
   const loadGen = useRef(0);
+  const cosSeededForRef = useRef<string | null>(null);
   const turnActiveRef = useRef(false);
   // Timestamp of the last observed content change (SSE part or poll update).
   // Settle requires `session.idle` for this session AND no change for QUIET_MS.
@@ -1473,16 +1474,19 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastContentAtRef.current = Date.now();
   }, []);
 
-  const seedFromCos = useCallback(async (): Promise<ChatMessage[]> => {
+  const seedFromCos = useCallback(async (): Promise<ChatMessage[] | null> => {
     if (!workspaceId || !productSessionId) return [];
     try {
       const detail = await fetchAgentSessionDetail(workspaceId, productSessionId);
       // L1 export is order=asc; legacy bodies are chronological. Direction is
       // normalized later by toDisplayOrder (reverse once if newest-first).
       const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
-      return asArray(raw).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+      return asArray(raw)
+        .map(normalizeMessage)
+        .filter((m): m is ChatMessage => m !== null)
+        .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
     } catch {
-      return [];
+      return null;
     }
   }, [workspaceId, productSessionId]);
 
@@ -1490,9 +1494,13 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // Capture the session generation now. A newer open (or a poll that
     // overlapped the COS read) must not mark this dialogue empty.
     const token = loadGen.current;
+    const sessionKey = `${productSessionId}:${sessionId}`;
     // Prefer asc so the list is already chronological; if a pin still returns
     // newest-first, toDisplayOrder reverses once without breaking alternation.
     const url = `${baseRef.current}/session/${encodeURIComponent(sessionId)}/message?order=asc&limit=200`;
+    const hasPersisted = messagesRef.current.some(
+      (message) => !message.id.startsWith("local-") && !message.id.startsWith("thinking-"),
+    );
     try {
       const response = await fetch(url, {
         headers: { Accept: "application/json", "x-innoscale-session": productSessionId },
@@ -1506,19 +1514,26 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (token !== loadGen.current) return;
 
       // Keep a prior COS seed when Gateway is still empty (fresh/degraded /
-      // 404 on a kept-but-missing OpenCode id). Once Gateway returns real
-      // messages, they take over.
-      if (list.length === 0 && messagesRef.current.length > 0) {
+      // 404 on a kept-but-missing OpenCode id). Ephemeral `local-*` placeholders
+      // from cold/queued boots do NOT count as persisted history.
+      if (list.length === 0 && hasPersisted && cosSeededForRef.current === sessionKey) {
         if (token !== loadGen.current) return;
         setLoaded(true);
         return;
       }
 
-      // Gateway often answers [] before the sandbox has the transcript.
-      // Wait for the cloud copy in THIS call before deciding the session is empty.
-      if (list.length === 0) {
-        list = await seedFromCos();
+      // On first load for this session (including queued/cold boots with a
+      // local-* seed or a brand-new opencodeSessionId that already received the
+      // new prompt), merge COS L1 history so prior answers are never dropped.
+      if (cosSeededForRef.current !== sessionKey || (list.length === 0 && !hasPersisted)) {
+        const cosMessages = await seedFromCos();
         if (token !== loadGen.current) return;
+        if (cosMessages !== null) {
+          cosSeededForRef.current = sessionKey;
+          if (cosMessages.length > 0) {
+            list = mergeApiMessages(toDisplayOrder(cosMessages), list);
+          }
+        }
       }
 
       const next = orderFromApi(list, messagesRef.current);
@@ -1581,11 +1596,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // A transient poll failure is not worth a toast; still try COS once so
       // switching onto a session whose sandbox is not ready yet can echo history.
       if (token !== loadGen.current) return;
-      if (messagesRef.current.length === 0) {
+      if (!hasPersisted) {
         const seeded = await seedFromCos();
         if (token !== loadGen.current) return;
-        if (seeded.length > 0) {
-          const next = orderFromApi(seeded, []);
+        if (seeded !== null) cosSeededForRef.current = sessionKey;
+        if (seeded && seeded.length > 0) {
+          const next = orderFromApi(seeded, messagesRef.current);
           messagesRef.current = next;
           setMessages(next);
         }
@@ -1600,6 +1616,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     // the user actually visited.
     baseRef.current = `${serverUrl.replace(/\/+$/, "")}/api`;
     ++loadGen.current;
+    cosSeededForRef.current = null;
     // 有缓存就同步还原。没有缓存时保持未加载，欢迎页要等 Gateway / COS 确认是空会话才出现。
     const cached = sessionId ? transcriptCacheRef.current.get(sessionId) : undefined;
     const initial = cached ? [...cached] : bootedSeedFor(sessionId);

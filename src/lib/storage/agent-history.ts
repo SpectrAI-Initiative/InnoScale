@@ -192,6 +192,36 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
   }
 }
 
+function openCodeMessageId(item: unknown): string | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const obj = item as Record<string, unknown>;
+  const info = obj.info && typeof obj.info === "object" && !Array.isArray(obj.info)
+    ? (obj.info as Record<string, unknown>)
+    : null;
+  const candidate = obj.id ?? obj.messageID ?? info?.id ?? info?.messageID;
+  return typeof candidate === "string" && candidate.length > 0 ? candidate : null;
+}
+
+function mergeOpenCodeMessages(existing: unknown[], incoming: unknown[]): unknown[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+
+  const incomingIds = new Set<string>();
+  const incomingSerialized = new Set<string>();
+  for (const item of incoming) {
+    const id = openCodeMessageId(item);
+    if (id) incomingIds.add(id);
+    else incomingSerialized.add(JSON.stringify(item));
+  }
+
+  const retained = existing.filter((item) => {
+    const id = openCodeMessageId(item);
+    if (id) return !incomingIds.has(id);
+    return !incomingSerialized.has(JSON.stringify(item));
+  });
+  return [...retained, ...incoming];
+}
+
 export function createAgentHistoryStore(options: {
   config: CosConfig;
   cos?: CosOps;
@@ -538,10 +568,12 @@ export function createAgentHistoryStore(options: {
 
       const key = sessionKey(ownerUserId, workspaceId, id);
       let written = false;
+      let mergedSnapshot: OpenCodeTranscriptSnapshot = parsed;
       for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
         const current = await readObject(key);
         let messages: unknown[] = [];
         let sessionMeta: AgentSessionMeta = meta;
+        let existingOpencode: OpenCodeTranscriptSnapshot | undefined;
         if (current) {
           try {
             const existing = JSON.parse(current.body) as Partial<AgentSessionRecord>;
@@ -549,19 +581,24 @@ export function createAgentHistoryStore(options: {
             if (existing.session && existing.session.id === id) {
               sessionMeta = { ...meta, ...existing.session, id };
             }
+            existingOpencode = parseOpenCodeSnapshot(existing.opencode);
           } catch {
             messages = [];
           }
         }
+        mergedSnapshot = {
+          ...parsed,
+          messages: mergeOpenCodeMessages(existingOpencode?.messages ?? [], parsed.messages),
+        };
         const body = JSON.stringify({
           version: 1,
           session: {
             ...sessionMeta,
-            messageCount: Math.max(messages.length, parsed.messages.length),
-            updatedAt: parsed.syncedAt,
+            messageCount: Math.max(messages.length, mergedSnapshot.messages.length),
+            updatedAt: mergedSnapshot.syncedAt,
           },
           messages,
-          opencode: parsed,
+          opencode: mergedSnapshot,
         });
         try {
           if (current?.etag) await writeObject(key, body, { ifMatch: current.etag });
@@ -578,8 +615,8 @@ export function createAgentHistoryStore(options: {
       await mutateIndex(ownerUserId, workspaceId, (latest) => {
         const session = latest.sessions.find((item) => item.id === id);
         if (!session) return;
-        session.messageCount = Math.max(session.messageCount, parsed.messages.length);
-        session.updatedAt = parsed.syncedAt;
+        session.messageCount = Math.max(session.messageCount, mergedSnapshot.messages.length);
+        session.updatedAt = mergedSnapshot.syncedAt;
       });
     },
     async migrateIfEmpty(

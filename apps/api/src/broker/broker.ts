@@ -717,13 +717,19 @@ export class SandboxBroker {
    * Fresh auth headers for a session's runtime endpoint (AGS tokens expire).
    * The Gateway calls this when the runtime answers 401/403.
    */
-  async endpointHeaders(sessionId: string, userId?: string): Promise<Record<string, string>> {
+  async endpointHeaders(
+    sessionId: string,
+    userId?: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<Record<string, string>> {
     const record = await this.store.findLiveBySession(sessionId);
     if (!record || (userId && record.userId !== userId) || !ACTIVE_STATUSES.includes(record.status)) {
       throw new SandboxNotFoundError();
     }
     if (!record.providerRef || !this.provider.accessHeaders) return {};
-    return this.provider.accessHeaders(record.providerRef);
+    return options
+      ? this.provider.accessHeaders(record.providerRef, options)
+      : this.provider.accessHeaders(record.providerRef);
   }
 
   /**
@@ -794,10 +800,16 @@ export class SandboxBroker {
       await this.store.update(record.id, { lastActiveAt: this.now().toISOString() });
       return;
     }
+    // Sync L1 transcript BEFORE flipping busy -> bound so a concurrent queued
+    // `continue` cannot pick this sandbox for `quota_yield` pause mid-export.
+    if (status === "bound") {
+      await this.runIdle(record);
+      const current = await this.store.get(record.id);
+      if (!current || current.status !== "busy") return;
+    }
     const nowIso = this.now().toISOString();
     await this.store.update(record.id, { status, lastActiveAt: nowIso, updatedAt: nowIso });
     await this.event(status === "busy" ? "busy" : "idle", record.id, record.userId, record.sessionId, null);
-    if (status === "bound") await this.runIdle(record);
   }
 
   /* ------------------------------------------------------- release */

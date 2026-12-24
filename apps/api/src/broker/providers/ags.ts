@@ -441,7 +441,8 @@ export class AgsSandboxProvider implements SandboxProvider {
    * Headers the Gateway must send with every request to the runtime
    * endpoint. Cached per instance and refreshed before expiry.
    */
-  async accessHeaders(providerRef: string): Promise<Record<string, string>> {
+  async accessHeaders(providerRef: string, options: { forceRefresh?: boolean } = {}): Promise<Record<string, string>> {
+    if (options.forceRefresh) this.tokens.delete(providerRef);
     const cached = this.tokens.get(providerRef);
     if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > this.now()) {
       return { "X-Access-Token": cached.token };

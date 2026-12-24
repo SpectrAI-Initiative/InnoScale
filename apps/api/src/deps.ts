@@ -232,6 +232,9 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         store: historyStore,
         password,
         extraHeaders,
+        refreshHeaders: sandboxBroker
+          ? () => sandboxBroker!.endpointHeaders(record.sessionId, undefined, { forceRefresh: true })
+          : undefined,
         log: l1Log,
         ...l1SyncLimits(process.env),
       });

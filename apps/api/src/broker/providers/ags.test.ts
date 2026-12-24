@@ -156,15 +156,16 @@ describe("AgsSandboxProvider", () => {
     });
   });
 
-  it("caches access tokens and refreshes them before they expire", async () => {
+  it("caches access tokens, refreshes them before expiry, and honors forceRefresh", async () => {
     const { call } = fakeAgs({ statuses: ["RUNNING"] });
     let now = Date.parse("2026-12-01T00:00:00Z");
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true, now: () => now });
 
     expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
     expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
+    expect(await provider.accessHeaders("ins-1", { forceRefresh: true })).toEqual({ "X-Access-Token": "token-2" });
     now = Date.parse("2026-12-01T00:56:00Z"); // within 5 min of expiry
-    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-2" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-3" });
   });
 
   it("falls back to TrafficToken only when AGS returns no Token", async () => {

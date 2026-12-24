@@ -511,18 +511,37 @@ describe("SandboxBroker.release and pause", () => {
     expect([...provider.instances.values()][0]?.running).toBe(false);
   });
 
-  it("runs the idle hook when a turn finishes and does not let it block", async () => {
-    const onIdle = vi.fn(async () => { throw new Error("cos down"); });
-    const { broker } = setup({}, { onIdle });
+  it("runs the idle hook before transitioning busy -> bound so quota_yield cannot preempt mid-export", async () => {
+    const statusesDuringIdleHook: string[] = [];
+    const onIdle = vi.fn(async (record) => {
+      const current = await store.get(record.id);
+      statusesDuringIdleHook.push(current?.status ?? "missing");
+      throw new Error("cos down");
+    });
+    const { broker, store } = setup({}, { onIdle });
     await broker.ensure(req("u1", "s1"));
     await broker.markBusy("s1");
 
     await broker.markIdle("s1");
     expect(onIdle).toHaveBeenCalledTimes(1);
+    expect(statusesDuringIdleHook).toEqual(["busy"]);
     expect(onIdle).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }));
 
     await broker.markIdle("s1");
     expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards forceRefresh from endpointHeaders to provider.accessHeaders", async () => {
+    const accessHeaders = vi.fn(async () => ({ "X-Access-Token": "fresh" }));
+    const provider = Object.assign(new FakeSandboxProvider(), { accessHeaders });
+    const { broker } = setup({}, {}, provider);
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+
+    await expect(broker.endpointHeaders("s1", undefined, { forceRefresh: true })).resolves.toEqual({
+      "X-Access-Token": "fresh",
+    });
+    expect(accessHeaders).toHaveBeenCalledWith("fake-1", { forceRefresh: true });
   });
 
   it("does not let a user release another user's sandbox", async () => {

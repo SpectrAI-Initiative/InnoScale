@@ -17,6 +17,8 @@ export interface SyncSandboxTranscriptInput {
   store: Pick<AgentHistoryStore, "putOpenCodeSnapshot">;
   password?: string;
   extraHeaders?: Record<string, string>;
+  /** Optional auth-header refresher invoked once when upstream returns 401/403. */
+  refreshHeaders?: () => Promise<Record<string, string>>;
   log?: SyncSandboxTranscriptLogger;
   fetchImpl?: typeof fetch;
   now?: () => Date;
@@ -100,35 +102,62 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
         break;
       }
 
+      const dirParam = `location[directory]=${encodeURIComponent(binding.directory)}`;
       const query = cursor === null
-        ? `limit=${pageLimit}&order=asc`
-        : `limit=${pageLimit}&cursor=${encodeURIComponent(cursor)}`;
+        ? `limit=${pageLimit}&order=asc&${dirParam}`
+        : `limit=${pageLimit}&cursor=${encodeURIComponent(cursor)}&${dirParam}`;
       const url = `${base}/api/session/${encodeURIComponent(opencodeSessionId)}/message?${query}`;
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), remainingMs);
       let parsedPage: MessagePage | null = null;
       let pageError: unknown = null;
+      let authRefreshed = false;
 
-      try {
-        const response = await fetchImpl(url, {
-          method: "GET",
-          headers,
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          pageError = new Error(`HTTP ${response.status} from ${url}`);
-        } else {
-          const raw: unknown = await response.json();
-          parsedPage = parseMessagePage(raw);
-          if (!parsedPage) {
-            pageError = new Error(`Invalid message list payload from ${url}`);
-          }
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const remainingAttemptMs = deadline - now().getTime();
+        if (remainingAttemptMs <= 0) {
+          pageError = new Error("L1 sync budget exceeded");
+          break;
         }
-      } catch (error) {
-        pageError = error;
-      } finally {
-        clearTimeout(timer);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), remainingAttemptMs);
+        parsedPage = null;
+        pageError = null;
+        let retryAuth = false;
+
+        try {
+          const response = await fetchImpl(url, {
+            method: "GET",
+            headers,
+            signal: controller.signal,
+          });
+          if ((response.status === 401 || response.status === 403) && !authRefreshed && input.refreshHeaders) {
+            authRefreshed = true;
+            try {
+              const fresh = await input.refreshHeaders();
+              Object.assign(headers, fresh);
+              retryAuth = true;
+            } catch (refreshError) {
+              pageError = refreshError instanceof Error ? refreshError : new Error(String(refreshError));
+            }
+          }
+          if (!retryAuth) {
+            if (!response.ok) {
+              pageError = new Error(`HTTP ${response.status} from ${url}`);
+            } else {
+              const raw: unknown = await response.json();
+              parsedPage = parseMessagePage(raw);
+              if (!parsedPage) {
+                pageError = new Error(`Invalid message list payload from ${url}`);
+              }
+            }
+          }
+        } catch (error) {
+          pageError = error;
+        } finally {
+          clearTimeout(timer);
+        }
+
+        if (!retryAuth) break;
       }
 
       if (pageError || !parsedPage) {
