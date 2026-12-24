@@ -100,6 +100,50 @@ describe("SandboxBroker.ensure", () => {
     await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: true });
   });
 
+  it("yields an idle sandbox cleanly even when CreateSandboxSnapshot fails with auth error", async () => {
+    const checkpoint = vi.fn(async () => {
+      throw new SandboxProviderError(
+        "CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation: Unauthorized operation (cached)",
+      );
+    });
+    const onBeforeRelease = vi.fn(async () => undefined);
+    const { broker, store, advance } = setup({}, { checkpoints: { checkpoint }, onBeforeRelease });
+    const first = await broker.ensure(req("u1", "s1"));
+    advance(1_000);
+    await broker.ensure(req("u1", "s2"));
+
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false, status: "bound" });
+    expect((await store.get(first.sandboxId))!).toMatchObject({ status: "paused", releaseReason: null });
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ id: first.sandboxId }), "quota_yield");
+    expect(eventTypes(store)).toContain("checkpoint_failed");
+  });
+
+  it("falls back to forced release during quota yield when pause fails after checkpoint failure", async () => {
+    const checkpoint = vi.fn(async () => {
+      throw new SandboxProviderError("CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10");
+    });
+    const provider = new FakeSandboxProvider();
+    provider.pause = vi.fn(async () => {
+      throw new SandboxProviderError("PauseSandboxInstance failed: LimitExceeded.PausedInstance");
+    });
+    const { broker, store, advance } = setup({}, { checkpoints: { checkpoint } }, provider);
+    const first = await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    advance(1_000);
+    await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s2");
+
+    await expect(broker.ensure(req("u1", "s3"))).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+    await broker.markIdle("s1");
+
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false, status: "bound" });
+    expect((await store.get(first.sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "quota_yield" });
+    // Secondary forced release skips calling checkpoint a second time for the same reclaim.
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    expect(provider.destroyed).toContain("fake-1");
+  });
+
   it("rejects the third session only when the other two are busy", async () => {
     const { broker, store } = setup();
     await broker.ensure(req("u1", "s1"));
@@ -634,6 +678,36 @@ describe("SandboxBroker maintenance", () => {
     advance(601_000);
     await broker.reapIdle();
     expect((await store.get(sandboxId))!.status).toBe("paused");
+  });
+
+  it("still reclaims idle sandboxes in reapIdle when checkpoint fails, falling back to release if pause also fails", async () => {
+    const checkpoint = vi.fn(async () => {
+      throw new SandboxProviderError("CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation");
+    });
+    const ctx1 = setup({}, { checkpoints: { checkpoint } });
+    const s1 = await ctx1.broker.ensure(req("u1", "s1"));
+    ctx1.advance(601_000);
+    const sum1 = await ctx1.broker.reapIdle();
+    expect(sum1.released).toEqual([s1.sandboxId]);
+    expect(sum1.failed).toEqual([]);
+    expect((await ctx1.store.get(s1.sandboxId))!.status).toBe("paused");
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+
+    const failProvider = new FakeSandboxProvider();
+    failProvider.pause = vi.fn(async () => {
+      throw new SandboxProviderError("PauseSandboxInstance denied");
+    });
+    const checkpoint2 = vi.fn(async () => {
+      throw new SandboxProviderError("CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation");
+    });
+    const ctx2 = setup({}, { checkpoints: { checkpoint: checkpoint2 } }, failProvider);
+    const s2 = await ctx2.broker.ensure(req("u1", "s2"));
+    ctx2.advance(601_000);
+    const sum2 = await ctx2.broker.reapIdle();
+    expect(sum2.released).toEqual([s2.sandboxId]);
+    expect(sum2.failed).toEqual([]);
+    expect((await ctx2.store.get(s2.sandboxId))!).toMatchObject({ status: "terminated", releaseReason: "idle_ttl" });
+    expect(checkpoint2).toHaveBeenCalledTimes(1);
   });
 
   it("releases a paused sandbox for good once the paused TTL passes", async () => {

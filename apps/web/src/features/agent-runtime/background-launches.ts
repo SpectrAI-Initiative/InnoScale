@@ -43,6 +43,38 @@ const launches = new Map<string, BackgroundLaunch>();
 const bootedPrompts = new Map<string, { text: string; time: number }>();
 const HANDOFF_GRACE_MS = 5_000;
 const handingOff = new Map<string, number>();
+const handingOffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearHandingOff(productSessionId: string): boolean {
+  const timer = handingOffTimers.get(productSessionId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    handingOffTimers.delete(productSessionId);
+  }
+  return handingOff.delete(productSessionId);
+}
+
+function clearAllHandingOff(): void {
+  for (const timer of handingOffTimers.values()) clearTimeout(timer);
+  handingOffTimers.clear();
+  handingOff.clear();
+}
+
+function setHandingOff(productSessionId: string): void {
+  const prevTimer = handingOffTimers.get(productSessionId);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+    handingOffTimers.delete(productSessionId);
+  }
+  handingOff.set(productSessionId, Date.now() + HANDOFF_GRACE_MS);
+  if (typeof window !== "undefined") {
+    const timer = window.setTimeout(() => {
+      handingOffTimers.delete(productSessionId);
+      if (handingOff.delete(productSessionId)) notifyStore();
+    }, HANDOFF_GRACE_MS);
+    handingOffTimers.set(productSessionId, timer);
+  }
+}
 const storeListeners = new Set<StoreListener>();
 const sessionListeners = new Map<string, Set<SessionListener>>();
 let storeEpoch = 0;
@@ -130,6 +162,21 @@ export function hasStartingBackgroundLaunch(productSessionId: string): boolean {
     if (entry.sessionId === productSessionId && entry.status === "starting") return true;
   }
   return false;
+}
+
+/**
+ * True while a finished cold-boot with an initial prompt is handing off to
+ * OpenCode `/prompt` so the UI shows `running` immediately instead of flashing
+ * `bound`/`idle` before Gateway `markBusy` lands in the host overview.
+ */
+export function hasHandingOffBackgroundLaunch(productSessionId: string): boolean {
+  const until = handingOff.get(productSessionId);
+  if (until === undefined) return false;
+  if (Date.now() >= until) {
+    clearHandingOff(productSessionId);
+    return false;
+  }
+  return true;
 }
 
 /** True while any launch for this product session is actively waiting in the queue. */
@@ -285,22 +332,30 @@ export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.n
 
   const liveHeldIds = new Set<string>();
   const liveBusyIds = new Set<string>();
+  const liveRunningIds = new Set<string>();
   for (const host of overview.hosts) {
     if (host.holdsSlot) liveHeldIds.add(host.productSessionId);
-    if (host.state === "running" || host.state === "starting") {
+    if (host.state === "running") {
+      liveRunningIds.add(host.productSessionId);
+      liveBusyIds.add(host.productSessionId);
+    } else if (host.state === "starting") {
       liveBusyIds.add(host.productSessionId);
     }
   }
+  let clearedHandoff = false;
   let uncountedHandoffs = 0;
   for (const [sid, until] of handingOff) {
-    if (liveBusyIds.has(sid) || fetchedAt >= until) {
-      handingOff.delete(sid);
+    if (liveRunningIds.has(sid) || fetchedAt >= until) {
+      if (clearHandingOff(sid)) clearedHandoff = true;
     } else if (!liveHeldIds.has(sid)) {
       uncountedHandoffs += 1;
     }
   }
+  if (clearedHandoff) notifyStore();
 
-  const freeSlots = overview.limit - (liveBusyIds.size + handingOff.size);
+  const occupiedIds = new Set<string>(liveBusyIds);
+  for (const sid of handingOff.keys()) occupiedIds.add(sid);
+  const freeSlots = overview.limit - occupiedIds.size;
   const platformFreeSlots = overview.platform
     ? overview.platform.limit - (overview.platform.activeCount + uncountedHandoffs)
     : Infinity;
@@ -322,14 +377,14 @@ export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.n
 }
 
 export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
-  handingOff.delete(sessionId);
+  const clearedHandoff = clearHandingOff(sessionId);
   const key = launchKey(workspaceId, sessionId);
-  if (launches.delete(key)) notifyStore();
+  if (launches.delete(key) || clearedHandoff) notifyStore();
 }
 
 export function clearAllBackgroundLaunches(): void {
   bootedPrompts.clear();
-  handingOff.clear();
+  clearAllHandingOff();
   nextQueueSeq = 0;
   if (launches.size === 0) return;
   launches.clear();
@@ -356,7 +411,7 @@ function dispatchPromptAfterBoot(
   const gatewayBase = `${info.gatewayBaseUrl.replace(/\/+$/, "")}/api`;
   const stamp = String(Date.now());
   bootedPrompts.set(opencodeSessionId, { text: prompt, time: Number(stamp) });
-  handingOff.set(productSessionId, Date.now() + HANDOFF_GRACE_MS);
+  setHandingOff(productSessionId);
   try {
     window.sessionStorage.setItem(activeTurnKey(opencodeSessionId), stamp);
   } catch {
@@ -382,7 +437,7 @@ function dispatchPromptAfterBoot(
           return;
         }
         bootedPrompts.delete(opencodeSessionId);
-        handingOff.delete(productSessionId);
+        if (clearHandingOff(productSessionId)) notifyStore();
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {
@@ -391,7 +446,7 @@ function dispatchPromptAfterBoot(
       },
       () => {
         bootedPrompts.delete(opencodeSessionId);
-        handingOff.delete(productSessionId);
+        if (clearHandingOff(productSessionId)) notifyStore();
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {
@@ -427,7 +482,7 @@ export function startBackgroundLaunch({
     return existing;
   }
 
-  handingOff.delete(sessionId);
+  clearHandingOff(sessionId);
   const resolvedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
   const preservedSeq = existing && existing.runtimeApi === runtimeApi ? existing.queueSeq : null;
   const hostChangedCb = onHostChanged ?? existing?.onHostChanged;
@@ -467,15 +522,19 @@ export function startBackgroundLaunch({
         if (launches.get(key) !== entry) return;
         const pending = entry.prompt?.trim();
         launches.delete(key);
-        if (pending && info.state === "ready" && info.opencodeSessionId) {
-          dispatchPromptAfterBoot(info, sessionId, pending, {
+        const dispatching = Boolean(pending && info.state === "ready" && info.opencodeSessionId);
+        if (dispatching) {
+          dispatchPromptAfterBoot(info, sessionId, pending!, {
             onHostChanged: entry.onHostChanged,
             onFirstPrompt: entry.onFirstPrompt,
           });
         }
         notifyStore();
         notifySession(key, { type: "settled", info });
-        entry.onHostChanged?.();
+        // Skip an immediate overview fetch when handing off to `/prompt`, because
+        // Broker just transitioned `creating -> bound` and `markBusy` lands moments later;
+        // `dispatchPromptAfterBoot` refreshes after Gateway `markBusy` runs.
+        if (!dispatching) entry.onHostChanged?.();
       },
       (error: unknown) => {
         if (launches.get(key) !== entry) return;

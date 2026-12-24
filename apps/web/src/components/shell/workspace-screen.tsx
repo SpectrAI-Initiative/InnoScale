@@ -16,6 +16,7 @@ import { useHostOverview } from "@/features/agent-runtime/host-overview-context"
 import { HostCapsule } from "@/features/agent-runtime/host-capsule";
 import {
   getBackgroundLaunchEpoch,
+  hasHandingOffBackgroundLaunch,
   hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
   subscribeBackgroundLaunches,
@@ -146,6 +147,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
   const railHostStateOf = useCallback(
     (sessionId: string): DisplayHostState => {
       if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) return "starting";
+      if (launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId)) return "running";
       if (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId)) return "queued";
       return hosts.stateOf(sessionId);
     },

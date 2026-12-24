@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Clock, Power, Server, X } from "lucide-react";
 import { toast } from "sonner";
 import type { HostView } from "@/api/sandbox-hosts";
 import { useLocale } from "@/i18n";
+import {
+  getBackgroundLaunchEpoch,
+  hasHandingOffBackgroundLaunch,
+  subscribeBackgroundLaunches,
+} from "./background-launches";
 import { hostCopy, sinceLabel, type DisplayHostState } from "./host-copy";
 import { useHostOverview } from "./host-overview-context";
 import "./host-overview.css";
@@ -50,6 +55,7 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
   const [pending, setPending] = useState<string | null>(null);
   const [, setNow] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
 
   useEffect(() => {
     if (!open) return;
@@ -72,7 +78,15 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
 
   if (!supported || !overview) return null;
   const full = overview.activeCount >= overview.limit;
-  const activeHosts = overview.hosts.filter((host) => host.state !== "sleeping" && host.state !== "none");
+  const activeHosts = overview.hosts
+    .filter((host) => host.state !== "sleeping" && host.state !== "none")
+    .map((host) =>
+      launchEpoch >= 0 &&
+      (host.state === "idle" || host.state === "starting") &&
+      hasHandingOffBackgroundLaunch(host.productSessionId)
+        ? { ...host, state: "running" as const }
+        : host,
+    );
   const running = activeHosts.filter((host) => host.state === "running").length;
   const nameOf = (host: HostView) =>
     host.name ?? sessionNames.get(host.productSessionId) ?? (zh ? "其他项目中的对话" : "Conversation in another project");

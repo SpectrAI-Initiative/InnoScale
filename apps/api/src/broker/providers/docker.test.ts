@@ -271,4 +271,27 @@ describe("DockerSandboxProvider", () => {
     expect(mode & 0o200).toBe(0o200);
     if (process.platform !== "win32") expect(mode).toBe(0o777);
   });
+
+  it("wires optional snapshot simulation only when snapshotMode is enabled", async () => {
+    const defaultProvider = new DockerSandboxProvider({ config: baseConfig, run: fakeDocker().run });
+    expect(defaultProvider.snapshotState).toBeUndefined();
+
+    const failAuthProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "fail_auth" },
+      run: fakeDocker().run,
+    });
+    await expect(failAuthProvider.snapshotState!("innoscale-sbx_a")).rejects.toThrow(/AuthFailure\.UnauthorizedOperation/);
+
+    const failQuotaProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "fail_quota" },
+      run: fakeDocker().run,
+    });
+    await expect(failQuotaProvider.snapshotState!("innoscale-sbx_a")).rejects.toThrow(/LimitExceeded\.SandboxSnapshot/);
+
+    const okProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "mock_ok" },
+      run: fakeDocker().run,
+    });
+    await expect(okProvider.snapshotState!("innoscale-sbx_a")).resolves.toMatchObject({ kind: "docker-mock-snapshot" });
+  });
 });

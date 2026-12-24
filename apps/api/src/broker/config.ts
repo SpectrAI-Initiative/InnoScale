@@ -7,6 +7,8 @@ export const FREE_PERIOD_MAX_PER_USER = 2;
 
 export type SandboxMode = "off" | "remote";
 
+export type DockerSnapshotMode = "off" | "mock_ok" | "fail_auth" | "fail_quota";
+
 export interface DockerProviderConfig {
   /** Docker network the runtime containers join. */
   network: string;
@@ -23,6 +25,8 @@ export interface DockerProviderConfig {
    * (tests and laptops without root); sandboxes can still reach internal networks.
    */
   isolation: "required" | "off";
+  /** Local AGS snapshot simulation mode for fault-injection testing. */
+  snapshotMode?: DockerSnapshotMode;
 }
 
 export type AgsStorageConfig =
@@ -98,6 +102,7 @@ const envSchema = z.object({
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
+  SANDBOX_DOCKER_SNAPSHOT_MODE: z.enum(["off", "mock_ok", "fail_auth", "fail_quota"]).optional().default("off"),
   SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
   SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
   SANDBOX_AGS_DOMAIN: z.string().trim().optional(),
@@ -244,6 +249,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
       enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
       isolation: e.SANDBOX_DOCKER_ISOLATION,
+      snapshotMode: e.SANDBOX_DOCKER_SNAPSHOT_MODE,
     },
     ags: {
       region: e.SANDBOX_AGS_REGION,

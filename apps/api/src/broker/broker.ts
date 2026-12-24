@@ -399,6 +399,40 @@ export class SandboxBroker {
     return candidates.slice(0, needed);
   }
 
+  /**
+   * Reclaim an idle/expired sandbox on the system's behalf (`quota_yield` or
+   * `idle_ttl`). Prefer pausing so the container/disk survives, and never let
+   * an L2 checkpoint failure (e.g. CAM permission denial or AGS's 10-snapshot
+   * cap) wedge new conversations, queued resumes, or idle cleanup:
+   *   1. Try `pause(..., force: true)` (runs checkpoint once, logs any
+   *      `checkpoint_failed` event, still syncs L1 COS + preserves disk).
+   *   2. If `pause` itself fails, fall back to `release(..., force: true)`
+   *      skipping the duplicate checkpoint attempt.
+   */
+  private async reclaimForSystem(
+    record: SandboxRecord,
+    reason: "quota_yield" | "idle_ttl",
+    context: Record<string, unknown> = {},
+  ): Promise<void> {
+    if (this.provider.pause) {
+      try {
+        await this.pauseInternal({ sandboxId: record.id, reason, force: true }, false);
+        return;
+      } catch (error) {
+        this.log.warn("automatic pause failed; falling back to forced release", {
+          sandboxId: record.id,
+          sessionId: record.sessionId,
+          reason,
+          ...context,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        await this.releaseInternal({ sandboxId: record.id, reason, force: true }, true);
+        return;
+      }
+    }
+    await this.releaseInternal({ sandboxId: record.id, reason, force: true }, false);
+  }
+
   /** Pause (or release) idle victims so `ensure` / `wake` can take their slots. */
   private async yieldQuotaSlots(victims: SandboxRecord[], forSessionId: string): Promise<void> {
     for (const victim of victims) {
@@ -408,11 +442,7 @@ export class SandboxBroker {
         forSessionId,
       });
       try {
-        if (this.provider.pause) {
-          await this.pause({ sandboxId: victim.id, reason: "quota_yield" });
-        } else {
-          await this.release({ sandboxId: victim.id, reason: "quota_yield" });
-        }
+        await this.reclaimForSystem(victim, "quota_yield", { forSessionId });
       } catch (error) {
         this.log.warn("quota yield failed", {
           sandboxId: victim.id,
@@ -778,8 +808,14 @@ export class SandboxBroker {
    * (Sandbox 需求 §10.3: no reclaim without checkpoint).
    */
   async release(input: ReleaseInput): Promise<ReleaseResult> {
+    return this.releaseInternal(input, false);
+  }
+
+  private async releaseInternal(input: ReleaseInput, skipCheckpoint: boolean): Promise<ReleaseResult> {
     const record = await this.findForRelease(input);
-    const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
+    const checkpointId = skipCheckpoint
+      ? null
+      : await this.checkpointGate(record, input.reason, input.force === true);
     await this.runBeforeRelease(record, input.reason);
 
     if (record.providerRef) {
@@ -849,6 +885,10 @@ export class SandboxBroker {
 
   /** Checkpoint, then stop the instance but keep its disk for a quick resume. */
   async pause(input: ReleaseInput): Promise<ReleaseResult> {
+    return this.pauseInternal(input, false);
+  }
+
+  private async pauseInternal(input: ReleaseInput, skipCheckpoint: boolean): Promise<ReleaseResult> {
     if (!this.provider.pause) {
       throw new SandboxError(`Provider ${this.provider.name} cannot pause`, "sandbox_pause_unsupported", 409);
     }
@@ -856,7 +896,9 @@ export class SandboxBroker {
     if (record.status === "paused") {
       return { sandboxId: record.id, status: "paused", checkpointId: record.lastCheckpointId };
     }
-    const checkpointId = await this.checkpointGate(record, input.reason, input.force === true);
+    const checkpointId = skipCheckpoint
+      ? null
+      : await this.checkpointGate(record, input.reason, input.force === true);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
     await this.provider.pause(record.providerRef);
@@ -1126,8 +1168,7 @@ export class SandboxBroker {
       const cutoff = record.status === "busy" ? busyCutoff : idleCutoff;
       if (lastActive >= cutoff) continue;
       try {
-        if (this.provider.pause) await this.pause({ sandboxId: record.id, reason: "idle_ttl" });
-        else await this.release({ sandboxId: record.id, reason: "idle_ttl" });
+        await this.reclaimForSystem(record, "idle_ttl");
         summary.released.push(record.id);
       } catch (error) {
         summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
