@@ -5,6 +5,8 @@ export interface FakeSession {
   id: string;
   directory: string;
   parentID?: string;
+  /** Epoch ms of the last idle (turn end); set by a prompt. */
+  idle?: number;
 }
 
 /** One request as the fake runtime received it. */
@@ -196,8 +198,20 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       const rest = session[2] ?? "";
       if (current && method === "GET" && rest === "") {
         json(response, 200, {
-          data: { id: current.id, parentID: current.parentID, location: { directory: current.directory } },
+          data: {
+            id: current.id,
+            parentID: current.parentID,
+            location: { directory: current.directory },
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { idle: current.idle ?? 0 },
+          },
         });
+        return;
+      }
+      if (current && method === "POST" && rest === "/prompt") {
+        // The fake answers at once and is idle right after, like a one-step turn.
+        current.idle = Date.now() + 1;
+        json(response, 200, { data: { id: `msg_${current.id}` } });
         return;
       }
       if (current && method === "PATCH" && rest === "") {

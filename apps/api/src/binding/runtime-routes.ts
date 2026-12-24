@@ -14,6 +14,7 @@ import {
   targetFor,
 } from "../gateway/upstream";
 import type { RuntimeSession } from "../runtime-sessions";
+import type { HostState } from "../broker/host-state";
 import { mayAccessBinding } from "./access";
 import {
   ensureBinding,
@@ -33,6 +34,14 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Checks whether a bound session still has a live/resumable sandbox. */
   isSandboxUsable?: AppDeps["isSandboxUsable"];
+  /** Product-facing host state, added to every runtime answer when present. */
+  describeHost?: AppDeps["describeHost"];
+}
+
+/** The session's host as the user sees it. Absent without a broker. */
+export interface RuntimeHostView {
+  state: HostState;
+  lastActiveAt: string | null;
 }
 
 /**
@@ -49,11 +58,17 @@ export interface RuntimeInfoView {
   progress: null;
   error: null;
   billing: null;
+  /**
+   * What the user's host for this conversation is doing (启动中 / 运行中 /
+   * 待命中 / 已休眠 / none). A `cold` answer with `host.state === "sleeping"`
+   * means "history is readable; sending a message wakes it".
+   */
+  host?: RuntimeHostView;
 }
 
 export function presentRuntimeInfo(
   session: RuntimeSession | null,
-  input: { productSessionId: string; runtimePin: string },
+  input: { productSessionId: string; runtimePin: string; host?: RuntimeHostView },
 ): RuntimeInfoView {
   return {
     productSessionId: input.productSessionId,
@@ -64,6 +79,7 @@ export function presentRuntimeInfo(
     progress: null,
     error: null,
     billing: null,
+    ...(input.host ? { host: input.host } : {}),
   };
 }
 
@@ -171,6 +187,17 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     return binding && binding.workspaceId === workspaceId && mayAccessBinding(auth, binding) ? binding : null;
   }
 
+  /** Host state for the answer. A failed lookup never fails the answer. */
+  async function hostOf(productSessionId: string): Promise<RuntimeHostView | undefined> {
+    if (!options.describeHost) return undefined;
+    try {
+      const host = await options.describeHost(productSessionId);
+      return host ?? { state: "none", lastActiveAt: null };
+    } catch {
+      return undefined;
+    }
+  }
+
   async function look(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -187,10 +214,10 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
           verifyAlive,
         });
         if (!usable) {
-          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin });
+          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId) });
         }
       }
-      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin });
+      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId) });
     }
 
     // The frontend polls GET every few seconds (DB state check), while open
@@ -257,7 +284,9 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
 
     try {
       const session = await start(bindingSession, request.log);
-      return reply.code(200).send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin }));
+      return reply
+        .code(200)
+        .send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, host: await hostOf(productSessionId) }));
     } catch (error) {
       request.log.error({ err: error, ...input }, "runtime session could not be started");
       return send(reply, RUNTIME_UNAVAILABLE);

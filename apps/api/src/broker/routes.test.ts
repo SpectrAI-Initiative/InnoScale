@@ -5,7 +5,7 @@ import { buildApp } from "../app";
 import { loadConfig } from "../config";
 import { cookieFor, createMemoryDeps } from "../testing/memory-deps";
 import type { SandboxBroker } from "./broker";
-import { SandboxCheckpointError, SandboxNotFoundError } from "./errors";
+import { SandboxCheckpointError, SandboxError, SandboxNotFoundError } from "./errors";
 
 const originalAuthMode = process.env.AUTH_MODE;
 
@@ -31,11 +31,15 @@ describe("sandbox HTTP routes", () => {
   const alice = user("alice");
   const release = vi.fn();
   const listForUser = vi.fn();
+  const pause = vi.fn();
+  const hostOf = vi.fn();
 
   beforeEach(async () => {
     process.env.AUTH_MODE = "local";
     release.mockReset();
     listForUser.mockReset();
+    pause.mockReset();
+    hostOf.mockReset();
     const memory = createMemoryDeps({
       users: [alice],
       workspaces: [],
@@ -50,6 +54,9 @@ describe("sandbox HTTP routes", () => {
     memory.deps.sandboxBroker = {
       listForUser,
       release,
+      pause,
+      hostOf,
+      quotaLimit: 2,
     } as unknown as SandboxBroker;
     app = await buildApp({
       config: loadConfig({
@@ -150,6 +157,68 @@ describe("sandbox HTTP routes", () => {
     });
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ code: "sandbox_checkpoint_failed" });
+  });
+
+  it("returns the host overview: states, active count and limit", async () => {
+    listForUser.mockResolvedValueOnce([
+      { id: "sb-1", sessionId: "ses_run", workspaceId: "ws-1", status: "busy", lastActiveAt: "2026-12-06T00:00:05.000Z", readyAt: "2026-12-06T00:00:01.000Z" },
+      { id: "sb-2", sessionId: "ses_idle", workspaceId: "ws-1", status: "bound", lastActiveAt: "2026-12-06T00:00:03.000Z", readyAt: "2026-12-06T00:00:01.000Z" },
+      { id: "sb-3", sessionId: "ses_zz", workspaceId: "ws-2", status: "paused", lastActiveAt: "2026-12-05T00:00:00.000Z", readyAt: null },
+    ]);
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/sandbox/overview",
+      headers: { cookie: cookieFor(alice) },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      limit: 2,
+      activeCount: 2,
+      hosts: [
+        { productSessionId: "ses_run", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-06T00:00:05.000Z", readyAt: "2026-12-06T00:00:01.000Z", holdsSlot: true },
+        { productSessionId: "ses_idle", workspaceId: "ws-1", state: "idle", lastActiveAt: "2026-12-06T00:00:03.000Z", readyAt: "2026-12-06T00:00:01.000Z", holdsSlot: true },
+        { productSessionId: "ses_zz", workspaceId: "ws-2", state: "sleeping", lastActiveAt: "2026-12-05T00:00:00.000Z", readyAt: null, holdsSlot: false },
+      ],
+    });
+  });
+
+  it("puts an idle host to sleep, and refuses to sleep a running one", async () => {
+    hostOf.mockResolvedValueOnce({ id: "sb-2", userId: "alice", status: "bound" });
+    pause.mockResolvedValueOnce({ sandboxId: "sb-2", status: "paused", checkpointId: "cp-2" });
+    const slept = await app.inject({
+      method: "POST",
+      url: "/api/sandbox/sessions/ses_idle/pause",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: "{}",
+    });
+    expect(slept.statusCode).toBe(200);
+    expect(slept.json()).toMatchObject({ status: "paused" });
+    expect(pause).toHaveBeenCalledWith({ sessionId: "ses_idle", userId: "alice", reason: "user" });
+
+    hostOf.mockResolvedValueOnce({ id: "sb-1", userId: "alice", status: "busy" });
+    const running = await app.inject({
+      method: "POST",
+      url: "/api/sandbox/sessions/ses_run/pause",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: "{}",
+    });
+    expect(running.statusCode).toBe(409);
+    expect(running.json()).toMatchObject({ code: "sandbox_busy" });
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases instead when the provider cannot pause", async () => {
+    hostOf.mockResolvedValueOnce({ id: "sb-2", userId: "alice", status: "bound" });
+    pause.mockRejectedValueOnce(new SandboxError("no pause", "sandbox_pause_unsupported", 409));
+    release.mockResolvedValueOnce({ sandboxId: "sb-2", status: "terminated", checkpointId: null });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sandbox/sessions/ses_idle/pause",
+      headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+      payload: "{}",
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ status: "terminated" });
   });
 
   it("refuses unauthenticated release and list", async () => {

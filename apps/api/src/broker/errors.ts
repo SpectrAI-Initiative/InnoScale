@@ -71,6 +71,23 @@ export class SandboxConfigError extends SandboxError {
   }
 }
 
+/**
+ * The session's host is asleep (`paused`). Only an explicit `continue`
+ * (sending a message / "唤醒") may resume it; the Gateway never wakes it.
+ */
+export class SandboxPausedError extends SandboxError {
+  constructor() {
+    super("This conversation's host is asleep. Send a message to wake it.", "sandbox_paused", 409);
+  }
+}
+
+/** The session has no live host any more; `continue` starts or restores one. */
+export class SandboxStoppedError extends SandboxError {
+  constructor() {
+    super("This conversation's host was released. Send a message to start it again.", "sandbox_stopped", 410);
+  }
+}
+
 export class SandboxDisabledError extends SandboxError {
   constructor() {
     super("Agent sandboxes are disabled on this deployment", "sandbox_disabled", 503);

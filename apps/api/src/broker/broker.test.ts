@@ -789,16 +789,17 @@ describe("SandboxBroker tools API", () => {
 });
 
 describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
-  it("keeps live and paused sandboxes usable, and marks dead containers failed on verifyAlive/reportUnreachable", async () => {
+  it("treats only running hosts as usable, and marks dead containers failed on verifyAlive/reportUnreachable", async () => {
     const { broker, provider, store } = setup();
     const ensured = await broker.ensure(req("u1", "s1"));
 
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(true);
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
 
-    // Paused sandboxes stay usable so Gateway runtimeFor can wake() them.
+    // A sleeping host is not usable: opening the conversation must not wake it.
     await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
-    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(true);
+    await expect(broker.hasUsableSandbox("s1", { verifyAlive: true })).resolves.toBe(false);
+    await expect(broker.hostOf("s1")).resolves.toMatchObject({ status: "paused" });
 
     // Wake it back to bound, then kill the underlying container without telling the broker.
     await broker.wake("s1");

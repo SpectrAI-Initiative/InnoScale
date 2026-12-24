@@ -343,6 +343,35 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       expect(read.json()).toEqual(fixture.cold);
     });
 
+    it("says a sleeping host is cold with host.state=sleeping, without waking it", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_paused",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_with_history"]);
+      memory.deps.isSandboxUsable = vi.fn(async () => false);
+      memory.deps.describeHost = vi.fn(async () => ({ state: "sleeping" as const, lastActiveAt: "2026-12-06T00:00:00.000Z" }));
+      memory.deps.acquireSandbox = vi.fn();
+      await restart();
+
+      const opened = await post(app, { intent: "open" });
+      expect(opened.statusCode).toBe(200);
+      expect(opened.json()).toEqual({
+        ...fixture.cold,
+        host: { state: "sleeping", lastActiveAt: "2026-12-06T00:00:00.000Z" },
+      });
+      expect(memory.deps.acquireSandbox).not.toHaveBeenCalled();
+
+      memory.deps.describeHost = vi.fn(async () => null);
+      await restart();
+      expect((await get(app)).json()).toMatchObject({ state: "cold", host: { state: "none", lastActiveAt: null } });
+    });
+
     it("keeps the OpenCode session when continue lands on a sandbox restored from the checkpoint", async () => {
       const bound = await memory.runtimeSessions.bind({
         productSessionId: "ses_example",

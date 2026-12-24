@@ -23,6 +23,8 @@ export interface AppOptions {
    * product routes the frontend needs (src/smoke/pages.ts).
    */
   withProduct?: boolean;
+  /** Gateway turn-settle poll interval; tests shorten it. */
+  gatewaySettlePollMs?: number;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
@@ -61,6 +63,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       acquireSandbox: deps.acquireSandbox,
       runtimeFor: deps.runtimeFor,
       isSandboxUsable: deps.isSandboxUsable,
+      describeHost: deps.describeHost,
     });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
@@ -69,6 +72,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtime: deps.runtime,
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
+      onTurnStart: deps.onTurnStart,
+      onTurnEnd: deps.onTurnEnd,
+      settlePollMs: options.gatewaySettlePollMs,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
       authenticate: deps.authenticate,
@@ -94,6 +100,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       await app.register(sandboxRoutesPlugin, {
         authenticate: deps.authenticate,
         broker: deps.sandboxBroker,
+        sessionNames: deps.sessionNames,
       });
     }
   }

@@ -43,6 +43,8 @@ import {
 const SETTLE_POLL_MS = 2_000;
 const SETTLE_MAX_WAIT_MS = 20 * 60 * 1_000;
 const SETTLE_STABLE_TICKS = 2;
+/** Consecutive unreadable usage polls before the turn is treated as over. */
+const SETTLE_MAX_NULL_POLLS = 5;
 /** Highest cumulative billable total already charged per runtime session. */
 const lastSettledTotal = new Map<string, number>();
 
@@ -54,6 +56,12 @@ export interface GatewayPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Triggered when forwarding to the runtime fails at the network layer. */
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
+  /** A prompt turn starts: the host becomes 运行中 and cannot be yielded. */
+  onTurnStart?: AppDeps["onTurnStart"];
+  /** The prompt turn ended (idle, failed, unreachable or timed out): the host is 待命中. */
+  onTurnEnd?: AppDeps["onTurnEnd"];
+  /** Poll interval while waiting for the turn to go idle (tests shorten it). */
+  settlePollMs?: number;
 }
 
 type Log = FastifyRequest["log"];
@@ -68,6 +76,17 @@ type Log = FastifyRequest["log"];
  */
 export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (app, options) => {
   const forced = forcedDenyRules(options.runtime.forceDeny);
+  const settlePollMs = options.settlePollMs ?? SETTLE_POLL_MS;
+
+  /** Host activity hooks never fail a request. */
+  async function turnHook(hook: AppDeps["onTurnStart"], productSessionId: string, log: Log, label: string) {
+    if (!hook) return;
+    try {
+      await hook({ productSessionId });
+    } catch (error) {
+      log.warn({ err: error, productSessionId }, label);
+    }
+  }
 
   // The raw bytes are what gets forwarded; only a few routes have their JSON read.
   const keepRaw = (
@@ -190,10 +209,12 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     runtime: RuntimeTarget;
     userId: string;
     startedAt: number;
+    /** Runtime idle timestamp read before forwarding; compares on the sandbox clock. */
+    beforeIdle: number | null;
     beforeTotal: number;
     log: Log;
   }) {
-    const { sessionId, binding, headers, runtime, userId, startedAt, log, beforeTotal: baselineTotal } = args;
+    const { sessionId, binding, headers, runtime, userId, startedAt, beforeIdle, log, beforeTotal: baselineTotal } = args;
     // Never double-charge tokens already settled for this session (e.g. a
     // retried prompt or two overlapping requests).
     let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
@@ -201,13 +222,17 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
     let finalTotal = beforeTotal;
     let stable = 0;
+    let nulls = 0;
     let lastOutcome: string | undefined;
     while (Date.now() < deadline) {
       const usage = await sessionUsage(sessionId, binding, headers, runtime);
       if (usage) {
+        nulls = 0;
         lastOutcome = usage.outcome ?? lastOutcome;
         const total = totalTokens(usage.tokens);
-        const finished = usage.idle >= startedAt;
+        // Same-clock comparison when possible, so control-plane/sandbox clock
+        // skew can never pin a host as 运行中 or end a turn early.
+        const finished = beforeIdle ? usage.idle > beforeIdle : usage.idle >= startedAt;
         if (total > finalTotal) {
           finalTotal = total;
           stable = 0;
@@ -216,8 +241,15 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         }
         // idle reached with a stable counter => the turn is truly complete.
         if (finished && stable >= SETTLE_STABLE_TICKS) break;
+      } else {
+        nulls += 1;
+        if (nulls >= SETTLE_MAX_NULL_POLLS) {
+          log.warn({ sessionId, productSessionId: binding.productSessionId }, "runtime unreadable during settle; ending turn");
+          await options.onRuntimeUnreachable?.(binding);
+          break;
+        }
       }
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+      await new Promise((resolve) => setTimeout(resolve, settlePollMs));
     }
 
     // The outcome lands with the final idle event, slightly after tokens stop
@@ -383,6 +415,14 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       ? await sessionUsage(billableSessionId, binding, headers, runtime)
       : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
+    const beforeIdle = beforeUsage && beforeUsage.idle > 0 ? beforeUsage.idle : null;
+    // The host is 运行中 from before the runtime sees the prompt, so a
+    // concurrent `continue` of another conversation cannot yield it mid-start.
+    if (billableSessionId) {
+      await turnHook(options.onTurnStart, binding.productSessionId, request.log, "gateway onTurnStart hook failed");
+    }
+    const endTurn = () =>
+      turnHook(options.onTurnEnd, binding.productSessionId, request.log, "gateway onTurnEnd hook failed");
 
     const upstreamRequest = send(
       targetFor(runtime, forwardedPath, binding.directory, incoming.search),
@@ -421,6 +461,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     try {
       response = await arrived(upstreamRequest);
     } catch (error) {
+      if (billableSessionId) await endTurn();
       return unavailable(path, error, "runtime request failed", binding, reply);
     }
     if (billableSessionId) {
@@ -484,11 +525,17 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         runtime,
         userId: auth.user.id,
         startedAt: turnStartedAt,
+        beforeIdle,
         beforeTotal,
         log: request.log,
-      }).catch((error) => {
-        request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
-      });
+      })
+        .catch((error) => {
+          request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
+        })
+        // Whatever happened to billing, the turn is over: the host is 待命中 again.
+        .finally(() => void endTurn());
+    } else if (billableSessionId) {
+      await endTurn();
     }
 
     // If the browser already left, response was resumed above (drained) — do

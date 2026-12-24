@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
-import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
+import { SandboxPausedError, SandboxProviderError, SandboxQuotaExceededError, SandboxStoppedError } from "../broker/errors";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
@@ -220,6 +220,63 @@ describe("gateway", () => {
       const capped = await via("GET", "/api/session/ses_live");
       expect(capped.statusCode).toBe(429);
       expect(capped.json()).toMatchObject({ code: "sandbox_quota_exceeded" });
+    });
+
+    it("answers 409 sandbox_paused / 410 sandbox_stopped and never wakes a host itself", async () => {
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxPausedError();
+      };
+      const asleep = await via("GET", "/api/session/ses_live/message");
+      expect(asleep.statusCode).toBe(409);
+      expect(asleep.json()).toMatchObject({ code: "sandbox_paused" });
+
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxStoppedError();
+      };
+      const gone = await via("GET", "/api/session/ses_live/message");
+      expect(gone.statusCode).toBe(410);
+      expect(gone.json()).toMatchObject({ code: "sandbox_stopped" });
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it("marks the host running for a prompt turn and idle again once the turn settles", async () => {
+      const events: string[] = [];
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "hi" }),
+        });
+        expect(response.statusCode).toBe(200);
+        expect(events[0]).toBe(`start:${PRODUCT}`);
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end");
+        expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("ends the turn at once when the runtime refuses the prompt", async () => {
+      const events: string[] = [];
+      memory.deps.onTurnStart = async () => {
+        events.push("start");
+      };
+      memory.deps.onTurnEnd = async () => {
+        events.push("end");
+      };
+      await memory.runtimeSessions.updateSessionIds(binding().id, () => ["ses_live", "ses_gone"]);
+      const response = await via("POST", "/api/session/ses_gone/prompt", { body: "{}" });
+      expect(response.statusCode).toBe(404);
+      expect(events).toEqual(["start", "end"]);
     });
 
     it("keeps the runtime session of the path to the binding", async () => {

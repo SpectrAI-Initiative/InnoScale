@@ -4,6 +4,7 @@ import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
 import type { SandboxBroker } from "./broker/broker";
 import type { EnsureResult } from "./broker/types";
+import type { HostState } from "./broker/host-state";
 import type { Config } from "./config";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 
@@ -104,6 +105,17 @@ export interface AppDeps {
   runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
   /** Whether a bound session still has a live/resumable sandbox (Broker on). */
   isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
+  /**
+   * The product-facing state of the session's host (启动中 / 运行中 / 待命中 /
+   * 已休眠), or null when it has none. Absent without a broker.
+   */
+  describeHost?(productSessionId: string): Promise<{ state: HostState; lastActiveAt: string } | null>;
+  /** Names of the given sessions from Agent History, for the host overview. */
+  sessionNames?(auth: AuthContext, hosts: Array<{ sessionId: string; workspaceId: string }>): Promise<Map<string, string>>;
+  /** Gateway: a prompt turn was accepted by the runtime (host becomes 运行中). */
+  onTurnStart?(binding: { productSessionId: string }): Promise<void>;
+  /** Gateway: the prompt turn finished, failed or timed out (host becomes 待命中). */
+  onTurnEnd?(binding: { productSessionId: string }): Promise<void>;
   /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
@@ -153,13 +165,14 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
-    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxProviderError, SandboxQuotaExceededError }] =
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
       await Promise.all([
         import("./broker"),
         import("./broker/mysql-store"),
         import("@/lib/db"),
         import("./broker/providers/docker"),
         import("./broker/errors"),
+        import("./broker/host-state"),
       ]);
     const pool = getPool();
     const store = new MysqlSandboxStore(pool, controlPlane);
@@ -247,15 +260,17 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {
+          const live = await sandboxBroker!.listForUser(input.auth.user.id).catch(() => []);
           const names = await activeSessionNames({
             sessionIds: error.activeSessionIds,
-            sandboxes: () => sandboxBroker!.listForUser(input.auth.user.id),
+            sandboxes: async () => live,
             listSessions: async (workspaceId) => {
               const workspace = await access.findOwnedWorkspace(input.auth, workspaceId);
               if (!workspace) return [];
               return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
             },
           });
+          const bySession = new Map(live.map((record) => [record.sessionId, record]));
           return {
             refusal: {
               status: 429,
@@ -264,31 +279,48 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
                 code: "quota_exceeded",
                 quota: {
                   limit: error.limit,
-                  active: error.activeSessionIds.map((productSessionId) => ({
-                    productSessionId,
-                    name: names.get(productSessionId) ?? productSessionId,
-                  })),
+                  // Each holder says what it is doing and since when, so the
+                  // user can decide whether to wait, switch or release.
+                  active: error.activeSessionIds.map((productSessionId) => {
+                    const record = bySession.get(productSessionId);
+                    return {
+                      productSessionId,
+                      name: names.get(productSessionId) ?? productSessionId,
+                      ...(record
+                        ? {
+                            workspaceId: record.workspaceId,
+                            state: hostStateOf(record.status),
+                            lastActiveAt: record.lastActiveAt,
+                            readyAt: record.readyAt,
+                          }
+                        : {}),
+                    };
+                  }),
                 },
               },
             },
           };
         }
         const refusal = sandboxErrorRefusal(error);
-        if (refusal) return { refusal };
+        if (refusal) return { refusal: refusal as EligibilityRefusal };
         throw error;
       }
     };
     runtimeFor = async (binding) => {
-      let record = await store.get(binding.sandboxId);
-      // Idle reclaim clears the endpoint and stops the container. The binding
-      // still says ready, so the next Gateway request resumes that sandbox
-      // instead of answering 500. wake never creates one.
-      if (!record?.endpoint) {
-        const ensured = await sandboxBroker!.wake(binding.productSessionId);
-        record = await store.get(ensured.sandboxId);
+      const record = await store.get(binding.sandboxId);
+      // The Gateway never wakes or creates a host. A sleeping host answers 409
+      // and a released one 410; the browser then shows the conversation's COS
+      // history with "已休眠", and only `continue` (sending a message / 唤醒)
+      // brings it back. Silent wakes here used to steal another conversation's
+      // slot whenever a stale tab polled (the wake-on-open ping-pong).
+      if (!record || record.status === "terminated" || record.status === "failed") {
+        throw new SandboxStoppedError();
       }
-      if (!record?.endpoint) {
-        throw new SandboxProviderError(`Sandbox ${binding.sandboxId} has no endpoint`);
+      if (record.status === "creating") {
+        throw new SandboxError("This conversation's host is still starting", "sandbox_starting", 409);
+      }
+      if (record.status === "paused" || !record.endpoint) {
+        throw new SandboxPausedError();
       }
       await sandboxBroker!.touch(binding.productSessionId);
       let extraHeaders: Record<string, string> = {};
@@ -337,6 +369,35 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     isSandboxUsable: sandboxBroker
       ? ({ productSessionId, verifyAlive }) =>
           sandboxBroker!.hasUsableSandbox(productSessionId, { verifyAlive })
+      : undefined,
+    describeHost: sandboxBroker
+      ? async (productSessionId) => {
+          const { hostStateOf } = await import("./broker/host-state");
+          const record = await sandboxBroker!.hostOf(productSessionId);
+          return record ? { state: hostStateOf(record.status), lastActiveAt: record.lastActiveAt } : null;
+        }
+      : undefined,
+    sessionNames: sandboxBroker
+      ? (authContext, hosts) =>
+          activeSessionNames({
+            sessionIds: hosts.map((host) => host.sessionId),
+            sandboxes: async () => hosts,
+            listSessions: async (workspaceId) => {
+              const workspace = await access.findOwnedWorkspace(authContext, workspaceId);
+              if (!workspace) return [];
+              return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
+            },
+          })
+      : undefined,
+    onTurnStart: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.markBusy(productSessionId);
+        }
+      : undefined,
+    onTurnEnd: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.markIdle(productSessionId);
+        }
       : undefined,
     onRuntimeUnreachable: sandboxBroker
       ? async ({ productSessionId }) => {

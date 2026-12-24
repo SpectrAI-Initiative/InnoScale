@@ -724,16 +724,20 @@ export class SandboxBroker {
   }
 
   /**
-   * Whether the session currently has a usable sandbox (`creating`, `bound`,
-   * `busy`, or `paused`). When `verifyAlive` is set on a running sandbox, probes
-   * the provider and marks dead instances `failed` so callers see `cold`.
+   * Whether the session currently has a running host (`creating`, `bound` or
+   * `busy`). A `paused` host is NOT usable: opening such a conversation shows
+   * its COS history and a "已休眠" host, and only `continue` (the user sending
+   * a message or pressing 唤醒) resumes it. This is what keeps a conversation
+   * that is merely opened from silently stealing another one's slot. When
+   * `verifyAlive` is set on a running sandbox, probes the provider and marks
+   * dead instances `failed` so callers see `cold`.
    */
   async hasUsableSandbox(
     sessionId: string,
     options: { verifyAlive?: boolean } = {},
   ): Promise<boolean> {
     const record = await this.store.findLiveBySession(sessionId);
-    if (!record) return false;
+    if (!record || !ACTIVE_STATUSES.includes(record.status)) return false;
     if (
       options.verifyAlive &&
       (record.status === "bound" || record.status === "busy") &&
@@ -1350,6 +1354,16 @@ export class SandboxBroker {
   /** GET /api/sandbox/me */
   listForUser(userId: string): Promise<SandboxRecord[]> {
     return this.store.listByUser(userId, LIVE_STATUSES);
+  }
+
+  /** Per-user active cap (creating + bound + busy). */
+  get quotaLimit(): number {
+    return this.config.maxPerUser;
+  }
+
+  /** The session's live host record (any of creating/bound/busy/paused), or null. */
+  hostOf(sessionId: string): Promise<SandboxRecord | null> {
+    return this.store.findLiveBySession(sessionId);
   }
 
   /** GET /api/sandbox/instances (admin) */

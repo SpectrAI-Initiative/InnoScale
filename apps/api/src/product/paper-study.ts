@@ -20,7 +20,7 @@ import type { IdeationSharedContext } from "@/lib/research-ideation/types";
 import type { PaperDiscussionSharedContext } from "@/lib/paper-discussion/types";
 import type { AuthContext } from "@/types/auth";
 import { deepResearchErrorPayload } from "@/lib/deep-research/route-core";
-import { withPaperBilling } from "./billing";
+import { clientAbortSignal, withPaperBilling } from "./billing";
 import { readJson, requireUser, sendError, sendJson, type ProductRouteOptions } from "./http";
 
 const VALID_SOURCES = new Set<string>(SEARCHABLE_ARTICLE_SOURCES);
