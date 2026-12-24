@@ -85,13 +85,25 @@ describe("quota auto-resume", () => {
     document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
   });
 
-  function mount(fetchOverview: () => Promise<HostOverview>, api: AgentRuntimeApi) {
+  function mount(
+    fetchOverview: () => Promise<HostOverview>,
+    api: AgentRuntimeApi,
+    callbacks?: {
+      onSelectSession?: (sessionId: string) => void;
+      onOpenElsewhere?: (workspaceId: string, productSessionId: string) => void;
+    },
+  ) {
     render(
       <MemoryRouter>
         <LocaleProvider>
           <HostOverviewProvider fetchOverview={fetchOverview}>
             <AgentRuntimeProvider config={CONFIG} runtimeApi={api} appLoader={vi.fn()}>
-              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-c" />
+              <AgentRuntimeView
+                workspaceId="ws-1"
+                sessionId="ses-c"
+                onSelectSession={callbacks?.onSelectSession}
+                onOpenElsewhere={callbacks?.onOpenElsewhere}
+              />
             </AgentRuntimeProvider>
           </HostOverviewProvider>
         </LocaleProvider>
@@ -203,5 +215,41 @@ describe("quota auto-resume", () => {
       await vi.advanceTimersByTimeAsync(3_100);
     });
     expect(continueFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes clicks on a cross-workspace quota holder to onOpenElsewhere instead of onSelectSession", async () => {
+    vi.useFakeTimers();
+    const now = "2026-12-24T09:30:00.000Z";
+    const crossOverview: HostOverview = {
+      limit: 2,
+      activeCount: 2,
+      hosts: [
+        { productSessionId: "ses-a", workspaceId: "ws-other", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true },
+        { productSessionId: "ses-b", workspaceId: "ws-1", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true },
+      ],
+    };
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo()),
+      open: vi.fn().mockRejectedValue(quotaRefusal()),
+      continue: vi.fn().mockRejectedValue(quotaRefusal()),
+    };
+    const onSelectSession = vi.fn();
+    const onOpenElsewhere = vi.fn();
+
+    mount(vi.fn(async () => crossOverview), api, { onSelectSession, onOpenElsewhere });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    fireEvent.click(screen.getByTestId("quota-toggle-holders"));
+    const foreignRow = screen.getByTestId("quota-holder-ses-a");
+    fireEvent.click(foreignRow.querySelector("button.quota-footer-name")!);
+
+    expect(onOpenElsewhere).toHaveBeenCalledWith("ws-other", "ses-a");
+    expect(onSelectSession).not.toHaveBeenCalled();
+
+    const localRow = screen.getByTestId("quota-holder-ses-b");
+    fireEvent.click(localRow.querySelector("button.quota-footer-name")!);
+    expect(onSelectSession).toHaveBeenCalledWith("ses-b");
   });
 });

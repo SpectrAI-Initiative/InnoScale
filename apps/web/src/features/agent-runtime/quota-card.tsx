@@ -12,8 +12,12 @@ interface QuotaCardProps {
   quota: AgentQuotaInfo | null;
   /** The App was mounted when the refusal arrived. */
   interrupted: boolean;
-  /** Switches the rail to a session, for the user to finish it there. */
+  /** Current workspace, used to keep cross-workspace holders from selecting in the wrong rail. */
+  workspaceId?: string;
+  /** Switches the rail to another session, for the user to finish it there. */
   onSelectSession?: (sessionId: string) => void;
+  /** Opens a holder session that belongs to a different workspace. */
+  onOpenElsewhere?: (workspaceId: string, productSessionId: string) => void;
   onRetry: () => void;
   /** Queue this conversation: it starts by itself as soon as a slot frees up. */
   onWait?: () => void;
@@ -30,7 +34,7 @@ interface QuotaCardProps {
  * while explaining in small text why the task is queued and letting them
  * inspect, switch to, or release busy hosts on demand.
  */
-export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait, onCancelWait, waiting = false, pendingPrompt, queuePosition }: QuotaCardProps) {
+export function QuotaCard({ quota, interrupted, workspaceId, onSelectSession, onOpenElsewhere, onRetry, onWait, onCancelWait, waiting = false, pendingPrompt, queuePosition }: QuotaCardProps) {
   const t = useTranslations("agentRuntime");
   const zh = useLocale() === "zh";
   const hosts = useHostOverview();
@@ -41,7 +45,15 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
   // Prefer the live overview for each holder's state; fall back to the refusal's snapshot.
   const holders: AgentQuotaHolder[] = (quota?.active ?? []).map((holder) => {
     const live = hosts.hostOf(holder.productSessionId);
-    return live ? { ...holder, state: live.state, lastActiveAt: live.lastActiveAt, readyAt: live.readyAt } : holder;
+    return live
+      ? {
+          ...holder,
+          workspaceId: live.workspaceId ?? holder.workspaceId,
+          state: live.state,
+          lastActiveAt: live.lastActiveAt,
+          readyAt: live.readyAt,
+        }
+      : holder;
   });
 
   const limit = quota?.limit ?? 2;
@@ -118,14 +130,18 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
               const state = holder.state ?? "running";
               const copy = hostCopy(state, zh);
               const since = state === "running" ? durationLabel(holder.lastActiveAt, zh) : sinceLabel(holder.lastActiveAt, zh);
+              const isForeign = Boolean(workspaceId && holder.workspaceId && holder.workspaceId !== workspaceId);
+              const openHolder = isForeign
+                ? (onOpenElsewhere ? () => onOpenElsewhere(holder.workspaceId!, holder.productSessionId) : null)
+                : (onSelectSession ? () => onSelectSession(holder.productSessionId) : null);
               return (
                 <li key={holder.productSessionId} className="quota-footer-row" data-testid={`quota-holder-${holder.productSessionId}`}>
                   <HostDot state={state} />
-                  {onSelectSession ? (
+                  {openHolder ? (
                     <button
                       type="button"
                       className="quota-footer-name"
-                      onClick={() => onSelectSession(holder.productSessionId)}
+                      onClick={openHolder}
                     >
                       {t("quotaOpenSession", { name: holder.name })}
                     </button>

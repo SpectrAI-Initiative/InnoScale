@@ -276,7 +276,25 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
     })();
   };
 
+  const openElsewhere = (targetWorkspaceId: string, targetSessionId?: string) => {
+    if (scope && targetSessionId) {
+      try {
+        localStorage.setItem(scopeKey(scope, `agent-active-session:${targetWorkspaceId}`), targetSessionId);
+      } catch {
+        // storage full or private mode
+      }
+    }
+    router.push(`/workspace/${encodeURIComponent(targetWorkspaceId)}`);
+  };
+
   const selectAgentSession = (sessionId: string) => {
+    if (!sessionsRef.current.some((session) => session.id === sessionId)) {
+      const host = hosts.hostOf(sessionId);
+      if (host?.workspaceId && host.workspaceId !== workspace.id) {
+        openElsewhere(host.workspaceId, sessionId);
+      }
+      return;
+    }
     setActiveSessionId(sessionId);
     go({ ...surface, view: "agent", previewPath: null });
   };
@@ -453,7 +471,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
                 currentSessionId={surface.view === "agent" ? (activeSession?.id ?? null) : null}
                 onOpenSession={(sessionId) => selectAgentSession(sessionId)}
                 onOpenElsewhere={(host) => {
-                  if (host.workspaceId) router.push(`/workspace/${encodeURIComponent(host.workspaceId)}`);
+                  if (host.workspaceId) openElsewhere(host.workspaceId, host.productSessionId);
                 }}
                 confirmRelease={(_host, name) =>
                   confirm.ask({
@@ -477,7 +495,9 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
 
         <div className="viewbody">
           {surface.view === "agent" && !hydrated && (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loadSessions")}</div>
+            <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+              <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
+            </div>
           )}
           {surface.view === "agent" && hydrated && !activeSession && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
@@ -487,6 +507,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
               workspaceId={workspace.id}
               sessionId={activeSession.id}
               onSelectSession={(sessionId) => selectAgentSession(sessionId)}
+              onOpenElsewhere={openElsewhere}
               onOpenPreview={(path) => go(openPreview(surface, path))}
               onFirstPrompt={(text, targetSessionId) => {
                 // Only default "新对话N" names are replaced by the first question,
@@ -495,7 +516,9 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
                 // and a captured render snapshot can still hold the pre-rename name.
                 const latest = sessionsRef.current;
                 const id = targetSessionId || activeSessionIdRef.current || latest[0]?.id;
-                const current = latest.find((s) => s.id === id) ?? activeSession;
+                const current = targetSessionId
+                  ? latest.find((s) => s.id === targetSessionId)
+                  : (latest.find((s) => s.id === id) ?? activeSession);
                 if (!current || !isDefaultSessionName(current.name)) return;
                 if (autoRenamedRef.current.has(current.id)) return;
                 const next = deriveSessionTitle(text);

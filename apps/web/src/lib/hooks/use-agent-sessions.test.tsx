@@ -178,4 +178,83 @@ describe("useAgentSessions", () => {
     expect(result.current.sessions[0].name).toBe("Agent 1");
     expect(result.current.sessions).toHaveLength(2);
   });
+
+  it("immediately resets sessions and activeSessionId when switching workspaces", async () => {
+    const ws2Session = { id: "ses-2", name: "WS2 Agent", createdAt: "2026-11-05T00:00:00.000Z" };
+    let resolveWs2!: (value: { sessions: typeof ws2Session[]; activeSessionId: string; migratable: false }) => void;
+    const ws2Promise = new Promise<{ sessions: typeof ws2Session[]; activeSessionId: string; migratable: false }>((res) => {
+      resolveWs2 = res;
+    });
+
+    vi.spyOn(history, "fetchAgentSessionList").mockImplementation((wsId) => {
+      if (wsId === "ws-1") return Promise.resolve(serverList("ses-a"));
+      return ws2Promise;
+    });
+
+    const { result, rerender } = renderHook(({ workspaceId }) => useAgentSessions(workspaceId), {
+      initialProps: { workspaceId: "ws-1" },
+    });
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    expect(result.current.activeSessionId).toBe("ses-a");
+
+    // Switching workspace synchronously drops ws-1 sessions before ws-2 resolves.
+    rerender({ workspaceId: "ws-2" });
+    expect(result.current.hydrated).toBe(false);
+    expect(result.current.sessions).toEqual([]);
+    expect(result.current.activeSessionId).toBe("");
+
+    await act(async () => {
+      resolveWs2({ sessions: [ws2Session], activeSessionId: "ses-2", migratable: false });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    expect(result.current.sessions.map((s) => s.id)).toEqual(["ses-2"]);
+    expect(result.current.activeSessionId).toBe("ses-2");
+  });
+
+  it("does not let a late rename from a previous workspace overwrite the current workspace state", async () => {
+    const ws2Session = { id: "ses-2", name: "WS2 Agent", createdAt: "2026-11-05T00:00:00.000Z" };
+    vi.spyOn(history, "fetchAgentSessionList").mockImplementation(async (wsId) => {
+      if (wsId === "ws-1") return serverList("ses-a");
+      return { sessions: [ws2Session], activeSessionId: "ses-2", migratable: false };
+    });
+
+    let resolveRename!: (value: {
+      session: { id: string; name: string; createdAt: string };
+      sessions: { id: string; name: string; createdAt: string }[];
+      activeSessionId: string;
+    }) => void;
+    vi.spyOn(history, "renameAgentSession").mockImplementation(
+      () => new Promise((res) => { resolveRename = res; }),
+    );
+
+    const { result, rerender } = renderHook(({ workspaceId }) => useAgentSessions(workspaceId), {
+      initialProps: { workspaceId: "ws-1" },
+    });
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+
+    const renameFromWs1 = result.current.renameSession;
+    let pendingRename!: Promise<void>;
+    act(() => {
+      pendingRename = renameFromWs1("ses-a", "Renamed in WS1");
+    });
+
+    rerender({ workspaceId: "ws-2" });
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    expect(result.current.sessions.map((s) => s.id)).toEqual(["ses-2"]);
+
+    await act(async () => {
+      resolveRename({
+        session: { id: "ses-a", name: "Renamed in WS1", createdAt: sessionA.createdAt },
+        sessions: [{ id: "ses-a", name: "Renamed in WS1", createdAt: sessionA.createdAt }, sessionB],
+        activeSessionId: "ses-a",
+      });
+      await pendingRename;
+    });
+
+    // Current workspace (ws-2) stays intact, while ws-1's own cache receives the update.
+    expect(result.current.sessions.map((s) => s.id)).toEqual(["ses-2"]);
+    expect(result.current.activeSessionId).toBe("ses-2");
+    expect(JSON.parse(localStorage.getItem("ib:u:user-1:agent-sessions:ws-1") ?? "[]")[0]?.name).toBe("Renamed in WS1");
+  });
 });
