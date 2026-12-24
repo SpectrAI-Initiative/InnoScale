@@ -160,6 +160,8 @@ interface OpencodeChatProps {
   initialPrompt?: string | null;
   /** Called when `initialPrompt` has been handed to the runtime. */
   onInitialPromptConsumed?: () => void;
+  /** Unsent prompt restored back into the composer when cold-boot dispatch fails. */
+  restoredDraft?: { id: number; text: string; message?: string } | null;
 }
 
 /** What the user reads when the Gateway refuses a prompt. */
@@ -1346,7 +1348,7 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   }];
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft }: OpencodeChatProps) {
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -1368,6 +1370,20 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // even though OpenCode never emitted a terminal `finish:"stop"`.
   const [interruptedTurn, setInterruptedTurn] = useState(0);
   const [input, setInput] = useState("");
+  // Keep local draft synced if a background cold-boot prompt failed while mounted.
+  const lastRestoredDraftId = useRef<number | null>(null);
+  useEffect(() => {
+    if (!restoredDraft || restoredDraft.id === lastRestoredDraftId.current) return;
+    lastRestoredDraftId.current = restoredDraft.id;
+    setMessages((current) => current.filter((m) => !m.id.startsWith("local-")));
+    turnActiveRef.current = false;
+    setTurnActive(false);
+    setNotice(
+      restoredDraft.message
+      || (zh ? "消息发送失败，已退回输入框，请重试" : "Failed to send message; restored to the input box."),
+    );
+    setInput((current) => current || restoredDraft.text);
+  }, [restoredDraft, zh]);
   // 访客页任务模板卡点击后暂存的 prompt：登录后自动带出一次，随后清除。
   useEffect(() => {
     try {

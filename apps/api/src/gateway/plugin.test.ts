@@ -585,6 +585,34 @@ describe("gateway", () => {
         await until(() => last().aborted, "the runtime request to be dropped");
       });
     });
+
+    it("ends an SSE stream cleanly instead of resetting chunked encoding when upstream drops early", async () => {
+      fake.intercept = (request, response) => {
+        if (request.path !== "/api/event") return false;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write('data: {"type":"server.connected"}\n\n');
+        setTimeout(() => response.socket?.destroy(), 20);
+        return true;
+      };
+      await listening(async (baseUrl) => {
+        const response = await open(baseUrl, "/api/event");
+        let data = "";
+        let errored = false;
+        await new Promise<void>((resolve) => {
+          response.on("data", (chunk: Buffer) => {
+            data += chunk.toString("utf8");
+          });
+          response.on("error", () => {
+            errored = true;
+            resolve();
+          });
+          response.on("end", resolve);
+        });
+        expect(errored).toBe(false);
+        expect(response.complete).toBe(true);
+        expect(data).toBe('data: {"type":"server.connected"}\n\n');
+      });
+    });
   });
 
   describe("turn settlement and host lifecycle", () => {
@@ -922,6 +950,39 @@ describe("gateway", () => {
         child.idle = Date.now() + 1;
         await until(() => events.includes(`end:${PRODUCT}`), "turn end only after both active turns settle");
         expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("returns 410 sandbox_stopped instead of 502/onRuntimeUnreachable when a socket fails mid-release", async () => {
+      const unreachable = vi.fn(async () => undefined);
+      let stopped = false;
+      memory.deps.runtimeFor = async () => {
+        if (stopped) throw new SandboxStoppedError();
+        return memory.deps.runtime;
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      fake.intercept = (request, response) => {
+        if (request.path === "/api/session/ses_live/message") {
+          stopped = true;
+          response.socket?.destroy();
+          return true;
+        }
+        return false;
+      };
+
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "GET",
+          url: `${GATEWAY}/api/session/ses_live/message`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT },
+        });
+        expect(response.statusCode).toBe(410);
+        expect(response.json()).toMatchObject({ code: "sandbox_stopped" });
+        expect(unreachable).not.toHaveBeenCalled();
       } finally {
         await app.close();
       }

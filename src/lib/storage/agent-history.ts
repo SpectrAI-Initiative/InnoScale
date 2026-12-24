@@ -61,6 +61,11 @@ export type CosOps = {
 export type AgentHistoryStore = ReturnType<typeof createAgentHistoryStore>;
 
 const defaultCos: CosOps = { getObject, putObject, deleteObject };
+// Tencent Cloud COS ignores conditional PUT headers (If-None-Match / If-Match),
+// so serialize per-workspace index mutations at module scope so concurrent
+// HTTP requests (which each construct a store via getAgentHistoryStore) never
+// overwrite index.json with a stale list.
+const workspaceIndexLocks = new Map<string, Promise<unknown>>();
 
 export function historyOwnerId(workspace: { ownerUserId: string | null }): string {
   const owner = workspace.ownerUserId?.trim() ?? "";
@@ -229,6 +234,28 @@ export function createAgentHistoryStore(options: {
   const config = options.config;
   const cos = options.cos ?? defaultCos;
 
+  async function withIndexLock<T>(
+    ownerUserId: string,
+    workspaceId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const owner = assertHistoryId(ownerUserId, "owner");
+    const workspace = assertHistoryId(workspaceId, "workspace");
+    const lockKey = `${config.bucket}:${config.keyPrefix}:${owner}:${workspace}`;
+    const previous = workspaceIndexLocks.get(lockKey) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    workspaceIndexLocks.set(lockKey, settled);
+    try {
+      return await run;
+    } finally {
+      if (workspaceIndexLocks.get(lockKey) === settled) workspaceIndexLocks.delete(lockKey);
+    }
+  }
+
   const objectPrefix = (ownerUserId: string, workspaceId: string) =>
     `${config.keyPrefix}/${assertHistoryId(ownerUserId, "owner")}/${assertHistoryId(workspaceId, "workspace")}`;
 
@@ -277,38 +304,40 @@ export function createAgentHistoryStore(options: {
     workspaceId: string,
     mutate: (index: AgentHistoryIndex) => Promise<T> | T,
   ): Promise<{ index: AgentHistoryIndex; result: T }> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
-      const { index: loaded, etag } = await readIndex(ownerUserId, workspaceId);
-      const index = loaded ?? emptyIndex();
-      const result = await mutate(index);
-      if (index.sessions.length === 0) {
-        const created = makeSessionMeta(nanoid(), "新对话");
-        index.sessions = [created];
-        index.activeSessionId = created.id;
-        await writeSessionRecord(ownerUserId, workspaceId, {
-          version: 1,
-          session: created,
-          messages: [],
-        }, null);
-      }
-      if (!index.sessions.some((session) => session.id === index.activeSessionId)) {
-        index.activeSessionId = index.sessions[0].id;
-      }
-      try {
-        await writeIndex(ownerUserId, workspaceId, index, etag);
-        return { index, result };
-      } catch (error) {
-        if (error instanceof CosPreconditionError) {
-          lastError = error;
-          continue;
+    return withIndexLock(ownerUserId, workspaceId, async () => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
+        const { index: loaded, etag } = await readIndex(ownerUserId, workspaceId);
+        const index = loaded ?? emptyIndex();
+        const result = await mutate(index);
+        if (index.sessions.length === 0) {
+          const created = makeSessionMeta(nanoid(), "新对话");
+          index.sessions = [created];
+          index.activeSessionId = created.id;
+          await writeSessionRecord(ownerUserId, workspaceId, {
+            version: 1,
+            session: created,
+            messages: [],
+          }, null);
         }
-        throw error;
+        if (!index.sessions.some((session) => session.id === index.activeSessionId)) {
+          index.activeSessionId = index.sessions[0].id;
+        }
+        try {
+          await writeIndex(ownerUserId, workspaceId, index, etag);
+          return { index, result };
+        } catch (error) {
+          if (error instanceof CosPreconditionError) {
+            lastError = error;
+            continue;
+          }
+          throw error;
+        }
       }
-    }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("Failed to update agent session index");
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("Failed to update agent session index");
+    });
   }
 
   function makeSessionMeta(id: string, name: string, createdAt = nowIso()): AgentSessionMeta {

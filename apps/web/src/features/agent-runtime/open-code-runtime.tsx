@@ -1,7 +1,8 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { useTheme } from "next-themes";
 import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
@@ -62,6 +63,18 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
   const theme: AppTheme = resolvedTheme === "dark" ? "dark" : "light";
   const locale: AppLocale = isSupportedLocale(activeLocale) ? activeLocale : "en";
   const unauthorized = runtime.status === "unauthorized";
+  const lastToastedDraftId = useRef<number | null>(null);
+
+  useEffect(() => {
+    const draft = runtime.restoredDraft;
+    if (!draft || draft.id === lastToastedDraftId.current) return;
+    lastToastedDraftId.current = draft.id;
+    toast.error(
+      locale === "zh"
+        ? "消息发送失败，已退回输入框，请重试"
+        : "Failed to send message; restored to the input box.",
+    );
+  }, [runtime.restoredDraft, locale]);
 
   useEffect(() => {
     if (!unauthorized) return;
@@ -77,6 +90,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
   const appPin = runtime.appPin;
   const gatewayUrl = runtime.info?.gatewayBaseUrl ?? config.opencodeGatewayBaseUrl;
   const zh = locale === "zh";
+  const isStopping = Boolean(hosts.stoppingSessionIds?.has(sessionId));
   // Host state as the control plane last said for this conversation; the shared overview refines it.
   const answeredHost = runtime.info?.host?.state ?? null;
   const coldHost = hosts.hostOf(sessionId)?.state ?? answeredHost ?? "none";
@@ -181,7 +195,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
         // Chat surface: the shell renders the conversation itself against the
         // same Gateway the official App uses. runtime.app / pins / state machine
         // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
-        content = runtime.info?.opencodeSessionId && useNativeChat ? (
+        content = isStopping ? (
+          useNativeChat ? blankWait : <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />
+        ) : runtime.info?.opencodeSessionId && useNativeChat ? (
           <OpencodeChat
             // Remount on every product/OpenCode session pair so a rail switch
             // cannot reuse the previous transcript or a half-finished COS seed.
@@ -199,6 +215,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             onBindStop={onBindStop}
             initialPrompt={runtime.pendingPrompt}
             onInitialPromptConsumed={runtime.consumePendingPrompt}
+            restoredDraft={runtime.restoredDraft}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
@@ -317,7 +334,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
         );
         break;
       case "app_loading":
-        content = <RuntimeStatePanel kind="busy" title={t("appLoadingTitle", { pin: runtimePin ?? "—" })} />;
+        content = isStopping && useNativeChat
+          ? blankWait
+          : <RuntimeStatePanel kind="busy" title={t("appLoadingTitle", { pin: runtimePin ?? "—" })} />;
         break;
       case "app_error":
         content = runtime.code === "not_found" ? (

@@ -83,18 +83,59 @@ function etagFrom(headers: Headers): string | null {
   return raw?.trim() || null;
 }
 
+const DEFAULT_COS_TIMEOUT_MS = 15_000;
+const DEFAULT_COS_RETRY_DELAYS_MS = [150, 400] as const;
+const RETRYABLE_COS_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+export async function cosFetchWithRetry(
+  href: string,
+  buildInit: () => RequestInit,
+  options?: { maxRetries?: number; timeoutMs?: number; retryDelaysMs?: readonly number[] },
+): Promise<Response> {
+  const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_COS_RETRY_DELAYS_MS;
+  const maxRetries = options?.maxRetries ?? retryDelaysMs.length;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_COS_TIMEOUT_MS;
+
+  for (let attempt = 0; ; attempt += 1) {
+    const init = buildInit();
+    const timeoutSignal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+    const signal =
+      init.signal && timeoutSignal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([init.signal, timeoutSignal])
+        : (init.signal ?? timeoutSignal);
+
+    try {
+      const response = await fetch(href, signal ? { ...init, signal } : init);
+      if (!RETRYABLE_COS_STATUSES.has(response.status) || attempt >= maxRetries) {
+        return response;
+      }
+      await response.arrayBuffer().catch(() => undefined);
+    } catch (error) {
+      if (attempt >= maxRetries) throw error;
+    }
+
+    const delayMs = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 400;
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 export async function getObject(
   config: CosConfig,
   key: string,
 ): Promise<CosObject | null> {
   const { host, pathname, href } = objectUrl(config, key);
   const signed: SignedHeaders = { host };
-  const response = await fetch(href, {
+  const response = await cosFetchWithRetry(href, () => ({
     method: "GET",
     headers: {
       Authorization: authorization(config, "GET", pathname, signed),
     },
-  });
+  }));
   if (response.status === 404) {
     await response.arrayBuffer().catch(() => undefined);
     return null;
@@ -119,13 +160,15 @@ export async function putObject(
   };
   if (options?.ifMatch) signed["if-match"] = options.ifMatch;
   if (options?.ifNoneMatch) signed["if-none-match"] = options.ifNoneMatch;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: authorization(config, "PUT", pathname, signed),
-  };
-  if (options?.ifMatch) headers["If-Match"] = options.ifMatch;
-  if (options?.ifNoneMatch) headers["If-None-Match"] = options.ifNoneMatch;
-  const response = await fetch(href, { method: "PUT", headers, body });
+  const response = await cosFetchWithRetry(href, () => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: authorization(config, "PUT", pathname, signed),
+    };
+    if (options?.ifMatch) headers["If-Match"] = options.ifMatch;
+    if (options?.ifNoneMatch) headers["If-None-Match"] = options.ifNoneMatch;
+    return { method: "PUT", headers, body };
+  });
   if (response.status === 412) {
     await response.arrayBuffer().catch(() => undefined);
     throw new CosPreconditionError();
@@ -141,12 +184,12 @@ export async function putObject(
 export async function deleteObject(config: CosConfig, key: string): Promise<void> {
   const { host, pathname, href } = objectUrl(config, key);
   const signed: SignedHeaders = { host };
-  const response = await fetch(href, {
+  const response = await cosFetchWithRetry(href, () => ({
     method: "DELETE",
     headers: {
       Authorization: authorization(config, "DELETE", pathname, signed),
     },
-  });
+  }));
   if (response.status === 404) {
     await response.arrayBuffer().catch(() => undefined);
     return;
@@ -162,10 +205,10 @@ export async function deleteObject(config: CosConfig, key: string): Promise<void
 export async function getObjectBytes(config: CosConfig, key: string): Promise<Buffer | null> {
   const { host, pathname, href } = objectUrl(config, key);
   const signed: SignedHeaders = { host };
-  const response = await fetch(href, {
+  const response = await cosFetchWithRetry(href, () => ({
     method: "GET",
     headers: { Authorization: authorization(config, "GET", pathname, signed) },
-  });
+  }));
   if (response.status === 404) {
     await response.arrayBuffer().catch(() => undefined);
     return null;
@@ -189,14 +232,14 @@ export async function putObjectBytes(
   // fetch() wants an ArrayBuffer-backed view; Buffers may sit on a shared pool.
   const bytes = new Uint8Array(body.byteLength);
   bytes.set(body);
-  const response = await fetch(href, {
+  const response = await cosFetchWithRetry(href, () => ({
     method: "PUT",
     headers: {
       "Content-Type": contentType,
       Authorization: authorization(config, "PUT", pathname, signed),
     },
     body: bytes,
-  });
+  }));
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new CosHttpError(response.status, detail.slice(0, 400) || `COS PUT ${response.status}`);

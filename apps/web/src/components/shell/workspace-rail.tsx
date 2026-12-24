@@ -21,6 +21,7 @@ interface WorkspaceRailProps {
   workspaces: Workspace[];
   current: Workspace;
   sessions: AgentSession[];
+  sessionsHydrated?: boolean;
   /** Host state of each conversation (运行中 / 排队中 / 待命中 / 已休眠 …), when the control plane has a broker. */
   hostStateOf?: (sessionId: string) => DisplayHostState;
   activeSessionId: string;
@@ -49,7 +50,7 @@ interface WorkspaceRailProps {
 
 export function WorkspaceRail({
   workspaces, current,
-  sessions, hostStateOf, activeSessionId, researchSessions, activeResearchId,
+  sessions, sessionsHydrated = true, hostStateOf, activeSessionId, researchSessions, activeResearchId,
   researchActive, menuOpen, onToggleMenu, onCloseMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace,
   onSelectSession, onRenameSession, onDeleteSession, onCreateSession, onSelectResearch,
   onCreateResearch, onRenameResearch, onDeleteResearch, onOpenSettings, settingsActive,
@@ -261,7 +262,7 @@ export function WorkspaceRail({
             <div className="rail-section">
               <div className="rail-section-hd">
                 <span className="rail-section-title"><MessagesSquare />Agent</span>
-                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" onClick={onCreateSession}>
+                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" disabled={!sessionsHydrated} onClick={onCreateSession}>
                   <Plus />
                 </button>
               </div>

@@ -316,6 +316,84 @@ describe("createAgentHistoryStore", () => {
     expect(cos.objects.get(store.indexKey("user-a", "ws-1"))?.etag).toBe(indexObj!.etag);
   });
 
+  it("serializes concurrent listSessions and createSession even when COS ignores preconditions", async () => {
+    const noPreconditionCos: CosOps = {
+      async getObject(c, key) {
+        await new Promise((r) => setTimeout(r, 5));
+        return cos.getObject(c, key);
+      },
+      async putObject(c, key, body) {
+        await new Promise((r) => setTimeout(r, 5));
+        // Real Tencent COS ignores If-None-Match / If-Match on PUT Object.
+        return cos.putObject(c, key, body, undefined);
+      },
+      async deleteObject(c, key) {
+        return cos.deleteObject(c, key);
+      },
+    };
+    const concurrentStore = createAgentHistoryStore({ config, cos: noPreconditionCos });
+
+    const [listed, created] = await Promise.all([
+      concurrentStore.listSessions("user-a", "ws-concurrent"),
+      concurrentStore.createSession("user-a", "ws-concurrent", "Quick new chat"),
+    ]);
+
+    const defaultId = listed.sessions[0].id;
+    await expect(concurrentStore.getSession("user-a", "ws-concurrent", defaultId)).resolves.toMatchObject({
+      session: { id: defaultId },
+    });
+    await expect(concurrentStore.getSession("user-a", "ws-concurrent", created.session.id)).resolves.toMatchObject({
+      session: { id: created.session.id, name: "Quick new chat" },
+    });
+  });
+
+  it("shares the index lock across separate createAgentHistoryStore instances (per-request getAgentHistoryStore)", async () => {
+    const delayedCos: CosOps = {
+      async getObject(c, key) {
+        await new Promise((r) => setTimeout(r, 8));
+        return cos.getObject(c, key);
+      },
+      async putObject(c, key, body) {
+        await new Promise((r) => setTimeout(r, 8));
+        return cos.putObject(c, key, body, undefined);
+      },
+      async deleteObject(c, key) {
+        return cos.deleteObject(c, key);
+      },
+    };
+    const store1 = createAgentHistoryStore({ config, cos: delayedCos });
+    const store2 = createAgentHistoryStore({ config, cos: delayedCos });
+
+    const [listed, createdA, createdB] = await Promise.all([
+      store1.listSessions("user-a", "ws-cross-instance"),
+      store1.createSession("user-a", "ws-cross-instance", "Cross instance chat A"),
+      store2.createSession("user-a", "ws-cross-instance", "Cross instance chat B"),
+    ]);
+
+    const defaultId = listed.sessions[0].id;
+    await expect(store2.getSession("user-a", "ws-cross-instance", defaultId)).resolves.toMatchObject({
+      session: { id: defaultId },
+    });
+    await expect(store2.getSession("user-a", "ws-cross-instance", createdA.session.id)).resolves.toMatchObject({
+      session: { id: createdA.session.id, name: "Cross instance chat A" },
+    });
+    await expect(store1.getSession("user-a", "ws-cross-instance", createdB.session.id)).resolves.toMatchObject({
+      session: { id: createdB.session.id, name: "Cross instance chat B" },
+    });
+    const renamed = await store2.renameSession(
+      "user-a",
+      "ws-cross-instance",
+      createdB.session.id,
+      "Renamed cross instance",
+    );
+    expect(renamed.sessions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: createdA.session.id, name: "Cross instance chat A" }),
+        expect.objectContaining({ id: createdB.session.id, name: "Renamed cross instance" }),
+      ]),
+    );
+  });
+
   it("rejects ids that would escape the owner prefix", async () => {
     await expect(store.listSessions("../other", "ws-1")).rejects.toThrow(/Invalid owner/);
     await expect(store.getSession("user-a", "ws-1", "sess/../x")).rejects.toThrow(/Invalid session/);

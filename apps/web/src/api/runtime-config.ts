@@ -96,9 +96,14 @@ export async function loadRuntimeConfig(
 
 let cachedConfig: Promise<AgentRuntimeConfig> | null = null;
 
-/** Resolved once per page load. */
+/** Resolved once per page load (retried if an earlier attempt failed before login). */
 export function getAgentRuntimeConfig(): Promise<AgentRuntimeConfig> {
-  cachedConfig ??= loadRuntimeConfig();
+  if (!cachedConfig) {
+    cachedConfig = loadRuntimeConfig().then((config) => {
+      if (config.warning) cachedConfig = null;
+      return config;
+    });
+  }
   return cachedConfig;
 }
 

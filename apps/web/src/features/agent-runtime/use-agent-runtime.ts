@@ -20,6 +20,7 @@ import {
   startBackgroundLaunch,
   subscribeBackgroundLaunches,
   subscribeSessionLaunch,
+  takeFailedPrompt,
   updateBackgroundLaunchPrompt,
 } from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
@@ -86,6 +87,8 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   hostsVersionRef.current = hosts.version;
   const waitFromVersion = useRef(0);
   const autoTriggeredVersion = useRef(0);
+  const restoredDraftSeq = useRef(0);
+  const lastSeenReleaseSeq = useRef(hosts.lastRelease?.seq ?? 0);
   const [waitPaused, setWaitPaused] = useState<boolean>(() => {
     const existing = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
     return existing?.status === "queued" ? existing.waitPaused : false;
@@ -241,6 +244,21 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   );
   const pendingPromptRef = useRef<string | null>(null);
   pendingPromptRef.current = pendingPrompt;
+  const [coldDraft, setColdDraft] = useState<string | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<{ id: number; text: string; message: string } | null>(null);
+  const clearRestoredDraft = useCallback(() => setRestoredDraft(null), []);
+
+  useEffect(() => {
+    const failed = takeFailedPrompt(workspaceId, sessionId);
+    if (!failed) return;
+    setPendingPrompt(null);
+    setColdDraft(failed.prompt);
+    setRestoredDraft({
+      id: ++restoredDraftSeq.current,
+      text: failed.prompt,
+      message: failed.message,
+    });
+  }, [workspaceId, sessionId]);
 
   useEffect(() => {
     return subscribeSessionLaunch(workspaceId, sessionId, (event) => {
@@ -253,16 +271,27 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
         // Any non-empty prompt has already been dispatched by background-launches.
         setPendingPrompt(null);
         dispatch({ type: "settled", info: event.info });
+      } else if (event.type === "prompt_failed") {
+        takeFailedPrompt(workspaceId, sessionId);
+        setPendingPrompt(null);
+        setColdDraft(event.prompt);
+        setRestoredDraft({
+          id: ++restoredDraftSeq.current,
+          text: event.prompt,
+          message: event.message,
+        });
+        void check();
       } else {
         waitFromVersion.current = hostsVersionRef.current;
         dispatch({ type: "rejected", error: event.error });
       }
     });
-  }, [workspaceId, sessionId]);
+  }, [workspaceId, sessionId, check]);
 
   const launch = useCallback(
     (prompt: string | null) => {
       checkController.current?.abort();
+      setRestoredDraft(null);
       setWaitPaused(false);
       waitFromVersion.current = hostsVersionRef.current;
       dispatch({ type: "continue", now: Date.now() });
@@ -332,12 +361,35 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
   // Back in the cold view with a message still unsent (the host could not
   // start): it returns to the composer instead of being sent later by surprise.
-  const [coldDraft, setColdDraft] = useState<string | null>(null);
   useEffect(() => {
     if (state.status !== "cold" || !pendingPromptRef.current) return;
     setColdDraft(pendingPromptRef.current);
     setPendingPrompt(null);
   }, [state.status]);
+
+  // Immediately re-check runtime when HostCapsule releases/sleeps this session
+  // so OpencodeChat unmounts cleanly instead of polling into 410/409.
+  useEffect(() => {
+    const releaseEvent = hosts.lastRelease;
+    if (!releaseEvent || releaseEvent.seq <= lastSeenReleaseSeq.current) return;
+    lastSeenReleaseSeq.current = releaseEvent.seq;
+    if (mounted && releaseEvent.sessionId === sessionId) {
+      checkController.current?.abort();
+      checkController.current = null;
+      if (stateRef.current.info) {
+        dispatch({
+          type: "runtime_changed",
+          info: {
+            ...stateRef.current.info,
+            state: "cold",
+            opencodeSessionId: null,
+            host: undefined,
+          },
+        });
+      }
+      void check();
+    }
+  }, [hosts.lastRelease, mounted, sessionId, check]);
 
   // "自动排队等待空位": while on quota_exceeded with a supported broker,
   // automatically watch the host overview (unless the user explicitly paused).
@@ -382,6 +434,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const retry = useCallback(() => {
     clearBackgroundLaunch(workspaceId, sessionId);
     checkController.current?.abort();
+    setRestoredDraft(null);
     setOpenAttempt((attempt) => attempt + 1);
   }, [workspaceId, sessionId]);
 
@@ -425,6 +478,8 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     pendingPrompt,
     consumePendingPrompt,
     coldDraft,
+    restoredDraft,
+    clearRestoredDraft,
     waitingForSlot,
     waitForSlot,
     cancelWaitForSlot,

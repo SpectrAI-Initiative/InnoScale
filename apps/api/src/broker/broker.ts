@@ -121,6 +121,10 @@ export class SandboxBroker {
   private readonly breaker: CircuitBreaker;
   /** In-process de-duplication of concurrent ensures for one session. */
   private readonly inflight = new Map<string, { userId: string; promise: Promise<EnsureResult> }>();
+  /** In-process de-duplication of concurrent system reclaims (`quota_yield` / `idle_ttl`). */
+  private readonly reclaiming = new Map<string, Promise<void>>();
+  /** In-flight intentional stop/destroy operations so Gateway returns 409/410 instead of 502. */
+  private readonly stopping = new Map<string, "paused" | "terminated">();
 
   constructor(deps: BrokerDeps) {
     this.config = deps.config;
@@ -134,6 +138,11 @@ export class SandboxBroker {
     this.newId = deps.newId ?? defaultId;
     this.log = deps.logger ?? consoleLogger;
     this.breaker = new CircuitBreaker(deps.config.breaker, () => this.now().getTime());
+  }
+
+  /** Whether a sandbox is currently mid-pause or mid-destroy. */
+  stoppingState(sandboxId: string): "paused" | "terminated" | null {
+    return this.stopping.get(sandboxId) ?? null;
   }
 
   /* ------------------------------------------------------------ ensure */
@@ -414,23 +423,40 @@ export class SandboxBroker {
     reason: "quota_yield" | "idle_ttl",
     context: Record<string, unknown> = {},
   ): Promise<void> {
-    if (this.provider.pause) {
-      try {
-        await this.pauseInternal({ sandboxId: record.id, reason, force: true }, false);
-        return;
-      } catch (error) {
-        this.log.warn("automatic pause failed; falling back to forced release", {
-          sandboxId: record.id,
-          sessionId: record.sessionId,
-          reason,
-          ...context,
-          message: error instanceof Error ? error.message : String(error),
-        });
-        await this.releaseInternal({ sandboxId: record.id, reason, force: true }, true);
-        return;
-      }
+    const existing = this.reclaiming.get(record.id);
+    if (existing) {
+      await existing;
+      return;
     }
-    await this.releaseInternal({ sandboxId: record.id, reason, force: true }, false);
+    const work = (async () => {
+      const fresh = await this.store.get(record.id);
+      if (!fresh) return;
+      if (reason === "quota_yield" && fresh.status !== "bound") return;
+      if (reason === "idle_ttl" && fresh.status !== "bound" && fresh.status !== "busy") return;
+      if (this.provider.pause) {
+        try {
+          await this.pauseInternal({ sandboxId: fresh.id, reason, force: true }, false);
+          return;
+        } catch (error) {
+          this.log.warn("automatic pause failed; falling back to forced release", {
+            sandboxId: fresh.id,
+            sessionId: fresh.sessionId,
+            reason,
+            ...context,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, true);
+          return;
+        }
+      }
+      await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, false);
+    })();
+    this.reclaiming.set(record.id, work);
+    try {
+      await work;
+    } finally {
+      if (this.reclaiming.get(record.id) === work) this.reclaiming.delete(record.id);
+    }
   }
 
   /** Pause (or release) idle victims so `ensure` / `wake` can take their slots. */
@@ -835,28 +861,34 @@ export class SandboxBroker {
       await this.runBeforeRelease(record, input.reason);
     }
 
-    if (record.providerRef) {
-      try {
-        await this.provider.destroy(record.providerRef);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await this.event("release_failed", record.id, record.userId, record.sessionId, {
-          reason: input.reason,
-          error: message.slice(0, 500),
-        });
-        throw new SandboxProviderError(`Could not release the sandbox: ${message}`, error);
+    this.stopping.set(record.id, "terminated");
+    let nowIso: string;
+    try {
+      if (record.providerRef) {
+        try {
+          await this.provider.destroy(record.providerRef);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          await this.event("release_failed", record.id, record.userId, record.sessionId, {
+            reason: input.reason,
+            error: message.slice(0, 500),
+          });
+          throw new SandboxProviderError(`Could not release the sandbox: ${message}`, error);
+        }
       }
-    }
 
-    const nowIso = this.now().toISOString();
-    await this.store.update(record.id, {
-      status: "terminated",
-      releasedAt: nowIso,
-      releaseReason: input.reason,
-      lastCheckpointId: checkpointId ?? record.lastCheckpointId,
-      lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
-      updatedAt: nowIso,
-    });
+      nowIso = this.now().toISOString();
+      await this.store.update(record.id, {
+        status: "terminated",
+        releasedAt: nowIso,
+        releaseReason: input.reason,
+        lastCheckpointId: checkpointId ?? record.lastCheckpointId,
+        lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
+        updatedAt: nowIso,
+      });
+    } finally {
+      if (this.stopping.get(record.id) === "terminated") this.stopping.delete(record.id);
+    }
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
     await this.forgetCheckpoints(record, input.reason);
     return { sandboxId: record.id, status: "terminated", checkpointId };
@@ -902,6 +934,9 @@ export class SandboxBroker {
 
   /** Checkpoint, then stop the instance but keep its disk for a quick resume. */
   async pause(input: ReleaseInput): Promise<ReleaseResult> {
+    if (input.sandboxId && this.reclaiming.has(input.sandboxId)) {
+      await this.reclaiming.get(input.sandboxId);
+    }
     return this.pauseInternal(input, false);
   }
 
@@ -918,15 +953,21 @@ export class SandboxBroker {
       : await this.checkpointGate(record, input.reason, input.force === true);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
-    await this.provider.pause(record.providerRef);
-    const nowIso = this.now().toISOString();
-    await this.store.update(record.id, {
-      status: "paused",
-      endpoint: null,
-      lastCheckpointId: checkpointId ?? record.lastCheckpointId,
-      lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
-      updatedAt: nowIso,
-    });
+    this.stopping.set(record.id, "paused");
+    let nowIso: string;
+    try {
+      await this.provider.pause(record.providerRef);
+      nowIso = this.now().toISOString();
+      await this.store.update(record.id, {
+        status: "paused",
+        endpoint: null,
+        lastCheckpointId: checkpointId ?? record.lastCheckpointId,
+        lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
+        updatedAt: nowIso,
+      });
+    } finally {
+      if (this.stopping.get(record.id) === "paused") this.stopping.delete(record.id);
+    }
     await this.event("paused", record.id, record.userId, record.sessionId, { reason: input.reason }, this.coreSeconds(record, nowIso));
     return { sandboxId: record.id, status: "paused", checkpointId };
   }

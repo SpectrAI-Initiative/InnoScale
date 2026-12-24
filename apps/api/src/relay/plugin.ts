@@ -33,12 +33,19 @@ export interface RelayOptions {
   maxRetries?: number;
   /** Delay between retries, ms. Defaults to 500. */
   retryDelayMs?: number;
+  /**
+   * Max idle wait between chunks once streaming has begun, ms. Prevents an
+   * upstream stall after the first byte from wedging a turn indefinitely.
+   * Defaults to 90s.
+   */
+  streamIdleTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 500;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 function bearer(header: string | undefined): string | undefined {
   const match = /^Bearer\s+(.+)$/i.exec(header ?? "");
@@ -82,6 +89,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
   const firstByteTimeoutMs = options.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 
   app.addContentTypeParser("application/json", (_request, payload, done) =>
     done(null, payload),
@@ -230,12 +238,34 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
     const write = async (chunk: Uint8Array) => {
       if (!reply.raw.write(Buffer.from(chunk))) await once(reply.raw, "drain");
     };
+    const readWithIdleTimeout = async (): Promise<ReadableStreamReadResult<Uint8Array> | null> => {
+      if (!Number.isFinite(streamIdleTimeoutMs) || streamIdleTimeoutMs <= 0) {
+        return reader!.read();
+      }
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          reader!.read(),
+          new Promise<"idle_timeout">((resolve) => {
+            idleTimer = setTimeout(() => resolve("idle_timeout"), streamIdleTimeoutMs);
+          }),
+        ]);
+        if (result === "idle_timeout") {
+          request.log.warn({ streamIdleTimeoutMs }, "relay upstream stream stalled; aborting");
+          void reader!.cancel().catch(() => undefined);
+          return null;
+        }
+        return result;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+    };
     try {
       if (first && !first.done && first.value) await write(first.value);
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        await write(value);
+        const next = await readWithIdleTimeout();
+        if (!next || next.done) break;
+        await write(next.value);
       }
     } catch (error) {
       // The runtime closes its side when a turn is interrupted; the upstream read

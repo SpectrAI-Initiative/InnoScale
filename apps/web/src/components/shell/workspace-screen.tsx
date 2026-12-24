@@ -165,14 +165,13 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
   const newSession = async () => {
-    let createdId: string;
+    if (!hydrated) return;
     try {
-      createdId = (await createSession()).id;
+      await createSession();
     } catch {
       toast.error(t("sessionCreateFailed"));
       return;
     }
-    setActiveSessionId(createdId);
     go({ ...surface, view: "agent", previewPath: null });
     toast.success(t("sessionCreated"));
   };
@@ -319,6 +318,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
         workspaces={workspaces}
         current={workspace}
         sessions={sessions}
+        sessionsHydrated={hydrated}
         hostStateOf={hosts.supported ? railHostStateOf : undefined}
         activeSessionId={activeSession?.id ?? ""}
         researchSessions={researchSessions}

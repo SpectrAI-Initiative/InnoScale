@@ -119,6 +119,44 @@ describe("SandboxBroker.ensure", () => {
     expect(eventTypes(store)).toContain("checkpoint_failed");
   });
 
+  it("deduplicates concurrent quota_yield reclaims on the same victim sandbox", async () => {
+    const provider = new FakeSandboxProvider();
+    let resolvePause!: () => void;
+    const pauseStarted = new Promise<void>((res) => {
+      const origPause = provider.pause!.bind(provider);
+      provider.pause = vi.fn(async (ref) => {
+        res();
+        await new Promise<void>((done) => {
+          resolvePause = done;
+        });
+        await origPause(ref);
+      });
+    });
+    const onBeforeRelease = vi.fn(async () => undefined);
+    const { broker, advance } = setup({}, { onBeforeRelease }, provider);
+    const s1 = await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    advance(1_000);
+    const s2 = await broker.ensure(req("u1", "s2"));
+
+    // Two new sessions race into ensure while only s2 is bound (s1 is busy).
+    const p3 = broker.ensure(req("u1", "s3"));
+    const p4 = broker.ensure(req("u1", "s4"));
+    await pauseStarted;
+    resolvePause();
+
+    const settled = await Promise.allSettled([p3, p4]);
+    expect(settled.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(SandboxQuotaExceededError);
+
+    expect(provider.pause).toHaveBeenCalledTimes(1);
+    expect(onBeforeRelease).toHaveBeenCalledTimes(1);
+    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ id: s2.sandboxId }), "quota_yield");
+    expect((await broker.hostOf("s1"))?.id).toBe(s1.sandboxId);
+  });
+
   it("falls back to forced release during quota yield when pause fails after checkpoint failure", async () => {
     const checkpoint = vi.fn(async () => {
       throw new SandboxProviderError("CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10");
@@ -981,5 +1019,36 @@ describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
     await expect(store.get(ensured.sandboxId)).resolves.toMatchObject({ status: "failed" });
     await expect(store.listByUser("u1")).resolves.toEqual([]);
     await expect(broker.hasUsableSandbox("s1", { verifyAlive: false })).resolves.toBe(false);
+  });
+
+  it("exposes stoppingState during provider.pause and provider.destroy", async () => {
+    const provider = new FakeSandboxProvider();
+    let seenPauseState: string | null = null;
+    let seenDestroyState: string | null = null;
+    const origPause = provider.pause!.bind(provider);
+    const origDestroy = provider.destroy.bind(provider);
+
+    const { broker } = setup({}, {}, provider);
+    const pausedSbx = await broker.ensure(req("u1", "s-pause"));
+    const destroyedSbx = await broker.ensure(req("u1", "s-destroy"));
+
+    provider.pause = async (ref) => {
+      seenPauseState = broker.stoppingState(pausedSbx.sandboxId);
+      await origPause(ref);
+    };
+    provider.destroy = async (ref) => {
+      seenDestroyState = broker.stoppingState(destroyedSbx.sandboxId);
+      await origDestroy(ref);
+    };
+
+    expect(broker.stoppingState(pausedSbx.sandboxId)).toBeNull();
+    await broker.pause({ sessionId: "s-pause", reason: "user" });
+    expect(seenPauseState).toBe("paused");
+    expect(broker.stoppingState(pausedSbx.sandboxId)).toBeNull();
+
+    expect(broker.stoppingState(destroyedSbx.sandboxId)).toBeNull();
+    await broker.release({ sessionId: "s-destroy", reason: "user" });
+    expect(seenDestroyState).toBe("terminated");
+    expect(broker.stoppingState(destroyedSbx.sandboxId)).toBeNull();
   });
 });

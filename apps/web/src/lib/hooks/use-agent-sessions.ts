@@ -304,9 +304,12 @@ export function useAgentSessions(workspaceId: string) {
 
   const createSession = useCallback(async (): Promise<AgentSession> => {
     const created = await createAgentSession(workspaceId);
+    // POST /agent-sessions already persists activeSessionId in COS; sync the local cache first
+    // so resolveAndCacheList selects the new session without triggering a redundant PATCH.
+    if (scope) writeActiveId(scope, workspaceId, created.session.id);
     applyForWorkspace(workspaceId, created.sessions, created.session.id);
     return created.session;
-  }, [workspaceId, applyForWorkspace]);
+  }, [scope, workspaceId, applyForWorkspace]);
 
   const closeSession = useCallback(
     async (id: string) => {

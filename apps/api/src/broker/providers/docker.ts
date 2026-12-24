@@ -244,11 +244,37 @@ export class DockerSandboxProvider implements SandboxProvider {
   async isAlive(providerRef: string, endpoint: string | null): Promise<boolean> {
     try {
       const state = (await this.run(["inspect", "--format", "{{.State.Running}}", providerRef])).trim();
-      if (state !== "true") return false;
+      if (state !== "true") {
+        const inspectState = await this.run([
+          "inspect",
+          "--format",
+          "status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}",
+          providerRef,
+        ]).catch(() => "");
+        const tailLogs = await this.run(["logs", "--tail", "25", providerRef]).catch(() => "");
+        console.warn("[docker-sandbox] container not running during isAlive", {
+          providerRef,
+          state,
+          inspectState: inspectState.trim(),
+          tailLogs: tailLogs.trim().slice(-1500),
+        });
+        return false;
+      }
     } catch {
       return false;
     }
-    return endpoint ? this.probe(endpoint) : true;
+    if (!endpoint) return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const signal =
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(3_000)
+          : undefined;
+      if (await this.probe(endpoint, signal)) return true;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    return false;
   }
 
   async exec(

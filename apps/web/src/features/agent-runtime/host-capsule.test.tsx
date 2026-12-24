@@ -1,7 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentRuntimeConfig } from "@/api/runtime-config";
+import type { AgentRuntimeApi } from "@/api/opencode-runtime";
 import type { HostOverview } from "@/api/sandbox-hosts";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { AgentRuntimeProvider } from "./agent-runtime-provider";
+import { AgentRuntimeView } from "./agent-runtime-view";
 import { HostCapsule, HostDot } from "./host-capsule";
 import { HostOverviewProvider } from "./host-overview";
 
@@ -76,5 +81,244 @@ describe("HostCapsule", () => {
     expect(dots[0]).toHaveAttribute("data-host-state", "queued");
     expect(dots[0]).toHaveAttribute("aria-label", "排队中");
     expect(dots[0].querySelector("svg")).not.toBeNull();
+  });
+
+  it("triggers an immediate runtime re-check and unmounts ready chat when the active host is released", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+    let alive = true;
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: alive ? "oc_run" : null,
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: alive ? "ready" : "cold",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      open: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: "oc_run",
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: "ready",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      continue: vi.fn(),
+    };
+    const config: AgentRuntimeConfig = {
+      agentRuntime: "opencode",
+      opencodeGatewayBaseUrl: "/api/opencode",
+      opencodeAppBaseUrl: "/opencode-app",
+      activePin: "2.4.3",
+      source: "build",
+      warning: null,
+    };
+    const releaseImpl = vi.fn(async () => {
+      alive = false;
+    });
+    const fetchOverview = vi.fn().mockResolvedValue(OVERVIEW);
+
+    render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={fetchOverview} releaseImpl={releaseImpl} poll={false}>
+            <AgentRuntimeProvider config={config} runtimeApi={api} appLoader={vi.fn()}>
+              <HostCapsule
+                sessionNames={new Map([["ses-run", "Running study"], ["ses-idle", "Idle study"]])}
+                currentSessionId="ses-run"
+                onOpenSession={vi.fn()}
+              />
+              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-run" />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("host-capsule"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("host-release-ses-run"));
+    });
+
+    expect(releaseImpl).toHaveBeenCalledWith("ses-run");
+    expect(await screen.findByTestId("cold-history")).toBeInTheDocument();
+    expect(screen.queryByTestId("opencode-chat")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("unmounts OpencodeChat immediately while releaseImpl is still pending", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    let alive = true;
+    let resolveRelease!: () => void;
+    const releasePending = new Promise<void>((resolve) => {
+      resolveRelease = () => {
+        alive = false;
+        resolve();
+      };
+    });
+    const releaseImpl = vi.fn(() => releasePending);
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: alive ? "oc_run" : null,
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: alive ? "ready" : "cold",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      open: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: "oc_run",
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: "ready",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      continue: vi.fn(),
+    };
+    const config: AgentRuntimeConfig = {
+      agentRuntime: "opencode",
+      opencodeGatewayBaseUrl: "/api/opencode",
+      opencodeAppBaseUrl: "/opencode-app",
+      activePin: "2.4.3",
+      source: "build",
+      warning: null,
+    };
+    const fetchOverview = vi.fn().mockResolvedValue(OVERVIEW);
+
+    render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={fetchOverview} releaseImpl={releaseImpl} poll={false}>
+            <AgentRuntimeProvider config={config} runtimeApi={api} appLoader={vi.fn()}>
+              <HostCapsule
+                sessionNames={new Map([["ses-run", "Running study"], ["ses-idle", "Idle study"]])}
+                currentSessionId="ses-run"
+                onOpenSession={vi.fn()}
+              />
+              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-run" />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("host-capsule"));
+    fireEvent.click(screen.getByTestId("host-release-ses-run"));
+
+    // OpencodeChat must unmount synchronously / immediately before releaseImpl resolves.
+    await waitFor(() => expect(screen.queryByTestId("opencode-chat")).toBeNull());
+    expect(releaseImpl).toHaveBeenCalledWith("ses-run");
+
+    await act(async () => {
+      resolveRelease();
+    });
+    expect(await screen.findByTestId("cold-history")).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("stays unmounted with zero Gateway fetches while post-release api.get check is delayed", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    let alive = true;
+    const delayedGet = new Promise<void>((resolve) => setTimeout(resolve, 60));
+    const releaseImpl = vi.fn(async () => {
+      alive = false;
+    });
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async () => {
+        await delayedGet;
+        return {
+          productSessionId: "ses-run",
+          opencodeSessionId: alive ? "oc_run" : null,
+          runtimePin: "2.4.3",
+          gatewayBaseUrl: "/api/opencode",
+          state: alive ? "ready" : "cold",
+          progress: null,
+          error: null,
+          billing: null,
+        };
+      }),
+      open: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: "oc_run",
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: "ready",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      continue: vi.fn(),
+    };
+    const config: AgentRuntimeConfig = {
+      agentRuntime: "opencode",
+      opencodeGatewayBaseUrl: "/api/opencode",
+      opencodeAppBaseUrl: "/opencode-app",
+      activePin: "2.4.3",
+      source: "build",
+      warning: null,
+    };
+    const fetchOverview = vi.fn().mockResolvedValue(OVERVIEW);
+
+    render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={fetchOverview} releaseImpl={releaseImpl} poll={false}>
+            <AgentRuntimeProvider config={config} runtimeApi={api} appLoader={vi.fn()}>
+              <HostCapsule
+                sessionNames={new Map([["ses-run", "Running study"], ["ses-idle", "Idle study"]])}
+                currentSessionId="ses-run"
+                onOpenSession={vi.fn()}
+              />
+              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-run" />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    const callsBeforeRelease = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/opencode/")).length;
+    expect(callsBeforeRelease).toBeGreaterThan(0);
+    fetchMock.mockClear();
+
+    fireEvent.click(screen.getByTestId("host-capsule"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("host-release-ses-run"));
+      await Promise.resolve();
+    });
+
+    // Even before delayedGet resolves, ColdHistoryView takes over immediately and OpencodeChat never re-mounts.
+    expect(await screen.findByTestId("cold-history")).toBeInTheDocument();
+    expect(screen.queryByTestId("opencode-chat")).toBeNull();
+
+    await act(async () => {
+      await delayedGet;
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("opencode-chat")).toBeNull();
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/opencode/"))).toHaveLength(0);
+    vi.unstubAllGlobals();
   });
 });

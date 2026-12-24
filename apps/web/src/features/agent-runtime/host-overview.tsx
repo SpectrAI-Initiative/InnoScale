@@ -13,7 +13,7 @@ import {
   hasActiveBackgroundLaunches,
   subscribeBackgroundLaunches,
 } from "./background-launches";
-import { HostOverviewContext, type HostOverviewValue } from "./host-overview-context";
+import { HostOverviewContext, type HostOverviewValue, type HostReleaseEvent } from "./host-overview-context";
 
 /**
  * Provides the shared host overview (see host-overview-context.ts).
@@ -46,6 +46,8 @@ export function HostOverviewProvider({
   const [overview, setOverview] = useState<HostOverview | null>(null);
   const [version, setVersion] = useState(0);
   const [supported, setSupported] = useState(true);
+  const [lastRelease, setLastRelease] = useState<HostReleaseEvent | null>(null);
+  const [stoppingSessionIds, setStoppingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const inflight = useRef<Promise<HostOverview | null> | null>(null);
   const supportedRef = useRef(true);
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
@@ -98,32 +100,48 @@ export function HostOverviewProvider({
     };
   }, [poll, supported, lively, refresh]);
 
+  const runStoppingAction = useCallback(
+    async (id: string, action: (sessionId: string) => Promise<void>) => {
+      setStoppingSessionIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      try {
+        await action(id);
+        setLastRelease((prev) => ({ sessionId: id, seq: (prev?.seq ?? 0) + 1 }));
+      } finally {
+        try {
+          await refresh();
+        } finally {
+          setStoppingSessionIds((prev) => {
+            if (!prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+        }
+      }
+    },
+    [refresh],
+  );
+
   const value = useMemo<HostOverviewValue>(() => {
     const byId = new Map((overview?.hosts ?? []).map((host) => [host.productSessionId, host]));
     return {
       supported,
       overview,
       version,
+      lastRelease,
+      stoppingSessionIds,
       hostOf: (id) => byId.get(id) ?? null,
       stateOf: (id) => byId.get(id)?.state ?? "none",
       slotAvailableFor: (id) => (overview ? slotAvailableFor(overview, id) : true),
       refresh,
-      sleep: async (id) => {
-        try {
-          await sleepImpl(id);
-        } finally {
-          await refresh();
-        }
-      },
-      release: async (id) => {
-        try {
-          await releaseImpl(id);
-        } finally {
-          await refresh();
-        }
-      },
+      sleep: (id) => runStoppingAction(id, sleepImpl),
+      release: (id) => runStoppingAction(id, releaseImpl),
     };
-  }, [overview, version, supported, refresh, sleepImpl, releaseImpl]);
+  }, [overview, version, supported, lastRelease, stoppingSessionIds, refresh, runStoppingAction, sleepImpl, releaseImpl]);
 
   return <HostOverviewContext.Provider value={value}>{children}</HostOverviewContext.Provider>;
 }

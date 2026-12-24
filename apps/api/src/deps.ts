@@ -331,6 +331,9 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       }
     };
     runtimeFor = async (binding) => {
+      const stopping = sandboxBroker!.stoppingState(binding.sandboxId);
+      if (stopping === "terminated") throw new SandboxStoppedError();
+      if (stopping === "paused") throw new SandboxPausedError();
       const record = await store.get(binding.sandboxId);
       // The Gateway never wakes or creates a host. A sleeping host answers 409
       // and a released one 410; the browser then shows the conversation's COS

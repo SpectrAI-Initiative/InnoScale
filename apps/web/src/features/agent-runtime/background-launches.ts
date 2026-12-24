@@ -34,13 +34,24 @@ export type BackgroundLaunchEvent =
   | { type: "starting"; startedAt: number }
   | { type: "progress"; info: AgentRuntimeInfo }
   | { type: "settled"; info: AgentRuntimeInfo }
-  | { type: "rejected"; error: unknown };
+  | { type: "rejected"; error: unknown }
+  | { type: "prompt_failed"; prompt: string; status: number | null; message: string };
+
+export interface FailedPromptRecord {
+  prompt: string;
+  status: number | null;
+  message: string;
+  time: number;
+}
 
 type StoreListener = () => void;
 type SessionListener = (event: BackgroundLaunchEvent) => void;
 
 const launches = new Map<string, BackgroundLaunch>();
 const bootedPrompts = new Map<string, { text: string; time: number }>();
+const FAILED_PROMPT_TTL_MS = 5 * 60_000;
+const PROMPT_RETRY_DELAY_MS = 600;
+const failedPrompts = new Map<string, FailedPromptRecord>();
 const HANDOFF_GRACE_MS = 5_000;
 const handingOff = new Map<string, number>();
 const handingOffTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -92,6 +103,16 @@ export function getBootedPrompt(opencodeSessionId: string): { text: string; time
     bootedPrompts.delete(opencodeSessionId);
     return null;
   }
+  return entry;
+}
+
+/** Consume an unsent cold-boot prompt that failed `/prompt` dispatch so the UI can restore it. */
+export function takeFailedPrompt(workspaceId: string, sessionId: string): FailedPromptRecord | null {
+  const key = launchKey(workspaceId, sessionId);
+  const entry = failedPrompts.get(key);
+  if (!entry) return null;
+  failedPrompts.delete(key);
+  if (Date.now() - entry.time > FAILED_PROMPT_TTL_MS) return null;
   return entry;
 }
 
@@ -379,11 +400,13 @@ export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.n
 export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
   const clearedHandoff = clearHandingOff(sessionId);
   const key = launchKey(workspaceId, sessionId);
-  if (launches.delete(key) || clearedHandoff) notifyStore();
+  const clearedFailed = failedPrompts.delete(key);
+  if (launches.delete(key) || clearedHandoff || clearedFailed) notifyStore();
 }
 
 export function clearAllBackgroundLaunches(): void {
   bootedPrompts.clear();
+  failedPrompts.clear();
   clearAllHandingOff();
   nextQueueSeq = 0;
   if (launches.size === 0) return;
@@ -400,60 +423,137 @@ interface StartLaunchInput {
   onFirstPrompt?: (text: string, productSessionId: string) => void;
 }
 
+function extractPromptFailureMessage(status: number | null, rawBody: string, err?: unknown): string {
+  if (rawBody) {
+    try {
+      const parsed = JSON.parse(rawBody) as { error?: unknown; code?: unknown };
+      if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim().slice(0, 200);
+      if (typeof parsed.code === "string" && parsed.code.trim()) return parsed.code.trim().slice(0, 200);
+    } catch {
+      const trimmed = rawBody.trim();
+      if (trimmed) return trimmed.slice(0, 200);
+    }
+  }
+  if (status !== null) return `HTTP ${status}`;
+  return err instanceof Error ? err.message : "Network error";
+}
+
 function dispatchPromptAfterBoot(
+  workspaceId: string,
   info: AgentRuntimeInfo,
   productSessionId: string,
   prompt: string,
+  runtimeApi: AgentRuntimeApi,
   callbacks: { onHostChanged?: () => void; onFirstPrompt?: (text: string, productSessionId: string) => void },
 ): void {
-  const opencodeSessionId = info.opencodeSessionId;
-  if (!opencodeSessionId) return;
-  const gatewayBase = `${info.gatewayBaseUrl.replace(/\/+$/, "")}/api`;
-  const stamp = String(Date.now());
-  bootedPrompts.set(opencodeSessionId, { text: prompt, time: Number(stamp) });
-  setHandingOff(productSessionId);
-  try {
-    window.sessionStorage.setItem(activeTurnKey(opencodeSessionId), stamp);
-  } catch {
-    /* ignore */
-  }
+  const initialOpencodeSessionId = info.opencodeSessionId;
+  if (!initialOpencodeSessionId) return;
+  const key = launchKey(workspaceId, productSessionId);
+
+  const markBootTracking = (ocSessionId: string) => {
+    const stamp = String(Date.now());
+    bootedPrompts.set(ocSessionId, { text: prompt, time: Number(stamp) });
+    setHandingOff(productSessionId);
+    try {
+      window.sessionStorage.setItem(activeTurnKey(ocSessionId), stamp);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const clearBootTracking = (ocSessionId: string) => {
+    bootedPrompts.delete(ocSessionId);
+    try {
+      window.sessionStorage.removeItem(activeTurnKey(ocSessionId));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  markBootTracking(initialOpencodeSessionId);
+
+  const postPrompt = async (
+    targetGatewayBaseUrl: string,
+    targetOpencodeSessionId: string,
+  ): Promise<
+    { ok: true } | { ok: false; transient: boolean; status: number | null; message: string }
+  > => {
+    const gatewayBase = `${targetGatewayBaseUrl.replace(/\/+$/, "")}/api`;
+    try {
+      const response = await fetch(`${gatewayBase}/session/${encodeURIComponent(targetOpencodeSessionId)}/prompt`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+        },
+        credentials: "same-origin",
+        body: JSON.stringify({ text: prompt }),
+      });
+      if (response.ok) return { ok: true };
+      const rawBody = await response.text().catch(() => "");
+      return {
+        ok: false,
+        transient: response.status === 502 || response.status === 503,
+        status: response.status,
+        message: extractPromptFailureMessage(response.status, rawBody),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        transient: true,
+        status: null,
+        message: extractPromptFailureMessage(null, "", error),
+      };
+    }
+  };
+
   // Fire without awaiting: OpenCode's /prompt stream can stay open for the turn,
   // and the UI must switch straight into OpencodeChat as soon as the host is ready.
-  void fetch(`${gatewayBase}/session/${encodeURIComponent(opencodeSessionId)}/prompt`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      "x-innoscale-session": productSessionId,
-    },
-    credentials: "same-origin",
-    body: JSON.stringify({ text: prompt }),
-  })
-    .then(
-      (response) => {
-        if (response.ok) {
-          callbacks.onFirstPrompt?.(prompt, productSessionId);
-          callbacks.onHostChanged?.();
-          return;
+  void (async () => {
+    let activeOpencodeSessionId = initialOpencodeSessionId;
+    let outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
+    if (!outcome.ok && outcome.transient) {
+      await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
+      outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
+    }
+    if (!outcome.ok && (outcome.status === 410 || outcome.status === 502 || outcome.status === null)) {
+      try {
+        const recovered = await runtimeApi.continue(workspaceId, productSessionId);
+        if (recovered?.state === "ready" && recovered.opencodeSessionId) {
+          clearBootTracking(activeOpencodeSessionId);
+          activeOpencodeSessionId = recovered.opencodeSessionId;
+          markBootTracking(activeOpencodeSessionId);
+          notifyStore();
+          notifySession(key, { type: "settled", info: recovered });
+          outcome = await postPrompt(recovered.gatewayBaseUrl, activeOpencodeSessionId);
         }
-        bootedPrompts.delete(opencodeSessionId);
-        if (clearHandingOff(productSessionId)) notifyStore();
-        try {
-          window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
-        } catch {
-          /* ignore */
-        }
-      },
-      () => {
-        bootedPrompts.delete(opencodeSessionId);
-        if (clearHandingOff(productSessionId)) notifyStore();
-        try {
-          window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
-        } catch {
-          /* ignore */
-        }
-      },
-    );
+      } catch {
+        // Keep the original prompt failure and fall through to draft recovery.
+      }
+    }
+    if (outcome.ok) {
+      callbacks.onFirstPrompt?.(prompt, productSessionId);
+      callbacks.onHostChanged?.();
+      return;
+    }
+    clearBootTracking(activeOpencodeSessionId);
+    clearHandingOff(productSessionId);
+    failedPrompts.set(key, {
+      prompt,
+      status: outcome.status,
+      message: outcome.message,
+      time: Date.now(),
+    });
+    notifyStore();
+    notifySession(key, {
+      type: "prompt_failed",
+      prompt,
+      status: outcome.status,
+      message: outcome.message,
+    });
+    callbacks.onHostChanged?.();
+  })();
   // Gateway's markBusy runs right before forwarding; refresh overview shortly
   // after so the rail flips smoothly from starting (amber) to running (blue).
   if (typeof window !== "undefined") {
@@ -474,6 +574,7 @@ export function startBackgroundLaunch({
   onFirstPrompt,
 }: StartLaunchInput): BackgroundLaunch {
   const key = launchKey(workspaceId, sessionId);
+  failedPrompts.delete(key);
   const existing = launches.get(key);
   if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") {
     if (prompt && !existing.prompt) existing.prompt = prompt;
@@ -524,7 +625,7 @@ export function startBackgroundLaunch({
         launches.delete(key);
         const dispatching = Boolean(pending && info.state === "ready" && info.opencodeSessionId);
         if (dispatching) {
-          dispatchPromptAfterBoot(info, sessionId, pending!, {
+          dispatchPromptAfterBoot(workspaceId, info, sessionId, pending!, runtimeApi, {
             onHostChanged: entry.onHostChanged,
             onFirstPrompt: entry.onFirstPrompt,
           });

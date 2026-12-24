@@ -1,6 +1,11 @@
 import { createContext, useContext } from "react";
 import type { HostOverview, HostState, HostView } from "@/api/sandbox-hosts";
 
+export interface HostReleaseEvent {
+  sessionId: string;
+  seq: number;
+}
+
 /**
  * One account-wide view of the user's hosts ("主机"), shared by the rail
  * dots, the host capsule/drawer, the conversation status strip and the quota
@@ -13,6 +18,10 @@ export interface HostOverviewValue {
   overview: HostOverview | null;
   /** Bumps on every successful read, so callers can wait for a fresh answer. */
   version: number;
+  /** Increments immediately when `sleep` or `release` succeeds for a session. */
+  lastRelease?: HostReleaseEvent | null;
+  /** Sessions currently mid-sleep or mid-release so chat polling stops before teardown. */
+  stoppingSessionIds?: ReadonlySet<string>;
   /** The host of one conversation; `none` when it has no live host. */
   hostOf(productSessionId: string): HostView | null;
   stateOf(productSessionId: string): HostState;
@@ -30,6 +39,7 @@ export const EMPTY_HOST_OVERVIEW: HostOverviewValue = {
   supported: false,
   overview: null,
   version: 0,
+  lastRelease: null,
   hostOf: () => null,
   stateOf: () => "none",
   slotAvailableFor: () => true,

@@ -543,4 +543,116 @@ describe("background cold-launch across session switching", () => {
     });
     expect(hasHandingOffBackgroundLaunch("ses-b")).toBe(false);
   });
+
+  it("retries once on 502 during prompt dispatch and restores prompt into cold composer on persistent failure", async () => {
+    vi.useFakeTimers();
+    let promptAttempts = 0;
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes("/prompt")) {
+        promptAttempts += 1;
+        return new Response(JSON.stringify({ error: "Agent runtime is unavailable" }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingContinue = deferred<AgentRuntimeInfo>();
+    let sandboxAlive = true;
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => (sandboxAlive ? readyInfo(id, `oc_${id}`) : coldInfo(id))),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockReturnValueOnce(pendingContinue.promise),
+    };
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "千万别丢的提问" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    sandboxAlive = false;
+    await act(async () => {
+      pendingContinue.resolve(readyInfo("ses-b", "oc_ses-b"));
+      await Promise.resolve();
+    });
+    expect(promptAttempts).toBe(1);
+
+    // Retry delay is 600ms; second attempt fails and returns user to cold composer with prompt preserved.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(promptAttempts).toBe(2);
+    expect(screen.getByTestId("cold-composer-input")).toHaveValue("千万别丢的提问");
+  });
+
+  it("re-acquires runtime once via continue when initial prompt hits 502/410 on a crashed container", async () => {
+    vi.useFakeTimers();
+    const promptUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes("/prompt")) {
+        promptUrls.push(target);
+        if (target.includes("oc_dead")) {
+          const status = promptUrls.length === 1 ? 502 : 410;
+          return new Response(JSON.stringify({ error: "stopped", code: "sandbox_stopped" }), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    let activeOcId = "oc_dead";
+    const continueFn = vi
+      .fn<AgentRuntimeApi["continue"]>()
+      .mockResolvedValueOnce(readyInfo("ses-b", "oc_dead"))
+      .mockImplementationOnce(async () => {
+        activeOcId = "oc_fresh";
+        return readyInfo("ses-b", "oc_fresh");
+      });
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => readyInfo(id, activeOcId)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: continueFn,
+    };
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "重建后重发" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(750);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(promptUrls.some((u) => u.includes("oc_dead"))).toBe(true);
+    expect(promptUrls.some((u) => u.includes("oc_fresh/prompt"))).toBe(true);
+    expect(window.sessionStorage.getItem("innoscale:active-turn:oc_fresh")).toBeTruthy();
+    expect(window.sessionStorage.getItem("innoscale:active-turn:oc_dead")).toBeNull();
+    expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/session/oc_fresh/message"))).toBe(true);
+  });
 });

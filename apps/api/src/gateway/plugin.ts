@@ -572,15 +572,41 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       runtime = await runtimeOf(binding);
     } catch (error) {
       if (reply.raw.destroyed) return reply;
-      request.log.error({ err: error, productSessionId }, "runtime is not reachable");
       if (error instanceof SandboxError) {
+        const expectedState =
+          error instanceof SandboxStoppedError ||
+          error instanceof SandboxPausedError ||
+          error.code === "sandbox_starting";
+        if (expectedState) {
+          request.log.info({ code: error.code, productSessionId }, "runtime is not active");
+        } else {
+          request.log.error({ err: error, productSessionId }, "runtime is not reachable");
+        }
         return reply.code(error.httpStatus).send({ error: error.message, code: error.code });
       }
+      request.log.error({ err: error, productSessionId }, "runtime is not reachable");
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
     }
     const headers = headersFor(request.headers, binding.directory, runtime);
     async function unavailable(pathForLog: string, error: unknown, label: string, bindingForNotify: RuntimeSession, reply: import("fastify").FastifyReply) {
       if (reply.raw.destroyed) return reply;
+      if (options.runtimeFor) {
+        try {
+          await runtimeOf(bindingForNotify);
+        } catch (stateError) {
+          if (
+            stateError instanceof SandboxStoppedError ||
+            stateError instanceof SandboxPausedError ||
+            (stateError instanceof SandboxError && stateError.code === "sandbox_starting")
+          ) {
+            request.log.info(
+              { code: stateError.code, path: pathForLog, productSessionId: bindingForNotify.productSessionId },
+              "runtime became inactive during request",
+            );
+            return reply.code(stateError.httpStatus).send({ error: stateError.message, code: stateError.code });
+          }
+        }
+      }
       request.log.error({ err: error, path: pathForLog }, label);
       await options.onRuntimeUnreachable?.(bindingForNotify);
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
@@ -683,12 +709,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     }
     const endTurnHook = () => endTurn(binding.productSessionId, request.log);
 
-    const upstreamRequest = send(
-      targetFor(runtime, forwardedPath, binding.directory, incoming.search),
-      method,
-      intercept ? readableHeaders(headers) : headers,
-      outgoing,
-    );
+    const upstreamUrl = targetFor(runtime, forwardedPath, binding.directory, incoming.search);
+    const upstreamHeaders = intercept ? readableHeaders(headers) : headers;
+    let activeUpstreamRequest = send(upstreamUrl, method, upstreamHeaders, outgoing);
     // A prompt starts an agent turn that must outlive the browser connection:
     // refreshing the page or switching tabs closes the fetch/socket, but the
     // user expects the answer to keep being produced and to be there on return.
@@ -702,7 +725,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     let promptResponse: IncomingMessage | undefined;
     reply.raw.once("close", () => {
       if (reply.raw.writableFinished || !billableSessionId) {
-        if (!reply.raw.writableFinished) upstreamRequest.destroy();
+        if (!reply.raw.writableFinished) activeUpstreamRequest.destroy();
         return;
       }
       // Browser left mid-prompt. Keep the upstream turn running and drain its
@@ -718,7 +741,16 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
 
     let response: IncomingMessage;
     try {
-      response = await arrived(upstreamRequest);
+      try {
+        response = await arrived(activeUpstreamRequest);
+      } catch (firstError) {
+        if (!activeUpstreamRequest.reusedSocket || reply.raw.destroyed || reply.raw.writableEnded) {
+          throw firstError;
+        }
+        request.log.warn({ err: firstError, path }, "stale upstream socket detected; retrying request once");
+        activeUpstreamRequest = send(upstreamUrl, method, upstreamHeaders, outgoing);
+        response = await arrived(activeUpstreamRequest);
+      }
     } catch (error) {
       if (billableSessionId) await endTurnHook();
       return unavailable(path, error, "runtime request failed", binding, reply);
@@ -729,11 +761,21 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     }
 
     const status = response.statusCode ?? 502;
+    const isEventStream = String(response.headers["content-type"] ?? "")
+      .toLowerCase()
+      .includes("text/event-stream");
     reply.hijack();
     reply.raw.writeHead(status, response.statusMessage, carryOver(response.headers, []));
-    response.once("error", () => reply.raw.destroy());
+    const closeUpstreamReply = () => {
+      if (isEventStream) {
+        if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+      } else {
+        reply.raw.destroy();
+      }
+    };
+    response.once("error", closeUpstreamReply);
     response.once("close", () => {
-      if (!response.complete && !reply.raw.writableFinished) reply.raw.destroy();
+      if (!response.complete && !reply.raw.writableFinished) closeUpstreamReply();
     });
 
     if (intercept) {
