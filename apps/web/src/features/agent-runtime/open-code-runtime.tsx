@@ -12,7 +12,6 @@ import { ConnectionBanner } from "./connection-banner";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { OpenCodeSlot } from "./open-code-slot";
 import { ColdHistoryView, OpencodeChat } from "./opencode-chat/opencode-chat";
-import { HostStrip } from "./host-strip";
 import { useHostOverview } from "./host-overview-context";
 import { appManifestUrl } from "./opencode/load-opencode-app";
 import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtime-reducer";
@@ -359,27 +358,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
       ? "control-plane"
       : null;
 
-  const stripFallback =
-    runtime.status === "ready"
-      ? (answeredHost ?? "idle")
-      : runtime.status === "starting" || runtime.status === "restoring"
-        ? "starting"
-        : runtime.status === "quota_exceeded"
-          ? (runtime.waitingForSlot ? "queued" : coldHost)
-          : coldHost;
-
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
       {banner && <ConnectionBanner reason={banner} />}
-      {(runtime.status === "resolving" || runtime.status === "ready" || runtime.status === "cold" || runtime.status === "starting" || runtime.status === "restoring" || runtime.status === "quota_exceeded") && (
-        <HostStrip
-          productSessionId={sessionId}
-          fallbackState={stripFallback}
-          onSleep={() => {
-            void hosts.sleep(sessionId).then(() => runtime.checkNow()).catch(() => undefined);
-          }}
-        />
-      )}
       {content}
       {runtime.mounted && runtime.gatewayFailures >= GATEWAY_FAILURE_THRESHOLD && (
         <GatewayUnavailable
