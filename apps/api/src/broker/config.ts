@@ -32,6 +32,8 @@ export type AgsStorageConfig =
 export interface AgsConfig {
   region: string;
   toolName: string;
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  controlPlane: string;
   domain: string;
   instanceTimeout: string;
   workspaceMount: string;
@@ -97,6 +99,8 @@ const envSchema = z.object({
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  CONTROL_PLANE_ENV: z.string().trim().optional().default("prod"),
   SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
   SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
   SANDBOX_AGS_DOMAIN: z.string().trim().optional(),
@@ -243,6 +247,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     ags: {
       region: e.SANDBOX_AGS_REGION,
       toolName: e.SANDBOX_AGS_TOOL_NAME,
+      controlPlane: e.CONTROL_PLANE_ENV,
       domain: e.SANDBOX_AGS_DOMAIN || `${e.SANDBOX_AGS_REGION}.tencentags.com`,
       instanceTimeout: e.SANDBOX_AGS_INSTANCE_TIMEOUT,
       workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
