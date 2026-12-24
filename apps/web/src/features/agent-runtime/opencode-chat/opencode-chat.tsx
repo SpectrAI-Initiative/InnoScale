@@ -2590,6 +2590,7 @@ export function ColdHistoryView({
   const messages = loaded?.key === loadKey ? loaded.messages : [];
   const resolved = loaded?.key === loadKey;
   const asleep = hostState === "sleeping";
+  const starting = hostState === "starting";
   const queued = hostState === "queued";
   const hasVisibleThread = messages.length > 0 || Boolean(queuedPrompt);
   const submit = () => {
@@ -2634,19 +2635,29 @@ export function ColdHistoryView({
                       <span>{queuedPrompt}</span>
                     </div>
                   </div>
-                  <div className="oc-chat-row oc-chat-row-assistant" data-testid="cold-queued-status">
+                  <div
+                    className="oc-chat-row oc-chat-row-assistant"
+                    data-testid={starting ? "cold-starting-status" : "cold-queued-status"}
+                  >
                     <div className="oc-chat-avatar oc-chat-avatar-bot" aria-hidden="true">
                       <Sparkles className="h-3.5 w-3.5" />
                     </div>
                     <div className="oc-chat-answer">
-                      <span className="oc-chat-queued-status">
-                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          {queuedWaiting
-                            ? (zh ? "已进入排队，空闲后将自动开始回复…" : "Queued; will reply automatically when a host frees up…")
-                            : (zh ? "已暂停自动排队，可在下方恢复排队或重试" : "Queue paused; resume below or retry")}
+                      {starting ? (
+                        <span className="oc-chat-starting-status">
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                          <span>{zh ? "正在准备环境，马上开始回复…" : "Preparing workspace, reply starting shortly…"}</span>
                         </span>
-                      </span>
+                      ) : (
+                        <span className="oc-chat-queued-status">
+                          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {queuedWaiting
+                              ? (zh ? "已进入排队，空闲后将自动开始回复…" : "Queued; will reply automatically when a host frees up…")
+                              : (zh ? "已暂停自动排队，可在下方恢复排队或重试" : "Queue paused; resume below or retry")}
+                          </span>
+                        </span>
+                      )}
                     </div>
                   </div>
                 </>
@@ -2656,7 +2667,7 @@ export function ColdHistoryView({
         </div>
       </div>
       <div className="oc-chat-composer">
-        {!queued && !footer && (
+        {!starting && !queued && !footer && (
           <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
             <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
             <span className="oc-chat-steer-text">
@@ -2690,13 +2701,17 @@ export function ColdHistoryView({
               }
             }}
             placeholder={
-              queued
+              starting
                 ? queuedPrompt
-                  ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
-                  : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
-                : asleep
-                  ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host")
-                  : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
+                  ? (zh ? "正在准备对话，可补充内容或稍候片刻…" : "Preparing conversation; add more context or wait a moment…")
+                  : (zh ? "正在准备对话，输入问题后将在就绪时自动发送" : "Preparing conversation; type a message to send automatically once ready")
+                : queued
+                  ? queuedPrompt
+                    ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
+                    : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
+                  : asleep
+                    ? (zh ? "输入消息，发送即唤醒主机" : "Type a message; sending wakes the host")
+                    : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
             }
             rows={1}
             aria-label={zh ? "输入消息" : "Message"}

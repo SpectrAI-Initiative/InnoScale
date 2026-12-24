@@ -179,11 +179,15 @@ export function setBackgroundLaunchWaitPaused(workspaceId: string, sessionId: st
   notifyStore();
 }
 
-export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: string, prompt: string): void {
+export function updateBackgroundLaunchPrompt(workspaceId: string, sessionId: string, prompt: string): void {
   const entry = launches.get(launchKey(workspaceId, sessionId));
-  if (!entry || entry.status !== "queued") return;
+  if (!entry || (entry.status !== "starting" && entry.status !== "queued")) return;
   entry.prompt = prompt;
   notifyStore();
+}
+
+export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: string, prompt: string): void {
+  updateBackgroundLaunchPrompt(workspaceId, sessionId, prompt);
 }
 
 /**

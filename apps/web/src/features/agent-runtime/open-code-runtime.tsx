@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { useTheme } from "next-themes";
+import { Loader2 } from "lucide-react";
 import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
@@ -81,6 +82,31 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   const pendingNote = runtime.pendingPrompt
     ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
     : undefined;
+  const startingFooterText = runtime.status === "restoring"
+    ? (zh
+        ? `正在恢复主机现场${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? "，就绪后将自动发送消息" : "…"}`
+        : `Restoring host${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? " — your message will send once ready" : "…"}`)
+    : runtime.interrupted
+      ? (zh
+          ? (coldHost === "sleeping" ? "连接已中断，正在重新唤醒主机…" : "连接已中断，正在重新启动主机…")
+          : "Connection interrupted; restarting the host…")
+      : coldHost === "sleeping"
+        ? (zh
+            ? (runtime.pendingPrompt ? "正在唤醒主机，就绪后将自动发送消息" : "正在唤醒主机…")
+            : (runtime.pendingPrompt ? "Waking host — your message will send once ready" : "Waking host…"))
+        : (zh
+            ? (runtime.pendingPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
+            : (runtime.pendingPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
+  const inlineStartingFooter = (
+    <div className="quota-footer starting-footer" data-testid="starting-footer">
+      <div className="quota-footer-bar">
+        <span className="quota-footer-main" role="status" aria-live="polite">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <span>{startingFooterText}</span>
+        </span>
+      </div>
+    </div>
+  );
 
   let content: ReactNode;
   if (runtime.pinMismatch) {
@@ -98,9 +124,22 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         content = <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
         break;
       case "starting":
-        // 新建/冷启动通常只需 1-2 秒。用「启动主机」表述，不暴露沙箱实现细节，
-        // 也不展示控制面进度与等待秒数，避免用户误以为卡住。
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            locale={locale}
+            hostState="starting"
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={true}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={inlineStartingFooter}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="busy"
             scene="host"
@@ -110,7 +149,22 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         );
         break;
       case "restoring":
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            locale={locale}
+            hostState="starting"
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={true}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={inlineStartingFooter}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="busy"
             scene="host"
@@ -299,13 +353,22 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
       ? "control-plane"
       : null;
 
+  const stripFallback =
+    runtime.status === "ready"
+      ? (answeredHost ?? "idle")
+      : runtime.status === "starting" || runtime.status === "restoring"
+        ? "starting"
+        : runtime.status === "quota_exceeded"
+          ? (runtime.waitingForSlot ? "queued" : coldHost)
+          : coldHost;
+
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
       {banner && <ConnectionBanner reason={banner} />}
-      {(runtime.status === "ready" || runtime.status === "cold") && (
+      {(runtime.status === "ready" || runtime.status === "cold" || runtime.status === "starting" || runtime.status === "restoring" || runtime.status === "quota_exceeded") && (
         <HostStrip
           productSessionId={sessionId}
-          fallbackState={runtime.status === "ready" ? (answeredHost ?? "idle") : coldHost}
+          fallbackState={stripFallback}
           onSleep={() => {
             void hosts.sleep(sessionId).then(() => runtime.checkNow()).catch(() => undefined);
           }}

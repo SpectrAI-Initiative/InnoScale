@@ -16,7 +16,7 @@ import {
   setBackgroundLaunchWaitPaused,
   startBackgroundLaunch,
   subscribeSessionLaunch,
-  updateQueuedBackgroundPrompt,
+  updateBackgroundLaunchPrompt,
 } from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
@@ -276,6 +276,13 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const sendFromCold = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (stateRef.current.status === "starting" || stateRef.current.status === "restoring") {
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      setColdDraft(null);
+      setPendingPrompt(nextPrompt);
+      updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
+      return;
+    }
     if (stateRef.current.status === "quota_exceeded") {
       const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
       setColdDraft(null);
@@ -283,7 +290,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       if (waitPausedRef.current || !getBackgroundLaunch(workspaceId, sessionId, runtimeApi)) {
         launch(nextPrompt);
       } else {
-        updateQueuedBackgroundPrompt(workspaceId, sessionId, nextPrompt);
+        updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
         void hostsRefreshRef.current();
       }
       return;

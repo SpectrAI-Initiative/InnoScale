@@ -23,8 +23,9 @@ export function HostStrip({ productSessionId, fallbackState, onSleep }: HostStri
   if (!supported) return null;
   const host = hostOf(productSessionId);
   const state: DisplayHostState =
-    fallbackState === "queued" && (!host || host.state === "sleeping" || host.state === "none")
-      ? "queued"
+    (fallbackState === "queued" || fallbackState === "starting") &&
+    (!host || host.state === "sleeping" || host.state === "none")
+      ? fallbackState
       : (host?.state ?? fallbackState ?? "none");
   const copy = hostCopy(state, zh);
   const full = overview ? overview.activeCount >= overview.limit : false;

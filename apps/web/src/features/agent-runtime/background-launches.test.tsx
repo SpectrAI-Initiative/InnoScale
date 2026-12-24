@@ -157,8 +157,11 @@ describe("background cold-launch across session switching", () => {
 
     fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "帮我调研蛋白质折叠" } });
     fireEvent.click(screen.getByTestId("cold-send-btn"));
-    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
-    expect(screen.getByText("你的消息会在主机就绪后自动发送。")).toBeInTheDocument();
+    expect(await screen.findByTestId("starting-footer")).toHaveTextContent("正在启动主机，就绪后将自动发送消息");
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "starting");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("帮我调研蛋白质折叠");
+    expect(screen.getByTestId("cold-starting-status")).toHaveTextContent("正在准备环境");
     expect(hasStartingBackgroundLaunch("ses-b")).toBe(true);
 
     // Switch immediately to C while B is still booting.
@@ -207,7 +210,7 @@ describe("background cold-launch across session switching", () => {
 
     fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "只发一次的提问" } });
     fireEvent.click(screen.getByTestId("cold-send-btn"));
-    await screen.findByText("正在创建对话，请稍候");
+    await screen.findByTestId("starting-footer");
     expect(openFn).toHaveBeenCalledTimes(1);
 
     // Switch to C, then back to B while continue is still in flight.
@@ -216,9 +219,11 @@ describe("background cold-launch across session switching", () => {
     expect(openFn).toHaveBeenCalledTimes(2);
 
     app.switchTo("ses-b");
-    // B jumps straight back to the starting panel without re-calling open() as cold.
-    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
-    expect(screen.getByText("你的消息会在主机就绪后自动发送。")).toBeInTheDocument();
+    // B jumps straight back to the inline starting view without re-calling open() as cold.
+    expect(await screen.findByTestId("starting-footer")).toHaveTextContent("正在启动主机，就绪后将自动发送消息");
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "starting");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("只发一次的提问");
     expect(openFn).toHaveBeenCalledTimes(2);
 
     await act(async () => {
@@ -313,5 +318,47 @@ describe("background cold-launch across session switching", () => {
     expect(promptCalls).toHaveLength(1);
     const [, init] = promptCalls[0] as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toEqual({ text: "排队后自动发送的问题" });
+  });
+
+  it("appends follow-up input while starting without restarting continue", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pendingContinue = deferred<AgentRuntimeInfo>();
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockReturnValueOnce(pendingContinue.promise);
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(readyInfo("ses-b", "oc_ses-b")),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: continueFn,
+    };
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await screen.findByTestId("cold-composer-input");
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "第一句" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await screen.findByTestId("cold-starting-status");
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "补充一句" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+
+    expect(continueFn).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("第一句");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("补充一句");
+
+    await act(async () => {
+      pendingContinue.resolve(readyInfo("ses-b", "oc_ses-b"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const promptCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/session/oc_ses-b/prompt"));
+      expect(promptCalls).toHaveLength(1);
+      const [, init] = promptCalls[0] as [string, RequestInit];
+      expect(JSON.parse(String(init.body))).toEqual({ text: "第一句\n补充一句" });
+    });
   });
 });

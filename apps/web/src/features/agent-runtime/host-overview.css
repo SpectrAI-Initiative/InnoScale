@@ -111,8 +111,9 @@
 .oc-chat-queue-item button { flex: 0 0 auto; border: 0; background: transparent; color: #71717a; cursor: pointer; padding: 2px 4px; border-radius: 6px; font: inherit; font-size: 12px; }
 .oc-chat-queue-item button:hover { color: #18181b; background: #efeff1; }
 
-/* Subtle queued status inside the cold thread. */
-.oc-chat-queued-status {
+/* Subtle queued / starting status inside the cold thread. */
+.oc-chat-queued-status,
+.oc-chat-starting-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -120,8 +121,9 @@
   color: var(--oc-muted, #71717a);
 }
 .oc-chat-queued-status svg { color: #7c3aed; }
+.oc-chat-starting-status svg { color: #d97706; }
 
-/* Low-profile quota queue footer under the composer. */
+/* Low-profile quota / starting footer under the composer. */
 .quota-footer {
   max-width: 900px;
   margin: 8px auto 0;
@@ -144,6 +146,7 @@
   min-width: 0;
 }
 .quota-footer-main svg { color: #7c3aed; }
+.starting-footer .quota-footer-main svg { color: #d97706; }
 .quota-footer-acts {
   display: inline-flex;
   flex-wrap: wrap;
