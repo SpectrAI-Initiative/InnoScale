@@ -41,6 +41,8 @@ export interface AgsProviderConfig {
   /** Optional full mount definitions, needed when restoring from a snapshot. */
   workspaceStorage?: AgsStorage;
   dataStorage?: AgsStorage;
+  /** Control-plane environment owning instances/snapshots when several envs share one AGS account. */
+  controlPlane?: string;
   /** Account-wide AGS snapshot cap used for proactive/reactive LRU eviction (default 10). */
   maxSnapshots?: number;
   /** Account-wide AGS paused instance cap used for proactive/reactive LRU eviction (default 10; 0 disables pausing). */
@@ -91,6 +93,7 @@ interface AgsSnapshotSummary {
 }
 
 const SANDBOX_ID_KEY = "innoscale-sandbox-id";
+const CONTROL_PLANE_KEY = "innoscale-control-plane";
 const AGS_SNAPSHOT_PREFIX = "innoscale-";
 const DEFAULT_MAX_SNAPSHOTS = 10;
 const DEFAULT_MAX_PAUSED = 10;
@@ -255,6 +258,21 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
+  private snapshotPrefix(): string {
+    if (!this.config.controlPlane) return AGS_SNAPSHOT_PREFIX;
+    const normalized = this.config.controlPlane
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return normalized ? `${AGS_SNAPSHOT_PREFIX}${normalized}-` : AGS_SNAPSHOT_PREFIX;
+  }
+
+  private belongsToControlPlane(instance: AgsInstance): boolean {
+    if (!this.config.controlPlane) return true;
+    const envTag = instance.Metadata?.find((m) => m.Name === CONTROL_PLANE_KEY)?.Value;
+    return envTag === this.config.controlPlane;
+  }
+
   private async api<T = Record<string, unknown>>(action: string, params: Record<string, unknown>): Promise<T> {
     return (await this.client.call(action, params)) as T;
   }
@@ -303,6 +321,7 @@ export class AgsSandboxProvider implements SandboxProvider {
           : {}),
         Metadata: [
           { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          ...(this.config.controlPlane ? [{ Name: CONTROL_PLANE_KEY, Value: this.config.controlPlane }] : []),
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -367,6 +386,7 @@ export class AgsSandboxProvider implements SandboxProvider {
           : {}),
         Metadata: [
           { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+          ...(this.config.controlPlane ? [{ Name: CONTROL_PLANE_KEY, Value: this.config.controlPlane }] : []),
           { Name: "innoscale-user", Value: input.userId },
           { Name: "innoscale-session", Value: input.sessionId },
           { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
@@ -412,10 +432,11 @@ export class AgsSandboxProvider implements SandboxProvider {
     const page = await this.api<{ SnapshotSet?: AgsSnapshotSummary[] }>("DescribeSandboxSnapshotList", {
       Limit: 100,
     });
+    const prefix = this.snapshotPrefix();
     return (page.SnapshotSet ?? []).filter(
       (item) =>
         Boolean(item.SnapshotId) &&
-        (item.SnapshotName ?? "").startsWith(AGS_SNAPSHOT_PREFIX) &&
+        (item.SnapshotName ?? "").startsWith(prefix) &&
         item.Status !== "DELETED" &&
         item.Status !== "DELETING",
     );
@@ -479,7 +500,7 @@ export class AgsSandboxProvider implements SandboxProvider {
     const createOnce = () =>
       this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {
         InstanceId: providerRef,
-        SnapshotName: `${AGS_SNAPSHOT_PREFIX}${providerRef.slice(0, 24)}-${this.now()}`,
+        SnapshotName: `${this.snapshotPrefix()}${providerRef.slice(0, 24)}-${this.now()}`,
         Memory: false,
       });
 
@@ -557,8 +578,8 @@ export class AgsSandboxProvider implements SandboxProvider {
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
         const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
-        // Instances without our metadata belong to someone else on the account; never touch them.
-        if (!sandboxId) continue;
+        // Instances without our metadata or belonging to another control plane must never be touched.
+        if (!sandboxId || !this.belongsToControlPlane(instance)) continue;
         out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
       }
       nextToken = page.NextToken || undefined;
@@ -588,7 +609,7 @@ export class AgsSandboxProvider implements SandboxProvider {
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status !== "PAUSED") continue;
         const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
-        if (!sandboxId) continue;
+        if (!sandboxId || !this.belongsToControlPlane(instance)) continue;
         out.push(instance);
       }
       nextToken = page.NextToken || undefined;

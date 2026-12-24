@@ -683,5 +683,79 @@ describe("gateway", () => {
         await app.close();
       }
     });
+
+    it("Bug 5A: settles busy turns cleanly even when sandbox clock lags behind control plane", async () => {
+      const ses = fake.sessions.find((s) => s.id === "ses_live")!;
+      const skewedClock = Date.now() - 120_000;
+      ses.idleAt = skewedClock;
+      const onTurnStart = vi.fn(async () => undefined);
+      const onTurnEnd = vi.fn(async () => undefined);
+      const app = Fastify();
+      await app.register(gatewayPlugin, {
+        prefix: GATEWAY,
+        authenticate: memory.deps.authenticate,
+        runtimeSessions: memory.deps.runtimeSessions,
+        runtime: memory.deps.runtime,
+        settlePollMs: 10,
+        turnBusyTimeoutMs: 10_000,
+        onTurnStart,
+        onTurnEnd,
+      });
+
+      try {
+        const res = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"skew"}',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(onTurnStart).toHaveBeenCalledTimes(1);
+
+        // Sandbox advances by +5s, still >100s behind control-plane Date.now().
+        ses.idleAt = skewedClock + 5_000;
+        await until(() => onTurnEnd.mock.calls.length === 1, "idle clears despite clock skew");
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("Bug 5B: releases busy turn early when usage polling hits settleMaxNullPolls consecutive unreachable answers", async () => {
+      const onTurnStart = vi.fn(async () => undefined);
+      const onTurnEnd = vi.fn(async () => undefined);
+      const onRuntimeUnreachable = vi.fn(async () => undefined);
+      const app = Fastify();
+      await app.register(gatewayPlugin, {
+        prefix: GATEWAY,
+        authenticate: memory.deps.authenticate,
+        runtimeSessions: memory.deps.runtimeSessions,
+        runtime: memory.deps.runtime,
+        settlePollMs: 10,
+        turnBusyTimeoutMs: 10_000,
+        settleMaxNullPolls: 3,
+        onTurnStart,
+        onTurnEnd,
+        onRuntimeUnreachable,
+      });
+
+      try {
+        const res = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: '{"text":"gone"}',
+        });
+        expect(res.statusCode).toBe(200);
+        expect(onTurnStart).toHaveBeenCalledTimes(1);
+
+        // Simulate runtime disappearing (404 / unreachable usage polls).
+        const idx = fake.sessions.findIndex((s) => s.id === "ses_live");
+        fake.sessions.splice(idx, 1);
+
+        await until(() => onRuntimeUnreachable.mock.calls.length === 1 && onTurnEnd.mock.calls.length === 1, "early settle on consecutive null polls");
+      } finally {
+        await app.close();
+      }
+    });
   });
 });

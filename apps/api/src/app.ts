@@ -71,6 +71,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
       onTurnStart: deps.onTurnStart,
+      onTurnHeartbeat: deps.onTurnHeartbeat,
       onTurnEnd: deps.onTurnEnd,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {

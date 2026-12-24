@@ -18,6 +18,8 @@ interface AgentRuntimeViewProps {
   onSessionGone?: (sessionId: string) => void;
   onExecutingChange?: (executing: boolean) => void;
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  initialPrompt?: string;
+  onInitialPromptConsumed?: () => void;
 }
 
 /**
@@ -25,7 +27,7 @@ interface AgentRuntimeViewProps {
  * the official App is mounted in `#opencode-slot`. Chat rendering itself is
  * never done here.
  */
-export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat, onExecutingChange, onBindStop }: AgentRuntimeViewProps) {
+export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: AgentRuntimeViewProps) {
   const t = useTranslations("agentRuntime");
   const { config } = useAgentRuntimeContext();
 
@@ -34,5 +36,5 @@ export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onFi
   }
 
   // One runtime state machine per session: switching sessions starts clean.
-  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onSessionGone={onSessionGone} useNativeChat={useNativeChat} onExecutingChange={onExecutingChange} onBindStop={onBindStop} />;
+  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onSessionGone={onSessionGone} useNativeChat={useNativeChat} onExecutingChange={onExecutingChange} onBindStop={onBindStop} initialPrompt={initialPrompt} onInitialPromptConsumed={onInitialPromptConsumed} />;
 }

@@ -19,11 +19,14 @@ describe("readBrokerConfig", () => {
       defaultTier: "general",
       idleTtlSec: 1800,
       pausedTtlSec: 86_400,
+      busyIdleTimeoutSec: 1200,
       ags: { maxSnapshots: 10, maxPaused: 10 },
     });
     expect(readBrokerConfig({ SANDBOX_AGS_MAX_SNAPSHOTS: "9" }).ags.maxSnapshots).toBe(9);
     expect(readBrokerConfig({ SANDBOX_PAUSED_TTL_SEC: "600" }).pausedTtlSec).toBe(600);
     expect(readBrokerConfig({ SANDBOX_PAUSED_TTL_SEC: "0" }).pausedTtlSec).toBe(0);
+    expect(readBrokerConfig({ SANDBOX_BUSY_IDLE_TIMEOUT_SEC: "180" }).busyIdleTimeoutSec).toBe(180);
+    expect(() => readBrokerConfig({ SANDBOX_BUSY_IDLE_TIMEOUT_SEC: "30" })).toThrow(SandboxConfigError);
     expect(readBrokerConfig({ SANDBOX_AGS_MAX_PAUSED: "6" }).ags.maxPaused).toBe(6);
     expect(readBrokerConfig({ SANDBOX_AGS_MAX_PAUSED: "0" }).ags.maxPaused).toBe(0);
   });

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { countActiveSandboxes, readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
 
 describe("shouldConfirmSessionSwitch", () => {
-  it("asks only when quota is full and this turn is still reasoning", () => {
-    expect(shouldConfirmSessionSwitch(true, true, "a", "b")).toBe(true);
+  it("Option A: never blocks switching away from a reasoning session", () => {
+    expect(shouldConfirmSessionSwitch(true, true, "a", "b")).toBe(false);
     expect(shouldConfirmSessionSwitch(true, false, "a", "b")).toBe(false);
     expect(shouldConfirmSessionSwitch(false, true, "a", "b")).toBe(false);
     expect(shouldConfirmSessionSwitch(true, true, "a", "a")).toBe(false);

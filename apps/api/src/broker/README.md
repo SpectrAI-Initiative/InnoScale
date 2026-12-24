@@ -192,7 +192,8 @@ networks:
 | `SANDBOX_PROVIDER` | `ags` | `docker` \| `ags` \| `cvm` |
 | `SANDBOX_MAX_PER_USER` | `2` | 限免期上限 2，配置更大会启动失败 |
 | `SANDBOX_MAX_INSTANCES` | `20` | 平台硬顶，按限免用户数 × 2 估算 |
-| `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 超过 4 倍 TTL 无动静也会回收 |
+| `SANDBOX_IDLE_TTL_SEC` | `1800` | 空闲回收；busy 会话受 `SANDBOX_BUSY_IDLE_TIMEOUT_SEC` 控制 |
+| `SANDBOX_BUSY_IDLE_TIMEOUT_SEC` | `1200` | `busy` 会话在无推理/心跳更新后的最长保留时间（秒，下限 60），超时由 `reapIdle` 自动回收 |
 | `SANDBOX_PAUSED_TTL_SEC` | `86400` | 已暂停（paused）沙箱的保留时长（秒）；超时后 `reapIdle` 自动终止清理；设为 `0` 关闭 |
 | `SANDBOX_CREDENTIAL_TTL_SEC` | `86400` | 沙箱中继令牌有效期；到期前 10 分钟（或 TTL 的 1/10）起，下一次 continue 换新沙箱 |
 | `SANDBOX_CREATE_TIMEOUT_SEC` | `90` | 创建并等健康检查的上限 |
@@ -212,7 +213,7 @@ networks:
 | `SANDBOX_AGS_PATH_MAP` | — | `ags` 时必填：`/research=/workspaces`，工作区路径 → 挂载内 SubPath |
 | `SANDBOX_AGS_WORKSPACE_STORAGE` | — | 可选 JSON：`{"cos":{"bucketName","bucketPath"}}` 或 `{"cfs":{"fileSystemId","path"}}`；从快照 restore 时用来重新挂 L0 |
 | `SANDBOX_AGS_DATA_STORAGE` | — | 可选 JSON，同上；从快照 restore 时挂 `/data/opencode` |
-| `SANDBOX_AGS_MAX_PAUSED` | `10` | 本环境最多保留的已暂停（paused）AGS 实例数；`pause()` 前按创建时间从旧到新主动释放超出部分，若平台暂停配额仍满则直接终止而不留死容器；设为 `0` 禁用暂停（让出时直接终止） |
+| `SANDBOX_AGS_MAX_PAUSED` | `10` | 本环境最多保留的已暂停（paused）AGS 实例数；`pause()` 前按创建时间从旧到新主动释放超出部分，若平台暂停配额仍满则直接终止而不留死容器；设为 `0` 禁用暂停（让出时直接终止）。实例和快照按 `innoscale-control-plane` / `<env>` 标签做环境隔离，避免共享同一 AGS 账号的 `prod`/`pre`/`pre3` 误回收彼此资源 |
 | `TENCENTCLOUD_SECRET_ID` / `_KEY` | — | `ags` 时必填，控制面用（SSM 物化），**不会进沙箱** |
 | `SANDBOX_BREAKER_*` | 300s / 20 次 / 60s | 熔断窗口、最少样本、冷却 |
 | `SANDBOX_DOCKER_ALLOWED` | `false` | 允许 docker provider（只在本地 env 模板里设） |

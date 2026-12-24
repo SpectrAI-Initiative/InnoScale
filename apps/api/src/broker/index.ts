@@ -42,7 +42,10 @@ export function createProvider(config: BrokerConfig, env: EnvSource = process.en
       }
       const cos = readCosConfig(env);
       return new AgsSandboxProvider({
-        config: config.ags,
+        config: {
+          ...config.ags,
+          controlPlane: config.ags.controlPlane ?? readControlPlaneEnv(env),
+        },
         credentials: { secretId, secretKey },
         // The control plane's COS credentials create each session's workspace
         // prefix; the CAM user needs PutObject on the workspace bucket path.

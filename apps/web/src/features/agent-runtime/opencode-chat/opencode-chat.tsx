@@ -198,6 +198,10 @@ interface OpencodeChatProps {
   onExecutingChange?: (executing: boolean) => void;
   /** Lets the shell stop this turn before leaving the dialogue. */
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  /** Prompt carried over from a pre-create draft session; auto-sent on mount. */
+  initialPrompt?: string;
+  /** Notifies the shell once `initialPrompt` has been dispatched. */
+  onInitialPromptConsumed?: () => void;
 }
 
 const POLL_MS = 2000;
@@ -1470,7 +1474,7 @@ function SkillParamDialog({
   );
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: OpencodeChatProps) {
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -2185,8 +2189,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [viewMessages, settledCredits]);
   const viewLast = finalMessages[finalMessages.length - 1];
 
-  const send = useCallback(async (opts?: { confirmedSteer?: boolean }) => {
-    const value = input.trim();
+  const send = useCallback(async (opts?: { confirmedSteer?: boolean; overrideText?: string }) => {
+    const value = (opts?.overrideText ?? input).trim();
     const hasImages = attachments.length > 0;
     if (!value && !hasImages) return;
     // If an answer is still streaming, ask for a second confirmation (WorkBuddy
@@ -2498,6 +2502,21 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           ],
     [zh],
   );
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const onInitialPromptConsumedRef = useRef(onInitialPromptConsumed);
+  onInitialPromptConsumedRef.current = onInitialPromptConsumed;
+  const sentInitialKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const trimmed = initialPrompt?.trim();
+    if (!trimmed) return;
+    const key = `${productSessionId}:${sessionId}:${trimmed}`;
+    if (sentInitialKeyRef.current === key) return;
+    sentInitialKeyRef.current = key;
+    onInitialPromptConsumedRef.current?.();
+    void sendRef.current({ overrideText: trimmed });
+  }, [initialPrompt, productSessionId, sessionId]);
 
 
   // 历史还没回来时不要先画主入口。等这一轮加载结束：有消息就直接出对话，

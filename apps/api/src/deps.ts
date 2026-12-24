@@ -110,6 +110,8 @@ export interface AppDeps {
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
   /** Gateway feedback when a prompt turn starts (U32: marks sandbox busy). */
   onTurnStart?(binding: { productSessionId: string }): Promise<void>;
+  /** Gateway heartbeat while tokens grow so active turns stay ahead of silent-busy reaping. */
+  onTurnHeartbeat?(binding: { productSessionId: string }): Promise<void>;
   /** Gateway feedback when a prompt turn settles, aborts, or fails (U32: marks sandbox idle). */
   onTurnEnd?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
@@ -358,6 +360,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     onTurnStart: sandboxBroker
       ? async ({ productSessionId }) => {
           await sandboxBroker!.markBusy(productSessionId).catch(() => undefined);
+        }
+      : undefined,
+    onTurnHeartbeat: sandboxBroker
+      ? async ({ productSessionId }) => {
+          await sandboxBroker!.touch(productSessionId).catch(() => undefined);
         }
       : undefined,
     onTurnEnd: sandboxBroker

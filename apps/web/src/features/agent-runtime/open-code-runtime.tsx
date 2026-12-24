@@ -45,6 +45,8 @@ interface OpenCodeRuntimeProps {
   onSessionGone?: (sessionId: string) => void;
   onExecutingChange?: (executing: boolean) => void;
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  initialPrompt?: string;
+  onInitialPromptConsumed?: () => void;
 }
 
 /**
@@ -53,7 +55,7 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat = USE_NATIVE_CHAT, onExecutingChange, onBindStop }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onSessionGone, useNativeChat = USE_NATIVE_CHAT, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat });
@@ -150,6 +152,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}
             onBindStop={onBindStop}
+            initialPrompt={initialPrompt}
+            onInitialPromptConsumed={onInitialPromptConsumed}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot

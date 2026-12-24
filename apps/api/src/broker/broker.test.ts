@@ -17,7 +17,7 @@ import {
 import { createSandboxCredentials, verifyRelayToken } from "./credentials";
 import { FakeSandboxProvider } from "./providers/fake";
 import { MemorySandboxStore } from "./store";
-import type { CheckpointHooks, EnsureInput } from "./types";
+import type { CheckpointHooks, EnsureInput, LoadedCheckpoint } from "./types";
 
 const BASE_ENV = {
   SANDBOX_MODE: "remote",
@@ -911,5 +911,112 @@ describe("U59 snapshot savings & quota preservation", () => {
     unlimited.advance(10_000_000);
     await unlimited.broker.reapIdle();
     await expect(unlimited.store.get(s2.sandboxId)).resolves.toMatchObject({ status: "paused" });
+  });
+});
+
+describe("P0 sandbox bug fixes (Bugs 2, 3, 5)", () => {
+  it("Bug 3B: yieldQuotaSlots marks dead victims failed and forces reclaim on non-quota SandboxCheckpointError", async () => {
+    const provider = new FakeSandboxProvider();
+    const { broker, store, advance } = setup({}, {}, provider);
+
+    const s1 = await broker.ensure(req("u1", "s-dead"));
+    advance(1_000);
+    const s2 = await broker.ensure(req("u1", "s-alive"));
+    await broker.markBusy("s-alive");
+
+    // Simulate s1 disappearing in AGS before a 3rd session opens.
+    const r1 = (await store.get(s1.sandboxId))!;
+    const isAliveSpy = vi.spyOn(provider, "isAlive").mockImplementation(async (ref) => ref !== r1.providerRef);
+
+    const s3 = await broker.ensure(req("u1", "s-third"));
+    expect(s3.status).toBe("bound");
+    await expect(store.get(s1.sandboxId)).resolves.toMatchObject({ status: "failed" });
+    expect(s2.sandboxId).toBeDefined();
+    isAliveSpy.mockRestore();
+
+    // Now simulate live idle victim whose checkpoint throws 502 SandboxCheckpointError (not snapshot quota).
+    const provider2 = new FakeSandboxProvider();
+    const checkpoint = vi.fn(async (target: { reason?: string }) => {
+      void target;
+      throw new SandboxCheckpointError("ags envd init failed: HTTP 502");
+    });
+    const b2 = setup({}, { checkpoints: { checkpoint } }, provider2);
+    const a1 = await b2.broker.ensure(req("u2", "s-a1"));
+    b2.advance(1_000);
+    await b2.broker.ensure(req("u2", "s-a2"));
+    await b2.broker.markBusy("s-a2");
+
+    // Third session should still succeed because yieldQuotaSlots retries reclaim with force: true.
+    const a3 = await b2.broker.ensure(req("u2", "s-a3"));
+    expect(a3.status).toBe("bound");
+    expect(["paused", "terminated"]).toContain((await b2.store.get(a1.sandboxId))?.status);
+  });
+
+  it("Bug 3B: does not force-discard victim when SandboxSnapshotQuotaError is thrown during yield", async () => {
+    const provider = new FakeSandboxProvider();
+    const checkpoint = vi.fn(async () => {
+      throw new SandboxSnapshotQuotaError("snapshot quota exceeded");
+    });
+    const { broker, store, advance } = setup({}, { checkpoints: { checkpoint } }, provider);
+
+    const s1 = await broker.ensure(req("u1", "s1"));
+    advance(1_000);
+    await broker.ensure(req("u1", "s2"));
+
+    await expect(broker.ensure(req("u1", "s3"))).rejects.toBeInstanceOf(SandboxSnapshotQuotaError);
+    // Victim s1 must still be intact rather than force-discarded without a snapshot.
+    await expect(store.get(s1.sandboxId)).resolves.toMatchObject({ status: "bound" });
+  });
+
+  it("Bug 2: AGS starts cleanly without degraded banner on COS-only checkpoint or missing snapshot", async () => {
+    const provider = new FakeSandboxProvider();
+    // Simulate AGS provider characteristics while reusing FakeSandboxProvider harness.
+    Object.defineProperty(provider, "name", { value: "ags" });
+    const createSpy = vi.spyOn(provider, "create");
+
+    const load = vi.fn<() => Promise<LoadedCheckpoint | null>>(async () => ({
+      checkpointId: "cp_cos_only",
+      state: Buffer.from("tarball"),
+      manifest: {},
+      providerState: null,
+    }));
+    const { broker } = setup({}, { checkpoints: { checkpoint: vi.fn(async () => ({ checkpointId: "cp" })), load } }, provider);
+
+    const res = await broker.ensure(req("u1", "s-ags-cos"));
+    expect(res.runtimeStatus).toBe("fresh");
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].initialState).toBeUndefined();
+
+    // When a snapshot providerState is referenced but AGS reports it missing, still fall back cleanly to fresh.
+    load.mockResolvedValueOnce({
+      checkpointId: "cp_missing_snap",
+      state: Buffer.from("tarball"),
+      manifest: {},
+      providerState: { kind: "ags-snapshot", snapshotId: "snap-gone" },
+    });
+    createSpy.mockRejectedValueOnce(new Error("ResourceNotFound.Snapshot: gone"));
+
+    const res2 = await broker.ensure(req("u1", "s-ags-missing"));
+    expect(res2.runtimeStatus).toBe("fresh");
+  });
+
+  it("Bug 5: reapIdle honors SANDBOX_BUSY_IDLE_TIMEOUT_SEC for silent busy sandboxes while keeping active heartbeats", async () => {
+    const { broker, store, advance } = setup({
+      SANDBOX_IDLE_TTL_SEC: "600",
+      SANDBOX_BUSY_IDLE_TIMEOUT_SEC: "120",
+    });
+
+    const first = await broker.ensure(req("u1", "s-busy-ttl"));
+    await broker.markBusy("s-busy-ttl");
+
+    advance(60_000);
+    await broker.touch("s-busy-ttl");
+    advance(80_000); // 80s since heartbeat < 120s busyIdleTimeoutSec
+    await broker.reapIdle();
+    await expect(store.get(first.sandboxId)).resolves.toMatchObject({ status: "busy" });
+
+    advance(50_000); // 130s since last heartbeat >= 120s
+    await broker.reapIdle();
+    await expect(store.get(first.sandboxId)).resolves.toMatchObject({ status: "paused" });
   });
 });

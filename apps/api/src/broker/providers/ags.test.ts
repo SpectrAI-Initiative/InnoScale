@@ -591,6 +591,106 @@ describe("AGS configuration", () => {
     expect(createCheckpoints(readBrokerConfig(env), provider, { ...env, ...cos })).toBeDefined();
     expect(createCheckpoints(readBrokerConfig({ ...env, SANDBOX_CHECKPOINTS: "cos" }), provider, { ...env, ...cos })).toBeDefined();
   });
+
+  it("isolates AGS instances and snapshots per CONTROL_PLANE_ENV via metadata and snapshot prefix", async () => {
+    const creds = { TENCENTCLOUD_SECRET_ID: "i", TENCENTCLOUD_SECRET_KEY: "k" };
+    const stoppedInstances: string[] = [];
+    const deletedSnapshots: string[] = [];
+    const call = vi.fn(async (action: string, params: Record<string, unknown>) => {
+      switch (action) {
+        case "StartSandboxInstance":
+          return { Instance: { InstanceId: "ins-pre3-1", Status: "RUNNING" } };
+        case "DescribeSandboxInstanceList":
+          if (params.InstanceIds) {
+            return { InstanceSet: [{ InstanceId: "ins-pre3-1", Status: "RUNNING" }] };
+          }
+          return {
+            InstanceSet: [
+              {
+                InstanceId: "ins-pre3-old",
+                Status: "PAUSED",
+                CreateTime: "2026-12-01T00:00:00Z",
+                Metadata: [
+                  { Name: "innoscale-sandbox-id", Value: "sbx_pre3" },
+                  { Name: "innoscale-control-plane", Value: "pre3" },
+                ],
+              },
+              {
+                InstanceId: "ins-prod",
+                Status: "PAUSED",
+                CreateTime: "2026-12-01T00:00:00Z",
+                Metadata: [
+                  { Name: "innoscale-sandbox-id", Value: "sbx_prod" },
+                  { Name: "innoscale-control-plane", Value: "prod" },
+                ],
+              },
+              {
+                InstanceId: "ins-legacy",
+                Status: "RUNNING",
+                Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_legacy" }],
+              },
+            ],
+          };
+        case "StopSandboxInstance":
+          stoppedInstances.push(String(params.InstanceId));
+          return {};
+        case "DescribeSandboxSnapshotList":
+          if (params.SnapshotIds) {
+            return { SnapshotSet: [{ SnapshotId: "snap-new", Status: "ACTIVE" }] };
+          }
+          return {
+            SnapshotSet: [
+              { SnapshotId: "snap-pre3-1", SnapshotName: "innoscale-pre3-old-1", Status: "ACTIVE", CreateTime: "2026-12-01T00:00:00Z" },
+              { SnapshotId: "snap-prod-1", SnapshotName: "innoscale-prod-old-1", Status: "ACTIVE", CreateTime: "2026-12-01T00:00:00Z" },
+            ],
+          };
+        case "CreateSandboxSnapshot":
+          return { Snapshot: { SnapshotId: "snap-new", Status: "CREATING" } };
+        case "DeleteSandboxSnapshot":
+          deletedSnapshots.push(String(params.SnapshotId));
+          return {};
+        case "AcquireSandboxInstanceToken":
+          return { Token: "tok-1", ExpiresAt: "2026-12-01T01:00:00Z" };
+        default:
+          return {};
+      }
+    });
+
+    const provider = new AgsSandboxProvider({
+      config: { ...config, controlPlane: "pre3", maxPaused: 1, maxSnapshots: 1 },
+      credentials: { secretId: creds.TENCENTCLOUD_SECRET_ID, secretKey: creds.TENCENTCLOUD_SECRET_KEY },
+      client: { call },
+      probe: async () => true,
+      healthIntervalMs: 1,
+      snapshotPollIntervalMs: 1,
+    });
+
+    // Inject CONTROL_PLANE_ENV via createProvider and inspect create() Metadata as well.
+    const fromEnv = createProvider(
+      readBrokerConfig({ ...env, CONTROL_PLANE_ENV: "pre3" }),
+      { ...env, ...creds, CONTROL_PLANE_ENV: "pre3" },
+    );
+    expect(fromEnv.name).toBe("ags");
+
+    await provider.create(input());
+    const startCall = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as { Metadata: unknown[] };
+    expect(startCall.Metadata).toContainEqual({ Name: "innoscale-control-plane", Value: "pre3" });
+
+    // list() only sees pre3 instances, never prod or untagged legacy ones.
+    await expect(provider.list()).resolves.toEqual([
+      { providerRef: "ins-pre3-old", sandboxId: "sbx_pre3", running: false },
+    ]);
+
+    // Pause evicts only pre3 paused instances, leaving prod untouched.
+    await provider.pause("ins-pre3-1");
+    expect(stoppedInstances).toEqual(["ins-pre3-old"]);
+
+    // Snapshot creation uses innoscale-pre3-* prefix and only evicts pre3 snapshots.
+    await expect(provider.snapshotState("ins-pre3-1")).resolves.toEqual({ kind: "ags-snapshot", snapshotId: "snap-new" });
+    const createSnap = call.mock.calls.find((c) => c[0] === "CreateSandboxSnapshot")![1] as { SnapshotName: string };
+    expect(createSnap.SnapshotName.startsWith("innoscale-pre3-")).toBe(true);
+    expect(deletedSnapshots).toEqual(["snap-pre3-1"]);
+  });
 });
 
 describe("tc3Authorization", () => {

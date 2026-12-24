@@ -290,6 +290,22 @@ export function useAgentSessions(workspaceId: string) {
     [scope, workspaceId],
   );
 
+  /** Adopts a session created outside `createSession` (e.g. draft-mode submit) without overriding its active id. */
+  const adoptSessions = useCallback(
+    (nextSessions: AgentSession[], nextActiveId: string) => {
+      if (scope) {
+        writeActiveId(scope, workspaceId, nextActiveId);
+        writeSessions(scope, workspaceId, nextSessions);
+      }
+      setSessionsState(nextSessions);
+      setActiveSessionIdState(nextActiveId);
+      void setActiveAgentSession(workspaceId, nextActiveId).catch(() => {
+        // The server session creation already activated it; this only refreshes best-effort.
+      });
+    },
+    [scope, workspaceId],
+  );
+
   const retry = useCallback(() => {
     setFailure(null);
     setRetryToken((token) => token + 1);
@@ -302,6 +318,7 @@ export function useAgentSessions(workspaceId: string) {
     activeSessionId,
     setActiveSessionId,
     createSession,
+    adoptSessions,
     closeSession,
     renameSession,
     hydrated,

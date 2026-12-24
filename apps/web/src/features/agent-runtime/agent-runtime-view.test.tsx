@@ -319,6 +319,41 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(screen.queryByText("这个会话当前没有运行中的沙箱")).toBeNull();
   });
 
+  it("Bug 1 Option A: QuotaCard can stop a busy session inline and immediately retry", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ released: true }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const quotaErr = new AgentRuntimeError("quota_exceeded", "limit reached", 429, "", {
+      quota: {
+        limit: 2,
+        active: [{ productSessionId: "ses-busy-1", name: "推理中任务A" }],
+      },
+    });
+    const api = runtimeApi({
+      open: vi.fn().mockRejectedValue(quotaErr),
+      continue: vi.fn().mockResolvedValue(ready()),
+    });
+    renderView({ api });
+
+    const stopBtn = await screen.findByTestId("quota-release-ses-busy-1");
+    expect(stopBtn).toHaveTextContent("停止并继续");
+    fireEvent.click(stopBtn);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sandbox/sessions/ses-busy-1/release",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ force: true }),
+        }),
+      ),
+    );
+    await waitFor(() => expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object)));
+    expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
+  });
+
   it("U38: tells the shell once when the control plane refuses the session (deleted elsewhere)", async () => {
     const onSessionGone = vi.fn();
     const api = runtimeApi({ open: vi.fn().mockRejectedValue(refusal("forbidden")) });

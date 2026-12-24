@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useMemo, useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
@@ -12,6 +12,7 @@ import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, M
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
+import { NewSessionDraftView } from "@/features/agent-runtime/new-session-draft-view";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
@@ -26,7 +27,6 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
-import { readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
 import { SidebarResizeHandle } from "./sidebar-resize-handle";
 import { useWorkspaceSidebarLayout } from "./use-workspace-sidebar-layout";
 import type { SettingsSection } from "./settings-nav";
@@ -63,7 +63,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     sessions,
     activeSessionId,
     setActiveSessionId,
-    createSession,
+    adoptSessions,
     closeSession,
     renameSession,
     hydrated,
@@ -78,14 +78,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const [railReady, setRailReady] = useState(false);
   const [railResizing, setRailResizing] = useState(false);
   const confirm = useConfirmDialog();
-  const executingRef = useRef(false);
-  const stopTurnRef = useRef<(() => Promise<void>) | null>(null);
-  const onExecutingChange = useCallback((executing: boolean) => {
-    executingRef.current = executing;
-  }, []);
-  const onBindStop = useCallback((stop: (() => Promise<void>) | null) => {
-    stopTurnRef.current = stop;
-  }, []);
+  const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const draftMode = draftWorkspaceId === workspace.id;
+  const [pendingPrompt, setPendingPrompt] = useState<{ workspaceId: string; sessionId: string; text: string } | null>(null);
   const tCommon = useTranslations("common");
   const workspaceContainer = useRef<HTMLDivElement>(null);
   const {
@@ -141,30 +136,23 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const autoRenamedRef = useRef<Set<string>>(new Set());
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
-  // Rapid clicks on "new session" create one session, not a burst of empty ones (U40).
-  const creatingSession = useRef(false);
-  const newSession = async () => {
-    if (creatingSession.current) return;
-    creatingSession.current = true;
-    let createdId: string;
-    try {
-      createdId = (await createSession()).id;
-    } catch {
-      toast.error(t("sessionCreateFailed"));
-      return;
-    } finally {
-      creatingSession.current = false;
-    }
-    setActiveSessionId(createdId);
+  // Clicking `+` enters an unsaved draft state instead of eagerly creating an
+  // empty session in COS; the record is only persisted on first send (Bug 4 Option A).
+  const newSession = () => {
+    setDraftWorkspaceId(workspace.id);
+    setPendingPrompt(null);
     go({ ...surface, view: "agent", previewPath: null });
-    toast.success(t("sessionCreated"));
   };
-  const showView = (view: ShellView) => go({ ...surface, view, previewPath: view === "agent" ? surface.previewPath : null });
+  const showView = (view: ShellView) => {
+    if (view !== "agent") setDraftWorkspaceId(null);
+    go({ ...surface, view, previewPath: view === "agent" ? surface.previewPath : null });
+  };
   const settingsReturnRef = useRef<ShellSurface | null>(null);
   const settingsReturnKey = scopeKey(scope ?? "anonymous", `innoscale:settings-return:${workspace.id}`);
 
   // 设置页来源需可跨刷新保留，否则直接打开设置页时只能回默认对话页。
   const openSettings = (section: SettingsSection = "account") => {
+    setDraftWorkspaceId(null);
     setSettingsSection(section);
     settingsReturnRef.current = surface;
     try { sessionStorage.setItem(settingsReturnKey, JSON.stringify(surface)); } catch { /* 隐私模式下忽略 */ }
@@ -262,38 +250,17 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     })();
   };
 
-  const selectAgentSession = async (sessionId: string) => {
-    const reasoning = executingRef.current;
-    const currentId = activeSession?.id;
-    if (reasoning && currentId && currentId !== sessionId) {
-      const quota = await readSandboxQuota();
-      const quotaFull = Boolean(quota && quota.used >= quota.limit);
-      if (shouldConfirmSessionSwitch(reasoning, quotaFull, currentId, sessionId) && quota) {
-        const name = activeSession?.name ?? "";
-        const ok = await confirm.ask({
-          title: t("switchRunningTitle"),
-          description: t("switchRunningBody", { name }),
-          details: [
-            t("switchRunningQuota", { used: quota.used, limit: quota.limit }),
-            t("switchRunningTask", { name }),
-          ],
-          confirmLabel: t("switchRunningConfirm"),
-          cancelLabel: tCommon("cancel"),
-        });
-        if (!ok) return;
-        try {
-          await stopTurnRef.current?.();
-        } catch {
-          /* The dialogue still changes; the turn already left the page. */
-        }
-      }
-    }
+  // Bug 1 Option A: switching between existing sessions is always immediate and
+  // leaves running turns in the background instead of prompting to stop them.
+  const selectAgentSession = (sessionId: string) => {
+    setDraftWorkspaceId(null);
+    setPendingPrompt(null);
     setActiveSessionId(sessionId);
     go({ ...surface, view: "agent", previewPath: null });
   };
 
   const headerTitle =
-    surface.view === "agent" ? (activeSession?.name ?? t("agentGroup")) :
+    surface.view === "agent" ? (draftMode ? t("newSession") : (activeSession?.name ?? t("agentGroup"))) :
     surface.view === "research" ? (researchSessions.find((i) => i.id === surface.researchSessionId)?.title ?? t("researchGroup")) :
     surface.view === "skills" ? "技能库" :
     surface.view === "library" ? "文献库" :
@@ -309,14 +276,17 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         workspaces={workspaces}
         current={workspace}
         sessions={sessions}
-        activeSessionId={activeSession?.id ?? ""}
+        activeSessionId={draftMode ? "" : (activeSession?.id ?? "")}
         researchSessions={researchSessions}
         activeResearchId={surface.researchSessionId}
         researchActive={surface.view === "research"}
         menuOpen={menuOpen}
         onToggleMenu={() => setMenuOpen((open) => !open)}
         onCloseMenu={() => setMenuOpen(false)}
-        onBrand={() => go({ ...surface, view: "agent", previewPath: null })}
+        onBrand={() => {
+          setDraftWorkspaceId(null);
+          go({ ...surface, view: "agent", previewPath: null });
+        }}
         onSelectWorkspace={(workspaceId) => router.push(`/workspace/${encodeURIComponent(workspaceId)}`)}
         onCreateWorkspace={() => { setMenuOpen(false); setCreateOpen(true); }}
         onRenameWorkspace={() => {
@@ -377,7 +347,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             }
           })();
         }}
-        onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
+        onSelectSession={(sessionId) => { selectAgentSession(sessionId); }}
         onRenameSession={(session) => {
           void (async () => {
             const name = await confirm.ask({
@@ -425,9 +395,15 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             }
           })();
         }}
-        onCreateSession={() => { void newSession(); }}
-        onSelectResearch={(sessionId) => go(surfaceFromResearchFocus(surface, { sessionId, intake: false }))}
-        onCreateResearch={() => { void createResearch(); }}
+        onCreateSession={() => { newSession(); }}
+        onSelectResearch={(sessionId) => {
+          setDraftWorkspaceId(null);
+          go(surfaceFromResearchFocus(surface, { sessionId, intake: false }));
+        }}
+        onCreateResearch={() => {
+          setDraftWorkspaceId(null);
+          void createResearch();
+        }}
         onRenameResearch={renameResearch}
         onDeleteResearch={deleteResearch}
         onOpenSettings={openSettings}
@@ -478,7 +454,23 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
           {surface.view === "agent" && !sessionsReady && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loadSessions")}</div>
           )}
-          {surface.view === "agent" && sessionsReady && !activeSession && sessionsError && (
+          {surface.view === "agent" && sessionsReady && draftMode && (
+            <NewSessionDraftView
+              workspaceId={workspace.id}
+              onSelectSession={(sessionId) => { selectAgentSession(sessionId); }}
+              onSessionReady={(result) => {
+                setPendingPrompt({
+                  workspaceId: workspace.id,
+                  sessionId: result.session.id,
+                  text: result.firstPrompt,
+                });
+                setDraftWorkspaceId(null);
+                adoptSessions(result.sessions, result.session.id);
+                go({ ...surface, view: "agent", previewPath: null });
+              }}
+            />
+          )}
+          {surface.view === "agent" && sessionsReady && !draftMode && !activeSession && sessionsError && (
             // COS could not be read and there is no cached list: say so instead of "no sessions" (U56).
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="sessions-load-error" role="alert">
               <div className="text-sm font-medium">{t("sessionListUnavailableTitle")}</div>
@@ -488,16 +480,30 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
               </button>
             </div>
           )}
-          {surface.view === "agent" && sessionsReady && !activeSession && !sessionsError && (
+          {surface.view === "agent" && sessionsReady && !draftMode && !activeSession && !sessionsError && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
           )}
-          {surface.view === "agent" && sessionsReady && activeSession && (
+          {surface.view === "agent" && sessionsReady && !draftMode && activeSession && (
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
-              onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
-              onExecutingChange={onExecutingChange}
-              onBindStop={onBindStop}
+              onSelectSession={(sessionId) => { selectAgentSession(sessionId); }}
+              initialPrompt={
+                pendingPrompt &&
+                pendingPrompt.workspaceId === workspace.id &&
+                pendingPrompt.sessionId === activeSession.id
+                  ? pendingPrompt.text
+                  : undefined
+              }
+              onInitialPromptConsumed={() => {
+                setPendingPrompt((current) =>
+                  current &&
+                  current.workspaceId === workspace.id &&
+                  current.sessionId === activeSession.id
+                    ? null
+                    : current,
+                );
+              }}
               onOpenPreview={(path) => go(openPreview(surface, path))}
               onSessionGone={() => retrySessions()}
               onFirstPrompt={(text) => {

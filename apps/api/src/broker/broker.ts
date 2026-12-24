@@ -13,6 +13,7 @@ import {
   SandboxPausedQuotaError,
   SandboxProviderError,
   SandboxQuotaExceededError,
+  SandboxSnapshotQuotaError,
 } from "./errors";
 import type { SandboxStore } from "./store";
 import { resolveTier } from "./tiers";
@@ -403,6 +404,15 @@ export class SandboxBroker {
   /** Pause (or release) idle victims so `ensure` / `wake` can take their slots. */
   private async yieldQuotaSlots(victims: SandboxRecord[], forSessionId: string): Promise<void> {
     for (const victim of victims) {
+      if (victim.providerRef && !(await this.provider.isAlive(victim.providerRef, victim.endpoint))) {
+        this.log.warn("idle victim sandbox already unreachable; marking failed to free quota", {
+          sandboxId: victim.id,
+          sessionId: victim.sessionId,
+          forSessionId,
+        });
+        await this.markFailed(victim, "instance no longer alive on quota yield");
+        continue;
+      }
       this.log.info("yielding idle sandbox for quota", {
         sandboxId: victim.id,
         sessionId: victim.sessionId,
@@ -415,6 +425,34 @@ export class SandboxBroker {
           await this.release({ sandboxId: victim.id, reason: "quota_yield" });
         }
       } catch (error) {
+        if (error instanceof SandboxCheckpointError && !(error instanceof SandboxSnapshotQuotaError)) {
+          this.log.warn("checkpoint failed during quota yield; forcing reclaim so new session is not blocked", {
+            sandboxId: victim.id,
+            sessionId: victim.sessionId,
+            forSessionId,
+            message: error.message,
+          });
+          try {
+            if (this.provider.pause) {
+              await this.pause({ sandboxId: victim.id, reason: "quota_yield", force: true });
+            } else {
+              await this.release({ sandboxId: victim.id, reason: "quota_yield", force: true });
+            }
+            continue;
+          } catch (forceError) {
+            this.log.warn("forced quota yield failed; marking victim failed", {
+              sandboxId: victim.id,
+              sessionId: victim.sessionId,
+              forSessionId,
+              message: forceError instanceof Error ? forceError.message : String(forceError),
+            });
+            await this.markFailed(
+              victim,
+              `quota yield reclaim failed: ${forceError instanceof Error ? forceError.message : String(forceError)}`,
+            );
+            continue;
+          }
+        }
         this.log.warn("quota yield failed", {
           sandboxId: victim.id,
           sessionId: victim.sessionId,
@@ -488,6 +526,12 @@ export class SandboxBroker {
     // L2: fetch the session's latest checkpoint first, so its runtime state is
     // in place before the runtime starts.
     let loaded = await this.loadCheckpoint(record);
+    if (this.provider.name === "ags" && loaded.checkpoint && !loaded.checkpoint.providerState) {
+      // AGS only restores via AGS snapshots (not runtime state tarballs); when no
+      // snapshot is present, start cleanly with L1 COS history without raising a
+      // spurious degraded banner.
+      loaded = { checkpoint: null, error: null };
+    }
     const base = {
       sandboxId: record.id,
       userId: record.userId,
@@ -500,14 +544,17 @@ export class SandboxBroker {
         ? assertRuntimeEnvAllowed({ ...env, ...this.credentials.envFor(record) })
         : env,
     };
-    const restoring = !!(loaded.checkpoint?.state || loaded.checkpoint?.providerState);
+    const restoring =
+      this.provider.name === "ags"
+        ? Boolean(loaded.checkpoint?.providerState)
+        : Boolean(loaded.checkpoint?.state || loaded.checkpoint?.providerState);
     const create = async (): Promise<ProviderInstance> => {
       if (!restoring) return this.provider.create(base, controller.signal);
       try {
         return await this.provider.create(
           {
             ...base,
-            initialState: loaded.checkpoint?.state ?? undefined,
+            ...(this.provider.name === "ags" ? {} : { initialState: loaded.checkpoint?.state ?? undefined }),
             restoreState: loaded.checkpoint?.providerState ?? undefined,
           },
           controller.signal,
@@ -519,7 +566,11 @@ export class SandboxBroker {
         // must not lock the session out. Start fresh and report degraded.
         const message = error instanceof Error ? error.message : String(error);
         this.log.warn("restoring the checkpoint failed; starting a fresh sandbox", { sandboxId: record.id, message });
-        loaded = { checkpoint: null, error: `Restoring the checkpoint failed: ${message.slice(0, 300)}` };
+        if (this.provider.name === "ags" && /not found|deleted|ResourceNotFound/i.test(message)) {
+          loaded = { checkpoint: null, error: null };
+        } else {
+          loaded = { checkpoint: null, error: `Restoring the checkpoint failed: ${message.slice(0, 300)}` };
+        }
         return this.provider.create(base, controller.signal);
       }
     };
@@ -1150,8 +1201,8 @@ export class SandboxBroker {
     const summary: ReapSummary = { released: [], failed: [], staleCreatesFailed: [], pausedReleased: [] };
     const now = this.now().getTime();
     const idleCutoff = now - this.config.idleTtlSec * 1000;
-    // A turn should not run for hours; treat a long-silent busy sandbox as idle.
-    const busyCutoff = now - this.config.idleTtlSec * 4 * 1000;
+    // A turn should not run indefinitely; treat a long-silent busy sandbox as idle.
+    const busyCutoff = now - this.config.busyIdleTimeoutSec * 1000;
     const createCutoff = now - this.config.createTimeoutSec * 2 * 1000;
     const pausedCutoff = now - this.config.pausedTtlSec * 1000;
 
@@ -1166,11 +1217,31 @@ export class SandboxBroker {
       }
       const cutoff = record.status === "busy" ? busyCutoff : idleCutoff;
       if (lastActive >= cutoff) continue;
+      if (record.providerRef && !(await this.provider.isAlive(record.providerRef, record.endpoint))) {
+        await this.markFailed(record, "instance no longer alive on idle reap");
+        summary.released.push(record.id);
+        continue;
+      }
       try {
         if (this.provider.pause) await this.pause({ sandboxId: record.id, reason: "idle_ttl" });
         else await this.release({ sandboxId: record.id, reason: "idle_ttl" });
         summary.released.push(record.id);
       } catch (error) {
+        if (error instanceof SandboxCheckpointError && !(error instanceof SandboxSnapshotQuotaError)) {
+          this.log.warn("checkpoint failed during idle reap; forcing reclaim", {
+            sandboxId: record.id,
+            message: error.message,
+          });
+          try {
+            if (this.provider.pause) await this.pause({ sandboxId: record.id, reason: "idle_ttl", force: true });
+            else await this.release({ sandboxId: record.id, reason: "idle_ttl", force: true });
+            summary.released.push(record.id);
+            continue;
+          } catch (forceError) {
+            summary.failed.push({ sandboxId: record.id, error: forceError instanceof Error ? forceError.message : String(forceError) });
+            continue;
+          }
+        }
         summary.failed.push({ sandboxId: record.id, error: error instanceof Error ? error.message : String(error) });
       }
     }

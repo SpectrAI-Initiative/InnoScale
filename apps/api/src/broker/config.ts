@@ -39,6 +39,8 @@ export interface AgsConfig {
   /** Needed when restoring from a snapshot, which has no tool storage mounts. */
   workspaceStorage?: AgsStorageConfig;
   dataStorage?: AgsStorageConfig;
+  /** Control-plane environment owning instances/snapshots when environments share an AGS account. */
+  controlPlane?: string;
   /** Account-wide AGS snapshot cap used for LRU trimming (default 10). */
   maxSnapshots?: number;
   /** Account-wide AGS paused instance cap used for LRU trimming (default 10; 0 disables pausing). */
@@ -58,6 +60,8 @@ export interface BrokerConfig {
   idleTtlSec: number;
   /** Second-level TTL: how long a `paused` sandbox is kept before it is released for good (0 disables). */
   pausedTtlSec: number;
+  /** Fallback idle threshold before reaping silent/orphaned `busy` sandboxes (default 1200s). */
+  busyIdleTimeoutSec: number;
   checkpointIntervalSec: number;
   createTimeoutSec: number;
   runtime: RuntimeImage;
@@ -83,6 +87,7 @@ const envSchema = z.object({
   // 24h: long enough to resume the next working day, short enough that a week of
   // abandoned sessions cannot wedge the AGS snapshot quota (10 per account); 0 disables.
   SANDBOX_PAUSED_TTL_SEC: int(86_400, 0),
+  SANDBOX_BUSY_IDLE_TIMEOUT_SEC: int(1200, 60),
   SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
   SANDBOX_CHECKPOINTS: z.enum(["auto", "cos", "off"]).optional().default("auto"),
   SANDBOX_RUNTIME_STATE_PATHS: z.string().trim().optional().default(""),
@@ -222,6 +227,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     maxInstances: e.SANDBOX_MAX_INSTANCES,
     idleTtlSec: e.SANDBOX_IDLE_TTL_SEC,
     pausedTtlSec: e.SANDBOX_PAUSED_TTL_SEC,
+    busyIdleTimeoutSec: e.SANDBOX_BUSY_IDLE_TIMEOUT_SEC,
     checkpointIntervalSec: e.SANDBOX_CHECKPOINT_INTERVAL_SEC,
     createTimeoutSec: e.SANDBOX_CREATE_TIMEOUT_SEC,
     runtime: {

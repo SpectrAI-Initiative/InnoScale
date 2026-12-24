@@ -43,6 +43,8 @@ import {
 const SETTLE_POLL_MS = 2_000;
 const SETTLE_MAX_WAIT_MS = 20 * 60 * 1_000;
 const SETTLE_STABLE_TICKS = 2;
+const SETTLE_MAX_NULL_POLLS = 5;
+const TURN_HEARTBEAT_INTERVAL_MS = 30_000;
 /** Highest cumulative billable total already charged per runtime session. */
 const lastSettledTotal = new Map<string, number>();
 
@@ -56,12 +58,16 @@ export interface GatewayPluginOptions {
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
   /** Triggered when a prompt/command turn begins (marks sandbox busy). */
   onTurnStart?: AppDeps["onTurnStart"];
+  /** Triggered periodically while tokens grow so long turns do not look silent to reapIdle. */
+  onTurnHeartbeat?: AppDeps["onTurnHeartbeat"];
   /** Triggered when a prompt/command turn ends, fails, or hits fallback timeout (marks sandbox idle). */
   onTurnEnd?: AppDeps["onTurnEnd"];
   /** Poll interval while waiting for idle (default SETTLE_POLL_MS). */
   settlePollMs?: number;
   /** Safety timeout before force-clearing busy state if idle never arrives (default SETTLE_MAX_WAIT_MS). */
   turnBusyTimeoutMs?: number;
+  /** Consecutive unreachable usage polls before releasing busy early (default 5). */
+  settleMaxNullPolls?: number;
 }
 
 type Log = FastifyRequest["log"];
@@ -78,6 +84,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
   const forced = forcedDenyRules(options.runtime.forceDeny);
   const settlePollMs = options.settlePollMs ?? SETTLE_POLL_MS;
   const turnBusyTimeoutMs = options.turnBusyTimeoutMs ?? SETTLE_MAX_WAIT_MS;
+  const settleMaxNullPolls = Math.max(1, options.settleMaxNullPolls ?? SETTLE_MAX_NULL_POLLS);
   const activeTurns = new Map<string, { turnId: number; timer: NodeJS.Timeout }>();
   let nextTurnId = 0;
   let closed = false;
@@ -246,10 +253,11 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     runtime: RuntimeTarget;
     userId: string;
     startedAt: number;
+    beforeIdle: number | null;
     beforeTotal: number;
     log: Log;
   }) {
-    const { sessionId, binding, headers, runtime, userId, startedAt, log, beforeTotal: baselineTotal } = args;
+    const { sessionId, binding, headers, runtime, userId, startedAt, beforeIdle, log, beforeTotal: baselineTotal } = args;
     // Never double-charge tokens already settled for this session (e.g. a
     // retried prompt or two overlapping requests).
     let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
@@ -257,21 +265,38 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const deadline = Date.now() + Math.min(SETTLE_MAX_WAIT_MS, turnBusyTimeoutMs);
     let finalTotal = beforeTotal;
     let stable = 0;
+    let consecutiveNulls = 0;
+    let lastHeartbeatAt = Date.now();
     let lastOutcome: string | undefined;
     while (!closed && Date.now() < deadline) {
       const usage = await sessionUsage(sessionId, binding, headers, runtime);
       if (usage) {
+        consecutiveNulls = 0;
         lastOutcome = usage.outcome ?? lastOutcome;
         const total = totalTokens(usage.tokens);
-        const finished = usage.idle >= startedAt;
+        // Compare same-origin sandbox timestamps whenever beforeIdle was read before
+        // forwarding, so clock skew between control plane and sandbox never pins `busy`.
+        const finished = beforeIdle !== null ? usage.idle > beforeIdle : usage.idle >= startedAt;
         if (total > finalTotal) {
           finalTotal = total;
           stable = 0;
+          const now = Date.now();
+          if (now - lastHeartbeatAt >= TURN_HEARTBEAT_INTERVAL_MS) {
+            lastHeartbeatAt = now;
+            void options.onTurnHeartbeat?.({ productSessionId: binding.productSessionId });
+          }
         } else if (finished) {
           stable += 1;
         }
         // idle reached with a stable counter => the turn is truly complete.
         if (finished && stable >= SETTLE_STABLE_TICKS) break;
+      } else {
+        consecutiveNulls += 1;
+        if (consecutiveNulls >= settleMaxNullPolls) {
+          log.warn({ productSessionId: binding.productSessionId, sessionId, consecutiveNulls }, "runtime session unreachable during settle; releasing turn");
+          await options.onRuntimeUnreachable?.(binding);
+          break;
+        }
       }
       await new Promise((resolve) => {
         const handle = setTimeout(resolve, settlePollMs);
@@ -452,6 +477,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const beforeUsage = billableSessionId
       ? await sessionUsage(billableSessionId, binding, headers, runtime)
       : null;
+    const beforeIdle = beforeUsage ? beforeUsage.idle : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
 
     // Mark the sandbox busy before forwarding so idle-TTL reap or quota yield
@@ -571,6 +597,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
             runtime,
             userId: auth.user.id,
             startedAt: turnStartedAt,
+            beforeIdle,
             beforeTotal,
             log: request.log,
           });

@@ -395,3 +395,10 @@ export const controlPlaneRuntimeApi: AgentRuntimeApi = {
   open: (workspaceId, sessionId, options) => ensureRuntime(workspaceId, sessionId, "open", options),
   continue: (workspaceId, sessionId, options) => ensureRuntime(workspaceId, sessionId, "continue", options),
 };
+
+export async function releaseSandboxSession(sessionId: string): Promise<void> {
+  await apiRequest<unknown>(`/api/sandbox/sessions/${encodeURIComponent(sessionId)}/release`, {
+    method: "POST",
+    body: { force: true },
+  });
+}

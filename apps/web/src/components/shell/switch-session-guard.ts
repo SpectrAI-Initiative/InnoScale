@@ -9,9 +9,13 @@ export function shouldConfirmSessionSwitch(
   currentId: string | null | undefined,
   nextId: string,
 ): boolean {
-  // Idle dialogues keep their transcript and can continue. A warning is only
-  // needed when every sandbox slot is taken and this turn is still reasoning.
-  return reasoning && quotaFull && Boolean(currentId) && currentId !== nextId;
+  // Bug 1 Option A: switching between existing sessions is non-blocking;
+  // running tasks continue in the background instead of prompting to stop.
+  void reasoning;
+  void quotaFull;
+  void currentId;
+  void nextId;
+  return false;
 }
 
 export function countActiveSandboxes(sandboxes: { status?: string }[]): number {
