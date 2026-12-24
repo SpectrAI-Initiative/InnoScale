@@ -477,7 +477,7 @@ describe("AgsSandboxProvider", () => {
   it("leaves another control plane's instances out of the list, so reconcile cannot destroy them", async () => {
     // pre, pre2, pre3 and prod share one Tencent account and DescribeSandboxInstanceList
     // is account-wide; claiming a neighbour's instance makes reconcile() destroy it.
-    const call = vi.fn(async (action: string) => {
+    const call = vi.fn(async (action: string, _params: Record<string, unknown>) => {
       if (action === "DescribeSandboxToolList") {
         return { SandboxToolSet: [{ ToolId: "sdt-daily", ToolName: "innoscale-runtime-daily" }] };
       }
