@@ -21,6 +21,8 @@ interface QuotaCardProps {
   waiting?: boolean;
   /** A message is waiting to be sent once the host is up. */
   pendingPrompt?: string | null;
+  /** 1-based FIFO position when multiple conversations are queued. */
+  queuePosition?: { position: number; total: number } | null;
 }
 
 /**
@@ -28,7 +30,7 @@ interface QuotaCardProps {
  * while explaining in small text why the task is queued and letting them
  * inspect, switch to, or release busy hosts on demand.
  */
-export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait, onCancelWait, waiting = false, pendingPrompt }: QuotaCardProps) {
+export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait, onCancelWait, waiting = false, pendingPrompt, queuePosition }: QuotaCardProps) {
   const t = useTranslations("agentRuntime");
   const zh = useLocale() === "zh";
   const hosts = useHostOverview();
@@ -57,10 +59,14 @@ export function QuotaCard({ quota, interrupted, onSelectSession, onRetry, onWait
     }
   };
 
+  const queueBadge =
+    queuePosition && queuePosition.total > 1
+      ? (zh ? `（第 ${queuePosition.position}/${queuePosition.total} 位）` : ` (#${queuePosition.position} of ${queuePosition.total})`)
+      : "";
   const summary = waiting
     ? (zh
-        ? `当前 ${limit} 台主机都在忙，已自动排队，空闲后将自动开始${pendingPrompt ? "并发送消息" : ""}`
-        : `All ${limit} hosts are busy — queued automatically, will start when one frees up${pendingPrompt ? " and send your message" : ""}`)
+        ? `当前 ${limit} 台主机都在忙，已自动排队${queueBadge}，空闲后将${queueBadge ? "按顺序" : "自动"}开始${pendingPrompt ? "并发送消息" : ""}`
+        : `All ${limit} hosts are busy — queued${queueBadge}, will start ${queueBadge ? "in order " : ""}when one frees up${pendingPrompt ? " and send your message" : ""}`)
     : (zh
         ? `${interrupted ? "当前对话已暂停，" : ""}当前 ${limit} 台主机都在忙`
         : `${interrupted ? "Conversation paused — " : ""}All ${limit} hosts are busy`);

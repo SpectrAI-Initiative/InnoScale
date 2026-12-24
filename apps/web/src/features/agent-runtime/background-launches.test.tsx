@@ -14,6 +14,7 @@ import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
 import {
   clearAllBackgroundLaunches,
+  getQueuePosition,
   hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
 } from "./background-launches";
@@ -362,5 +363,127 @@ describe("background cold-launch across session switching", () => {
       const [, init] = promptCalls[0] as [string, RequestInit];
       expect(JSON.parse(String(init.body))).toEqual({ text: "第一句\n补充一句" });
     });
+  });
+
+  it("promotes queued sessions strictly one-by-one in FIFO order without letting later sessions race or preempt a handing-off host", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    let hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+      { productSessionId: "ses-x", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:30.000Z", readyAt: null, holdsSlot: true },
+    ];
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: hostsList.filter((h) => h.holdsSlot).length,
+      hosts: hostsList,
+    }));
+
+    const q1Boot = deferred<AgentRuntimeInfo>();
+    const q2Boot = deferred<AgentRuntimeInfo>();
+    const continueFn = vi
+      .fn<AgentRuntimeApi["continue"]>()
+      .mockRejectedValueOnce(quotaRefusal())
+      .mockReturnValueOnce(q1Boot.promise)
+      .mockReturnValueOnce(q2Boot.promise);
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: continueFn,
+    };
+
+    // 1. Submit Q1 -> hits 429 -> position 1/1.
+    const app = renderApp({ sessionId: "ses-q1", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "排队问题 1" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(1);
+    expect(getQueuePosition("ws-1", "ses-q1", api)).toEqual({ position: 1, total: 1 });
+
+    // 2. Submit Q2 -> queued behind Q1 without calling continue; position 2/2.
+    app.switchTo("ses-q2");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "排队问题 2" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(1);
+    expect(getQueuePosition("ws-1", "ses-q2", api)).toEqual({ position: 2, total: 2 });
+    expect(screen.getByTestId("quota-footer")).toHaveTextContent("第 2/2 位");
+
+    // 3. Submit Q3 -> queued behind Q2 without calling continue; position 3/3.
+    app.switchTo("ses-q3");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "排队问题 3" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(1);
+    expect(getQueuePosition("ws-1", "ses-q3", api)).toEqual({ position: 3, total: 3 });
+    expect(screen.getByTestId("quota-footer")).toHaveTextContent("第 3/3 位");
+
+    // 4. Host ses-a turns idle while the user is still viewing Q3: ONLY Q1 promotes (no stampede / no cutting in line).
+    hostsList = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "idle", lastActiveAt: "2026-12-24T09:45:00.000Z", readyAt: null, holdsSlot: true },
+      { productSessionId: "ses-x", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:30.000Z", readyAt: null, holdsSlot: true },
+    ];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(continueFn).toHaveBeenLastCalledWith("ws-1", "ses-q1", expect.any(Object));
+    expect(hasStartingBackgroundLaunch("ses-q1")).toBe(true);
+    expect(hasQueuedBackgroundLaunch("ses-q2")).toBe(true);
+    expect(hasQueuedBackgroundLaunch("ses-q3")).toBe(true);
+    expect(getQueuePosition("ws-1", "ses-q2", api)).toEqual({ position: 1, total: 2 });
+    expect(getQueuePosition("ws-1", "ses-q3", api)).toEqual({ position: 2, total: 2 });
+
+    // Another poll while Q1 is still starting must NOT start Q2 or Q3.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(2);
+
+    // 5. Q1 finishes booting and dispatches /prompt (enters post-boot handoff protection).
+    // Even before Gateway markBusy marks Q1 running (overview momentarily shows Q1 idle), Q2 must NOT preempt Q1.
+    hostsList = [
+      { productSessionId: "ses-q1", workspaceId: "ws-1", state: "idle", lastActiveAt: "2026-12-24T09:46:00.000Z", readyAt: null, holdsSlot: true },
+      { productSessionId: "ses-x", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:30.000Z", readyAt: null, holdsSlot: true },
+    ];
+    await act(async () => {
+      q1Boot.resolve(readyInfo("ses-q1", "oc_ses-q1"));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(2);
+    expect(hasQueuedBackgroundLaunch("ses-q2")).toBe(true);
+
+    // 6. Now Q1 is running and ses-x finishes (idle) -> Q2 promotes strictly next, while Q3 stays queued.
+    hostsList = [
+      { productSessionId: "ses-q1", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:46:01.000Z", readyAt: null, holdsSlot: true },
+      { productSessionId: "ses-x", workspaceId: "ws-1", state: "idle", lastActiveAt: "2026-12-24T09:46:02.000Z", readyAt: null, holdsSlot: true },
+    ];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(continueFn).toHaveBeenCalledTimes(3);
+    expect(continueFn).toHaveBeenLastCalledWith("ws-1", "ses-q2", expect.any(Object));
+    expect(hasStartingBackgroundLaunch("ses-q2")).toBe(true);
+    expect(hasQueuedBackgroundLaunch("ses-q3")).toBe(true);
+    expect(getQueuePosition("ws-1", "ses-q3", api)).toEqual({ position: 1, total: 1 });
   });
 });

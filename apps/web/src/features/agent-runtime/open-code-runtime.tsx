@@ -256,6 +256,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
                 onCancelWait={runtime.cancelWaitForSlot}
                 waiting={runtime.waitingForSlot}
                 pendingPrompt={runtime.pendingPrompt}
+                queuePosition={runtime.queuePosition}
               />
             )}
           />

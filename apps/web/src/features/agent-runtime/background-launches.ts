@@ -22,6 +22,7 @@ export interface BackgroundLaunch {
   status: "starting" | "queued" | "rejected";
   startedAt: number;
   queuedAt: number | null;
+  queueSeq: number | null;
   waitPaused: boolean;
   progressInfo: AgentRuntimeInfo | null;
   error: unknown;
@@ -40,9 +41,12 @@ type SessionListener = (event: BackgroundLaunchEvent) => void;
 
 const launches = new Map<string, BackgroundLaunch>();
 const bootedPrompts = new Map<string, { text: string; time: number }>();
+const HANDOFF_GRACE_MS = 5_000;
+const handingOff = new Map<string, number>();
 const storeListeners = new Set<StoreListener>();
 const sessionListeners = new Map<string, Set<SessionListener>>();
 let storeEpoch = 0;
+let nextQueueSeq = 0;
 
 /**
  * Remember the just-dispatched initial prompt for an OpenCode session so
@@ -155,6 +159,42 @@ interface RegisterQueuedInput {
   onFirstPrompt?: (text: string, productSessionId: string) => void;
 }
 
+/** True while any session in the coordinator is currently starting a host. */
+export function hasAnyStartingBackgroundLaunch(): boolean {
+  for (const entry of launches.values()) {
+    if (entry.status === "starting") return true;
+  }
+  return false;
+}
+
+/** Active queued launches ordered strictly FIFO by queue sequence. */
+export function getActiveQueue(runtimeApi?: AgentRuntimeApi): BackgroundLaunch[] {
+  return [...launches.values()]
+    .filter(
+      (entry) =>
+        entry.status === "queued" &&
+        !entry.waitPaused &&
+        (!runtimeApi || entry.runtimeApi === runtimeApi),
+    )
+    .sort(
+      (a, b) =>
+        (a.queueSeq ?? Number.MAX_SAFE_INTEGER) - (b.queueSeq ?? Number.MAX_SAFE_INTEGER) ||
+        (a.queuedAt ?? 0) - (b.queuedAt ?? 0),
+    );
+}
+
+/** 1-based FIFO position for an actively queued session, or null if not queued. */
+export function getQueuePosition(
+  workspaceId: string,
+  sessionId: string,
+  runtimeApi?: AgentRuntimeApi,
+): { position: number; total: number } | null {
+  const key = launchKey(workspaceId, sessionId);
+  const queue = getActiveQueue(runtimeApi);
+  const idx = queue.findIndex((entry) => entry.key === key);
+  return idx >= 0 ? { position: idx + 1, total: queue.length } : null;
+}
+
 /** Record a quota-refused session in the queue so it can drive rail state and auto-advance across switches. */
 export function registerQueuedBackgroundLaunch({
   workspaceId,
@@ -170,6 +210,10 @@ export function registerQueuedBackgroundLaunch({
   const existing = launches.get(key);
   if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") return;
   const preservedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
+  const queueSeq =
+    existing && existing.runtimeApi === runtimeApi && existing.queueSeq !== null
+      ? existing.queueSeq
+      : ++nextQueueSeq;
   launches.set(key, {
     key,
     workspaceId,
@@ -179,6 +223,7 @@ export function registerQueuedBackgroundLaunch({
     status: "queued",
     startedAt: existing?.startedAt ?? Date.now(),
     queuedAt: Date.now(),
+    queueSeq,
     waitPaused,
     progressInfo: null,
     error,
@@ -186,6 +231,27 @@ export function registerQueuedBackgroundLaunch({
     onFirstPrompt: onFirstPrompt ?? existing?.onFirstPrompt,
   });
   notifyStore();
+}
+
+/**
+ * If another conversation is already waiting in the FIFO queue, place this
+ * session directly at the tail without firing a racing `continue` request or
+ * jumping ahead of earlier queued conversations. Returns the shared quota error
+ * when enqueued, or `null` if no queue exists yet.
+ */
+export function enqueueBehindExistingQueue(
+  input: Omit<RegisterQueuedInput, "error" | "waitPaused">,
+): unknown | null {
+  const queue = getActiveQueue(input.runtimeApi);
+  const key = launchKey(input.workspaceId, input.sessionId);
+  const donor = queue.find((entry) => entry.key !== key);
+  if (!donor) return null;
+  registerQueuedBackgroundLaunch({
+    ...input,
+    error: donor.error,
+    waitPaused: false,
+  });
+  return donor.error;
 }
 
 export function setBackgroundLaunchWaitPaused(workspaceId: string, sessionId: string, paused: boolean): void {
@@ -207,42 +273,56 @@ export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: str
 }
 
 /**
- * Check freshly fetched host overview and auto-start the earliest queued launch
- * whose slot is now free (if its `queuedAt` predates `fetchedAt`). Starts at most
- * one queued conversation per overview refresh so concurrent queued sessions do not
- * race for a single freed host.
+ * Advance the strict FIFO queue by promoting at most the head-of-line entry
+ * when:
+ *   1. No other conversation is currently `starting` (serialized boot);
+ *   2. Every freshly-booted conversation in post-boot `/prompt` handoff has
+ *      been accounted for so it cannot be preempted before marking `busy`;
+ *   3. A real free slot remains and `slotAvailableFor` confirms the head can run.
  */
 export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.now()): void {
-  const candidates = [...launches.values()]
-    .filter(
-      (entry) =>
-        entry.status === "queued" &&
-        !entry.waitPaused &&
-        (entry.queuedAt === null || fetchedAt >= entry.queuedAt),
-    )
-    .sort((a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0));
+  if (hasAnyStartingBackgroundLaunch()) return;
 
-  for (const entry of candidates) {
-    if (!slotAvailableFor(overview, entry.sessionId)) continue;
-    startBackgroundLaunch({
-      workspaceId: entry.workspaceId,
-      sessionId: entry.sessionId,
-      prompt: entry.prompt,
-      runtimeApi: entry.runtimeApi,
-      onHostChanged: entry.onHostChanged,
-      onFirstPrompt: entry.onFirstPrompt,
-    });
-    return;
+  const liveBusyIds = new Set<string>();
+  for (const host of overview.hosts) {
+    if (host.state === "running" || host.state === "starting") {
+      liveBusyIds.add(host.productSessionId);
+    }
   }
+  for (const [sid, until] of handingOff) {
+    if (liveBusyIds.has(sid) || fetchedAt >= until) {
+      handingOff.delete(sid);
+    }
+  }
+
+  const freeSlots = overview.limit - (liveBusyIds.size + handingOff.size);
+  if (freeSlots <= 0) return;
+
+  const head = getActiveQueue()[0];
+  if (!head) return;
+  if (head.queuedAt !== null && fetchedAt < head.queuedAt) return;
+  if (!slotAvailableFor(overview, head.sessionId)) return;
+
+  startBackgroundLaunch({
+    workspaceId: head.workspaceId,
+    sessionId: head.sessionId,
+    prompt: head.prompt,
+    runtimeApi: head.runtimeApi,
+    onHostChanged: head.onHostChanged,
+    onFirstPrompt: head.onFirstPrompt,
+  });
 }
 
 export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
+  handingOff.delete(sessionId);
   const key = launchKey(workspaceId, sessionId);
   if (launches.delete(key)) notifyStore();
 }
 
 export function clearAllBackgroundLaunches(): void {
   bootedPrompts.clear();
+  handingOff.clear();
+  nextQueueSeq = 0;
   if (launches.size === 0) return;
   launches.clear();
   notifyStore();
@@ -268,6 +348,7 @@ function dispatchPromptAfterBoot(
   const gatewayBase = `${info.gatewayBaseUrl.replace(/\/+$/, "")}/api`;
   const stamp = String(Date.now());
   bootedPrompts.set(opencodeSessionId, { text: prompt, time: Number(stamp) });
+  handingOff.set(productSessionId, Date.now() + HANDOFF_GRACE_MS);
   try {
     window.sessionStorage.setItem(activeTurnKey(opencodeSessionId), stamp);
   } catch {
@@ -293,6 +374,7 @@ function dispatchPromptAfterBoot(
           return;
         }
         bootedPrompts.delete(opencodeSessionId);
+        handingOff.delete(productSessionId);
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {
@@ -301,6 +383,7 @@ function dispatchPromptAfterBoot(
       },
       () => {
         bootedPrompts.delete(opencodeSessionId);
+        handingOff.delete(productSessionId);
         try {
           window.sessionStorage.removeItem(activeTurnKey(opencodeSessionId));
         } catch {
@@ -336,7 +419,9 @@ export function startBackgroundLaunch({
     return existing;
   }
 
+  handingOff.delete(sessionId);
   const resolvedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
+  const preservedSeq = existing && existing.runtimeApi === runtimeApi ? existing.queueSeq : null;
   const hostChangedCb = onHostChanged ?? existing?.onHostChanged;
   const firstPromptCb = onFirstPrompt ?? existing?.onFirstPrompt;
 
@@ -349,6 +434,7 @@ export function startBackgroundLaunch({
     status: "starting",
     startedAt: Date.now(),
     queuedAt: null,
+    queueSeq: preservedSeq,
     waitPaused: false,
     progressInfo: null,
     error: null,
@@ -388,6 +474,7 @@ export function startBackgroundLaunch({
         if (classifyRuntimeError(error) === "quota_exceeded") {
           entry.status = "queued";
           entry.queuedAt = Date.now();
+          entry.queueSeq = entry.queueSeq ?? ++nextQueueSeq;
           entry.waitPaused = false;
         } else {
           entry.status = "rejected";

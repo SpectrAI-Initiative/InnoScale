@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
   awaitRuntimeSettled,
   classifyRuntimeError,
@@ -11,10 +11,14 @@ import type { GatewaySignal } from "./gateway-watch";
 import { useHostOverview } from "./host-overview-context";
 import {
   clearBackgroundLaunch,
+  enqueueBehindExistingQueue,
   getBackgroundLaunch,
+  getBackgroundLaunchEpoch,
+  getQueuePosition,
   registerQueuedBackgroundLaunch,
   setBackgroundLaunchWaitPaused,
   startBackgroundLaunch,
+  subscribeBackgroundLaunches,
   subscribeSessionLaunch,
   updateBackgroundLaunchPrompt,
 } from "./background-launches";
@@ -88,6 +92,11 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   });
   const waitPausedRef = useRef(waitPaused);
   waitPausedRef.current = waitPaused;
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  const queuePosition =
+    launchEpoch >= 0 && state.status === "quota_exceeded" && !waitPaused
+      ? getQueuePosition(workspaceId, sessionId, runtimeApi)
+      : null;
 
   // Re-render twice a second while preparing, so the elapsed hint advances.
   useEffect(() => {
@@ -295,6 +304,26 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       }
       return;
     }
+    if (hostsSupportedRef.current) {
+      const queuedError = enqueueBehindExistingQueue({
+        workspaceId,
+        sessionId,
+        prompt: trimmed,
+        runtimeApi,
+        onHostChanged: () => void hostsRefreshRef.current(),
+        onFirstPrompt: (promptText, productSessionId) => onFirstPromptRef.current?.(promptText, productSessionId),
+      });
+      if (queuedError) {
+        checkController.current?.abort();
+        setWaitPaused(false);
+        setColdDraft(null);
+        setPendingPrompt(trimmed);
+        waitFromVersion.current = hostsVersionRef.current;
+        dispatch({ type: "rejected", error: queuedError });
+        void hostsRefreshRef.current();
+        return;
+      }
+    }
     setColdDraft(null);
     setPendingPrompt(trimmed);
     launch(trimmed);
@@ -330,7 +359,15 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     const timer = setInterval(() => void hostsRefresh(), SLOT_WAIT_POLL_MS);
     return () => clearInterval(timer);
   }, [waitingForSlot, hostsRefresh]);
-  const slotFree = waitingForSlot && hosts.version > waitFromVersion.current && hosts.slotAvailableFor(sessionId);
+  // Fallback auto-resume when using a custom HostOverviewContext provider that does
+  // not call `advanceQueuedLaunches` itself. Never cut ahead of `background-launches`
+  // FIFO ordering when a launch entry is managed there.
+  const hasManagedQueueEntry = launchEpoch >= 0 && getBackgroundLaunch(workspaceId, sessionId, runtimeApi) !== null;
+  const slotFree =
+    waitingForSlot &&
+    !hasManagedQueueEntry &&
+    hosts.version > waitFromVersion.current &&
+    hosts.slotAvailableFor(sessionId);
   useEffect(() => {
     if (!slotFree || autoTriggeredVersion.current === hosts.version) return;
     autoTriggeredVersion.current = hosts.version;
@@ -391,6 +428,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     waitingForSlot,
     waitForSlot,
     cancelWaitForSlot,
+    queuePosition,
     retry,
     checkNow: check,
     onGatewaySignal,
