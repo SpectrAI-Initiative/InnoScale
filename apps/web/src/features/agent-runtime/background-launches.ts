@@ -1,5 +1,5 @@
 import { AgentRuntimeError, classifyRuntimeError, type AgentRuntimeApi, type AgentRuntimeInfo } from "@/api/opencode-runtime";
-import { enqueueSandboxQueue, queueReasonFor, slotAvailableFor, type HostOverview, type QueueReason } from "@/api/sandbox-hosts";
+import { cancelSandboxQueue, enqueueSandboxQueue, queueReasonFor, slotAvailableFor, updateSandboxQueuePrompt, type HostOverview, type QueueReason } from "@/api/sandbox-hosts";
 
 /**
  * Cold-start & send-on-ready coordinator keyed by product session, outside
@@ -87,6 +87,7 @@ function setHandingOff(productSessionId: string): void {
   }
 }
 const storeListeners = new Set<StoreListener>();
+const pendingServerEnqueues = new Set<string>();
 const sessionListeners = new Map<string, Set<SessionListener>>();
 let storeEpoch = 0;
 let nextQueueSeq = 0;
@@ -208,10 +209,14 @@ export function hasQueuedBackgroundLaunch(productSessionId: string): boolean {
   return false;
 }
 
-/** True while any session is starting or actively waiting in the queue. */
+/** True while any session is starting, handing off to `/prompt`, or actively waiting in the queue. */
 export function hasActiveBackgroundLaunches(): boolean {
   for (const entry of launches.values()) {
     if (entry.status === "starting" || (entry.status === "queued" && !entry.waitPaused)) return true;
+  }
+  const now = Date.now();
+  for (const until of handingOff.values()) {
+    if (now < until) return true;
   }
   return false;
 }
@@ -225,6 +230,11 @@ interface RegisterQueuedInput {
   waitPaused?: boolean;
   onHostChanged?: () => void;
   onFirstPrompt?: (text: string, productSessionId: string) => void;
+}
+
+/** True while a 429->server queue handoff POST /api/sandbox/queue is still in flight for `productSessionId`. */
+export function hasPendingServerEnqueue(productSessionId: string): boolean {
+  return pendingServerEnqueues.has(productSessionId);
 }
 
 /** True while any session in the coordinator is currently starting a host. */
@@ -413,6 +423,7 @@ export function clearAllBackgroundLaunches(): void {
   bootedPrompts.clear();
   failedPrompts.clear();
   clearAllHandingOff();
+  pendingServerEnqueues.clear();
   nextQueueSeq = 0;
   if (launches.size === 0) return;
   launches.clear();
@@ -524,9 +535,18 @@ function dispatchPromptAfterBoot(
 
   // Fire without awaiting: OpenCode's /prompt stream can stay open for the turn,
   // and the UI must switch straight into OpencodeChat as soon as the host is ready.
+  // Refresh overview ~350ms after /prompt kicks off so HostCapsule immediately picks
+  // up the new `running` state from Gateway markBusy without waiting for a long turn.
+  const handoffTimer =
+    typeof window !== "undefined"
+      ? window.setTimeout(() => {
+          void callbacks.onHostChanged?.();
+        }, 350)
+      : null;
   void (async () => {
     let activeOpencodeSessionId = initialOpencodeSessionId;
     let outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
+    if (handoffTimer !== null) window.clearTimeout(handoffTimer);
     if (!outcome.ok && outcome.transient) {
       await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
       outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
@@ -665,6 +685,8 @@ export function startBackgroundLaunch({
           notifySession(key, { type: "rejected", error });
           if (serverQueueEnabled) {
             const reason = quotaReasonFromError(error) ?? queueReasonFor(getOverview?.() ?? null, sessionId);
+            const sentPrompt = entry.prompt?.trim() ?? "";
+            pendingServerEnqueues.add(sessionId);
             void enqueueSandboxQueue({
               workspaceId,
               productSessionId: sessionId,
@@ -672,11 +694,61 @@ export function startBackgroundLaunch({
               reason,
             }).then(
               (item) => {
-                if (!item || launches.get(key) !== entry) {
+                if (!item) {
+                  pendingServerEnqueues.delete(sessionId);
                   void entry.onHostChanged?.();
                   return;
                 }
-                void Promise.resolve(entry.onHostChanged?.()).finally(() => {
+                if (entry.waitPaused) {
+                  pendingServerEnqueues.delete(sessionId);
+                  if (launches.get(key) === entry) {
+                    launches.delete(key);
+                    notifyStore();
+                  }
+                  void cancelSandboxQueue(sessionId)
+                    .catch(() => undefined)
+                    .finally(() => void entry.onHostChanged?.());
+                  return;
+                }
+                if (launches.get(key) !== entry) {
+                  pendingServerEnqueues.delete(sessionId);
+                  return;
+                }
+                const finishServerEnqueue = async () => {
+                  let synced = sentPrompt;
+                  let refreshedOnce = false;
+                  while (true) {
+                    if (entry.waitPaused) {
+                      pendingServerEnqueues.delete(sessionId);
+                      if (launches.get(key) === entry) {
+                        launches.delete(key);
+                        notifyStore();
+                      }
+                      await cancelSandboxQueue(sessionId).catch(() => undefined);
+                      await Promise.resolve(entry.onHostChanged?.());
+                      return;
+                    }
+                    if (launches.get(key) !== entry) {
+                      pendingServerEnqueues.delete(sessionId);
+                      return;
+                    }
+                    const current = entry.prompt?.trim() ?? "";
+                    if (current && current !== synced) {
+                      synced = current;
+                      await updateSandboxQueuePrompt(sessionId, current, "replace").catch(() => undefined);
+                      refreshedOnce = false;
+                      continue;
+                    }
+                    if (!refreshedOnce) {
+                      refreshedOnce = true;
+                      await Promise.resolve(entry.onHostChanged?.());
+                      continue;
+                    }
+                    break;
+                  }
+                };
+                void finishServerEnqueue().finally(() => {
+                  pendingServerEnqueues.delete(sessionId);
                   if (launches.get(key) === entry) {
                     launches.delete(key);
                     notifyStore();
@@ -684,6 +756,7 @@ export function startBackgroundLaunch({
                 });
               },
               (enqueueError: unknown) => {
+                pendingServerEnqueues.delete(sessionId);
                 const status =
                   typeof (enqueueError as { status?: unknown })?.status === "number"
                     ? (enqueueError as { status: number }).status

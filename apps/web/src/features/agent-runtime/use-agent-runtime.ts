@@ -24,6 +24,7 @@ import {
   getBackgroundLaunch,
   getBackgroundLaunchEpoch,
   getQueuePosition,
+  hasPendingServerEnqueue,
   registerQueuedBackgroundLaunch,
   setBackgroundLaunchWaitPaused,
   startBackgroundLaunch,
@@ -426,7 +427,11 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       );
       return;
     }
-    if (serverQueueModeRef.current && (!hosts.slotAvailableFor(sessionId) || hostsHasQueuedRef.current)) {
+    if (
+      serverQueueModeRef.current &&
+      !hasPendingServerEnqueue(sessionId) &&
+      (!hosts.slotAvailableFor(sessionId) || hostsHasQueuedRef.current)
+    ) {
       setColdDraft(null);
       setPendingPrompt(null);
       enqueueServerSession(trimmed);
@@ -509,6 +514,27 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     }
   }, [hosts.lastRelease, mounted, sessionId, check]);
 
+  // Also trigger an immediate check whenever overview refreshes show a previously live host
+  // was yielded/paused by the backend so OpencodeChat unmounts right away.
+  const hostStateNow = hosts.stateOf(sessionId);
+  const hostWasLiveRef = useRef(false);
+  useEffect(() => {
+    if (!mounted || !hosts.supported || !hosts.overview) {
+      hostWasLiveRef.current = false;
+      return;
+    }
+    if (hostStateNow === "starting" || hostStateNow === "running" || hostStateNow === "idle") {
+      hostWasLiveRef.current = true;
+      return;
+    }
+    if (hostWasLiveRef.current && (hostStateNow === "sleeping" || hostStateNow === "none")) {
+      hostWasLiveRef.current = false;
+      checkController.current?.abort();
+      checkController.current = null;
+      void check();
+    }
+  }, [mounted, hosts.supported, hosts.overview, hostStateNow, check]);
+
   const prevQueueRef = useRef<{ key: string; hadItem: boolean }>({ key: `${workspaceId}:${sessionId}`, hadItem: Boolean(queuedItem) });
   useEffect(() => {
     const key = `${workspaceId}:${sessionId}`;
@@ -545,24 +571,35 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     setBackgroundLaunchWaitPaused(workspaceId, sessionId, false);
   }, [workspaceId, sessionId]);
   const cancelWaitForSlot = useCallback(() => {
-    if (queuedItemRef.current) {
+    const serverQueuedItem = queuedItemRef.current;
+    if (serverQueuedItem || serverQueueModeRef.current) {
+      const localEntry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+      const restoredPrompt =
+        serverQueuedItem?.prompt ?? pendingPromptRef.current ?? localEntry?.prompt ?? null;
+      const deferToPendingEnqueue = hasPendingServerEnqueue(sessionId);
+      setWaitPaused(true);
+      setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
+      clearBackgroundLaunch(workspaceId, sessionId);
       setPendingPrompt(null);
-      void cancelSandboxQueue(sessionId).then(
-        async (res) => {
-          if (res.prompt) setColdDraft(res.prompt);
-          dispatch({ type: "clear_quota" });
-          await hostsRefreshRef.current();
-          void check();
-        },
-        () => {
-          void hostsRefreshRef.current();
-        },
-      );
+      if (restoredPrompt) setColdDraft(restoredPrompt);
+      dispatch({ type: "clear_quota" });
+      if (serverQueuedItem && !deferToPendingEnqueue) {
+        void cancelSandboxQueue(sessionId).then(
+          async (res) => {
+            if (res.prompt) setColdDraft(res.prompt);
+            await hostsRefreshRef.current();
+            void check();
+          },
+          () => {
+            void hostsRefreshRef.current();
+          },
+        );
+      }
       return;
     }
     setWaitPaused(true);
     setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
-  }, [workspaceId, sessionId, check]);
+  }, [workspaceId, sessionId, runtimeApi, check]);
   const hostsRefresh = hosts.refresh;
   useEffect(() => {
     if (!waitingForSlot || serverQueueMode) return;

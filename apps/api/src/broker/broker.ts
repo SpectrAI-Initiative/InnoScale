@@ -603,6 +603,7 @@ export class SandboxBroker {
           return;
         } catch (error) {
           if (error instanceof QuotaYieldAbortedError) throw error;
+          if (error instanceof SandboxNotFoundError) return;
           this.log.warn("automatic pause failed; falling back to forced release", {
             sandboxId: fresh.id,
             sessionId: fresh.sessionId,
@@ -610,11 +611,21 @@ export class SandboxBroker {
             ...context,
             message: error instanceof Error ? error.message : String(error),
           });
-          await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, true);
+          try {
+            await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, true);
+          } catch (releaseError) {
+            if (releaseError instanceof SandboxNotFoundError) return;
+            throw releaseError;
+          }
           return;
         }
       }
-      await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, false);
+      try {
+        await this.releaseInternal({ sandboxId: fresh.id, reason, force: true }, false);
+      } catch (releaseError) {
+        if (releaseError instanceof SandboxNotFoundError) return;
+        throw releaseError;
+      }
     })();
     this.reclaiming.set(record.id, work);
     try {

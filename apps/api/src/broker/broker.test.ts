@@ -157,6 +157,41 @@ describe("SandboxBroker.ensure", () => {
     expect((await broker.hostOf("s1"))?.id).toBe(s1.sandboxId);
   });
 
+  it("ignores victim SandboxNotFoundError during quota_yield when the victim is closed concurrently", async () => {
+    let releaseHookStarted!: () => void;
+    let resumeYieldHook!: () => void;
+    const hookEntered = new Promise<void>((res) => {
+      releaseHookStarted = res;
+    });
+    const gate = new Promise<void>((res) => {
+      resumeYieldHook = res;
+    });
+    const onBeforeRelease = vi.fn(async (_record: unknown, reason: string) => {
+      if (reason === "quota_yield") {
+        releaseHookStarted();
+        await gate;
+      }
+    });
+    const { broker, store, advance } = setup({}, { onBeforeRelease });
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    advance(1_000);
+    const s2 = await broker.ensure(req("u1", "s2"));
+
+    const p3 = broker.ensure(req("u1", "s3"));
+    await hookEntered;
+
+    // Victim s2 is deleted concurrently via session_closed while quota_yield is pausing it.
+    await expect(broker.release({ sessionId: "s2", reason: "session_closed" })).resolves.toMatchObject({
+      status: "terminated",
+    });
+    resumeYieldHook();
+
+    await expect(p3).resolves.toMatchObject({ reused: false, status: "bound" });
+    expect((await store.get(s2.sandboxId))?.status).toBe("terminated");
+    expect((await broker.hostOf("s3"))?.status).toBe("bound");
+  });
+
   it("falls back to forced release during quota yield when pause fails after checkpoint failure", async () => {
     const checkpoint = vi.fn(async () => {
       throw new SandboxProviderError("CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10");

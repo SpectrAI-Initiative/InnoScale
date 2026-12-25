@@ -49,14 +49,15 @@ export function HostOverviewProvider({
   const [lastRelease, setLastRelease] = useState<HostReleaseEvent | null>(null);
   const [stoppingSessionIds, setStoppingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const inflight = useRef<Promise<HostOverview | null> | null>(null);
+  const queuedRefresh = useRef<Promise<HostOverview | null> | null>(null);
   const supportedRef = useRef(true);
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
 
-  const refresh = useCallback(async () => {
+  const runRefresh = useCallback(async (): Promise<HostOverview | null> => {
     if (!supportedRef.current) return null;
-    if (inflight.current) return inflight.current;
     const startedAt = Date.now();
-    const run = (async () => {
+    let run!: Promise<HostOverview | null>;
+    run = (async () => {
       try {
         const next = await fetchOverview();
         setOverview(next);
@@ -70,12 +71,24 @@ export function HostOverviewProvider({
         }
         return null;
       } finally {
-        inflight.current = null;
+        if (inflight.current === run) inflight.current = null;
       }
     })();
     inflight.current = run;
     return run;
   }, [fetchOverview]);
+
+  const refresh = useCallback(async (): Promise<HostOverview | null> => {
+    if (!supportedRef.current) return null;
+    if (!inflight.current) return runRefresh();
+    if (!queuedRefresh.current) {
+      queuedRefresh.current = inflight.current.then(() => {
+        queuedRefresh.current = null;
+        return runRefresh();
+      });
+    }
+    return queuedRefresh.current;
+  }, [runRefresh]);
 
   const lively =
     (overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false) ||

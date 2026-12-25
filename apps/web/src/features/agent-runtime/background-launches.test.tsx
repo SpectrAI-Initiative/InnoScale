@@ -15,8 +15,11 @@ import { AgentRuntimeView } from "./agent-runtime-view";
 import {
   advanceQueuedLaunches,
   clearAllBackgroundLaunches,
+  clearBackgroundLaunch,
   getQueuePosition,
+  hasActiveBackgroundLaunches,
   hasHandingOffBackgroundLaunch,
+  hasPendingServerEnqueue,
   hasQueuedBackgroundLaunch,
   hasStartingBackgroundLaunch,
 } from "./background-launches";
@@ -729,5 +732,438 @@ describe("background cold-launch across session switching", () => {
     // Even when a slot is free in hostsList, advanceQueuedLaunches must NOT call continue locally when overview.queue is active.
     advanceQueuedLaunches({ limit: 2, activeCount: 1, hosts: hostsList, queue: queueItems }, Date.now());
     expect(continueFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes host overview ~350ms after cold /prompt kicks off even while a long turn stays open", async () => {
+    vi.useFakeTimers();
+    const pendingPrompt = deferred<Response>();
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes("/prompt")) return pendingPrompt.promise;
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => readyInfo(id, `oc_${id}`)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockResolvedValueOnce(readyInfo("ses-b", "oc_ses-b")),
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    const overviewCallsBefore = fetchOverview.mock.calls.length;
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "长任务首轮提问" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(hasActiveBackgroundLaunches()).toBe(true);
+
+    // After 350ms, overview refreshes even though POST /prompt is still pending!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(fetchOverview.mock.calls.length).toBeGreaterThan(overviewCallsBefore);
+
+    await act(async () => {
+      pendingPrompt.resolve(new Response(JSON.stringify({ id: "msg_1" }), { status: 200 }));
+      await Promise.resolve();
+    });
+  });
+
+  it("cancels an in-flight POST /api/sandbox/queue if the user clicks 取消排队 before enqueue settles", async () => {
+    vi.useFakeTimers();
+    const enqueueGate = deferred<Response>();
+    let queueItems: HostOverview["queue"] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/api/sandbox/queue") && init?.method === "POST") {
+        return enqueueGate.promise;
+      }
+      if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "DELETE") {
+        queueItems = [];
+        return new Response(JSON.stringify({ cancelled: true, prompt: "取消中草稿" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+    ];
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: hostsList.filter((h) => h.holdsSlot).length,
+      hosts: hostsList,
+      queue: queueItems,
+    }));
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal()),
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "取消中草稿" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(20);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    // POST /api/sandbox/queue is still pending while user clicks 取消排队.
+    expect(screen.getByRole("button", { name: "取消排队" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
+    expect(screen.getByTestId("cold-composer-input")).toHaveValue("取消中草稿");
+
+    // No premature 404 DELETE while POST is still in flight.
+    expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/") && i?.method === "DELETE")).toHaveLength(0);
+
+    // Once POST resolves, background-launches automatically cleans up with DELETE.
+    const createdItem = {
+      productSessionId: "ses-b",
+      workspaceId: "ws-1",
+      status: "queued" as const,
+      reason: "user_quota" as const,
+      prompt: "取消中草稿",
+      userPosition: 1,
+      userTotal: 1,
+      aheadCount: 0,
+      createdAt: "2026-12-24T10:00:00.000Z",
+    };
+    queueItems = [createdItem];
+    await act(async () => {
+      enqueueGate.resolve(
+        new Response(JSON.stringify({ created: true, item: createdItem }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/ses-b") && i?.method === "DELETE")).toHaveLength(1);
+    expect(queueItems).toEqual([]);
+  });
+
+  it("syncs follow-up prompts typed while POST /api/sandbox/queue is still in flight via PATCH mode=replace", async () => {
+    vi.useFakeTimers();
+    const enqueueGate = deferred<Response>();
+    let queueItems: HostOverview["queue"] = [];
+    const patchCalls: Array<{ prompt: string; mode?: string }> = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/api/sandbox/queue") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { prompt?: string };
+        return enqueueGate.promise.then((res) => {
+          queueItems = [
+            {
+              productSessionId: "ses-b",
+              workspaceId: "ws-1",
+              status: "queued",
+              reason: "user_quota",
+              prompt: body.prompt ?? null,
+              userPosition: 1,
+              userTotal: 1,
+              aheadCount: 0,
+              createdAt: "2026-12-24T10:00:00.000Z",
+            },
+          ];
+          return res;
+        });
+      }
+      if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { prompt: string; mode?: string };
+        patchCalls.push(body);
+        if (queueItems[0]) {
+          queueItems = [{ ...queueItems[0], prompt: body.prompt }];
+        }
+        return new Response(JSON.stringify({ item: queueItems[0] ?? null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+    ];
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: hostsList.filter((h) => h.holdsSlot).length,
+      hosts: hostsList,
+      queue: queueItems,
+    }));
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal()),
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "PART1" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(20);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    // While POST /api/sandbox/queue is still in flight, submit a follow-up prompt.
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "PART2" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    expect(fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith("/api/sandbox/queue") && i?.method === "POST")).toHaveLength(1);
+
+    await act(async () => {
+      enqueueGate.resolve(
+        new Response(
+          JSON.stringify({
+            created: true,
+            item: {
+              productSessionId: "ses-b",
+              workspaceId: "ws-1",
+              status: "queued",
+              reason: "user_quota",
+              prompt: "PART1",
+              userPosition: 1,
+              userTotal: 1,
+              aheadCount: 0,
+              createdAt: "2026-12-24T10:00:00.000Z",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    expect(patchCalls).toEqual([{ prompt: "PART1\nPART2", mode: "replace" }]);
+    expect(queueItems[0]?.prompt).toBe("PART1\nPART2");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("PART1 PART2");
+  });
+
+  it("syncs follow-up prompts typed while post-enqueue overview refresh is in flight via PATCH mode=replace", async () => {
+    vi.useFakeTimers();
+    let queueItems: HostOverview["queue"] = [];
+    const patchCalls: Array<{ prompt: string; mode?: string }> = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/api/sandbox/queue") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { prompt?: string };
+        const created = {
+          productSessionId: "ses-b",
+          workspaceId: "ws-1",
+          status: "queued" as const,
+          reason: "user_quota" as const,
+          prompt: body.prompt ?? null,
+          userPosition: 1,
+          userTotal: 1,
+          aheadCount: 0,
+          createdAt: "2026-12-24T10:00:00.000Z",
+        };
+        queueItems = [created];
+        return new Response(JSON.stringify({ created: true, item: created }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { prompt: string; mode?: string };
+        patchCalls.push(body);
+        if (queueItems[0]) {
+          queueItems = [{ ...queueItems[0], prompt: body.prompt }];
+        }
+        return new Response(JSON.stringify({ item: queueItems[0] ?? null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+    ];
+    let overviewCall = 0;
+    const postEnqueueOverviewGate = deferred<HostOverview>();
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => {
+      overviewCall += 1;
+      if (overviewCall === 2) {
+        return postEnqueueOverviewGate.promise;
+      }
+      return {
+        limit: 2,
+        activeCount: hostsList.filter((h) => h.holdsSlot).length,
+        hosts: hostsList,
+        queue: queueItems,
+      };
+    });
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal()),
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Prompt 1 hits 429 and POST /api/sandbox/queue resolves immediately; post-enqueue refresh (#2) is still pending.
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "PART1" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(overviewCall).toBe(2);
+
+    // While overview refresh #2 is still in flight, user submits follow-up PART2.
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "PART2" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    // Resolve overview refresh #2; finishServerEnqueue must notice PART2, PATCH mode=replace, and refresh again.
+    await act(async () => {
+      postEnqueueOverviewGate.resolve({
+        limit: 2,
+        activeCount: 1,
+        hosts: hostsList,
+        queue: queueItems,
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    expect(patchCalls).toEqual([{ prompt: "PART1\nPART2", mode: "replace" }]);
+    expect(queueItems[0]?.prompt).toBe("PART1\nPART2");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("PART1 PART2");
+  });
+
+  it("does not call DELETE /api/sandbox/queue when clearBackgroundLaunch runs without waitPaused (session deleted) while onHostChanged is in flight", async () => {
+    vi.useFakeTimers();
+    let queueItems: HostOverview["queue"] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/api/sandbox/queue") && init?.method === "POST") {
+        const created = {
+          productSessionId: "ses-b",
+          workspaceId: "ws-1",
+          status: "queued" as const,
+          reason: "user_quota" as const,
+          prompt: "准备被删掉的对话",
+          userPosition: 1,
+          userTotal: 1,
+          aheadCount: 0,
+          createdAt: "2026-12-24T10:00:00.000Z",
+        };
+        queueItems = [created];
+        return new Response(JSON.stringify({ created: true, item: created }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "DELETE") {
+        return new Response(JSON.stringify({ error: "Queued session not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+    ];
+    let overviewCall = 0;
+    const postEnqueueOverviewGate = deferred<HostOverview>();
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => {
+      overviewCall += 1;
+      if (overviewCall === 2) {
+        return postEnqueueOverviewGate.promise;
+      }
+      return {
+        limit: 2,
+        activeCount: hostsList.filter((h) => h.holdsSlot).length,
+        hosts: hostsList,
+        queue: queueItems,
+      };
+    });
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal()),
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "准备被删掉的对话" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(20);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(overviewCall).toBe(2);
+    expect(hasPendingServerEnqueue("ses-b")).toBe(true);
+
+    // Simulate closing/deleting the session via workspace-screen without setting waitPaused.
+    act(() => {
+      queueItems = [];
+      clearBackgroundLaunch("ws-1", "ses-b");
+    });
+
+    await act(async () => {
+      postEnqueueOverviewGate.resolve({
+        limit: 2,
+        activeCount: 1,
+        hosts: hostsList,
+        queue: queueItems,
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    expect(hasPendingServerEnqueue("ses-b")).toBe(false);
+    expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/ses-b") && i?.method === "DELETE")).toHaveLength(0);
   });
 });
