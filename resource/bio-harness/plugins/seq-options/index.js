@@ -68,7 +68,8 @@ const NON_MCQ_TASK_CUE =
   /(?:修改建议|改进方案|润色|改写|重写|翻译|译成|译为|校对|勘误|指出并修改|教学解析|命题陷阱|出题|改编|补(?:写)?单测|单元测试|代码实现|重构|简述|阐述|说明理由|解释原因|说明原因|分子机制|如何设计|实验设计|核查[^\n。！？!?]{0,24}?是否[^\n。！？!?]{0,16}?并|检查[^\n。！？!?]{0,24}?并给出|\b(?:rewrite|polish|translate|proofread|edit\s+accordingly|fix\s+(?:any\s+)?(?:factual\s+)?errors?|teaching\s+explanation|distractor|refactor|implement|write\s+(?:unit\s+)?tests?|suggest\s+improvements?|explain\s+(?:why|how|the\s+mechanism)|describe\s+how|propose\s+an?\s+experiment)\b)/i
 const SUBAGENT_SYS_RE = /\b(?:subagent\s+spawned\s+by\s+another\s+session|independent\s+scientific\s+reviewer\s+and\s+falsifier)\b/i
 const SYNTHETIC_USER_RE = /^\s*(?:\[(?:budget|harness|seq-options)\]|<conversation-checkpoint\b)/i
-const BUDGET_FINALIZE_OR_LOCK_RE = /\[budget\][^\n]*(?:FINALIZE|HARD LOCK|Tools are now removed|Output ONLY the final answer|No new tool calls|Stop calling tools|budget exhausted|Stop tool calls)/i
+const TRAILING_SYNTHETIC_LINES_RE = /(?:\r?\n\[(?:budget|harness|seq-options)\][^\n]*)+$/
+const BUDGET_FINALIZE_OR_LOCK_RE = /\[budget\][^\n]*(?:Time or model-call budget is running low|write your complete final answer|Tool calls are locked|FINALIZE|HARD LOCK|Tools are now removed|Output ONLY the final answer|No new tool calls|Stop calling tools|budget exhausted|Stop tool calls)/i
 
 const VERDICT_LINE = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}[ \t]*[:：][ \t]*(?:`|\*\*){0,2}(true|false|正确|错误|不正确|对|错|[tf](?![a-z]))(?:`|\*\*){0,2}(?:[ \t]*[|｜:：,，\-–—(（][ \t]*|[ \t]+|$)(.*)$/i
 const VERDICT_ATTEMPT = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}(?:[ \t]*[:：\-–—|｜]|[ \t]+(?:true|false|正确|错误|不正确|对|错|yes|no|supported|unsupported|valid|invalid|correct|incorrect|uncertain|maybe)\b)/i
@@ -99,7 +100,7 @@ export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
 
 const TAIL_INSTRUCTION_RE = /\r?\n\s*\r?\n(?=\s*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|请先给出|请给出|请严格|严格按照|注意[：:]|输出格式|返回格式|\{\s*"analysis"))/i
-const SINGLE_NL_TAIL_RE = /\r?\n(?=[ \t]*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|Note[：:]|Additional\s+context[：:]|附图在|请先分析|请给出|请用(?:中文|英文)作答|输出格式))/i
+const SINGLE_NL_TAIL_RE = /\r?\n(?=[ \t]*(?:\[(?:budget|harness|seq-options)\]|Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|Note[：:]|Additional\s+context[：:]|附图在|请先分析|请给出|请用(?:中文|英文)作答|输出格式))/i
 
 function msgTextOf(m) {
   if (!m || typeof m !== "object") return ""
@@ -144,7 +145,7 @@ export function findLastRealUserMessage(messages) {
   }
   if (idx < 0) return { idx: -1, text: "", key: null, userCount: 0 }
   const m = messages[idx]
-  const text = msgTextOf(m)
+  const text = msgTextOf(m).replace(TRAILING_SYNTHETIC_LINES_RE, "")
   const key = (typeof m.id === "string" && m.id) ? `id:${m.id}` : `txt:${text}`
   return { idx, text, key, userCount }
 }
@@ -932,6 +933,7 @@ function createSequentialEngine({
     get failed() { return failed },
     set failed(v) { failed = v },
     incCalls() { calls += 1; ctxAt = Date.now(); measured = false; return calls },
+    addExternalCall() { calls += 1; return calls },
     markLatency,
     getEstReqS,
     remainingMs,
@@ -1081,6 +1083,7 @@ export default {
         const isVerifierEv = (ev) => Boolean(ev && ev.agent && String(ev.agent).toLowerCase() === "verifier")
         const isPrimaryAgentEv = (ev) => Boolean(ev && ev.agent && /^(?:bioresearch|bioeval)$/i.test(String(ev.agent)))
         const safeReadVerdictRaw = () => { try { return readFileSync(verdictPath, "utf8") } catch { return "" } }
+        const hasExplicitDeadline = pos(opt.deadlineUnix ?? env.BIOAGENT_DEADLINE_UNIX, 0) > 0
         const makeSessionRec = (sid) => ({
           active: false,
           retired: false,
@@ -1091,7 +1094,7 @@ export default {
           mcqUserCount: 0,
           lastScannedMsgKey: null,
           sessionCalls: 0,
-          sessionStartMs: Date.now(),
+          sessionStartMs: hasExplicitDeadline ? startMs : Date.now(),
           engine: null,
           mcq: null,
           subagentInFlight: 0,
@@ -1201,6 +1204,7 @@ export default {
             rec.sessionCalls += 1
             if (!rec.active || !rec.engine || rec.retired) return
             const eng = rec.engine
+            eng.addExternalCall()
             if (!eng.allShown) {
               // Mask unrevealed options and unblinded ask before compaction summarizer reads history.
               if (Array.isArray(ev.messages)) {
@@ -1269,7 +1273,17 @@ export default {
         try {
           await ctx.session.hook("context", (ev) => {
             if (!ev || !Array.isArray(ev.messages)) return
-            if (isNonPrimaryConv(ev, false)) { seenSubagent = true; return }
+            if (isNonPrimaryConv(ev, false)) {
+              seenSubagent = true
+              const cSid = sidOf(ev)
+              const pSid = parentSidOf(ev) || parentOfChild.get(cSid) || findInFlightParent()?.sid || null
+              const prec = pSid ? sessions.get(pSid) : null
+              if (prec) {
+                prec.sessionCalls += 1
+                if (prec.active && !prec.retired && prec.engine) prec.engine.addExternalCall()
+              }
+              return
+            }
 
             const sid = sidOf(ev)
             let rec = sessions.get(sid)
@@ -1279,6 +1293,13 @@ export default {
             }
             // Primary session back in context => any prior synchronous subagent call has completed or aborted.
             if (rec.subagentInFlight > 0) rec.subagentInFlight = 0
+
+            // Check budget-guard FINALIZE/HARD LOCK BEFORE swapUserMessageAt can strip appended text from user msg.
+            const toolsStripped = Boolean(
+              ev.tools && typeof ev.tools === "object" &&
+              (Array.isArray(ev.tools) ? ev.tools.length === 0 : Object.keys(ev.tools).length === 0)
+            )
+            const budgetSyncNeeded = toolsStripped || hasBudgetFinalizeOrLock(ev.messages)
 
             const lastReal = findLastRealUserMessage(ev.messages)
             const isSameMcqTurn = (key) => Boolean(key && (key === rec.mcqMsgKey || key === rec.mcqMaskedKey))
@@ -1374,11 +1395,6 @@ export default {
                     log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; turn=${rec.mcqUserCount}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; verifyMax=${convVerifyMaxCalls}; edits=${edits}`)
                   }
                 }
-                const toolsStripped = Boolean(
-                  ev.tools && typeof ev.tools === "object" &&
-                  (Array.isArray(ev.tools) ? ev.tools.length === 0 : Object.keys(ev.tools).length === 0)
-                )
-                const budgetSyncNeeded = toolsStripped || hasBudgetFinalizeOrLock(ev.messages)
                 if (!eng.allShown && (eng.shouldPressureReveal() || budgetSyncNeeded)) {
                   eng.forcePressureReveal(budgetSyncNeeded ? "budget-sync" : null)
                 }

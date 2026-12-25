@@ -1,0 +1,66 @@
+# innoscale-opencode-runtime:v2.4.3-bio25
+#
+# Built directly on top of v2.4.3-bio21 (preserving 100% of bio21's clean skill
+# library, probe_scp, search relay-credential header auth, and undeclared-count
+# detector/switch) with all conversation-mode sequential review features PLUS
+# Round-1, Round-2, and Round-3 real multi-plugin (`budget-guard` x `seq-options`)
+# hardening fixes:
+#   * Round-3 P0: Match real `budget-guard` `FINALIZE_NOTICE` (`Time or model-call
+#     budget is running low` / `write your complete final answer`) and `LOCK_NOTICE`
+#     (`Tool calls are locked`) + honor explicit `BIOAGENT_DEADLINE_UNIX`.
+#   * Round-3 P1 #1: Stop `SINGLE_NL_TAIL_RE` before `\n[budget]`/`[harness]`, strip
+#     trailing injected `[budget]` lines in `findLastRealUserMessage()` so `mcq.block`
+#     and `mcqMsgKey` stay invariant to in-place `budget-guard` appends, and check
+#     `hasBudgetFinalizeOrLock()` BEFORE `swapUserMessageAt` mutates `ev.messages`.
+#   * Round-3 P1 #2: Charge child `verifier` & `compaction` calls to parent
+#     `rec.sessionCalls` and `eng.addExternalCall()` so `[verify-ready]` and
+#     `revealAllAt` stay 100% synchronized with `budget-guard`'s episode counter.
+#
+# Build from repository root:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio25 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio25 \
+#     .
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21
+ARG BIO_TAG=v2.4.3-bio25
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+COPY --chown=root:root --chmod=0644 resource/bio-harness/plugins/seq-options/index.js /opt/innoscale/bio-harness/plugins/seq-options/index.js
+COPY --chown=root:root --chmod=0644 resource/bio-harness/harness-config.json /opt/innoscale/bio-harness/harness-config.json
+COPY --chown=root:root --chmod=0600 resource/bio-harness/tests/test_plugins.mjs /opt/innoscale/bio-harness/tests/test_plugins.mjs
+
+# Re-verify every bio21 invariant plus bio25's conversationSeqOptions & multi-plugin sync invariants.
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    grep -q "extractConversationMCQ" "$seq"; \
+    grep -q "NATURAL_MCQ_CUE" "$seq"; \
+    grep -q "NON_MCQ_TASK_CUE" "$seq"; \
+    grep -q "SYNTHETIC_USER_RE" "$seq"; \
+    grep -q "TRAILING_SYNTHETIC_LINES_RE" "$seq"; \
+    grep -q "Time or model-call budget is running low" "$seq"; \
+    grep -q "addExternalCall" "$seq"; \
+    grep -q "hasBudgetFinalizeOrLock" "$seq"; \
+    grep -q "renderPostCompactionState" "$seq"; \
+    grep -q "BIOAGENT_CONV_SEQ_OPTIONS" "$seq"; \
+    [ "$(stat -c '%a' /opt/innoscale/bio-harness/tests/test_plugins.mjs)" = "600" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.conversationSeqOptions' /opt/innoscale/bio-harness/harness-config.json)" = "true" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF,conversation-seq-options,conv-seq-hardened,budget-compaction-sync,dual-plugin-sync"

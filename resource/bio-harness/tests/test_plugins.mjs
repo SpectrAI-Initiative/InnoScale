@@ -886,6 +886,78 @@ async function testConversationSeqOptions() {
     assert.ok(!getResultText(rC2Ls).includes("Next option (B"),
       "P1-4: Concurrent S_C2 running `ls` MUST NOT auto-advance from S_C1's option_verdicts.md"); checks++
 
+    // Round-3 real dual-plugin (budget-guard -> seq-options) sync checks using real FINALIZE_NOTICE / LOCK_NOTICE
+    const bgMod = await import("../plugins/budget-guard/index.js")
+    assert.ok(bgMod.FINALIZE_NOTICE && bgMod.LOCK_NOTICE, "budget-guard MUST export FINALIZE_NOTICE & LOCK_NOTICE"); checks++
+    // M0: Real FINALIZE_NOTICE in tool result triggers immediate budget-sync reveal (never blind finalization)
+    const evFinReal = {
+      sessionID: "S_FIN_REAL",
+      messages: [
+        { id: "m_fin_real", role: "user", content: natEn },
+        toolTurn(`ok\n\n${bgMod.FINALIZE_NOTICE}`),
+      ],
+    }
+    ctx.hooks.session.context(evFinReal)
+    const finRealTxt = JSON.stringify(evFinReal.messages)
+    assert.ok(finRealTxt.includes("All options:") && finRealTxt.includes("Protein localizes to mitochondria"),
+      "Round-3 P0: real budget-guard FINALIZE_NOTICE MUST immediately trigger budget-sync reveal"); checks++
+
+    // M2c: Turn-2+ user message with in-place appended `\n[budget] FINALIZE_NOTICE` MUST NOT swallow notice into Option D
+    //      and MUST NOT re-arm or leak raw on Call+1!
+    const evT2Fin = {
+      sessionID: "S_T2_FIN",
+      messages: [
+        { id: "m_t2f_1", role: "user", content: "Warmup turn 1" },
+        { role: "assistant", content: "Warmup done" },
+        { role: "user", content: `${natEn}\n${bgMod.FINALIZE_NOTICE}` },
+      ],
+    }
+    ctx.hooks.session.context(evT2Fin)
+    const t2FinTxt = JSON.stringify(evT2Fin.messages)
+    assert.ok(t2FinTxt.includes("All options:") && t2FinTxt.includes("selection instruction is now shown"),
+      "Round-3 P1 #1: Turn-2 MCQ with in-place appended FINALIZE_NOTICE MUST reveal immediately without erasing notice"); checks++
+    // Next call with clean un-appended Turn-2 message MUST NOT re-arm or leak raw while blinding ask
+    const evT2FinNext = {
+      sessionID: "S_T2_FIN",
+      messages: [
+        { id: "m_t2f_1", role: "user", content: "Warmup turn 1" },
+        { role: "assistant", content: "Warmup done" },
+        { role: "user", content: natEn },
+        toolTurn("echo check"),
+      ],
+    }
+    ctx.hooks.session.context(evT2FinNext)
+    assert.ok(evT2FinNext.messages[2].content.includes("Options shown so far (1 of 4)") && JSON.stringify(evT2FinNext.messages).includes("All options:"),
+      "Round-3 P1 #1: Next call after in-place FINALIZE_NOTICE MUST preserve mcqMsgKey & keep reveal consistent"); checks++
+
+    // M10: Child verifier calls charged to parent sessionCalls so [verify-ready] stays synced with budget-guard
+    const ctxSync = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, conversationSeqOptions: true, revealAllAt: 0.99 }, dir)
+    await seqOptions.setup(ctxSync)
+    for (let i = 0; i < 30; i++) {
+      ctxSync.hooks.session.context({ sessionID: "S_SYNC", messages: [{ id: "m_sy1", role: "user", content: "Warmup research turn 1." }] })
+    }
+    ctxSync.hooks.tool["execute.before"]({ sessionID: "S_SYNC", tool: "subagent" })
+    for (let i = 0; i < 14; i++) {
+      ctxSync.hooks.session.context({ sessionID: "V_SYNC", agent: "verifier", messages: [{ role: "user", content: "audit turn 1" }] })
+    }
+    ctxSync.hooks.tool["execute.after"]({ sessionID: "S_SYNC", tool: "subagent", result: { content: "done" } })
+    for (let i = 0; i < 6; i++) {
+      ctxSync.hooks.session.context({
+        sessionID: "S_SYNC",
+        messages: [
+          { id: "m_sy1", role: "user", content: "Warmup research turn 1." },
+          { role: "assistant", content: "Done." },
+          { id: "m_sy2", role: "user", content: natEn },
+        ],
+      })
+    }
+    writeFileSync(join(dir, "option_verdicts.md"), "A: true | ok evidence 1\nB: false | ok evidence 2\nC: false | ok evidence 3\nD: false | ok evidence 4\n")
+    for (let i = 0; i < 3; i++) ctxSync.hooks.tool["execute.after"]({ sessionID: "S_SYNC", tool: "write", result: { content: "ok" } })
+    const rSync = { sessionID: "S_SYNC", tool: "write", result: { content: "ok" } }
+    ctxSync.hooks.tool["execute.after"](rSync)
+    assert.ok(getResultText(rSync).includes("All 4 options are shown") && !getResultText(rSync).includes(VERIFY_READY_TAG),
+      "Round-3 P1 #2: Parent charged with 14 verifier calls (30+14+1+6=51 > 49) MUST suppress [verify-ready] to match budget-guard"); checks++
+
     // P2 #1: Conversation-mode verifyReadyMaxCalls capped at 49 (aligned with budget-guard +1 title call -> deny@51)
     const ctx50 = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, conversationSeqOptions: true, revealAllAt: 0.99 }, dir)
     await seqOptions.setup(ctx50)
@@ -939,7 +1011,7 @@ const suites = [
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
   ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
-  ["Suite 9: bio24 native conversation-mode sequential review (conversationSeqOptions + P0/P1/P2)", testConversationSeqOptions],
+  ["Suite 9: bio25 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3)", testConversationSeqOptions],
 ]
 
 let failed = 0
