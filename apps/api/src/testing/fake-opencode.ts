@@ -9,6 +9,16 @@ export interface FakeSession {
   messages?: unknown[];
   /** Answers the session as idle with some tokens, the way the Gateway's settlement reads a finished turn. */
   settled?: boolean;
+  /** Epoch ms of the last idle (turn end); set by a prompt. */
+  idle?: number;
+  /** When true, GET /api/session/active lists this session as running. */
+  running?: boolean;
+  /** When true, GET /api/session/:id omits `tokens` (simulates a brand-new session). */
+  omitTokens?: boolean;
+  /** Optional cumulative token counters returned by GET /api/session/:id. */
+  tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } };
+  /** When true, POST /prompt does not auto-set idle immediately. */
+  manualIdle?: boolean;
 }
 
 /** One request as the fake runtime received it. */
@@ -41,6 +51,9 @@ export interface FakeOpenCode {
   refuseImports: number;
   /** Message-list reads left to answer with a 500. */
   refuseMessageLists: number;
+  readonly instructions: Map<string, Record<string, string>>;
+  /** Optional request hook for simulating errors/auth failures/dropped connections; cleared by reset(). */
+  intercept?: (request: FakeRequest, response: http.ServerResponse) => boolean;
   /** Puts the sessions and the stock of new ids back to a given state. */
   reset(state: Pick<FakeOpenCodeOptions, "sessions" | "nextIds">): void;
   /** Sends one event to every connected `/api/event` stream. */
@@ -68,6 +81,7 @@ const FILE = Buffer.from(Array.from({ length: 1024 }, (_, index) => index % 251)
 export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<FakeOpenCode> {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = options.sessions ? options.sessions.map((s) => ({ ...s })) : [];
+  const instructions = new Map<string, Record<string, string>>();
   const pendingIds = [...(options.nextIds ?? [])];
   let refusedImports = 0;
   let refusedLists = 0;
@@ -110,7 +124,10 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       ? (JSON.parse(request.body.toString("utf8")) as Record<string, unknown>)
       : {};
 
+  let activeIntercept: FakeOpenCode["intercept"];
+
   function route(url: URL, request: FakeRequest, response: http.ServerResponse) {
+    if (activeIntercept?.(request, response)) return;
     const { path, method } = request;
 
     if (path === "/api/echo") {
@@ -199,40 +216,53 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       json(response, 200, { data: sessions.map((session) => ({ id: session.id })) });
       return;
     }
+    if (method === "GET" && path === "/api/session/active") {
+      const data: Record<string, { type: "running" }> = {};
+      for (const item of sessions) {
+        if (item.running) data[item.id] = { type: "running" };
+      }
+      json(response, 200, { data });
+      return;
+    }
 
     const session = /^\/api\/session\/([^/]+)(\/.*)?$/.exec(path);
     if (session) {
       const current = sessions.find((item) => item.id === session[1]);
       const rest = session[2] ?? "";
       if (current && method === "GET" && rest === "") {
+        const tokens = current.tokens
+          ? {
+              input: current.tokens.input ?? 0,
+              output: current.tokens.output ?? 0,
+              reasoning: current.tokens.reasoning ?? 0,
+              cache: {
+                read: current.tokens.cache?.read ?? 0,
+                write: current.tokens.cache?.write ?? 0,
+              },
+            }
+          : { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
         json(response, 200, {
           data: {
             id: current.id,
             parentID: current.parentID,
             location: { directory: current.directory },
-            ...(current.settled
-              ? { tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } }, time: { idle: Date.now() + 60_000 } }
-              : {}),
+            ...(current.omitTokens ? {} : { tokens }),
+            time: { idle: current.idle ?? 0 },
           },
         });
         return;
       }
       if (current && method === "POST" && rest === "/prompt") {
-        json(response, 200, { data: {} });
+        // The fake answers at once and is idle right after, like a one-step turn,
+        // unless `manualIdle` keeps the turn active across background polls.
+        if (!current.manualIdle) current.idle = Date.now() + 1;
+        json(response, 200, { data: { id: `msg_${current.id}` } });
         return;
       }
+      // A command turn: answered at once and not billed, like the real runtime.
       if (current && method === "POST" && rest === "/command") {
+        if (!current.manualIdle) current.idle = Date.now() + 1;
         json(response, 200, { data: {} });
-        return;
-      }
-      if (current && method === "GET" && rest === "/message") {
-        if (refusedLists > 0) {
-          refusedLists -= 1;
-          response.writeHead(500);
-          response.end();
-          return;
-        }
-        json(response, 200, { data: current.messages ?? [] });
         return;
       }
       if (current && method === "PATCH" && rest === "") {
@@ -265,6 +295,32 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       }
       json(response, 404, { _tag: "Session.NotFoundError" });
       return;
+    }
+    const expInstructions = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries(?:\/([^/]+))?$/.exec(path);
+    if (expInstructions) {
+      const targetSession = sessions.find((item) => item.id === expInstructions[1]);
+      if (!targetSession) {
+        json(response, 404, { _tag: "Session.NotFoundError" });
+        return;
+      }
+      const entryKey = expInstructions[2];
+      if (method === "PUT" && entryKey) {
+        const body = bodyOf(request);
+        const value = typeof body.value === "string" ? body.value : "";
+        const map = instructions.get(targetSession.id) ?? {};
+        map[decodeURIComponent(entryKey)] = value;
+        instructions.set(targetSession.id, map);
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      if (method === "GET" && !entryKey) {
+        const map = instructions.get(targetSession.id) ?? {};
+        json(response, 200, {
+          data: Object.entries(map).map(([key, value]) => ({ key, value })),
+        });
+        return;
+      }
     }
     if (method === "POST" && path === "/api/experimental/session/import") {
       const info = bodyOf(request).info as { id: string } | undefined;
@@ -304,7 +360,16 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     set refuseMessageLists(count: number) {
       refusedLists = count;
     },
+    instructions,
+    get intercept() {
+      return activeIntercept;
+    },
+    set intercept(hook) {
+      activeIntercept = hook;
+    },
     reset(state) {
+      activeIntercept = undefined;
+      instructions.clear();
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
       refusedImports = 0;

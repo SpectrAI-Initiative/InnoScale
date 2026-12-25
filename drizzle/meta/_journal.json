@@ -99,6 +99,20 @@
       "when": 1797000000000,
       "tag": "0013_control_plane",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "5",
+      "when": 1797100000000,
+      "tag": "0014_sandbox_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "5",
+      "when": 1797200000000,
+      "tag": "0015_agent_sessions",
+      "breakpoints": true
     }
   ]
 }

@@ -148,4 +148,21 @@ describe("closeProductSession", () => {
     ).resolves.toBeNull();
     expect(sessions.rows.has("ses_drop")).toBe(false);
   });
+
+  it("cancels any active queue item for the closed session before releasing", async () => {
+    const sessions = store();
+    const cancelBySession = vi.fn(async () => true);
+    const release = vi.fn(async () => ({ status: "terminated" }));
+    await expect(
+      closeProductSession({
+        userId: "alice",
+        sessionId: "ses_drop",
+        broker: { release },
+        runtimeSessions: sessions,
+        queueStore: { cancelBySession },
+      }),
+    ).resolves.toBeNull();
+    expect(cancelBySession).toHaveBeenCalledWith("ses_drop");
+    expect(release).toHaveBeenCalled();
+  });
 });

@@ -24,5 +24,5 @@ export function WorkspacePage() {
     );
   }
 
-  return <WorkspaceScreen workspace={workspace} workspaceRoots={roots} />;
+  return <WorkspaceScreen key={workspace.id} workspace={workspace} workspaceRoots={roots} />;
 }

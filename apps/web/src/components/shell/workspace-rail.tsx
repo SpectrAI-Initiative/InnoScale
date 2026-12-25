@@ -13,12 +13,18 @@ import { isCompletedSessionStatus } from "@/lib/deep-research/session-status";
 import { useAuthUser } from "@/lib/hooks/use-auth";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import type { Workspace } from "@/types";
+import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
+import { HostDot } from "@/features/agent-runtime/host-capsule";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
 interface WorkspaceRailProps {
   workspaces: Workspace[];
   current: Workspace;
   sessions: AgentSession[];
+  sessionsHydrated?: boolean;
+  creatingSession?: boolean;
+  /** Host state of each conversation (运行中 / 排队中 / 待命中 / 已休眠 …), when the control plane has a broker. */
+  hostStateOf?: (sessionId: string) => DisplayHostState;
   activeSessionId: string;
   researchSessions: DeepResearchSession[];
   activeResearchId: string | null;
@@ -45,7 +51,7 @@ interface WorkspaceRailProps {
 
 export function WorkspaceRail({
   workspaces, current,
-  sessions, activeSessionId, researchSessions, activeResearchId,
+  sessions, sessionsHydrated = true, creatingSession = false, hostStateOf, activeSessionId, researchSessions, activeResearchId,
   researchActive, menuOpen, onToggleMenu, onCloseMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace,
   onSelectSession, onRenameSession, onDeleteSession, onCreateSession, onSelectResearch,
   onCreateResearch, onRenameResearch, onDeleteResearch, onOpenSettings, settingsActive,
@@ -257,7 +263,7 @@ export function WorkspaceRail({
             <div className="rail-section">
               <div className="rail-section-hd">
                 <span className="rail-section-title"><MessagesSquare />Agent</span>
-                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" onClick={onCreateSession}>
+                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" disabled={!sessionsHydrated || creatingSession} onClick={onCreateSession}>
                   <Plus />
                 </button>
               </div>
@@ -270,6 +276,7 @@ export function WorkspaceRail({
                       onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}>
                       <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
                       <span className="p21-tn">{session.name}</span>
+                      {hostStateOf && <HostDot state={hostStateOf(session.id)} className="rail-host-dot" />}
                       <button type="button" className="p21-more" data-act="menu" data-tip="更多"
                         onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
                         aria-label="任务更多操作">

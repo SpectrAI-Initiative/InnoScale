@@ -2,9 +2,10 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
+import * as ledger from "@/lib/billing/ledger";
 import { buildApp, type AppOptions } from "../app";
-import { SandboxProviderError, SandboxQuotaExceededError } from "../broker/errors";
 import type { AppDeps } from "../deps";
+import { SandboxPausedError, SandboxProviderError, SandboxQuotaExceededError, SandboxStoppedError } from "../broker/errors";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
@@ -223,6 +224,63 @@ describe("gateway", () => {
       expect(capped.json()).toMatchObject({ code: "sandbox_quota_exceeded" });
     });
 
+    it("answers 409 sandbox_paused / 410 sandbox_stopped and never wakes a host itself", async () => {
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxPausedError();
+      };
+      const asleep = await via("GET", "/api/session/ses_live/message");
+      expect(asleep.statusCode).toBe(409);
+      expect(asleep.json()).toMatchObject({ code: "sandbox_paused" });
+
+      memory.deps.runtimeFor = async () => {
+        throw new SandboxStoppedError();
+      };
+      const gone = await via("GET", "/api/session/ses_live/message");
+      expect(gone.statusCode).toBe(410);
+      expect(gone.json()).toMatchObject({ code: "sandbox_stopped" });
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it("marks the host running for a prompt turn and idle again once the turn settles", async () => {
+      const events: string[] = [];
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "hi" }),
+        });
+        expect(response.statusCode).toBe(200);
+        expect(events[0]).toBe(`start:${PRODUCT}`);
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end");
+        expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("ends the turn at once when the runtime refuses the prompt", async () => {
+      const events: string[] = [];
+      memory.deps.onTurnStart = async () => {
+        events.push("start");
+      };
+      memory.deps.onTurnEnd = async () => {
+        events.push("end");
+      };
+      await memory.runtimeSessions.updateSessionIds(binding().id, () => ["ses_live", "ses_gone"]);
+      const response = await via("POST", "/api/session/ses_gone/prompt", { body: "{}" });
+      expect(response.statusCode).toBe(404);
+      expect(events).toEqual(["start", "end"]);
+    });
+
     it("keeps the runtime session of the path to the binding", async () => {
       const own = await via("GET", "/api/session/ses_live");
       const foreign = await via("GET", "/api/session/ses_foreign/message");
@@ -318,6 +376,73 @@ describe("gateway", () => {
       expect(cached.statusCode).toBe(304);
     });
 
+    it.each([404, 502])("rechecks a bound history read returning HTTP %i during host replacement", async (status) => {
+      let paused = false;
+      memory.deps.runtimeFor = async () => {
+        if (paused) throw new SandboxPausedError();
+        return memory.deps.runtime;
+      };
+      const headers = { "x-innoscale-history-fallback": "l1" };
+      const path = "/api/session/ses_live/message";
+      let yieldDuringRead = false;
+      fake.intercept = (req, res) => {
+        if (req.path !== path) return false;
+        paused = yieldDuringRead;
+        res.writeHead(status, { "content-type": "text/plain" });
+        res.end("upstream failure");
+        return true;
+      };
+
+      const live = await via("GET", path, { headers });
+      expect(live.statusCode).toBe(status);
+      expect(live.body).toBe("upstream failure");
+      yieldDuringRead = true;
+      const archived = await via("GET", path, { headers });
+      expect(archived.statusCode).toBe(204);
+      expect(archived.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect(archived.headers["cache-control"]).toBe("no-store");
+      paused = false;
+      expect((await via("GET", path)).statusCode).toBe(status);
+      expect((await via("GET", path, { headers, as: bob })).statusCode).toBe(404);
+    });
+
+    it("does not probe a replacement sandbox for an in-flight old transcript", async () => {
+      const runtimeFor = vi.fn(async () => memory.deps.runtime);
+      memory.deps.runtimeFor = runtimeFor;
+      const path = "/api/session/ses_live/message";
+      fake.intercept = (req, res) => {
+        if (req.path !== path) return false;
+        memory.runtimeSessions.rows.set(PRODUCT, {
+          ...binding(), sandboxId: "replacement", opencodeSessionIds: ["ses_new"],
+        });
+        res.writeHead(404);
+        res.end();
+        return true;
+      };
+      const result = await via("GET", path, { headers: { "x-innoscale-history-fallback": "l1" } });
+      expect(result.statusCode).toBe(204);
+      expect(result.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect(runtimeFor).toHaveBeenCalledTimes(1);
+      expect(fake.requests).toHaveLength(1);
+    });
+
+    it("signals a cold read only to an opted-in reader after the broker confirms host loss", async () => {
+      let stopped = false;
+      memory.deps.runtimeFor = async () => {
+        if (stopped) throw new SandboxStoppedError();
+        return { ...memory.deps.runtime, baseUrl: "http://127.0.0.1:1" };
+      };
+      memory.deps.onRuntimeUnreachable = async () => { stopped = true; };
+      const path = "/api/session/ses_live/message";
+      const headers = { "x-innoscale-history-fallback": "l1" };
+      const lost = await via("GET", path, { headers });
+      expect(lost.statusCode).toBe(204);
+      expect(lost.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect((await via("GET", path)).statusCode).toBe(410);
+      expect((await via("GET", "/api/session/ses_other/message", { headers })).statusCode).toBe(410);
+      expect((await via("GET", path, { headers, as: bob })).statusCode).toBe(404);
+    });
+
     it("answers 502 when the runtime cannot be reached", async () => {
       memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
 
@@ -354,8 +479,8 @@ describe("gateway", () => {
     it("marks the sandbox busy once the runtime accepts a prompt, and settled once the turn is over", async () => {
       const started = vi.fn(async () => undefined);
       const ended = vi.fn(async () => undefined);
-      memory.deps.onTurnStarted = started;
-      memory.deps.onTurnEnded = ended;
+      memory.deps.onTurnStart = started;
+      memory.deps.onTurnEnd = ended;
 
       // A prompt the runtime refuses starts nothing.
       const refused = await via("POST", "/api/session/ses_gone/prompt", { body: JSON.stringify({ text: "hi" }) });
@@ -419,17 +544,17 @@ describe("gateway", () => {
     it("marks the sandbox busy for a command turn as well, without billing it", async () => {
       const started = vi.fn(async () => undefined);
       const ended = vi.fn(async () => undefined);
-      memory.deps.onTurnStarted = started;
-      memory.deps.onTurnEnded = ended;
+      memory.deps.onTurnStart = started;
+      memory.deps.onTurnEnd = ended;
       fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
 
       const accepted = await via("POST", "/api/session/ses_live/command", { body: JSON.stringify({ command: "compact" }) });
 
       expect(accepted.statusCode).toBe(200);
       expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
-      // No settle task follows a command; maintenance makes the sandbox idle again.
+      // No billing follows a command, but its turn still ends: the ref count must balance.
       await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(ended).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT }));
     });
   });
 
@@ -610,6 +735,439 @@ describe("gateway", () => {
 
         await until(() => last().aborted, "the runtime request to be dropped");
       });
+    });
+
+    it("ends an SSE stream cleanly instead of resetting chunked encoding when upstream drops early", async () => {
+      fake.intercept = (request, response) => {
+        if (request.path !== "/api/event") return false;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write('data: {"type":"server.connected"}\n\n');
+        setTimeout(() => response.socket?.destroy(), 20);
+        return true;
+      };
+      await listening(async (baseUrl) => {
+        const response = await open(baseUrl, "/api/event");
+        let data = "";
+        let errored = false;
+        await new Promise<void>((resolve) => {
+          response.on("data", (chunk: Buffer) => {
+            data += chunk.toString("utf8");
+          });
+          response.on("error", () => {
+            errored = true;
+            resolve();
+          });
+          response.on("end", resolve);
+        });
+        expect(errored).toBe(false);
+        expect(response.complete).toBe(true);
+        expect(data).toBe('data: {"type":"server.connected"}\n\n');
+      });
+    });
+  });
+
+  describe("turn settlement and host lifecycle", () => {
+    it("closes a completed turn at the next prompt's baseline before the stable polls finish", async () => {
+      const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.idle = 1;
+      session.tokens = { input: 10 };
+      const app = await buildApp({ ...options, gatewaySettlePollMs: 50 });
+      const prompt = () => app.inject({
+        method: "POST",
+        url: `${GATEWAY}/api/session/ses_live/prompt`,
+        headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+        payload: JSON.stringify({ text: "continue" }),
+      });
+      try {
+        expect((await prompt()).statusCode).toBe(200);
+        session.tokens = { input: 70 };
+        session.idle = 2;
+        expect((await prompt()).statusCode).toBe(200);
+        session.tokens = { input: 170 };
+        session.idle = 3;
+        await until(() => settle.mock.calls.length >= 2, "both individual settlements");
+        expect(settle.mock.calls.map(([, key, usage]) => [key, usage.tokens])).toEqual([
+          ["gateway-turn:ses_live:70", 60],
+          ["gateway-turn:ses_live:170", 100],
+        ]);
+      } finally {
+        settle.mockRestore();
+        await app.close();
+      }
+    });
+
+    it("keeps the host running while /api/session/active reports running even if idle timestamp already exceeds startedAt", async () => {
+      const events: string[] = [];
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.running = true;
+      session.idle = Date.now() + 60_000;
+
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "long tool task" }),
+        });
+        expect(response.statusCode).toBe(200);
+
+        await until(
+          () => fake.requests.filter((r) => r.path === "/api/session/active").length >= 5,
+          "multiple active polls while running",
+        );
+        expect(events).toEqual([`start:${PRODUCT}`]);
+        expect(unreachable).not.toHaveBeenCalled();
+
+        session.running = false;
+        session.idle = Date.now() + 120_000;
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end after active stops running");
+        expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+        expect(unreachable).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("waits patiently when session tokens are omitted (not_ready) without triggering onRuntimeUnreachable", async () => {
+      const events: string[] = [];
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.omitTokens = true;
+      session.running = true;
+
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "new session thinking" }),
+        });
+        expect(response.statusCode).toBe(200);
+
+        // Exceed old SETTLE_MAX_NULL_POLLS=5 without tokens present.
+        await until(
+          () => fake.requests.filter((r) => r.method === "GET" && r.path === "/api/session/ses_live").length >= 8,
+          "more than 5 not_ready polls",
+        );
+        expect(events).toEqual([`start:${PRODUCT}`]);
+        expect(unreachable).not.toHaveBeenCalled();
+
+        session.omitTokens = false;
+        session.running = false;
+        session.idle = Date.now() + 1;
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end once tokens and idle arrive");
+        expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+        expect(unreachable).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("refreshes expiring runtime access headers on 401 during settlement instead of dropping the sandbox", async () => {
+      const events: string[] = [];
+      const unreachable = vi.fn(async () => undefined);
+      let currentToken = "initial-token";
+      let promptAccepted = false;
+      memory.deps.runtimeFor = async () => ({
+        ...memory.deps.runtime,
+        extraHeaders: { "x-access-token": currentToken },
+      });
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.running = true;
+
+      let rejectedStale = 0;
+      fake.intercept = (request, response) => {
+        if (
+          promptAccepted &&
+          (request.path === "/api/session/ses_live" || request.path === "/api/session/active") &&
+          request.headers["x-access-token"] === "initial-token"
+        ) {
+          rejectedStale += 1;
+          currentToken = "fresh-token";
+          response.writeHead(401, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "token expired" }));
+          return true;
+        }
+        return false;
+      };
+
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "refresh token mid-turn" }),
+        });
+        expect(response.statusCode).toBe(200);
+        promptAccepted = true;
+
+        await until(
+          () =>
+            rejectedStale >= 1 &&
+            fake.requests.some(
+              (r) => r.path === "/api/session/ses_live" && r.headers["x-access-token"] === "fresh-token",
+            ),
+          "settlement poll to retry with refreshed access token",
+        );
+        expect(events).toEqual([`start:${PRODUCT}`]);
+        expect(unreachable).not.toHaveBeenCalled();
+
+        session.running = false;
+        session.idle = Date.now() + 1;
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end after token refresh");
+        expect(unreachable).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("exits cleanly without calling onRuntimeUnreachable when the sandbox was intentionally stopped or paused", async () => {
+      const events: string[] = [];
+      const unreachable = vi.fn(async () => undefined);
+      let stopped = false;
+      memory.deps.runtimeFor = async () => {
+        if (stopped) throw new SandboxStoppedError();
+        return memory.deps.runtime;
+      };
+      memory.deps.onTurnStart = async () => {
+        events.push("start");
+      };
+      memory.deps.onTurnEnd = async () => {
+        events.push("end");
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.running = true;
+
+      let upstreamDown = false;
+      fake.intercept = (request, response) => {
+        if (upstreamDown && request.method === "GET") {
+          response.writeHead(502);
+          response.end();
+          return true;
+        }
+        return false;
+      };
+
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "pause mid-turn" }),
+        });
+        expect(response.statusCode).toBe(200);
+
+        stopped = true;
+        upstreamDown = true;
+        await until(() => events.includes("end"), "turn end when runtimeFor reports stopped");
+        expect(events).toEqual(["start", "end"]);
+        expect(unreachable).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("tolerates transient unreachable polls below the threshold and notifies on sustained unreachable", async () => {
+      const events: string[] = [];
+      const unreachable = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = async () => {
+        events.push("start");
+      };
+      memory.deps.onTurnEnd = async () => {
+        events.push("end");
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.running = true;
+
+      let promptStarted = false;
+      let droppedPolls = 0;
+      fake.intercept = (request, response) => {
+        if (promptStarted && request.method === "GET" && request.path === "/api/session/ses_live" && droppedPolls < 6) {
+          droppedPolls += 1;
+          response.writeHead(502);
+          response.end();
+          return true;
+        }
+        return false;
+      };
+
+      options = { ...options, gatewaySettlePollMs: 2 };
+      const app = await buildApp(options);
+      try {
+        const first = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "transient blip" }),
+        });
+        expect(first.statusCode).toBe(200);
+        promptStarted = true;
+
+        await until(() => droppedPolls === 6, "6 transient 502 polls");
+        session.running = false;
+        session.idle = Date.now() + 1;
+        await until(() => events.includes("end"), "turn end after recovery");
+        expect(unreachable).not.toHaveBeenCalled();
+
+        // Now sustain unreachable past 15 polls: must call onRuntimeUnreachable and end turn.
+        events.length = 0;
+        let sustainedStarted = false;
+        let sustainedDrops = 0;
+        session.running = true;
+        session.idle = 0;
+        fake.intercept = (request, response) => {
+          if (sustainedStarted && request.method === "GET" && request.path === "/api/session/ses_live") {
+            sustainedDrops += 1;
+            response.writeHead(502);
+            response.end();
+            return true;
+          }
+          return false;
+        };
+
+        const second = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "permanent outage" }),
+        });
+        expect(second.statusCode).toBe(200);
+        sustainedStarted = true;
+
+        await until(() => events.includes("end"), "turn end after sustained unreachable");
+        expect(sustainedDrops).toBeGreaterThanOrEqual(15);
+        expect(unreachable).toHaveBeenCalledTimes(1);
+        expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("ref-counts overlapping turns on the same product session before calling onTurnEnd", async () => {
+      const events: string[] = [];
+      memory.deps.onTurnStart = async ({ productSessionId }) => {
+        events.push(`start:${productSessionId}`);
+      };
+      memory.deps.onTurnEnd = async ({ productSessionId }) => {
+        events.push(`end:${productSessionId}`);
+      };
+      await memory.runtimeSessions.updateSessionIds(binding().id, () => ["ses_live", "ses_child"]);
+
+      const parent = fake.sessions.find((item) => item.id === "ses_live")!;
+      const child = fake.sessions.find((item) => item.id === "ses_child")!;
+      parent.manualIdle = true;
+      parent.running = true;
+      child.manualIdle = true;
+      child.running = true;
+
+      options = { ...options, gatewaySettlePollMs: 5 };
+      const app = await buildApp(options);
+      try {
+        const p1 = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_live/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "turn 1" }),
+        });
+        const p2 = await app.inject({
+          method: "POST",
+          url: `${GATEWAY}/api/session/ses_child/prompt`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+          payload: JSON.stringify({ text: "turn 2" }),
+        });
+        expect(p1.statusCode).toBe(200);
+        expect(p2.statusCode).toBe(200);
+        expect(events).toEqual([`start:${PRODUCT}`]);
+
+        parent.running = false;
+        parent.idle = Date.now() + 1;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(events).toEqual([`start:${PRODUCT}`]);
+
+        child.running = false;
+        child.idle = Date.now() + 1;
+        await until(() => events.includes(`end:${PRODUCT}`), "turn end only after both active turns settle");
+        expect(events).toEqual([`start:${PRODUCT}`, `end:${PRODUCT}`]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("returns 410 sandbox_stopped instead of 502/onRuntimeUnreachable when a socket fails mid-release", async () => {
+      const unreachable = vi.fn(async () => undefined);
+      let stopped = false;
+      memory.deps.runtimeFor = async () => {
+        if (stopped) throw new SandboxStoppedError();
+        return memory.deps.runtime;
+      };
+      memory.deps.onRuntimeUnreachable = unreachable;
+
+      fake.intercept = (request, response) => {
+        if (request.path === "/api/session/ses_live/message") {
+          stopped = true;
+          response.socket?.destroy();
+          return true;
+        }
+        return false;
+      };
+
+      const app = await buildApp(options);
+      try {
+        const response = await app.inject({
+          method: "GET",
+          url: `${GATEWAY}/api/session/ses_live/message`,
+          headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT },
+        });
+        expect(response.statusCode).toBe(410);
+        expect(response.json()).toMatchObject({ code: "sandbox_stopped" });
+        expect(unreachable).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
     });
   });
 });

@@ -1,8 +1,8 @@
-import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
+import type { IncomingMessage } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { mayAccessBinding } from "../binding/access";
 import { promptAttachments, withAttachmentNote } from "./attachments";
-import { SandboxError } from "../broker/errors";
+import { SandboxError, SandboxPausedError, SandboxStoppedError } from "../broker/errors";
 import { GATEWAY } from "../contract";
 import type { AppDeps, RuntimeTarget } from "../deps";
 import type { RuntimeSession } from "../runtime-sessions";
@@ -13,10 +13,10 @@ import {
   normalizeUpstreamPath,
   withForcedRules,
 } from "./policy";
+import { createGatewayTurnRunner, type GatewayTurnRunner } from "./turn-runner";
 import {
   arrived,
   ask,
-  basicAuth,
   carryOver,
   CLIENT_ONLY,
   createdSessionId,
@@ -29,23 +29,7 @@ import {
   targetFor,
   type Headers,
 } from "./upstream";
-import { tokensToCredits } from "@/lib/billing/credits";
-import { settleCompletedUsage } from "@/lib/billing/ledger";
-import {
-  isBillableOutcome,
-  readSessionUsage,
-  totalTokens,
-  type SessionUsage,
-} from "./usage-meter";
-
-// Background settlement polls until the runtime goes idle (turn finished),
-// then charges the full delta once. Long reasoning turns can run for minutes;
-// waiting on the prompt response's `end` misses tokens written afterwards.
-const SETTLE_POLL_MS = 2_000;
-const SETTLE_MAX_WAIT_MS = 20 * 60 * 1_000;
-const SETTLE_STABLE_TICKS = 2;
-/** Highest cumulative billable total already charged per runtime session. */
-const lastSettledTotal = new Map<string, number>();
+import { totalTokens } from "./usage-meter";
 
 export interface GatewayPluginOptions {
   authenticate: AppDeps["authenticate"];
@@ -55,10 +39,16 @@ export interface GatewayPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Triggered when forwarding to the runtime fails at the network layer. */
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
-  /** A prompt the runtime accepted starts a turn: the sandbox is busy until the turn ends. */
-  onTurnStarted?: AppDeps["onTurnStarted"];
-  /** The turn the Gateway followed has ended. */
-  onTurnEnded?: AppDeps["onTurnEnded"];
+  /** A prompt turn starts: the host becomes 运行中 and cannot be yielded. */
+  onTurnStart?: AppDeps["onTurnStart"];
+  /** The prompt turn ended (idle, failed, unreachable or timed out): the host is 待命中. */
+  onTurnEnd?: AppDeps["onTurnEnd"];
+  /** Poll interval while waiting for the turn to go idle (tests shorten it). */
+  settlePollMs?: number;
+  /** Consecutive unreachable polls before settlement reports runtime unreachable (tests shorten it). */
+  settleMaxUnreachablePolls?: number;
+  /** Optional shared turn runner so Gateway and background queue share ref-counts and settle watermarks. */
+  turnRunner?: GatewayTurnRunner;
   /** Puts a prompt's inline attachments on the sandbox's filesystem. */
   stagePromptFiles?: AppDeps["stagePromptFiles"];
 }
@@ -75,6 +65,18 @@ type Log = FastifyRequest["log"];
  */
 export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (app, options) => {
   const forced = forcedDenyRules(options.runtime.forceDeny);
+  const runner =
+    options.turnRunner ??
+    createGatewayTurnRunner({
+      runtime: options.runtime,
+      runtimeFor: options.runtimeFor,
+      onRuntimeUnreachable: options.onRuntimeUnreachable,
+      onTurnStart: options.onTurnStart,
+      onTurnEnd: options.onTurnEnd,
+      settlePollMs: options.settlePollMs,
+      settleMaxUnreachablePolls: options.settleMaxUnreachablePolls,
+    });
+  const { runtimeOf, headersFor, readableHeaders, startTurn, endTurn, usageBeforePrompt, settleTurn } = runner;
 
   // The raw bytes are what gets forwarded; only a few routes have their JSON read.
   const keepRaw = (
@@ -89,24 +91,6 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
   };
   app.addContentTypeParser(["application/json", "text/plain"], keepRaw);
   app.addContentTypeParser("*", keepRaw);
-
-  /** The browser's headers without anything that identifies the browser, plus the runtime's directory and credentials. */
-  function headersFor(incoming: IncomingHttpHeaders, directory: string, runtime: RuntimeTarget): Headers {
-    const headers = carryOver(incoming, CLIENT_ONLY);
-    headers["x-opencode-directory"] = encodeURIComponent(directory);
-    for (const [name, value] of Object.entries(runtime.extraHeaders ?? {})) headers[name] = value;
-    if (runtime.password) headers["authorization"] = basicAuth(runtime.password);
-    return headers;
-  }
-
-  function runtimeOf(binding: RuntimeSession): Promise<RuntimeTarget> {
-    return options.runtimeFor ? options.runtimeFor(binding) : Promise.resolve(options.runtime);
-  }
-
-  /** Headers for a request whose response the Gateway reads itself: never compressed. */
-  function readableHeaders(headers: Headers): Headers {
-    return { ...headers, "accept-encoding": "identity" };
-  }
 
   async function recordSession(
     binding: RuntimeSession,
@@ -159,124 +143,6 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     return true;
   }
 
-  /** Cumulative token counters + idle timestamp of a runtime session. */
-  async function sessionUsage(
-    sessionId: string,
-    binding: RuntimeSession,
-    headers: Headers,
-    runtime: RuntimeTarget,
-  ): Promise<SessionUsage | null> {
-    try {
-      const response = await ask(
-        targetFor(runtime, `/api/session/${encodeURIComponent(sessionId)}`, binding.directory),
-        "GET",
-        readableHeaders(headers),
-      );
-      if (response.statusCode !== 200) {
-        response.resume();
-        return null;
-      }
-      const body = await readBody(response, READ_LIMIT);
-      return body === null ? null : readSessionUsage(jsonObject(body));
-    } catch {
-      return null;
-    }
-  }
-
-  /** Bill a turn, then tell the sandbox the turn the Gateway followed is over. */
-  async function settleTurn(args: {
-    sessionId: string;
-    binding: RuntimeSession;
-    headers: Headers;
-    runtime: RuntimeTarget;
-    userId: string;
-    startedAt: number;
-    beforeTotal: number;
-    log: Log;
-  }) {
-    try {
-      await settleTurnUsage(args);
-    } finally {
-      try {
-        await options.onTurnEnded?.({ productSessionId: args.binding.productSessionId });
-      } catch (error) {
-        args.log.error({ err: error, productSessionId: args.binding.productSessionId }, "sandbox could not be settled after a turn");
-      }
-    }
-  }
-
-  /**
-   * Settle one prompt turn in the background. Polls the session until the
-   * runtime reports idle AFTER this turn started (generation finished), then
-   * charges the delta up to the final cumulative total — once. A short stable
-   * window lets the last token writes land before we freeze the total. Falls
-   * back to the last observed total if idle never arrives (crash / timeout).
-   */
-  async function settleTurnUsage(args: {
-    sessionId: string;
-    binding: RuntimeSession;
-    headers: Headers;
-    runtime: RuntimeTarget;
-    userId: string;
-    startedAt: number;
-    beforeTotal: number;
-    log: Log;
-  }) {
-    const { sessionId, binding, headers, runtime, userId, startedAt, log, beforeTotal: baselineTotal } = args;
-    // Never double-charge tokens already settled for this session (e.g. a
-    // retried prompt or two overlapping requests).
-    const beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
-
-    const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
-    let finalTotal = beforeTotal;
-    let stable = 0;
-    let lastOutcome: string | undefined;
-    while (Date.now() < deadline) {
-      const usage = await sessionUsage(sessionId, binding, headers, runtime);
-      if (usage) {
-        lastOutcome = usage.outcome ?? lastOutcome;
-        const total = totalTokens(usage.tokens);
-        const finished = usage.idle >= startedAt;
-        if (total > finalTotal) {
-          finalTotal = total;
-          stable = 0;
-        } else if (finished) {
-          stable += 1;
-        }
-        // idle reached with a stable counter => the turn is truly complete.
-        if (finished && stable >= SETTLE_STABLE_TICKS) break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
-    }
-
-    // The outcome lands with the final idle event, slightly after tokens stop
-    // growing. Re-read once so an interrupted/failed turn is not charged.
-    const endUsage = await sessionUsage(sessionId, binding, headers, runtime);
-    if (endUsage?.outcome) lastOutcome = endUsage.outcome;
-    if (!isBillableOutcome(lastOutcome)) {
-      // Still advance the watermark so a later turn is not charged for this
-      // turn's tokens, but charge nothing for a turn with no usable answer.
-      const spentTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
-      lastSettledTotal.set(sessionId, spentTotal);
-      log.info({ userId, sessionId, outcome: lastOutcome, total: spentTotal }, "gateway turn not charged (non-billable outcome)");
-      return;
-    }
-
-    finalTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
-    const tokens = finalTotal - beforeTotal;
-    if (tokens <= 0) return;
-    const credits = tokensToCredits(tokens);
-    await settleCompletedUsage(
-      userId,
-      `gateway-turn:${sessionId}:${finalTotal}`,
-      { tokens, credits },
-      new AbortController().signal,
-      `opencode:${sessionId}`,
-    );
-    lastSettledTotal.set(sessionId, finalTotal);
-    log.info({ userId, sessionId, tokens, credits, total: finalTotal }, "gateway turn settled");
-  }
-
   app.all("/*", async (request, reply) => {
     const productSessionId = request.headers[GATEWAY.sessionHeader];
     if (typeof productSessionId !== "string" || productSessionId.length === 0) {
@@ -306,22 +172,66 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       return reply.code(403).send({ error: "This route is not available through the gateway" });
     }
 
+    // Only the first-party history reader can switch to L1. Never synthesize
+    // an empty OpenCode transcript or replay writes on transport failure.
+    const canReadArchive = method === "GET" &&
+      request.headers["x-innoscale-history-fallback"] === "l1" &&
+      "sessionId" in decision && binding.opencodeSessionIds.includes(decision.sessionId) &&
+      path === `/api/session/${decision.sessionId}/message`;
+    const useArchive = () => reply.header("cache-control", "no-store")
+      .header("x-innoscale-history-fallback", "l1").code(204).send();
+
     let runtime: RuntimeTarget;
     try {
       runtime = await runtimeOf(binding);
     } catch (error) {
       if (reply.raw.destroyed) return reply;
-      request.log.error({ err: error, productSessionId }, "runtime is not reachable");
       if (error instanceof SandboxError) {
+        if (canReadArchive && (error instanceof SandboxStoppedError || error instanceof SandboxPausedError)) {
+          return useArchive();
+        }
+        const expectedState =
+          error instanceof SandboxStoppedError ||
+          error instanceof SandboxPausedError ||
+          error.code === "sandbox_starting";
+        if (expectedState) {
+          request.log.info({ code: error.code, productSessionId }, "runtime is not active");
+        } else {
+          request.log.error({ err: error, productSessionId }, "runtime is not reachable");
+        }
         return reply.code(error.httpStatus).send({ error: error.message, code: error.code });
       }
+      request.log.error({ err: error, productSessionId }, "runtime is not reachable");
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
     }
     const headers = headersFor(request.headers, binding.directory, runtime);
     async function unavailable(pathForLog: string, error: unknown, label: string, bindingForNotify: RuntimeSession, reply: import("fastify").FastifyReply) {
       if (reply.raw.destroyed) return reply;
+      // A killed container can reset an in-flight history read before the
+      // broker observes its exit. Probe first, then check the persisted state.
+      if (canReadArchive) await options.onRuntimeUnreachable?.(bindingForNotify);
+      if (options.runtimeFor) {
+        try {
+          await runtimeOf(bindingForNotify);
+        } catch (stateError) {
+          if (
+            stateError instanceof SandboxStoppedError ||
+            stateError instanceof SandboxPausedError ||
+            (stateError instanceof SandboxError && stateError.code === "sandbox_starting")
+          ) {
+            request.log.info(
+              { code: stateError.code, path: pathForLog, productSessionId: bindingForNotify.productSessionId },
+              "runtime became inactive during request",
+            );
+            if (canReadArchive && (stateError instanceof SandboxStoppedError || stateError instanceof SandboxPausedError)) {
+              return useArchive();
+            }
+            return reply.code(stateError.httpStatus).send({ error: stateError.message, code: stateError.code });
+          }
+        }
+      }
       request.log.error({ err: error, path: pathForLog }, label);
-      await options.onRuntimeUnreachable?.(bindingForNotify);
+      if (!canReadArchive) await options.onRuntimeUnreachable?.(bindingForNotify);
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
     }
 
@@ -440,17 +350,25 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // Snapshot cumulative tokens BEFORE forwarding, so tokens written during
     // this turn are all counted. Read failure degrades to 0 (the idle-based
     // final counter still bounds the charge).
-    const beforeUsage = billableSessionId
-      ? await sessionUsage(billableSessionId, binding, headers, runtime)
+    const beforeUsageResult = billableSessionId
+      ? await usageBeforePrompt(billableSessionId, binding, headers, runtime)
       : null;
+    const beforeUsage = beforeUsageResult?.kind === "ok" ? beforeUsageResult.usage : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
+    const beforeIdle = beforeUsage && beforeUsage.idle > 0 ? beforeUsage.idle : null;
+    const incomingHeaders = carryOver(request.headers, CLIENT_ONLY);
+    // The host is 运行中 from before the runtime sees the prompt, so a
+    // concurrent `continue` of another conversation cannot yield it mid-start.
+    // A command turn (compact and friends) is not billed but still runs in the
+    // sandbox, so it marks the host 运行中 too; the counter is balanced below.
+    if (isTurn) {
+      await startTurn(binding.productSessionId, request.log);
+    }
+    const endTurnHook = () => endTurn(binding.productSessionId, request.log);
 
-    const upstreamRequest = send(
-      targetFor(runtime, forwardedPath, binding.directory, incoming.search),
-      method,
-      intercept ? readableHeaders(headers) : headers,
-      outgoing,
-    );
+    const upstreamUrl = targetFor(runtime, forwardedPath, binding.directory, incoming.search);
+    const upstreamHeaders = intercept ? readableHeaders(headers) : headers;
+    let activeUpstreamRequest = send(upstreamUrl, method, upstreamHeaders, outgoing);
     // A prompt starts an agent turn that must outlive the browser connection:
     // refreshing the page or switching tabs closes the fetch/socket, but the
     // user expects the answer to keep being produced and to be there on return.
@@ -464,7 +382,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     let promptResponse: IncomingMessage | undefined;
     reply.raw.once("close", () => {
       if (reply.raw.writableFinished || !billableSessionId) {
-        if (!reply.raw.writableFinished) upstreamRequest.destroy();
+        if (!reply.raw.writableFinished) activeUpstreamRequest.destroy();
         return;
       }
       // Browser left mid-prompt. Keep the upstream turn running and drain its
@@ -480,8 +398,18 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
 
     let response: IncomingMessage;
     try {
-      response = await arrived(upstreamRequest);
+      try {
+        response = await arrived(activeUpstreamRequest);
+      } catch (firstError) {
+        if (!activeUpstreamRequest.reusedSocket || reply.raw.destroyed || reply.raw.writableEnded) {
+          throw firstError;
+        }
+        request.log.warn({ err: firstError, path }, "stale upstream socket detected; retrying request once");
+        activeUpstreamRequest = send(upstreamUrl, method, upstreamHeaders, outgoing);
+        response = await arrived(activeUpstreamRequest);
+      }
     } catch (error) {
+      if (isTurn) await endTurnHook();
       return unavailable(path, error, "runtime request failed", binding, reply);
     }
     if (billableSessionId) {
@@ -490,11 +418,43 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     }
 
     const status = response.statusCode ?? 502;
+    // AGS can return an HTTP error instead of resetting the socket when a
+    // lease ends mid-read. Only an authorized, explicitly opted-in transcript
+    // reader may switch to L1, and only after confirming this runtime is gone.
+    if (canReadArchive && options.runtimeFor && (status === 404 || status === 502)) {
+      let replaced = false;
+      try {
+        const latest = await options.runtimeSessions.findByProductSessionId(productSessionId);
+        if (latest && mayAccessBinding(auth, latest)) {
+          replaced = latest.sandboxId !== binding.sandboxId;
+          if (!replaced) {
+            const current = await runtimeOf(latest);
+            replaced = current.sandboxId !== runtime.sandboxId || current.baseUrl !== runtime.baseUrl;
+          }
+        }
+      } catch (error) {
+        replaced = error instanceof SandboxStoppedError || error instanceof SandboxPausedError;
+      }
+      if (replaced || reply.raw.destroyed) {
+        response.resume();
+        return reply.raw.destroyed ? reply : useArchive();
+      }
+    }
+    const isEventStream = String(response.headers["content-type"] ?? "")
+      .toLowerCase()
+      .includes("text/event-stream");
     reply.hijack();
     reply.raw.writeHead(status, response.statusMessage, carryOver(response.headers, []));
-    response.once("error", () => reply.raw.destroy());
+    const closeUpstreamReply = () => {
+      if (isEventStream) {
+        if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+      } else {
+        reply.raw.destroy();
+      }
+    };
+    response.once("error", closeUpstreamReply);
     response.once("close", () => {
-      if (!response.complete && !reply.raw.writableFinished) reply.raw.destroy();
+      if (!response.complete && !reply.raw.writableFinished) closeUpstreamReply();
     });
 
     if (intercept) {
@@ -531,18 +491,6 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       );
     }
 
-    // The same task ends the sandbox's busy time. Marking it busy is what
-    // keeps it from being paused for quota while this turn runs. A command
-    // turn is not followed by a settle task; maintenance makes it idle once
-    // its runtime reports no turn.
-    if (isTurn && isSuccess(status)) {
-      try {
-        await options.onTurnStarted?.({ productSessionId: binding.productSessionId });
-      } catch (error) {
-        request.log.error({ err: error, productSessionId }, "sandbox could not be marked busy");
-      }
-    }
-
     if (billableSessionId && isSuccess(status)) {
       // Settlement is a side channel and never touches the browser response.
       // Start it as soon as the runtime accepts the prompt — NOT on the
@@ -556,15 +504,24 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       void settleTurn({
         sessionId: billableSessionId,
         binding,
+        incomingHeaders,
         headers,
         runtime,
         userId: auth.user.id,
         startedAt: turnStartedAt,
+        beforeIdle,
         beforeTotal,
         log: request.log,
-      }).catch((error) => {
-        request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
-      });
+      })
+        .catch((error) => {
+          request.log.error({ err: error, sessionId: billableSessionId }, "gateway turn settlement failed");
+        })
+        // Whatever happened to billing, the turn is over: the host is 待命中 again.
+        .finally(() => void endTurnHook());
+    } else if (isTurn) {
+      // No settlement follows a command, so its turn ends as soon as the runtime
+      // has answered: startTurn/endTurn are ref-counted and must balance.
+      await endTurnHook();
     }
 
     // If the browser already left, response was resumed above (drained) — do

@@ -1,12 +1,38 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
   awaitRuntimeSettled,
+  classifyRuntimeError,
   isRuntimeRefusal,
   runtimePath,
   toRuntimeError,
+  type AgentQuotaInfo,
   type AgentRuntimeApi,
 } from "@/api/opencode-runtime";
+import {
+  cancelSandboxQueue,
+  enqueueSandboxQueue,
+  queueReasonFor,
+  updateSandboxQueuePrompt,
+  type HostOverview,
+  type QueuedHostView,
+} from "@/api/sandbox-hosts";
 import type { GatewaySignal } from "./gateway-watch";
+import { useHostOverview } from "./host-overview-context";
+import {
+  clearBackgroundLaunch,
+  enqueueBehindExistingQueue,
+  getBackgroundLaunch,
+  getBackgroundLaunchEpoch,
+  getQueuePosition,
+  hasPendingServerEnqueue,
+  registerQueuedBackgroundLaunch,
+  setBackgroundLaunchWaitPaused,
+  startBackgroundLaunch,
+  subscribeBackgroundLaunches,
+  subscribeSessionLaunch,
+  takeFailedPrompt,
+  updateBackgroundLaunchPrompt,
+} from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
 import {
@@ -19,6 +45,8 @@ import {
 } from "./runtime-reducer";
 
 const ELAPSED_TICK_MS = 500;
+/** How often a queued conversation re-reads the host overview while waiting for a slot. */
+const SLOT_WAIT_POLL_MS = 3_000;
 /** How often the runtime is re-checked while the official App is mounted. */
 export const RUNTIME_MONITOR_MS = 10_000;
 
@@ -27,6 +55,29 @@ interface UseAgentRuntimeOptions {
   sessionId: string;
   runtimeApi: AgentRuntimeApi;
   appLoader: OpenCodeAppLoader;
+  /** Set false when rendering native React chat so the legacy `@opencode/app` bundle is not fetched. */
+  loadApp?: boolean;
+  /** Auto-title callback invoked when a background-launched cold prompt succeeds. */
+  onFirstPrompt?: (text: string, productSessionId?: string) => void;
+}
+
+function quotaInfoFromQueue(item: QueuedHostView, overview: HostOverview | null): AgentQuotaInfo {
+  const hostsList = overview?.hosts ?? [];
+  const isPlatform = item.reason === "platform_capacity";
+  return {
+    scope: isPlatform ? "platform" : "user",
+    limit: isPlatform ? (overview?.platform?.limit ?? 0) : (overview?.limit ?? 2),
+    activeCount: isPlatform ? (overview?.platform?.activeCount ?? 0) : (overview?.activeCount ?? 0),
+    active: hostsList
+      .filter((host) => host.holdsSlot)
+      .map((host) => ({
+        productSessionId: host.productSessionId,
+        workspaceId: host.workspaceId,
+        name: host.name ?? host.productSessionId,
+        state: host.state,
+        lastActiveAt: host.lastActiveAt,
+      })),
+  };
 }
 
 /**
@@ -40,7 +91,7 @@ interface UseAgentRuntimeOptions {
  * confirmed change from the control plane takes the App down; a check that
  * cannot reach the control plane is counted, not obeyed.
  */
-export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader }: UseAgentRuntimeOptions) {
+export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp = true, onFirstPrompt }: UseAgentRuntimeOptions) {
   // Started from the browser's own connection state: a page opened offline says so from the first moment.
   const [state, dispatch] = useReducer(
     agentRuntimeReducer,
@@ -49,12 +100,52 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   );
   const [openAttempt, setOpenAttempt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const continueController = useRef<AbortController | null>(null);
   const checkController = useRef<AbortController | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const onFirstPromptRef = useRef(onFirstPrompt);
+  onFirstPromptRef.current = onFirstPrompt;
   const busy = isRuntimeBusy(state.status);
   const mounted = isRuntimeMounted(state.status);
+  const hosts = useHostOverview();
+  const queuedItem = hosts.queueOf?.(sessionId) ?? null;
+  const serverQueueMode = hosts.overview?.queue !== undefined;
+  const queuedItemRef = useRef(queuedItem);
+  queuedItemRef.current = queuedItem;
+  const serverQueueModeRef = useRef(serverQueueMode);
+  serverQueueModeRef.current = serverQueueMode;
+  const hostsOverviewRef = useRef(hosts.overview);
+  hostsOverviewRef.current = hosts.overview;
+  const hostsHasQueuedRef = useRef(Boolean(hosts.hasQueued));
+  hostsHasQueuedRef.current = Boolean(hosts.hasQueued);
+  const hostsHostOfRef = useRef(hosts.hostOf);
+  hostsHostOfRef.current = hosts.hostOf;
+  const hostsSupportedRef = useRef(hosts.supported);
+  hostsSupportedRef.current = hosts.supported;
+  const hostsRefreshRef = useRef(hosts.refresh);
+  hostsRefreshRef.current = hosts.refresh;
+  const hostsVersionRef = useRef(hosts.version);
+  hostsVersionRef.current = hosts.version;
+  const waitFromVersion = useRef(0);
+  const autoTriggeredVersion = useRef(0);
+  const restoredDraftSeq = useRef(0);
+  const lastSeenReleaseSeq = useRef(hosts.lastRelease?.seq ?? 0);
+  const [waitPaused, setWaitPaused] = useState<boolean>(() => {
+    const existing = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+    return existing?.status === "queued" ? existing.waitPaused : false;
+  });
+  const waitPausedRef = useRef(waitPaused);
+  waitPausedRef.current = waitPaused;
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  const queuePosition = queuedItem
+    ? {
+        position: queuedItem.userPosition,
+        total: queuedItem.userTotal,
+        aheadCount: queuedItem.aheadCount,
+      }
+    : launchEpoch >= 0 && state.status === "quota_exceeded" && !waitPaused
+      ? getQueuePosition(workspaceId, sessionId, runtimeApi)
+      : null;
 
   // Re-render twice a second while preparing, so the elapsed hint advances.
   useEffect(() => {
@@ -64,6 +155,21 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   }, [busy]);
 
   useEffect(() => {
+    if (queuedItemRef.current) {
+      dispatch({ type: "clear_quota" });
+      return;
+    }
+    const existing = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+    if (existing?.status === "starting") {
+      dispatch({ type: "continue", now: existing.startedAt });
+      if (existing.progressInfo) dispatch({ type: "progress", info: existing.progressInfo });
+      return;
+    }
+    if (existing?.status === "queued" || existing?.status === "rejected") {
+      waitFromVersion.current = hostsVersionRef.current;
+      dispatch({ type: "rejected", error: existing.error });
+      return;
+    }
     const controller = new AbortController();
     dispatch({ type: "open", now: Date.now() });
     runtimeApi
@@ -73,7 +179,22 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
       })
       .then(
         (info) => dispatch({ type: "settled", info }),
-        (error: unknown) => dispatch({ type: "rejected", error }),
+        (error: unknown) => {
+          waitFromVersion.current = hostsVersionRef.current;
+          if (classifyRuntimeError(error) === "quota_exceeded" && !serverQueueModeRef.current) {
+            registerQueuedBackgroundLaunch({
+              workspaceId,
+              sessionId,
+              prompt: pendingPromptRef.current,
+              runtimeApi,
+              error,
+              waitPaused: !hostsSupportedRef.current,
+              onHostChanged: () => void hostsRefreshRef.current(),
+              onFirstPrompt: (text, id) => onFirstPromptRef.current?.(text, id),
+            });
+          }
+          dispatch({ type: "rejected", error });
+        },
       );
     return () => controller.abort();
   }, [runtimeApi, workspaceId, sessionId, openAttempt]);
@@ -85,7 +206,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   const runtimePin = mountable && state.info?.state === "ready" ? state.info.runtimePin : null;
   const appFailed = state.status === "app_error";
   useEffect(() => {
-    if (!runtimePin || state.app || appFailed) return;
+    if (!loadApp || !runtimePin || state.app || appFailed) return;
     let cancelled = false;
     dispatch({ type: "app_loading" });
     appLoader(runtimePin).then(
@@ -99,7 +220,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
     return () => {
       cancelled = true;
     };
-  }, [appLoader, runtimePin, state.app, appFailed]);
+  }, [appLoader, loadApp, runtimePin, state.app, appFailed]);
 
   /** Asks the control plane what became of the runtime. One check at a time. */
   const check = useCallback(async () => {
@@ -155,46 +276,407 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
   }, [mounted, check]);
 
   useEffect(() => {
+    // Only cancel passive status checks on unmount. An in-flight `continue`
+    // lives in background-launches so switching conversations mid-boot never
+    // kills the host start or drops the user's queued message.
     return () => {
-      continueController.current?.abort();
       checkController.current?.abort();
     };
   }, []);
 
-  const continueSession = useCallback(() => {
-    continueController.current?.abort();
-    checkController.current?.abort();
-    const controller = new AbortController();
-    continueController.current = controller;
-    dispatch({ type: "continue", now: Date.now() });
-    runtimeApi
-      .continue(workspaceId, sessionId, {
-        signal: controller.signal,
-        onProgress: (info) => dispatch({ type: "progress", info }),
-      })
-      .then(
-        (info) => dispatch({ type: "settled", info }),
-        (error: unknown) => dispatch({ type: "rejected", error }),
-      );
-  }, [runtimeApi, workspaceId, sessionId]);
+  // A cold conversation is never started just because it was opened: that
+  // used to wake a sleeping host (and yield another conversation's slot) on
+  // every click in the rail. The history is shown with a working composer;
+  // the host starts or wakes when the user sends a message (`sendFromCold`)
+  // or presses 唤醒 (`continueSession`).
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(
+    () => getBackgroundLaunch(workspaceId, sessionId, runtimeApi)?.prompt ?? null,
+  );
+  const pendingPromptRef = useRef<string | null>(null);
+  pendingPromptRef.current = pendingPrompt;
+  const [coldDraft, setColdDraft] = useState<string | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<{ id: number; text: string; message: string } | null>(null);
+  const clearRestoredDraft = useCallback(() => setRestoredDraft(null), []);
 
-  // 新建/打开会话若被判定为 cold（无运行中沙箱），自动启动沙箱进入对话，
-  // 不再让用户手动点「启动沙箱并继续对话」。每个 session 只自动触发一次，
-  // 之后即便启动失败也不重复，避免死循环；用户仍可用卡片上的按钮手动重试。
-  const autoContinuedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (state.status !== "cold") return;
+    const failed = takeFailedPrompt(workspaceId, sessionId);
+    if (!failed) return;
+    setPendingPrompt(null);
+    setColdDraft(failed.prompt);
+    setRestoredDraft({
+      id: ++restoredDraftSeq.current,
+      text: failed.prompt,
+      message: failed.message,
+    });
+  }, [workspaceId, sessionId]);
+
+  useEffect(() => {
+    return subscribeSessionLaunch(workspaceId, sessionId, (event) => {
+      if (event.type === "starting") {
+        setWaitPaused(false);
+        dispatch({ type: "continue", now: event.startedAt });
+      } else if (event.type === "progress") {
+        dispatch({ type: "progress", info: event.info });
+      } else if (event.type === "settled") {
+        // Any non-empty prompt has already been dispatched by background-launches.
+        setPendingPrompt(null);
+        dispatch({ type: "settled", info: event.info });
+      } else if (event.type === "prompt_failed") {
+        takeFailedPrompt(workspaceId, sessionId);
+        setPendingPrompt(null);
+        setColdDraft(event.prompt);
+        setRestoredDraft({
+          id: ++restoredDraftSeq.current,
+          text: event.prompt,
+          message: event.message,
+        });
+        void check();
+      } else {
+        waitFromVersion.current = hostsVersionRef.current;
+        dispatch({ type: "rejected", error: event.error });
+      }
+    });
+  }, [workspaceId, sessionId, check]);
+
+  const launch = useCallback(
+    (prompt: string | null) => {
+      checkController.current?.abort();
+      setRestoredDraft(null);
+      setWaitPaused(false);
+      waitFromVersion.current = hostsVersionRef.current;
+      dispatch({ type: "continue", now: Date.now() });
+      startBackgroundLaunch({
+        workspaceId,
+        sessionId,
+        prompt,
+        runtimeApi,
+        serverQueueEnabled: serverQueueModeRef.current,
+        getOverview: () => hostsOverviewRef.current,
+        onHostChanged: () => hostsRefreshRef.current(),
+        onFirstPrompt: (text, productSessionId) => onFirstPromptRef.current?.(text, productSessionId),
+      });
+    },
+    [runtimeApi, workspaceId, sessionId],
+  );
+
+  const enqueueServerSession = useCallback(
+    (prompt: string | null) => {
+      checkController.current?.abort();
+      setWaitPaused(false);
+      setRestoredDraft(null);
+      const reason = queueReasonFor(hostsOverviewRef.current, sessionId);
+      void enqueueSandboxQueue({
+        workspaceId,
+        productSessionId: sessionId,
+        prompt,
+        reason,
+      }).then(
+        async (item) => {
+          if (item) {
+            setPendingPrompt(null);
+            await hostsRefreshRef.current();
+          } else {
+            launch(prompt);
+          }
+        },
+        (err: unknown) => {
+          setPendingPrompt(null);
+          if (prompt) setColdDraft(prompt);
+          waitFromVersion.current = hostsVersionRef.current;
+          dispatch({ type: "rejected", error: err });
+        },
+      );
+    },
+    [launch, sessionId, workspaceId],
+  );
+
+  const continueSession = useCallback(() => {
+    if (queuedItemRef.current) {
+      void hostsRefreshRef.current();
+      return;
+    }
+    if (
+      serverQueueModeRef.current &&
+      !pendingPromptRef.current &&
+      (!hosts.slotAvailableFor(sessionId) || hostsHasQueuedRef.current)
+    ) {
+      enqueueServerSession(null);
+      return;
+    }
+    launch(pendingPromptRef.current);
+  }, [enqueueServerSession, hosts, launch, sessionId]);
+
+  const sendFromCold = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    // While the 429 handoff is active, even a visible queue row may still
+    // contain only the first prompt. Keep a single writer for follow-ups.
+    if (hasPendingServerEnqueue(sessionId)) {
+      const entry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+      if (entry?.status === "queued" && !entry.waitPaused) {
+        const next = entry.prompt ? `${entry.prompt}\n${trimmed}` : trimmed;
+        setColdDraft(null);
+        setPendingPrompt(next);
+        updateBackgroundLaunchPrompt(workspaceId, sessionId, next);
+        return;
+      }
+    }
+    if (serverQueueModeRef.current && queuedItemRef.current) {
+      const currentQueue = queuedItemRef.current;
+      if (currentQueue.status === "dispatching") {
+        setColdDraft(trimmed);
+        return;
+      }
+      const nextPrompt = currentQueue.prompt ? `${currentQueue.prompt}\n\n${trimmed}` : trimmed;
+      setColdDraft(null);
+      setPendingPrompt(null);
+      void updateSandboxQueuePrompt(sessionId, nextPrompt).then(
+        () => hostsRefreshRef.current(),
+        () => {
+          setColdDraft(trimmed);
+          void hostsRefreshRef.current();
+        },
+      );
+      return;
+    }
+    if (
+      serverQueueModeRef.current &&
+      !hasPendingServerEnqueue(sessionId) &&
+      (!hosts.slotAvailableFor(sessionId) || hostsHasQueuedRef.current)
+    ) {
+      setColdDraft(null);
+      setPendingPrompt(null);
+      enqueueServerSession(trimmed);
+      return;
+    }
+    if (stateRef.current.status === "starting" || stateRef.current.status === "restoring") {
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      setColdDraft(null);
+      setPendingPrompt(nextPrompt);
+      updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
+      return;
+    }
+    if (stateRef.current.status === "quota_exceeded") {
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      setColdDraft(null);
+      setPendingPrompt(nextPrompt);
+      if (waitPausedRef.current || !getBackgroundLaunch(workspaceId, sessionId, runtimeApi)) {
+        launch(nextPrompt);
+      } else {
+        updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
+        void hostsRefreshRef.current();
+      }
+      return;
+    }
+    if (hostsSupportedRef.current && !serverQueueModeRef.current) {
+      const queuedError = enqueueBehindExistingQueue({
+        workspaceId,
+        sessionId,
+        prompt: trimmed,
+        runtimeApi,
+        onHostChanged: () => void hostsRefreshRef.current(),
+        onFirstPrompt: (promptText, productSessionId) => onFirstPromptRef.current?.(promptText, productSessionId),
+      });
+      if (queuedError) {
+        checkController.current?.abort();
+        setWaitPaused(false);
+        setColdDraft(null);
+        setPendingPrompt(trimmed);
+        waitFromVersion.current = hostsVersionRef.current;
+        dispatch({ type: "rejected", error: queuedError });
+        void hostsRefreshRef.current();
+        return;
+      }
+    }
+    setColdDraft(null);
+    setPendingPrompt(trimmed);
+    launch(trimmed);
+  }, [enqueueServerSession, hosts, launch, runtimeApi, sessionId, workspaceId]);
+  /** The chat posted the carried-over message; it must not be sent twice. */
+  const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
+  // Back in the cold view with a message still unsent (the host could not
+  // start): it returns to the composer instead of being sent later by surprise.
+  useEffect(() => {
+    if (state.status !== "cold" || !pendingPromptRef.current) return;
+    setColdDraft(pendingPromptRef.current);
+    setPendingPrompt(null);
+  }, [state.status]);
+
+  // Immediately re-check runtime when HostCapsule releases/sleeps this session
+  // so OpencodeChat unmounts cleanly instead of polling into 410/409.
+  useEffect(() => {
+    const releaseEvent = hosts.lastRelease;
+    if (!releaseEvent || releaseEvent.seq <= lastSeenReleaseSeq.current) return;
+    lastSeenReleaseSeq.current = releaseEvent.seq;
+    if (mounted && releaseEvent.sessionId === sessionId) {
+      checkController.current?.abort();
+      checkController.current = null;
+      if (stateRef.current.info) {
+        dispatch({
+          type: "runtime_changed",
+          info: {
+            ...stateRef.current.info,
+            state: "cold",
+            opencodeSessionId: null,
+            host: undefined,
+          },
+        });
+      }
+      void check();
+    }
+  }, [hosts.lastRelease, mounted, sessionId, check]);
+
+  // Also trigger an immediate check whenever overview refreshes show a previously live host
+  // was yielded/paused by the backend (unmounting OpencodeChat right away) OR when a cold
+  // session acquires a live host in another tab / server queue (upgrading to OpencodeChat).
+  const hostStateNow = hosts.stateOf(sessionId);
+  const hostWasLiveRef = useRef(false);
+  const prevObservedHostStateRef = useRef<{ sessionId: string; state: typeof hostStateNow }>({
+    sessionId,
+    state: hostStateNow,
+  });
+  useEffect(() => {
+    const prev = prevObservedHostStateRef.current;
+    const prevState = prev.sessionId === sessionId ? prev.state : hostStateNow;
+    prevObservedHostStateRef.current = { sessionId, state: hostStateNow };
+
+    if (!hosts.supported || !hosts.overview) {
+      hostWasLiveRef.current = false;
+      return;
+    }
+    if (hostStateNow === "starting" || hostStateNow === "running" || hostStateNow === "idle") {
+      if (
+        !mounted &&
+        stateRef.current.status === "cold" &&
+        (hostStateNow === "running" || hostStateNow === "idle") &&
+        prevState !== hostStateNow
+      ) {
+        void check();
+      }
+      hostWasLiveRef.current = mounted;
+      return;
+    }
+    if (
+      mounted &&
+      hostWasLiveRef.current &&
+      (hostStateNow === "pausing" || hostStateNow === "releasing" || hostStateNow === "sleeping" || hostStateNow === "none")
+    ) {
+      hostWasLiveRef.current = false;
+      checkController.current?.abort();
+      checkController.current = null;
+      if (stateRef.current.info) {
+        dispatch({
+          type: "runtime_changed",
+          info: {
+            ...stateRef.current.info,
+            state: "cold",
+            opencodeSessionId: null,
+            host: undefined,
+          },
+        });
+      }
+      void check();
+    }
+  }, [sessionId, mounted, hosts.supported, hosts.overview, hostStateNow, check]);
+
+  const prevQueueRef = useRef<{ key: string; hadItem: boolean }>({ key: `${workspaceId}:${sessionId}`, hadItem: Boolean(queuedItem) });
+  useEffect(() => {
     const key = `${workspaceId}:${sessionId}`;
-    if (autoContinuedRef.current === key) return;
-    autoContinuedRef.current = key;
+    if (prevQueueRef.current.key !== key) {
+      prevQueueRef.current = { key, hadItem: Boolean(queuedItem) };
+      return;
+    }
+    if (prevQueueRef.current.hadItem && !queuedItem) {
+      prevQueueRef.current.hadItem = false;
+      if (hostsHostOfRef.current(sessionId) !== null) {
+        setPendingPrompt(null);
+        setColdDraft(null);
+        void check();
+      } else if (stateRef.current.status === "quota_exceeded") {
+        dispatch({ type: "clear_quota" });
+        void check();
+      }
+      return;
+    }
+    if (queuedItem) {
+      prevQueueRef.current.hadItem = true;
+      if (pendingPromptRef.current) setPendingPrompt(null);
+    }
+  }, [workspaceId, sessionId, queuedItem, hosts.version, check]);
+
+  // "自动排队等待空位": while on quota_exceeded with a supported broker,
+  // automatically watch the host overview (unless the user explicitly paused).
+  // The moment any busy host finishes (becomes idle/bound) or is released,
+  // `continueSession()` runs automatically so the user does not stay stuck.
+  const waitingForSlot = Boolean(queuedItem) || (state.status === "quota_exceeded" && !waitPaused && hosts.supported);
+  const waitForSlot = useCallback(() => {
+    waitFromVersion.current = hostsVersionRef.current;
+    setWaitPaused(false);
+    setBackgroundLaunchWaitPaused(workspaceId, sessionId, false);
+  }, [workspaceId, sessionId]);
+  const cancelWaitForSlot = useCallback(() => {
+    const serverQueuedItem = queuedItemRef.current;
+    if (serverQueuedItem || serverQueueModeRef.current) {
+      const localEntry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+      const restoredPrompt =
+        serverQueuedItem?.prompt ?? pendingPromptRef.current ?? localEntry?.prompt ?? null;
+      const deferToPendingEnqueue = hasPendingServerEnqueue(sessionId);
+      setWaitPaused(true);
+      setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
+      clearBackgroundLaunch(workspaceId, sessionId);
+      setPendingPrompt(null);
+      if (restoredPrompt) setColdDraft(restoredPrompt);
+      dispatch({ type: "clear_quota" });
+      if (serverQueuedItem && !deferToPendingEnqueue) {
+        void cancelSandboxQueue(sessionId).then(
+          async (res) => {
+            if (res.prompt) setColdDraft(res.prompt);
+            await hostsRefreshRef.current();
+            void check();
+          },
+          () => {
+            void hostsRefreshRef.current();
+          },
+        );
+      }
+      return;
+    }
+    setWaitPaused(true);
+    setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
+  }, [workspaceId, sessionId, runtimeApi, check]);
+  const hostsRefresh = hosts.refresh;
+  useEffect(() => {
+    if (!waitingForSlot || serverQueueMode) return;
+    const timer = setInterval(() => void hostsRefresh(), SLOT_WAIT_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waitingForSlot, serverQueueMode, hostsRefresh]);
+  // Fallback auto-resume when using a custom HostOverviewContext provider that does
+  // not call `advanceQueuedLaunches` itself. Never cut ahead of `background-launches`
+  // FIFO ordering when a launch entry is managed there.
+  const hasManagedQueueEntry = launchEpoch >= 0 && getBackgroundLaunch(workspaceId, sessionId, runtimeApi) !== null;
+  const slotFree =
+    !serverQueueMode &&
+    waitingForSlot &&
+    !hasManagedQueueEntry &&
+    hosts.version > waitFromVersion.current &&
+    hosts.slotAvailableFor(sessionId);
+  useEffect(() => {
+    if (!slotFree || autoTriggeredVersion.current === hosts.version) return;
+    autoTriggeredVersion.current = hosts.version;
     continueSession();
-  }, [state.status, workspaceId, sessionId, continueSession]);
+  }, [slotFree, hosts.version, continueSession]);
+
+  // Keep the rail dots and the capsule in step with what this conversation just did.
+  useEffect(() => {
+    if (state.status === "ready" || state.status === "cold" || state.status === "quota_exceeded") void hostsRefresh();
+  }, [state.status, hostsRefresh]);
 
   const retry = useCallback(() => {
-    continueController.current?.abort();
+    clearBackgroundLaunch(workspaceId, sessionId);
     checkController.current?.abort();
+    setRestoredDraft(null);
     setOpenAttempt((attempt) => attempt + 1);
-  }, []);
+  }, [workspaceId, sessionId]);
 
   /** What the App's own traffic met at the Gateway. The runtime check decides what it means. */
   const onGatewaySignal = useCallback(
@@ -226,12 +708,26 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader 
 
   const elapsedMs = busy && state.busySince !== null ? Math.max(0, now - state.busySince) : 0;
 
+  const serverQuota = queuedItem ? quotaInfoFromQueue(queuedItem, hosts.overview) : state.quota;
+
   return {
     ...state,
     mounted,
     elapsedMs,
     pinMismatch: isOpenCodePinMismatch(state),
+    serverQueueItem: queuedItem,
+    serverQuota,
     continueSession,
+    sendFromCold,
+    pendingPrompt,
+    consumePendingPrompt,
+    coldDraft,
+    restoredDraft,
+    clearRestoredDraft,
+    waitingForSlot,
+    waitForSlot,
+    cancelWaitForSlot,
+    queuePosition,
     retry,
     checkNow: check,
     onGatewaySignal,

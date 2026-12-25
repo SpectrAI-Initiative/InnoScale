@@ -125,23 +125,61 @@ export function summarizeSettledTurns(rows: Array<{ credits: number; tokens: num
 export async function getSessionSettledUsage(userId: string, opencodeSessionId: string): Promise<{
   tokens: number;
   credits: number;
-  turns: Array<{ tokens: number; credits: number; at: string }>;
+  turns: Array<{ tokens: number; credits: number; at: string; sessionId?: string }>;
+  bySession: Record<string, Array<{ tokens: number; credits: number; at: string }>>;
 }> {
   const sid = opencodeSessionId?.trim();
-  if (!sid) return { tokens: 0, credits: 0, turns: [] };
-  const reason = `opencode:${sid}`;
+  if (!sid) return { tokens: 0, credits: 0, turns: [], bySession: {} };
+  const result = await getSessionsSettledUsage(userId, [sid]);
+  return result;
+}
+
+/**
+ * Authoritative compute already settled across one or more OpenCode sessions
+ * belonging to a conversation (e.g. across sandbox release/rebuild), grouped by
+ * `opencodeSessionId` so the chat view can align each turn strictly inside the
+ * OpenCode session that produced it without ever overwriting earlier sandboxes.
+ */
+export async function getSessionsSettledUsage(userId: string, opencodeSessionIds: string[]): Promise<{
+  tokens: number;
+  credits: number;
+  turns: Array<{ tokens: number; credits: number; at: string; sessionId: string }>;
+  bySession: Record<string, Array<{ tokens: number; credits: number; at: string }>>;
+}> {
+  const uniqueIds = [...new Set(opencodeSessionIds.map((id) => id.trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return { tokens: 0, credits: 0, turns: [], bySession: {} };
+  const reasons = uniqueIds.map((id) => `opencode:${id}`);
   // Newest first; each row is one gateway-settled turn with its own delta.
   const rows = await db.select({
     credits: sql<number>`-${billingLedger.deltaCredits}`.mapWith(Number),
     tokens: billingLedger.tokens,
     at: billingLedger.createdAt,
+    reason: billingLedger.reason,
   }).from(billingLedger)
-    .where(and(eq(billingLedger.userId, userId), eq(billingLedger.reason, reason), eq(billingLedger.kind, "usage")))
+    .where(and(eq(billingLedger.userId, userId), inArray(billingLedger.reason, reasons), eq(billingLedger.kind, "usage")))
     .orderBy(sql`${billingLedger.createdAt} desc`, sql`${billingLedger.id} desc`);
-  return summarizeSettledTurns(rows.map((row) => ({
-    ...row,
-    credits: settledCreditsForRow(row),
-  })));
+
+  const bySession: Record<string, Array<{ tokens: number; credits: number; at: string }>> = {};
+  const turns: Array<{ tokens: number; credits: number; at: string; sessionId: string }> = [];
+  for (const row of rows) {
+    const rawReason = String(row.reason ?? "");
+    const sessionId = rawReason.startsWith("opencode:") ? rawReason.slice("opencode:".length) : rawReason;
+    const settled = {
+      tokens: Math.max(0, Math.floor(Number(row.tokens ?? 0)) || 0),
+      credits: settledCreditsForRow(row),
+      at: String(row.at ?? ""),
+    };
+    turns.push({ ...settled, sessionId });
+    if (!bySession[sessionId]) bySession[sessionId] = [];
+    bySession[sessionId].push(settled);
+  }
+  const summary = summarizeSettledTurns(turns);
+  return {
+    tokens: summary.tokens,
+    credits: summary.credits,
+    turns,
+    bySession,
+  };
 }
 
 /** The billing accounts an administrator has suspended, newest first. */

@@ -25,6 +25,8 @@ export interface AppOptions {
    * product routes the frontend needs (src/smoke/pages.ts).
    */
   withProduct?: boolean;
+  /** Gateway turn-settle poll interval; tests shorten it. */
+  gatewaySettlePollMs?: number;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
@@ -108,6 +110,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       isSandboxUsable: deps.isSandboxUsable,
       sandboxRestoreNotice: deps.sandboxRestoreNotice,
       loadOpenCodeTranscript: deps.loadOpenCodeTranscript,
+      describeHost: deps.describeHost,
+      sessionLauncher: deps.sessionLauncher,
+      restoreNotes: deps.restoreNotes,
     });
     await app.register(gatewayPlugin, {
       prefix: "/api/opencode",
@@ -116,11 +121,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       runtime: deps.runtime,
       runtimeFor: deps.runtimeFor,
       onRuntimeUnreachable: deps.onRuntimeUnreachable,
-      onTurnStarted: deps.onTurnStarted,
-      onTurnEnded: deps.onTurnEnded,
+      onTurnStart: deps.onTurnStart,
+      onTurnEnd: deps.onTurnEnd,
+      settlePollMs: options.gatewaySettlePollMs,
+      turnRunner: deps.turnRunner,
       stagePromptFiles: deps.stagePromptFiles,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
+      uploadWorkspaceCsv: deps.uploadWorkspaceCsv,
       authenticate: deps.authenticate,
       closeProductSession: (input) =>
         closeProductSession({
@@ -128,6 +136,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           sessionId: input.sessionId,
           broker: deps.sandboxBroker ?? null,
           runtimeSessions: deps.runtimeSessions,
+          queueStore: deps.sandboxQueueStore ?? null,
         }),
     });
     if (options.withProduct !== false) {
@@ -137,13 +146,25 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         authenticate: deps.authenticate,
         setSuspension: ledger.setBillingSuspension,
         listSuspended: ledger.listSuspendedAccounts,
-        releaseSandboxes: broker ? (userId, why) => broker.releaseAllForUser(userId, "billing_suspended", why) : undefined,
+        releaseSandboxes: broker
+          ? async (userId, why) => {
+              await deps.sandboxQueueStore?.cancelAllForUser(userId);
+              return broker.releaseAllForUser(userId, "billing_suspended", why);
+            }
+          : undefined,
       });
     }
     if (deps.sandboxBroker) {
       await app.register(sandboxRoutesPlugin, {
         authenticate: deps.authenticate,
         broker: deps.sandboxBroker,
+        sessionNames: deps.sessionNames,
+        queueStore: deps.sandboxQueueStore,
+        queueDispatcher: deps.sandboxQueueDispatcher,
+        eventHub: deps.sandboxEventHub,
+        resolveWorkspace: deps.resolveWorkspace,
+        productSessionExists: deps.productSessionExists,
+        checkEligibility: deps.checkEligibility,
       });
     }
   }

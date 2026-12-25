@@ -35,7 +35,7 @@ export function useAuthUser() {
     authMode: data?.authMode ?? "local",
     isAuthDisabled: expired ? false : (data?.isAuthDisabled ?? false),
     /** When the app session ends (ISO), as the control plane reports it. */
-    sessionExpiresAt: expired ? null : (data?.session.expiresAt ?? null),
+    sessionExpiresAt: expired ? null : (data?.session?.expiresAt ?? null),
     isLoading: isLoading && !known,
     error,
     /** True when the last refresh answered 401: the app session is gone. */

@@ -113,7 +113,7 @@ describeMysql("billing transactions", () => {
     await ledger.reconcileReservation(input);
     await ledger.reconcileReservation(input);
     expect(await ledger.getUsage(user)).toMatchObject({
-      balanceCredits: before.balanceCredits - 2, reservedCredits: before.reservedCredits,
+      balanceCredits: before.balanceCredits - 1, reservedCredits: before.reservedCredits,
     });
   });
   it("grants once per Shanghai month and stops after deadline", async () => {
@@ -148,10 +148,13 @@ describeMysql("billing transactions", () => {
     expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
     await ledger.openUsage(user, "no-hold-call");
     expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
-    await ledger.commit(user, "no-hold-call", 20001);
+    // Under one-decimal pricing 20,001 tokens cost 1.0. Use 40,001 to
+    // keep this first settlement strictly above the starting balance.
+    await ledger.commit(user, "no-hold-call", 40001);
+    expect((await ledger.getUsage(user)).balanceCredits).toBe(-1);
     await ledger.openUsage(user, "no-hold-final-step");
     await ledger.commit(user, "no-hold-final-step", 1);
-    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -2, availableCredits: -2, reservedCredits: 0 });
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -1.1, availableCredits: -1.1, reservedCredits: 0 });
     const claims = await Promise.all([ledger.consumeAgentContinuation(user, "run"), ledger.consumeAgentContinuation(user, "run")]);
     expect(claims.sort()).toEqual([false, true]);
   });
@@ -166,13 +169,15 @@ describeMysql("billing transactions", () => {
     ]);
     const now = new Date("2026-12-01T00:00:00Z");
     const usage = await usageView("billing-u3", "period", undefined, now);
-    expect(usage.usedCredits).toBe(2);
+    // Legacy integer ledger deltas above remain unchanged. The display
+    // recovers the exact one-decimal amounts from authoritative token counts.
+    expect(usage.usedCredits).toBe(1.5);
     expect(usage.usedTokens).toBe(30000);
     expect(usage.ledger.map(row => row.id)).toEqual(["qa-dec-first"]);
-    expect(usage.trend).toEqual([{ label: "12-01", credits: 2, tokens: 30000 }]);
+    expect(usage.trend).toEqual([{ label: "12-01", credits: 1.5, tokens: 30000 }]);
     const lastWeek = await usageView("billing-u3", "7d", undefined, now);
-    expect(lastWeek.trend).toContainEqual({ label: "11-30", credits: 4, tokens: 70000 });
-    expect(lastWeek.usedCredits).toBe(2);
+    expect(lastWeek.trend).toContainEqual({ label: "11-30", credits: 3.5, tokens: 70000 });
+    expect(lastWeek.usedCredits).toBe(1.5);
     const subscription = await subscriptionView("billing-u3", now);
     expect(subscription).not.toHaveProperty("accessKey");
     expect(subscription.plan.code).toBe("free");

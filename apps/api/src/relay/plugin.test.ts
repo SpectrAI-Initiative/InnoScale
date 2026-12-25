@@ -421,4 +421,40 @@ describe("relay first-byte timeout and retry", () => {
     expect(calls).toBe(1);
     await app.close();
   });
+
+  it("aborts a stalled SSE stream when no subsequent chunk arrives within streamIdleTimeoutMs", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+        // Never enqueue again and never close.
+      },
+    });
+    const fetchImpl = (async () =>
+      new Response(stalled, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      })) as unknown as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: "http://unused/v1",
+      upstreamApiKey: "p",
+      streamIdleTimeoutMs: 50,
+      fetchImpl,
+    });
+
+    const started = Date.now();
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "m", stream: true, messages: [] }),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('"content":"hi"');
+    expect(Date.now() - started).toBeLessThan(1_000);
+    await app.close();
+  });
 });

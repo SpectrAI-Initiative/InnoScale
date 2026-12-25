@@ -1,16 +1,20 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import { useTheme } from "next-themes";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
 import { useAgentRuntimeContext } from "./agent-runtime-context";
+import { QUEUE_UPDATE_UNCONFIRMED } from "./background-launches";
 import { BillingCard } from "./billing-card";
 import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bridge";
 import { ConnectionBanner } from "./connection-banner";
 import { GatewayUnavailable } from "./gateway-unavailable";
 import { OpenCodeSlot } from "./open-code-slot";
-import { OpencodeChat } from "./opencode-chat/opencode-chat";
+import { ColdHistoryView, OpencodeChat } from "./opencode-chat/opencode-chat";
+import { useHostOverview } from "./host-overview-context";
 import { appManifestUrl } from "./opencode/load-opencode-app";
 import { GATEWAY_FAILURE_THRESHOLD, UNREACHABLE_CHECK_THRESHOLD } from "./runtime-reducer";
 import { QuotaCard } from "./quota-card";
@@ -30,14 +34,22 @@ const USE_NATIVE_CHAT = true;
 interface OpenCodeRuntimeProps {
   workspaceId: string;
   sessionId: string;
+  /** Product conversation title, used to distinguish first-time welcome from titled empty sessions. */
+  sessionName?: string;
+  /** Per-user storage scope for persisting unsent composer drafts. */
+  storageScope?: string | null;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
+  /** Opens a session that lives in another workspace. */
+  onOpenElsewhere?: (workspaceId: string, productSessionId: string) => void;
   /** First-question auto-title forwarded to the chat; parent renames default names. */
-  onFirstPrompt?: (text: string) => void;
+  onFirstPrompt?: (text: string, productSessionId?: string) => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
   onExecutingChange?: (executing: boolean) => void;
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
+  /** Override native chat vs official #opencode-slot mount (defaults to USE_NATIVE_CHAT). */
+  useNativeChat?: boolean;
 }
 
 /**
@@ -46,16 +58,35 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageScope, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
-  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader });
+  const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat, onFirstPrompt });
+  const hosts = useHostOverview();
   const location = useLocation();
   const { resolvedTheme } = useTheme();
   const activeLocale = useLocale();
   const theme: AppTheme = resolvedTheme === "dark" ? "dark" : "light";
   const locale: AppLocale = isSupportedLocale(activeLocale) ? activeLocale : "en";
   const unauthorized = runtime.status === "unauthorized";
+  const lastToastedDraftId = useRef<number | null>(null);
+
+  useEffect(() => {
+    const draft = runtime.restoredDraft;
+    if (!draft || draft.id === lastToastedDraftId.current) return;
+    lastToastedDraftId.current = draft.id;
+    if (draft.message === QUEUE_UPDATE_UNCONFIRMED) {
+      toast.error(locale === "zh"
+        ? "未能确认追加消息已排队，已退回输入框。请核对队列后再发送。"
+        : "Queue update unconfirmed. Check the queue before resending the restored text.");
+      return;
+    }
+    toast.error(
+      locale === "zh"
+        ? "消息发送失败，已退回输入框，请重试"
+        : "Failed to send message; restored to the input box.",
+    );
+  }, [runtime.restoredDraft, locale]);
 
   useEffect(() => {
     if (!unauthorized) return;
@@ -70,6 +101,41 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
   const runtimePin = runtime.info?.runtimePin ?? null;
   const appPin = runtime.appPin;
   const gatewayUrl = runtime.info?.gatewayBaseUrl ?? config.opencodeGatewayBaseUrl;
+  const zh = locale === "zh";
+  const isStopping = Boolean(hosts.stoppingSessionIds?.has(sessionId));
+  // Host state as the control plane last said for this conversation; the shared overview refines it.
+  const answeredHost = runtime.info?.host?.state ?? null;
+  const coldHost = hosts.hostOf(sessionId)?.state ??
+    (hosts.overview && (answeredHost === "releasing" || answeredHost === "pausing") ? "none" : answeredHost ?? "none");
+  const serverQueued = runtime.serverQueueItem;
+  const activeQueuedPrompt = serverQueued?.prompt ?? runtime.pendingPrompt;
+  const pendingNote = activeQueuedPrompt
+    ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
+    : undefined;
+  const startingFooterText = runtime.status === "restoring"
+    ? (zh
+        ? `正在恢复对话现场${runtime.progress ? ` · ${runtime.progress}` : activeQueuedPrompt ? "，就绪后将自动发送消息" : "…"}`
+        : `Restoring conversation${runtime.progress ? ` · ${runtime.progress}` : activeQueuedPrompt ? " — your message will send once ready" : "…"}`)
+    : runtime.interrupted
+      ? (zh ? "连接已中断，正在重新启动主机…" : "Connection interrupted; restarting the host…")
+      : (zh
+          ? (activeQueuedPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
+          : (activeQueuedPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
+  const inlineStartingFooter = (
+    <div className="quota-footer starting-footer" data-testid="starting-footer">
+      <div className="quota-footer-bar">
+        <span className="quota-footer-main" role="status" aria-live="polite">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <span>{startingFooterText}</span>
+        </span>
+      </div>
+    </div>
+  );
+  const blankWait = (
+    <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+      <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
+    </div>
+  );
 
   let content: ReactNode;
   if (runtime.pinMismatch) {
@@ -81,30 +147,106 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         action={retryAction()}
       />
     );
+  } else if (
+    serverQueued &&
+    !runtime.mounted &&
+    runtime.status !== "forbidden" &&
+    runtime.status !== "unauthorized" &&
+    runtime.status !== "billing_rejected"
+  ) {
+    content = (
+      <ColdHistoryView
+        key={`${workspaceId}:${sessionId}`}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        sessionName={sessionName}
+        storageScope={storageScope}
+        locale={locale}
+        hostState={serverQueued.status === "dispatching" ? "starting" : "queued"}
+        queuedPrompt={serverQueued.prompt}
+        queuedWaiting={true}
+        draft={runtime.coldDraft}
+        onSend={runtime.sendFromCold}
+        onWake={runtime.continueSession}
+        onOpenPreview={onOpenPreview}
+        footer={
+          serverQueued.status === "dispatching" ? (
+            inlineStartingFooter
+          ) : (
+            <QuotaCard
+              quota={runtime.serverQuota}
+              interrupted={runtime.interrupted}
+              workspaceId={workspaceId}
+              onSelectSession={onSelectSession}
+              onOpenElsewhere={onOpenElsewhere}
+              onRetry={runtime.continueSession}
+              onCancelWait={runtime.cancelWaitForSlot}
+              waiting={true}
+              pendingPrompt={serverQueued.prompt}
+              queuePosition={runtime.queuePosition}
+            />
+          )
+        }
+      />
+    );
   } else {
     switch (runtime.status) {
       case "resolving":
-        content = <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
+        content = useNativeChat
+          ? blankWait
+          : <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />;
         break;
       case "starting":
-        // 新建/冷启动通常只需 1-2 秒。用「启动主机」表述，不暴露沙箱实现细节，
-        // 也不展示控制面进度与等待秒数，避免用户误以为卡住。
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState="starting"
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={true}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={inlineStartingFooter}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="busy"
             scene="host"
             title={t("startingTitle")}
-            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : pendingNote}
           />
         );
         break;
       case "restoring":
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState="starting"
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={true}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={inlineStartingFooter}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="busy"
             scene="host"
             title={t("restoringTitle")}
-            body={runtime.interrupted ? t("resumingInterruptedBody") : undefined}
+            body={runtime.interrupted ? t("resumingInterruptedBody") : pendingNote}
             progress={runtime.progress}
             elapsedSeconds={elapsedSeconds}
           />
@@ -114,7 +256,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         // Chat surface: the shell renders the conversation itself against the
         // same Gateway the official App uses. runtime.app / pins / state machine
         // are untouched; flip USE_NATIVE_CHAT to restore the iframe mount.
-        content = runtime.info?.opencodeSessionId && USE_NATIVE_CHAT ? (
+        content = isStopping ? (
+          useNativeChat ? blankWait : <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />
+        ) : runtime.info?.opencodeSessionId && useNativeChat ? (
           <OpencodeChat
             // Remount on every product/OpenCode session pair so a rail switch
             // cannot reuse the previous transcript or a half-finished COS seed.
@@ -126,10 +270,17 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             workspaceId={workspaceId}
             locale={locale}
             onGatewaySignal={runtime.onGatewaySignal}
+            onHistoryFallback={runtime.checkNow}
             onFirstPrompt={onFirstPrompt}
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}
             onBindStop={onBindStop}
+            initialPrompt={runtime.pendingPrompt}
+            onInitialPromptConsumed={runtime.consumePendingPrompt}
+            restoredDraft={runtime.restoredDraft}
+            contextBridged={runtime.info?.contextBridged === true}
+            sessionName={sessionName}
+            storageScope={storageScope}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
@@ -143,25 +294,62 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
             onGatewaySignal={runtime.onGatewaySignal}
             onAppPin={runtime.reportAppPin}
           />
-        ) : (
+        ) : useNativeChat ? blankWait : (
           <RuntimeStatePanel kind="busy" title={t("resolvingTitle")} elapsedSeconds={elapsedSeconds} />
         );
         break;
       case "cold":
+        // History first, composer always usable: sending is what wakes or
+        // starts the host. Opening never touches a host.
         content = (
-          <RuntimeStatePanel
-            kind="notice"
-            title={t("coldTitle")}
-            body={t(runtime.interrupted ? "coldInterruptedBody" : "coldBody")}
-            action={{
-              label: t(runtime.interrupted ? "coldRestoreAction" : "coldAction"),
-              onClick: runtime.continueSession,
-            }}
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState={coldHost}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
           />
         );
         break;
       case "quota_exceeded":
-        content = <QuotaCard quota={runtime.quota} interrupted={runtime.interrupted} onSelectSession={onSelectSession} onRetry={runtime.retry} />;
+        content = (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState={runtime.waitingForSlot ? "queued" : coldHost}
+            queuedPrompt={runtime.pendingPrompt}
+            queuedWaiting={runtime.waitingForSlot}
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={(
+              <QuotaCard
+                quota={runtime.quota}
+                interrupted={runtime.interrupted}
+                workspaceId={workspaceId}
+                onSelectSession={onSelectSession}
+                onOpenElsewhere={onOpenElsewhere}
+                onRetry={runtime.continueSession}
+                onWait={runtime.waitForSlot}
+                onCancelWait={runtime.cancelWaitForSlot}
+                waiting={runtime.waitingForSlot}
+                pendingPrompt={runtime.pendingPrompt}
+                queuePosition={runtime.queuePosition}
+              />
+            )}
+          />
+        );
         break;
       case "billing_rejected":
         content = <BillingCard billing={runtime.billing} interrupted={runtime.interrupted} workspaceId={workspaceId} onRetry={runtime.continueSession} />;
@@ -215,7 +403,9 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onFir
         );
         break;
       case "app_loading":
-        content = <RuntimeStatePanel kind="busy" title={t("appLoadingTitle", { pin: runtimePin ?? "—" })} />;
+        content = isStopping && useNativeChat
+          ? blankWait
+          : <RuntimeStatePanel kind="busy" title={t("appLoadingTitle", { pin: runtimePin ?? "—" })} />;
         break;
       case "app_error":
         content = runtime.code === "not_found" ? (

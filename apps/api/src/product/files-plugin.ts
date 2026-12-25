@@ -8,14 +8,17 @@ import {
   listDirectory,
   readFile,
   readFileBuffer,
+  validatePath,
   writeFile,
 } from "@/lib/files/filesystem";
+import { CosPreconditionError } from "@/lib/storage/cos-client";
 import { pptxToPdf } from "./pptx-preview";
 import type { AuthContext } from "@/types/auth";
 import {
   exceptionStatus,
   objectBody,
   requireUser,
+  requireWorkspace,
   sendError,
   type ProductRouteOptions,
 } from "./http";
@@ -65,6 +68,44 @@ async function provisioningPath(auth: AuthContext, target: string): Promise<stri
  * path to sit inside a workspace the caller already owns.
  */
 export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, options) => {
+  // Store small UTF-8 CSVs on the persistent workspace mount. The browser
+  // supplies a basename only. Never follow or replace an existing file.
+  app.post<{ Params: { workspaceId: string } }>(
+    "/api/workspaces/:workspaceId/files/csv",
+    async (request, reply) => {
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const workspace = await requireWorkspace(auth, request.params.workspaceId, reply);
+      if (!workspace) return;
+      const { name, content } = objectBody(request);
+      if (typeof name !== "string" || !/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*\.csv$/iu.test(name)
+          || Buffer.byteLength(name) > 255 || typeof content !== "string" || content.includes("\0")) {
+        return sendError(reply, 400, "Invalid CSV");
+      }
+      if (Buffer.byteLength(content) > 256 * 1024) return sendError(reply, 413, "CSV too large");
+      try {
+        const target = validatePath(path.join(workspace.folderPath, name));
+        const check = await checkWorkspacePathsAccess(auth, [target]);
+        if (!check.ok) return sendError(reply, 403, "Path access denied");
+        if (options.uploadWorkspaceCsv) {
+          try {
+            await options.uploadWorkspaceCsv(workspace.folderPath, name, content);
+          } catch (error) {
+            if (error instanceof CosPreconditionError) return sendError(reply, 409, "File already exists");
+            return sendError(reply, 503, "Workspace upload unavailable");
+          }
+        } else {
+          await fs.writeFile(target, content, { flag: "wx" });
+        }
+        return reply.code(201).send({ name });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return sendError(reply, 409, "File already exists");
+        const failure = exceptionStatus(error, "Failed to upload CSV");
+        return sendError(reply, failure.status, failure.error);
+      }
+    },
+  );
+
   app.get("/api/files/browse", async (request, reply) => {
     try {
       const dirPath = queryPath(request);

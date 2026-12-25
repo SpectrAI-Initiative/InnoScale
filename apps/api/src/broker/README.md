@@ -133,7 +133,9 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 
 模型：
 - 每个环境一个**沙箱工具**（模板），由运维一次性创建，内容用 `buildAgsToolSpec()` 生成：runtime 镜像、4C/8Gi/10Gi、端口与健康检查、网络、名为 `workspace` 的存储挂载（COS 或 CFS），不开特权。
-- 每台沙箱是从该工具启动的一个实例：`ClientToken = sandboxId`（重试不会多起一台），`MountOptions.SubPath` 把工作区缩到本会话目录（`SANDBOX_AGS_PATH_MAP`），元数据带 `innoscale-sandbox-id`。对账只处理带这个元数据的实例，不碰账号里别人的实例。
+- 每台沙箱是从该工具启动的一个实例，`ClientToken = sandboxId` 防止重试多起实例，`MountOptions.SubPath` 把工作区缩到本会话目录（`SANDBOX_AGS_PATH_MAP`）。
+- 新建与快照恢复使用 `innoscale-sandbox-v2`、`innoscale-control-plane` 和 `innoscale-created-ms`。旧版本会误回收带 `innoscale-sandbox-id` 的其他环境实例，升级时禁止双写旧标记。对账只回收明确属于本控制面、超过保护期且复核后仍无活动绑定的实例。旧标记仅用于识别既有绑定的存活状态。升级前应待旧会话释放，回退旧版本前也应先排空新实例。
+- AGS 工作区 CSV 上传需要该挂载桶的 `cos:GetBucketVersioning` 和上传前缀的 `cos:PutObject`。只允许从未启用过版本控制的桶，无法确认时返回 503。同名冲突返回 409。
 - 访问地址 `https://{port}-{instanceId}.{region}.tencentags.com`，请求头 `X-Access-Token`。`ensure` 的结果里有 `endpointHeaders`，**Gateway 每个请求都要带上**；过期（401/403）时调 `broker.endpointHeaders(sessionId)` 换新的。
 - 暂停用只保留磁盘的暂停（`Memory: false`）。
 
