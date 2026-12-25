@@ -744,6 +744,40 @@ export const sandboxEvents = mysqlTable("sandbox_events", {
   index("sandbox_events_created_idx").on(table.createdAt),
 ]);
 
+/**
+ * Shared control-plane FIFO queue for conversations waiting on either per-user
+ * quota (2) or platform concurrency (20). `activeSessionKey` holds
+ * `${controlPlane}:${sessionId}` while queued/dispatching and NULL in terminal
+ * states so MySQL UNIQUE prevents double-queueing while keeping audit rows.
+ */
+export const sandboxQueue = mysqlTable("sandbox_queue", {
+  seq: bigint("seq", { mode: "number" }).autoincrement().primaryKey(),
+  id: id("id").notNull(),
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
+  userId: id("user_id").notNull(),
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  sessionId: id("session_id").notNull(),
+  directory: varchar("directory", { length: 768 }).notNull(),
+  prompt: longtext("prompt"),
+  reason: varchar("reason", { length: 32 }).notNull(),
+  status: varchar("status", { length: 32 }).notNull(),
+  activeSessionKey: varchar("active_session_key", { length: 255 }),
+  attempts: int("attempts").notNull().default(0),
+  failureCode: varchar("failure_code", { length: 64 }),
+  failureDetail: longtext("failure_detail"),
+  dispatchedAt: ts("dispatched_at"),
+  finishedAt: ts("finished_at"),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("sandbox_queue_id_uq").on(table.id),
+  uniqueIndex("sandbox_queue_active_session_uq").on(table.activeSessionKey),
+  index("sandbox_queue_plane_status_seq_idx").on(table.controlPlane, table.status, table.seq),
+  index("sandbox_queue_user_plane_status_idx").on(table.userId, table.controlPlane, table.status),
+  index("sandbox_queue_session_plane_idx").on(table.sessionId, table.controlPlane),
+]);
+
 // Billing is isolated from provider credentials and cloud resource settings.
 export const billingAccounts = mysqlTable("billing_accounts", {
   userId: id("user_id").primaryKey().references(() => users.id),

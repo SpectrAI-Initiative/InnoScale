@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { HostOverview, HostState, HostView } from "@/api/sandbox-hosts";
+import type { HostOverview, HostState, HostView, QueuedHostView } from "@/api/sandbox-hosts";
 
 export interface HostReleaseEvent {
   sessionId: string;
@@ -27,6 +27,10 @@ export interface HostOverviewValue {
   stateOf(productSessionId: string): HostState;
   /** True when `continue` for this conversation would get a slot right now. */
   slotAvailableFor(productSessionId: string): boolean;
+  /** Server-authoritative queued state for a session when backed by control-plane queue. */
+  queueOf?: (productSessionId: string) => QueuedHostView | null;
+  /** True when at least one session for this user is queued or dispatching in the server queue. */
+  hasQueued?: boolean;
   refresh(): Promise<HostOverview | null>;
   sleep(productSessionId: string): Promise<void>;
   release(productSessionId: string): Promise<void>;
@@ -43,6 +47,8 @@ export const EMPTY_HOST_OVERVIEW: HostOverviewValue = {
   hostOf: () => null,
   stateOf: () => "none",
   slotAvailableFor: () => true,
+  queueOf: () => null,
+  hasQueued: false,
   refresh: async () => null,
   sleep: noop,
   release: noop,

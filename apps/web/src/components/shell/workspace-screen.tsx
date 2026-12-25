@@ -87,6 +87,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
     createSession,
     closeSession,
     renameSession,
+    refresh: refreshSessions,
     hydrated,
     error: sessionsError,
     retry: retrySessions,
@@ -145,10 +146,31 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
   const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.id, session.name])), [sessions]);
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  const prevServerQueueIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const queue = hosts.overview?.queue;
+    if (!queue) {
+      prevServerQueueIdsRef.current = new Set();
+      return;
+    }
+    const currentIds = new Set(queue.map((item) => item.productSessionId));
+    let promoted = false;
+    for (const prevId of prevServerQueueIdsRef.current) {
+      if (!currentIds.has(prevId) && hosts.hostOf(prevId) !== null) {
+        promoted = true;
+        break;
+      }
+    }
+    prevServerQueueIdsRef.current = currentIds;
+    if (promoted) void refreshSessions();
+  }, [hosts.overview?.queue, hosts.version, hosts, refreshSessions]);
+
   const railHostStateOf = useCallback(
     (sessionId: string): DisplayHostState => {
       if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) return "starting";
       if (launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId)) return "running";
+      const q = hosts.queueOf?.(sessionId);
+      if (q) return q.status === "dispatching" ? "starting" : "queued";
       if (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId)) return "queued";
       return hosts.stateOf(sessionId);
     },

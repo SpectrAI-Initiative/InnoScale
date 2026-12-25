@@ -61,7 +61,7 @@ export function HostOverviewProvider({
         const next = await fetchOverview();
         setOverview(next);
         setVersion((value) => value + 1);
-        advanceQueuedLaunches(next, startedAt);
+        advanceQueuedLaunches(next, startedAt, { skipLocalQueueDispatch: next.queue !== undefined });
         return next;
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -79,6 +79,7 @@ export function HostOverviewProvider({
 
   const lively =
     (overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false) ||
+    ((overview?.queue?.length ?? 0) > 0) ||
     (launchEpoch >= 0 && hasActiveBackgroundLaunches());
 
   useEffect(() => {
@@ -128,6 +129,7 @@ export function HostOverviewProvider({
 
   const value = useMemo<HostOverviewValue>(() => {
     const byId = new Map((overview?.hosts ?? []).map((host) => [host.productSessionId, host]));
+    const queueById = new Map((overview?.queue ?? []).map((item) => [item.productSessionId, item]));
     return {
       supported,
       overview,
@@ -137,6 +139,8 @@ export function HostOverviewProvider({
       hostOf: (id) => byId.get(id) ?? null,
       stateOf: (id) => byId.get(id)?.state ?? "none",
       slotAvailableFor: (id) => (overview ? slotAvailableFor(overview, id) : true),
+      queueOf: (id) => queueById.get(id) ?? null,
+      hasQueued: (overview?.queue?.length ?? 0) > 0,
       refresh,
       sleep: (id) => runStoppingAction(id, sleepImpl),
       release: (id) => runStoppingAction(id, releaseImpl),

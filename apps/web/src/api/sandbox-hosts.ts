@@ -23,12 +23,29 @@ export interface HostView {
   name?: string;
 }
 
+export type QueueReason = "user_quota" | "platform_capacity";
+
+export interface QueuedHostView {
+  productSessionId: string;
+  workspaceId: string;
+  status: "queued" | "dispatching";
+  reason: QueueReason;
+  prompt: string | null;
+  userPosition: number;
+  userTotal: number;
+  aheadCount: number;
+  createdAt: string;
+  name?: string;
+}
+
 export interface HostOverview {
   limit: number;
   activeCount: number;
   hosts: HostView[];
   /** Platform-wide active count and cap (aggregate numbers only). */
   platform?: { limit: number; activeCount: number; idleCount?: number };
+  /** Server-authoritative FIFO queue items for the signed-in user. */
+  queue?: QueuedHostView[];
 }
 
 const HOST_STATES: readonly HostState[] = ["starting", "running", "idle", "sleeping", "none"];
@@ -39,6 +56,27 @@ export function parseHostState(value: unknown): HostState | null {
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+export function parseQueuedHostView(value: unknown): QueuedHostView | null {
+  const entry = (typeof value === "object" && value !== null ? value : null) as Record<string, unknown> | null;
+  if (!entry) return null;
+  const productSessionId = text(entry.productSessionId);
+  const status = entry.status === "queued" || entry.status === "dispatching" ? entry.status : null;
+  if (!productSessionId || !status) return null;
+  const reason: QueueReason = entry.reason === "platform_capacity" ? "platform_capacity" : "user_quota";
+  return {
+    productSessionId,
+    workspaceId: text(entry.workspaceId) ?? "",
+    status,
+    reason,
+    prompt: typeof entry.prompt === "string" && entry.prompt.length > 0 ? entry.prompt : null,
+    userPosition: typeof entry.userPosition === "number" ? entry.userPosition : 1,
+    userTotal: typeof entry.userTotal === "number" ? entry.userTotal : 1,
+    aheadCount: typeof entry.aheadCount === "number" ? entry.aheadCount : 0,
+    createdAt: text(entry.createdAt) ?? new Date(0).toISOString(),
+    ...(text(entry.name) ? { name: text(entry.name)! } : {}),
+  };
 }
 
 export function parseHostOverview(value: unknown): HostOverview {
@@ -70,11 +108,83 @@ export function parseHostOverview(value: unknown): HostOverview {
           ...(typeof rawPlatform.idleCount === "number" ? { idleCount: rawPlatform.idleCount } : {}),
         }
       : undefined;
-  return { limit, activeCount, hosts: parsed, ...(platform ? { platform } : {}) };
+  const queue = Array.isArray(body.queue)
+    ? body.queue.map(parseQueuedHostView).filter((item): item is QueuedHostView => item !== null)
+    : undefined;
+  return {
+    limit,
+    activeCount,
+    hosts: parsed,
+    ...(platform ? { platform } : {}),
+    ...(queue !== undefined ? { queue } : {}),
+  };
 }
 
 export async function fetchHostOverview(signal?: AbortSignal): Promise<HostOverview> {
   return parseHostOverview(await apiRequest<unknown>("/api/sandbox/overview", { signal, timeoutMs: 15_000 }));
+}
+
+export async function enqueueSandboxQueue(input: {
+  workspaceId: string;
+  productSessionId: string;
+  prompt?: string | null;
+  reason?: QueueReason;
+}): Promise<QueuedHostView | null> {
+  const res = await apiRequest<unknown>("/api/sandbox/queue", {
+    method: "POST",
+    body: {
+      workspaceId: input.workspaceId,
+      sessionId: input.productSessionId,
+      ...(input.prompt ? { prompt: input.prompt } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
+  });
+  const obj = (typeof res === "object" && res !== null ? res : null) as Record<string, unknown> | null;
+  return parseQueuedHostView(obj?.item ?? null);
+}
+
+export async function updateSandboxQueuePrompt(
+  productSessionId: string,
+  prompt: string,
+  mode: "append" | "replace" = "replace",
+): Promise<QueuedHostView | null> {
+  const res = await apiRequest<unknown>(`/api/sandbox/queue/${encodeURIComponent(productSessionId)}`, {
+    method: "PATCH",
+    body: { prompt, mode },
+  });
+  const obj = (typeof res === "object" && res !== null ? res : null) as Record<string, unknown> | null;
+  return parseQueuedHostView(obj?.item ?? null);
+}
+
+export async function cancelSandboxQueue(
+  productSessionId: string,
+): Promise<{ ok: boolean; cancelled?: boolean; prompt?: string | null }> {
+  const res = await apiRequest<unknown>(`/api/sandbox/queue/${encodeURIComponent(productSessionId)}`, {
+    method: "DELETE",
+  });
+  const obj = (typeof res === "object" && res !== null ? res : null) as Record<string, unknown> | null;
+  return {
+    ok: true,
+    cancelled: obj?.cancelled === true,
+    prompt: typeof obj?.prompt === "string" ? obj.prompt : null,
+  };
+}
+
+/** Infer whether a queued session is waiting on user quota or platform capacity from overview. */
+export function queueReasonFor(overview: HostOverview | null, forSessionId?: string): QueueReason {
+  if (!overview) return "user_quota";
+  const ownHasIdle = overview.hosts.some(
+    (host) => host.state === "idle" && host.productSessionId !== forSessionId,
+  );
+  if (
+    overview.platform &&
+    overview.platform.activeCount >= overview.platform.limit &&
+    !ownHasIdle &&
+    (overview.platform.idleCount ?? 0) <= 0
+  ) {
+    return "platform_capacity";
+  }
+  return "user_quota";
 }
 
 /** 休眠：保存现场并停机，释放一个名额；回来发消息即可唤醒。 */
@@ -97,6 +207,9 @@ export async function releaseHost(productSessionId: string, force = true): Promi
 export function slotAvailableFor(overview: HostOverview, forSessionId: string): boolean {
   const own = overview.hosts.find((host) => host.productSessionId === forSessionId);
   if (own?.holdsSlot) return true;
+  if (overview.queue?.some((item) => item.productSessionId !== forSessionId)) {
+    return false;
+  }
   const ownHasIdle = overview.hosts.some((host) => host.state === "idle" && host.productSessionId !== forSessionId);
   if (overview.platform && overview.platform.activeCount >= overview.platform.limit) {
     if (!ownHasIdle && (overview.platform.idleCount ?? 0) <= 0) {

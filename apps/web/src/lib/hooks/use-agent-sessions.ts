@@ -335,6 +335,17 @@ export function useAgentSessions(workspaceId: string) {
     setRetryToken((token) => token + 1);
   }, []);
 
+  const refresh = useCallback(async () => {
+    if (!ready || !scope) return;
+    try {
+      const listed = await fetchAgentSessionList(workspaceId);
+      if (!mountedRef.current || currentWorkspaceIdRef.current !== workspaceId) return;
+      applyForWorkspace(workspaceId, listed.sessions, listed.activeSessionId);
+    } catch {
+      // Keep current list; polling or manual retry handles transient errors.
+    }
+  }, [ready, scope, workspaceId, applyForWorkspace]);
+
   const matching = snapshot.workspaceId === workspaceId;
   const sessions = matching ? snapshot.sessions : [];
   const activeSessionId = matching ? snapshot.activeSessionId : "";
@@ -348,6 +359,7 @@ export function useAgentSessions(workspaceId: string) {
     createSession,
     closeSession,
     renameSession,
+    refresh,
     hydrated,
     /** Set when the session list could not be loaded from the server. */
     error,

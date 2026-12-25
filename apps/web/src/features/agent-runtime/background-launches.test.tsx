@@ -655,4 +655,79 @@ describe("background cold-launch across session switching", () => {
     expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/session/oc_fresh/message"))).toBe(true);
   });
+
+  it("skips local queue promotion when overview.queue is active and hands off 429 to POST /api/sandbox/queue", async () => {
+    vi.useFakeTimers();
+    let queueItems: HostOverview["queue"] = [];
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/api/sandbox/queue") && init?.method === "POST") {
+        const parsed = JSON.parse(String(init.body)) as { workspaceId: string; sessionId: string; prompt?: string; reason?: string };
+        const item = {
+          productSessionId: parsed.sessionId,
+          workspaceId: parsed.workspaceId,
+          status: "queued" as const,
+          reason: (parsed.reason ?? "user_quota") as "user_quota" | "platform_capacity",
+          prompt: parsed.prompt ?? null,
+          userPosition: 1,
+          userTotal: 1,
+          aheadCount: 0,
+          createdAt: "2026-12-24T10:00:00.000Z",
+        };
+        queueItems = [item];
+        return new Response(JSON.stringify({ created: true, item }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Overview initially shows 1/2 slots free so launch tries continue, then races into 429.
+    const hostsList: HostOverview["hosts"] = [
+      { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: "2026-12-24T09:44:00.000Z", readyAt: null, holdsSlot: true },
+    ];
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({
+      limit: 2,
+      activeCount: hostsList.filter((h) => h.holdsSlot).length,
+      hosts: hostsList,
+      queue: queueItems,
+    }));
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal());
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async (_ws, id) => coldInfo(id)),
+      open: vi.fn(async (_ws, id) => coldInfo(id)),
+      continue: continueFn,
+    };
+
+    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "交给后端排队" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const queuePosts = fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith("/api/sandbox/queue") && init?.method === "POST");
+    expect(queuePosts).toHaveLength(1);
+    expect(JSON.parse(String((queuePosts[0]?.[1] as RequestInit).body))).toEqual({
+      workspaceId: "ws-1",
+      sessionId: "ses-b",
+      prompt: "交给后端排队",
+      reason: "user_quota",
+    });
+
+    // Local background-launches entry should be cleaned up once server queue reflects ses-b.
+    expect(hasQueuedBackgroundLaunch("ses-b")).toBe(false);
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "queued");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("交给后端排队");
+
+    // Even when a slot is free in hostsList, advanceQueuedLaunches must NOT call continue locally when overview.queue is active.
+    advanceQueuedLaunches({ limit: 2, activeCount: 1, hosts: hostsList, queue: queueItems }, Date.now());
+    expect(continueFn).toHaveBeenCalledTimes(1);
+  });
 });

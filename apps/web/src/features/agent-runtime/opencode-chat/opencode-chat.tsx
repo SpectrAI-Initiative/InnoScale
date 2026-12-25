@@ -43,6 +43,7 @@ import {
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
 import { getBootedPrompt } from "../background-launches";
+import { useHostOverview } from "../host-overview-context";
 import type { DisplayHostState } from "../host-copy";
 import { useSkills } from "@/lib/hooks/use-skills";
 import type { Skill } from "@/types";
@@ -1349,6 +1350,8 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
 }
 
 export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft }: OpencodeChatProps) {
+  const hosts = useHostOverview();
+  const hostRunning = hosts.stateOf(productSessionId) === "running";
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -1871,7 +1874,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // turnActive is set the instant the question is submitted and cleared only on
   // session.idle / terminal poll, so the whole tool-running wait is visible —
   // no 12-second blank window. A finished answer never looks live.
-  const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend);
+  const effectiveHostRunning =
+    hostRunning &&
+    !stoppedThisTurn &&
+    (!lastMessage ||
+      lastMessage.role === "user" ||
+      !lastMessage.completed ||
+      lastMessage.finish !== "stop");
+  const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend || effectiveHostRunning);
 
   useEffect(() => {
     onExecutingChange?.(streaming);
@@ -1890,7 +1900,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // row so the reply slot — avatar + "正在思考" + pulse dots — is on screen
       // from the instant the question is sent, never a dead blank gap.
       const last = messages[messages.length - 1];
-      if (turnActive && (!last || last.role === "user")) {
+      if ((turnActive || effectiveHostRunning) && (!last || last.role === "user")) {
         return [...messages, {
           id: `thinking-${turnStartRef.current}`,
           role: "assistant",
@@ -1913,7 +1923,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       return [...messages.slice(0, -1), { ...liveMsg, id: last.id, time: last.time || live.time }];
     }
     return [...messages, liveMsg];
-  }, [messages, live, turnActive]);
+  }, [messages, live, turnActive, effectiveHostRunning]);
   // Overlay authoritative, ledger-settled credits onto completed assistant
   // replies. Turns are newest-first from the API; assistant replies are
   // oldest-first, so pair them from the end. Only rows that already carry a
@@ -2205,7 +2215,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             <div className="oc-chat-thread">
               {finalMessages.map((message) => (
                 <MessageBubble key={message.id} message={message}
-                  streaming={message.id === viewLast?.id && (turnActive || busy)} zh={zh}
+                  streaming={message.id === viewLast?.id && (turnActive || busy || effectiveHostRunning)} zh={zh}
                   forceSettled={interruptedTurn > 0 && message.id === viewLast?.id && message.role === "assistant"}
                   onOpenPreview={onOpenPreview}
                   onPrompt={(value) => { setInput(value); setSteerConfirm(false); textareaRef.current?.focus(); }} />
@@ -2491,7 +2501,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               >
                 <Eraser className="h-4 w-4" />
               </button>
-              {(!input.trim() && attachments.length === 0) && (turnActive || busy || assistantInFlight) ? (
+              {(!input.trim() && attachments.length === 0) && (turnActive || busy || assistantInFlight || effectiveHostRunning) ? (
                 <button
                   type="button"
                   className="oc-chat-send oc-chat-stop"

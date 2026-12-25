@@ -63,6 +63,21 @@ export function presentHost(record: SandboxRecord, name?: string): HostView {
   };
 }
 
+export interface QueuedHostView {
+  productSessionId: string;
+  workspaceId: string;
+  status: "queued" | "dispatching";
+  reason: "user_quota" | "platform_capacity";
+  prompt: string | null;
+  /** 1-based FIFO position among this user's own queued/dispatching items. */
+  userPosition: number;
+  userTotal: number;
+  /** Total global queued/dispatching items ahead of this item (integer only; zero tenant leakage). */
+  aheadCount: number;
+  createdAt: string;
+  name?: string;
+}
+
 export interface HostOverview {
   /** Per-user active cap (creating + running + idle). */
   limit: number;
@@ -72,6 +87,8 @@ export interface HostOverview {
   hosts: HostView[];
   /** Platform-wide active count and cap (aggregate numbers only). */
   platform?: { limit: number; activeCount: number; idleCount?: number };
+  /** Current user's backend-queued/dispatching sessions, FIFO ordered. */
+  queue?: QueuedHostView[];
 }
 
 const ORDER: Record<HostState, number> = { running: 0, starting: 1, idle: 2, sleeping: 3, none: 4 };
@@ -81,6 +98,7 @@ export function presentOverview(
   limit: number,
   names: Map<string, string> = new Map(),
   platform?: { limit: number; activeCount: number; idleCount?: number },
+  queue?: QueuedHostView[],
 ): HostOverview {
   const hosts = records
     .map((record) => presentHost(record, names.get(record.sessionId)))
@@ -90,5 +108,6 @@ export function presentOverview(
     activeCount: hosts.filter((host) => host.holdsSlot).length,
     hosts,
     ...(platform ? { platform } : {}),
+    ...(queue ? { queue } : {}),
   };
 }

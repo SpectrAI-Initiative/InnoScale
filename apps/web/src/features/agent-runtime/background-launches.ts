@@ -1,5 +1,5 @@
-import { classifyRuntimeError, type AgentRuntimeApi, type AgentRuntimeInfo } from "@/api/opencode-runtime";
-import { slotAvailableFor, type HostOverview } from "@/api/sandbox-hosts";
+import { AgentRuntimeError, classifyRuntimeError, type AgentRuntimeApi, type AgentRuntimeInfo } from "@/api/opencode-runtime";
+import { enqueueSandboxQueue, queueReasonFor, slotAvailableFor, type HostOverview, type QueueReason } from "@/api/sandbox-hosts";
 
 /**
  * Cold-start & send-on-ready coordinator keyed by product session, outside
@@ -348,7 +348,11 @@ export function updateQueuedBackgroundPrompt(workspaceId: string, sessionId: str
  *      been accounted for so it cannot be preempted before marking `busy`;
  *   3. A real free slot remains and `slotAvailableFor` confirms the head can run.
  */
-export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.now()): void {
+export function advanceQueuedLaunches(
+  overview: HostOverview,
+  fetchedAt = Date.now(),
+  options?: { skipLocalQueueDispatch?: boolean },
+): void {
   if (hasAnyStartingBackgroundLaunch()) return;
 
   const liveHeldIds = new Set<string>();
@@ -373,6 +377,7 @@ export function advanceQueuedLaunches(overview: HostOverview, fetchedAt = Date.n
     }
   }
   if (clearedHandoff) notifyStore();
+  if (options?.skipLocalQueueDispatch || overview.queue !== undefined) return;
 
   const occupiedIds = new Set<string>(liveBusyIds);
   for (const sid of handingOff.keys()) occupiedIds.add(sid);
@@ -419,8 +424,17 @@ interface StartLaunchInput {
   sessionId: string;
   prompt: string | null;
   runtimeApi: AgentRuntimeApi;
-  onHostChanged?: () => void;
+  serverQueueEnabled?: boolean;
+  getOverview?: () => HostOverview | null;
+  onHostChanged?: () => void | Promise<unknown>;
   onFirstPrompt?: (text: string, productSessionId: string) => void;
+}
+
+function quotaReasonFromError(error: unknown): QueueReason | undefined {
+  if (error instanceof AgentRuntimeError && error.quota) {
+    return error.quota.scope === "platform" ? "platform_capacity" : "user_quota";
+  }
+  return undefined;
 }
 
 function extractPromptFailureMessage(status: number | null, rawBody: string, err?: unknown): string {
@@ -570,6 +584,8 @@ export function startBackgroundLaunch({
   sessionId,
   prompt,
   runtimeApi,
+  serverQueueEnabled = false,
+  getOverview,
   onHostChanged,
   onFirstPrompt,
 }: StartLaunchInput): BackgroundLaunch {
@@ -644,13 +660,56 @@ export function startBackgroundLaunch({
           entry.queuedAt = Date.now();
           entry.queueSeq = entry.queueSeq ?? ++nextQueueSeq;
           entry.waitPaused = false;
-        } else {
-          entry.status = "rejected";
+          entry.error = error;
+          notifyStore();
+          notifySession(key, { type: "rejected", error });
+          if (serverQueueEnabled) {
+            const reason = quotaReasonFromError(error) ?? queueReasonFor(getOverview?.() ?? null, sessionId);
+            void enqueueSandboxQueue({
+              workspaceId,
+              productSessionId: sessionId,
+              prompt: entry.prompt,
+              reason,
+            }).then(
+              (item) => {
+                if (!item || launches.get(key) !== entry) {
+                  void entry.onHostChanged?.();
+                  return;
+                }
+                void Promise.resolve(entry.onHostChanged?.()).finally(() => {
+                  if (launches.get(key) === entry) {
+                    launches.delete(key);
+                    notifyStore();
+                  }
+                });
+              },
+              (enqueueError: unknown) => {
+                const status =
+                  typeof (enqueueError as { status?: unknown })?.status === "number"
+                    ? (enqueueError as { status: number }).status
+                    : null;
+                if (status === 404 || status === 501) {
+                  void entry.onHostChanged?.();
+                  return;
+                }
+                if (launches.get(key) !== entry) return;
+                entry.status = "rejected";
+                entry.error = enqueueError;
+                notifyStore();
+                notifySession(key, { type: "rejected", error: enqueueError });
+                void entry.onHostChanged?.();
+              },
+            );
+            return;
+          }
+          void entry.onHostChanged?.();
+          return;
         }
+        entry.status = "rejected";
         entry.error = error;
         notifyStore();
         notifySession(key, { type: "rejected", error });
-        entry.onHostChanged?.();
+        void entry.onHostChanged?.();
       },
     );
 

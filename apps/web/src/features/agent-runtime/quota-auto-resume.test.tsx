@@ -316,4 +316,97 @@ describe("quota auto-resume", () => {
     expect(hasQueuedBackgroundLaunch("ses-c")).toBe(false);
     expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
   });
+
+  it("renders server-backed overview.queue states (queued, platform ahead, dispatching) and attaches without double prompt", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const now = "2026-12-24T09:30:00.000Z";
+    let mode: "user_queued" | "platform_queued" | "dispatching" | "promoted" = "user_queued";
+    let sessionReady = false;
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => {
+      const baseHosts: HostOverview["hosts"] = [
+        { productSessionId: "ses-a", workspaceId: "ws-1", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true },
+        { productSessionId: "ses-b", workspaceId: "ws-1", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true },
+      ];
+      if (mode === "promoted") {
+        return {
+          limit: 2,
+          activeCount: 2,
+          hosts: [
+            baseHosts[0],
+            { productSessionId: "ses-c", workspaceId: "ws-1", state: "running", lastActiveAt: now, readyAt: now, holdsSlot: true },
+          ],
+          queue: [],
+        };
+      }
+      return {
+        limit: 2,
+        activeCount: 2,
+        hosts: baseHosts,
+        platform: mode === "platform_queued" ? { limit: 4, activeCount: 4, idleCount: 0 } : undefined,
+        queue: [
+          {
+            productSessionId: "ses-c",
+            workspaceId: "ws-1",
+            status: mode === "dispatching" ? "dispatching" : "queued",
+            reason: mode === "platform_queued" ? "platform_capacity" : "user_quota",
+            prompt: "服务端排队测试",
+            userPosition: 1,
+            userTotal: 2,
+            aheadCount: mode === "platform_queued" ? 2 : 0,
+            createdAt: now,
+          },
+        ],
+      };
+    });
+
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockResolvedValue(readyInfo());
+    const getFn = vi.fn<AgentRuntimeApi["get"]>(async () => (sessionReady ? readyInfo() : coldInfo()));
+    const api: AgentRuntimeApi = {
+      get: getFn,
+      open: vi.fn().mockResolvedValue(coldInfo()),
+      continue: continueFn,
+    };
+
+    mount(fetchOverview, api);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "queued");
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("服务端排队测试");
+    expect(screen.getByTestId("quota-auto-waiting")).toHaveTextContent("第 1/2 位");
+    expect(continueFn).not.toHaveBeenCalled();
+
+    // Platform capacity queue shows global aheadCount.
+    mode = "platform_queued";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(screen.getByTestId("quota-auto-waiting")).toHaveTextContent("前方还有 2 个任务");
+
+    // Backend marks row dispatching -> starting view, must NOT mount OpencodeChat yet.
+    mode = "dispatching";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(screen.getByTestId("cold-history")).toHaveAttribute("data-host-state", "starting");
+    expect(screen.getByTestId("cold-starting-status")).toBeInTheDocument();
+    expect(screen.queryByTestId("opencode-chat")).toBeNull();
+
+    // Backend finishes boot + dispatch -> moves ses-c into hosts and clears queue.
+    mode = "promoted";
+    sessionReady = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+
+    expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
+    expect(continueFn).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/prompt"))).toBe(false);
+  });
 });

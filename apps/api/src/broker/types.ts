@@ -141,6 +141,11 @@ export interface EnsureInput {
    * platform secrets are refused — see assertRuntimeEnvAllowed.
    */
   runtimeEnv?: Record<string, string>;
+  /**
+   * Set by SandboxQueueDispatcher when promoting a queued conversation so the
+   * anti-line-jumping guard allows this call to claim the slot.
+   */
+  fromQueue?: boolean;
 }
 
 export interface EnsureResult {

@@ -21,6 +21,11 @@ async function main() {
     app.addHook("onClose", () => maintenance.stop());
   }
 
+  if (deps.sandboxQueueDispatcher) {
+    deps.sandboxQueueDispatcher.start();
+    app.addHook("onClose", () => deps.sandboxQueueDispatcher!.stop());
+  }
+
   app.addHook("onClose", async () => {
     const { closeDb } = await import("@/lib/db");
     await closeDb();

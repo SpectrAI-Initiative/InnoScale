@@ -2,10 +2,15 @@ import { SandboxError } from "./broker/errors";
 import type { ProviderName } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
+import type { AgentSessionRecord } from "@/lib/storage/agent-history";
+import type { SessionLauncher } from "./binding/session-launcher";
 import type { SandboxBroker } from "./broker/broker";
 import type { EnsureResult } from "./broker/types";
 import type { HostState } from "./broker/host-state";
+import type { SandboxQueueDispatcher } from "./broker/queue-dispatcher";
+import type { SandboxQueueStore } from "./broker/queue-store";
 import type { Config } from "./config";
+import type { GatewayTurnRunner } from "./gateway/turn-runner";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 
 /**
@@ -46,6 +51,8 @@ export interface SandboxPlacement {
    * absent when ensure fell through to a blank sandbox.
    */
   checkpointId?: string | null;
+  /** Human-readable restore/degradation notes from Broker ensure. */
+  restoreNotes?: string[];
 }
 
 /**
@@ -120,6 +127,20 @@ export interface AppDeps {
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
+  /** Shared control-plane queue store when SANDBOX_MODE=remote. */
+  sandboxQueueStore?: SandboxQueueStore;
+  /** Shared FIFO queue dispatcher when SANDBOX_MODE=remote. */
+  sandboxQueueDispatcher?: SandboxQueueDispatcher;
+  /** Shared runtime session launcher (interactive + queued). */
+  sessionLauncher?: SessionLauncher;
+  /** Shared Gateway turn/settlement runner (interactive + queued). */
+  turnRunner?: GatewayTurnRunner;
+  /** Optional L1 history loader used when bridging context into a brand-new OpenCode session. */
+  loadHistoryRecord?: (input: {
+    ownerUserId: string;
+    workspaceId: string;
+    productSessionId: string;
+  }) => Promise<Pick<AgentSessionRecord, "session" | "messages" | "opencode"> | null>;
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */
@@ -161,14 +182,17 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   const runtime = runtimeTargetFromConfig(config);
 
   let sandboxBroker: SandboxBroker | undefined;
+  let sandboxStoreForQueue: import("./broker/store").SandboxStore | undefined;
+  let sandboxQueueStore: SandboxQueueStore | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
-    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { MysqlSandboxQueueStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
       await Promise.all([
         import("./broker"),
         import("./broker/mysql-store"),
+        import("./broker/mysql-queue-store"),
         import("@/lib/db"),
         import("./broker/providers/docker"),
         import("./broker/errors"),
@@ -176,6 +200,8 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ]);
     const pool = getPool();
     const store = new MysqlSandboxStore(pool, controlPlane);
+    sandboxStoreForQueue = store;
+    sandboxQueueStore = new MysqlSandboxQueueStore(pool, controlPlane);
     const credentialsModule = await import("./broker/credentials");
     const { LIVE_STATUSES } = await import("./broker/types");
     const credentials = credentialsModule.createSandboxCredentials({
@@ -260,6 +286,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
           directory,
           runtimeStatus: ensured.runtimeStatus,
           checkpointId: ensured.checkpointId,
+          restoreNotes: ensured.restoreNotes,
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {
@@ -368,6 +395,100 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     };
   }
 
+  const onTurnStart: AppDeps["onTurnStart"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.markBusy(productSessionId);
+      }
+    : undefined;
+  const onTurnEnd: AppDeps["onTurnEnd"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.markIdle(productSessionId);
+      }
+    : undefined;
+  const onRuntimeUnreachable: AppDeps["onRuntimeUnreachable"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
+      }
+    : undefined;
+
+  const productSessionExists: AppDeps["productSessionExists"] = (input) =>
+    historyStore.sessionExists(input.ownerUserId, input.workspaceId, input.productSessionId);
+
+  const loadHistoryRecord: AppDeps["loadHistoryRecord"] = async (input) => {
+    try {
+      return await historyStore.getSession(input.ownerUserId, input.workspaceId, input.productSessionId);
+    } catch {
+      return null;
+    }
+  };
+
+  const { createSessionLauncher } = await import("./binding/session-launcher");
+  const { createGatewayTurnRunner } = await import("./gateway/turn-runner");
+  const sessionLauncher = createSessionLauncher({
+    runtime,
+    runtimeFor,
+    runtimeSessions,
+    loadHistoryRecord,
+  });
+  const turnRunner = createGatewayTurnRunner({
+    runtime,
+    runtimeFor,
+    onRuntimeUnreachable,
+    onTurnStart,
+    onTurnEnd,
+  });
+
+  let sandboxQueueDispatcher: SandboxQueueDispatcher | undefined;
+  if (sandboxBroker && sandboxStoreForQueue && sandboxQueueStore) {
+    const [{ SandboxQueueDispatcher }, { DOCKER_CONTAINER_WORKDIR }] = await Promise.all([
+      import("./broker/queue-dispatcher"),
+      import("./broker/providers/docker"),
+    ]);
+    sandboxQueueDispatcher = new SandboxQueueDispatcher({
+      broker: sandboxBroker,
+      sandboxStore: sandboxStoreForQueue,
+      queueStore: sandboxQueueStore,
+      runtimeSessions,
+      sessionLauncher,
+      turnRunner,
+      runtimePin: runtime.pin,
+      sandboxDirectory: sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR),
+      runtimeEnv: sandboxRuntimeEnv(config),
+      createTimeoutSec: brokerConfig.createTimeoutSec,
+      checkEligibility: async ({ userId, workspaceId, productSessionId }) =>
+        billing.checkBillingEligibility({
+          auth: {
+            user: {
+              id: userId,
+              email: "",
+              name: userId,
+              role: "user",
+              isActive: true,
+              lastLoginAt: null,
+              createdAt: "",
+              updatedAt: "",
+            },
+            session: { id: "queue-dispatch", expiresAt: "" },
+            token: "",
+          },
+          workspaceId,
+          productSessionId,
+        }),
+      productSessionExists,
+      getSessionName: async ({ ownerUserId, workspaceId, productSessionId }) => {
+        const list = await historyStore.peekSessions(ownerUserId, workspaceId);
+        return list.find((item) => item.id === productSessionId)?.name ?? null;
+      },
+      renameSession: async ({ ownerUserId, workspaceId, productSessionId, name }) => {
+        await historyStore.renameSession(ownerUserId, workspaceId, productSessionId, name);
+      },
+    });
+    sandboxBroker.setQueueHooks({
+      onSlotAvailable: () => sandboxQueueDispatcher!.kick(),
+      checkQueueAhead: (ctx) => sandboxQueueDispatcher!.checkQueueAhead(ctx),
+    });
+  }
+
   return {
     authenticate: auth.authenticateRequest,
     verifyRelayToken,
@@ -382,13 +503,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ownerUserId: history.historyOwnerId(workspace),
       };
     },
-    productSessionExists(input) {
-      return historyStore.sessionExists(
-        input.ownerUserId,
-        input.workspaceId,
-        input.productSessionId,
-      );
-    },
+    productSessionExists,
     runtime,
     checkEligibility: (input) => billing.checkBillingEligibility(input),
     acquireSandbox,
@@ -416,22 +531,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
             },
           })
       : undefined,
-    onTurnStart: sandboxBroker
-      ? async ({ productSessionId }) => {
-          await sandboxBroker!.markBusy(productSessionId);
-        }
-      : undefined,
-    onTurnEnd: sandboxBroker
-      ? async ({ productSessionId }) => {
-          await sandboxBroker!.markIdle(productSessionId);
-        }
-      : undefined,
-    onRuntimeUnreachable: sandboxBroker
-      ? async ({ productSessionId }) => {
-          await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
-        }
-      : undefined,
+    onTurnStart,
+    onTurnEnd,
+    onRuntimeUnreachable,
     sandboxBroker,
+    sandboxQueueStore,
+    sandboxQueueDispatcher,
+    sessionLauncher,
+    turnRunner,
+    loadHistoryRecord,
   };
 }
 

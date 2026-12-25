@@ -1,15 +1,57 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 import type { AuthContext } from "@/types/auth";
 import type { ProductRouteOptions } from "../product/http";
 import type { SandboxBroker } from "./broker";
 import { SandboxCheckpointError, SandboxError, SandboxNotFoundError } from "./errors";
 import type { AppDeps } from "../deps";
-import { presentOverview } from "./host-state";
+import { presentOverview, type QueuedHostView } from "./host-state";
+import type { SandboxQueueDispatcher } from "./queue-dispatcher";
+import type { SandboxQueueRecord, SandboxQueueStore } from "./queue-store";
 
 export interface SandboxRouteOptions extends ProductRouteOptions {
   broker: SandboxBroker;
   /** Session names for the host overview; ids are shown when absent. */
   sessionNames?: AppDeps["sessionNames"];
+  /** Shared control-plane wait queue and dispatcher. */
+  queueStore?: SandboxQueueStore;
+  queueDispatcher?: SandboxQueueDispatcher;
+  resolveWorkspace?: AppDeps["resolveWorkspace"];
+  productSessionExists?: AppDeps["productSessionExists"];
+  checkEligibility?: AppDeps["checkEligibility"];
+}
+
+const enqueueBodySchema = z.object({
+  workspaceId: z.string().min(1).max(191),
+  sessionId: z.string().min(1).max(191),
+  prompt: z.string().nullable().optional(),
+  reason: z.enum(["user_quota", "platform_capacity"]).optional(),
+});
+
+const patchQueueBodySchema = z.object({
+  prompt: z.string(),
+  mode: z.enum(["append", "replace"]).optional(),
+});
+
+function presentQueueItem(
+  item: SandboxQueueRecord,
+  allActive: SandboxQueueRecord[],
+  userIndex: number,
+  userTotal: number,
+  name?: string,
+): QueuedHostView {
+  return {
+    productSessionId: item.sessionId,
+    workspaceId: item.workspaceId,
+    status: item.status === "dispatching" ? "dispatching" : "queued",
+    reason: item.reason,
+    prompt: item.prompt,
+    userPosition: userIndex + 1,
+    userTotal,
+    aheadCount: allActive.filter((other) => other.seq < item.seq).length,
+    createdAt: item.createdAt,
+    ...(name ? { name } : {}),
+  };
 }
 
 async function requireUser(
@@ -75,10 +117,16 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
     if (!auth) return;
     try {
       const records = await options.broker.listForUser(auth.user.id);
+      const allQueue = options.queueStore ? await options.queueStore.listActiveAll() : null;
+      const userQueue = allQueue ? allQueue.filter((item) => item.userId === auth.user.id) : null;
       let names = new Map<string, string>();
-      if (options.sessionNames && records.length > 0) {
+      const sessionRefs = [
+        ...records.map((r) => ({ sessionId: r.sessionId, workspaceId: r.workspaceId })),
+        ...(userQueue?.map((q) => ({ sessionId: q.sessionId, workspaceId: q.workspaceId })) ?? []),
+      ];
+      if (options.sessionNames && sessionRefs.length > 0) {
         try {
-          names = await options.sessionNames(auth, records.map((r) => ({ sessionId: r.sessionId, workspaceId: r.workspaceId })));
+          names = await options.sessionNames(auth, sessionRefs);
         } catch {
           names = new Map();
         }
@@ -87,11 +135,139 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
         typeof options.broker.platformCapacity === "function"
           ? await options.broker.platformCapacity()
           : undefined;
-      return reply.send(presentOverview(records, options.broker.quotaLimit, names, platform));
+      const queueViews =
+        userQueue && allQueue
+          ? userQueue.map((item, idx) =>
+              presentQueueItem(item, allQueue, idx, userQueue.length, names.get(item.sessionId)),
+            )
+          : undefined;
+      return reply.send(presentOverview(records, options.broker.quotaLimit, names, platform, queueViews));
     } catch (error) {
       return sendSandboxError(reply, error);
     }
   });
+
+  if (options.queueStore) {
+    const queueStore = options.queueStore;
+
+    app.post("/api/sandbox/queue", async (request, reply) => {
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const parsed = enqueueBodySchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Invalid queue request", code: "sandbox_bad_request" });
+      }
+      const { workspaceId, sessionId, prompt, reason: requestedReason } = parsed.data;
+
+      try {
+        if (!options.resolveWorkspace || !options.productSessionExists) {
+          return reply.code(500).send({ error: "Queue dependencies are not configured", code: "sandbox_error" });
+        }
+        const workspace = await options.resolveWorkspace(auth, workspaceId);
+        if (!workspace) {
+          return reply.code(403).send({
+            error: "Session or workspace is not available to this account",
+            code: "forbidden",
+          });
+        }
+        const exists = await options.productSessionExists({
+          ownerUserId: workspace.ownerUserId,
+          workspaceId,
+          productSessionId: sessionId,
+        });
+        if (!exists) {
+          return reply.code(403).send({
+            error: "Session or workspace is not available to this account",
+            code: "forbidden",
+          });
+        }
+        if (options.checkEligibility) {
+          const refusal = await options.checkEligibility({
+            auth,
+            workspaceId,
+            productSessionId: sessionId,
+          });
+          if (refusal) {
+            return reply.code(refusal.status).send(refusal.body);
+          }
+        }
+
+        let reason = requestedReason;
+        if (!reason) {
+          const userHosts = await options.broker.listForUser(auth.user.id);
+          const userActive = userHosts.filter((h) => h.status === "creating" || h.status === "bound" || h.status === "busy");
+          reason = userActive.length >= options.broker.quotaLimit ? "user_quota" : "platform_capacity";
+        }
+
+        const { record, created } = await queueStore.enqueue({
+          userId: auth.user.id,
+          ownerUserId: workspace.ownerUserId,
+          workspaceId,
+          sessionId,
+          directory: workspace.directory,
+          prompt,
+          reason,
+        });
+        options.queueDispatcher?.kick();
+
+        const allActive = await queueStore.listActiveAll();
+        const userActive = allActive.filter((item) => item.userId === auth.user.id);
+        const idx = userActive.findIndex((item) => item.id === record.id);
+        return reply.send({
+          created,
+          item: presentQueueItem(record, allActive, idx >= 0 ? idx : 0, Math.max(1, userActive.length)),
+        });
+      } catch (error) {
+        return sendSandboxError(reply, error);
+      }
+    });
+
+    app.patch<{ Params: { sessionId: string } }>(
+      "/api/sandbox/queue/:sessionId",
+      async (request, reply) => {
+        const auth = await requireUser(options, request, reply);
+        if (!auth) return;
+        const parsed = patchQueueBodySchema.safeParse(request.body);
+        if (!parsed.success) {
+          return reply.code(400).send({ error: "Invalid queue prompt update", code: "sandbox_bad_request" });
+        }
+        try {
+          const updated = await queueStore.updatePrompt(
+            auth.user.id,
+            request.params.sessionId,
+            parsed.data.prompt,
+            parsed.data.mode ?? "append",
+          );
+          const allActive = await queueStore.listActiveAll();
+          const userActive = allActive.filter((item) => item.userId === auth.user.id);
+          const idx = userActive.findIndex((item) => item.id === updated.id);
+          return reply.send({
+            item: presentQueueItem(updated, allActive, idx >= 0 ? idx : 0, Math.max(1, userActive.length)),
+          });
+        } catch (error) {
+          return sendSandboxError(reply, error);
+        }
+      },
+    );
+
+    app.delete<{ Params: { sessionId: string } }>(
+      "/api/sandbox/queue/:sessionId",
+      async (request, reply) => {
+        const auth = await requireUser(options, request, reply);
+        if (!auth) return;
+        try {
+          const cancelled = await queueStore.cancel(auth.user.id, request.params.sessionId);
+          if (!cancelled) {
+            return reply.code(404).send({ error: "Queued session not found", code: "queue_not_found" });
+          }
+          options.queueDispatcher?.kick();
+          return reply.send({ cancelled: true, prompt: cancelled.prompt });
+        } catch (error) {
+          return sendSandboxError(reply, error);
+        }
+      },
+    );
+  }
 
   /**
    * "休眠": checkpoint, sync COS, and stop the host while keeping it resumable.

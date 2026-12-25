@@ -1,5 +1,6 @@
 import type { RuntimeSessionStore } from "../runtime-sessions";
 import { SandboxError, SandboxNotFoundError } from "../broker/errors";
+import type { SandboxQueueStore } from "../broker/queue-store";
 import type { CheckpointTarget, ReleaseInput } from "../broker/types";
 import type { SessionCloseRefusal } from "./http";
 
@@ -17,17 +18,21 @@ export interface SessionSandbox {
 /**
  * End the execution side of a product session before its COS row is removed.
  *
- * Order is fixed: release (which syncs L1 while the runtime is still up),
- * then drop the MySQL binding. A broker refusal leaves the binding in place
- * so a retry still finds the same sandbox. `SandboxNotFoundError` means there
- * is nothing to release; the binding is still removed.
+ * Order is fixed: cancel any queued wait, release (which syncs L1 while the
+ * runtime is still up), then drop the MySQL binding. A broker refusal leaves the
+ * binding in place so a retry still finds the same sandbox.
+ * `SandboxNotFoundError` means there is nothing to release; the binding is still removed.
  */
 export async function closeProductSession(input: {
   userId: string;
   sessionId: string;
   broker: SessionSandbox | null;
   runtimeSessions: RuntimeSessionStore;
+  queueStore?: Pick<SandboxQueueStore, "cancelBySession"> | null;
 }): Promise<SessionCloseRefusal | null> {
+  if (input.queueStore) {
+    await input.queueStore.cancelBySession(input.sessionId);
+  }
   if (input.broker) {
     try {
       await input.broker.release({

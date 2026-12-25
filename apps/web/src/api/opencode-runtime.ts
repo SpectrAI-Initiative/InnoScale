@@ -249,7 +249,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
 export function classifyRuntimeError(error: unknown): AgentRuntimeErrorCode {
   if (error instanceof AgentRuntimeError) return error.code;
   if (error instanceof ApiError) {
-    if (error.code === "sandbox_capacity" || error.code === "sandbox_quota_exceeded") {
+    if (error.code === "sandbox_capacity" || error.code === "sandbox_quota_exceeded" || error.code === "sandbox_queue_ahead") {
       return "quota_exceeded";
     }
     const code = KNOWN_CODES.find((candidate) => candidate === error.code);
@@ -289,7 +289,7 @@ export function toRuntimeError(error: unknown, path: string): AgentRuntimeError 
   const message = describeRuntimeError(error);
   const detail = serverCode && !message.includes(serverCode) ? `${serverCode}: ${message}` : message;
   let quota = parseAgentQuotaInfo(body.quota);
-  if (!quota && error instanceof ApiError && error.code === "sandbox_capacity") {
+  if (!quota && error instanceof ApiError && (error.code === "sandbox_capacity" || error.code === "sandbox_queue_ahead")) {
     quota = { scope: "platform", limit: 0, active: [] };
   }
   return new AgentRuntimeError(classified, detail, status, path, {

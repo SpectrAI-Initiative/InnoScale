@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseHostOverview, slotAvailableFor, type HostOverview } from "./sandbox-hosts";
+import { parseHostOverview, queueReasonFor, slotAvailableFor, type HostOverview } from "./sandbox-hosts";
 
 const overview = (hosts: HostOverview["hosts"], limit = 2): HostOverview => ({
   limit,
@@ -72,5 +72,68 @@ describe("host overview", () => {
         "c",
       ),
     ).toBe(true);
+    // Anti-line-jumping: if another session is already in overview.queue, a new session cannot bypass it.
+    expect(
+      slotAvailableFor(
+        {
+          limit: 2,
+          activeCount: 1,
+          hosts: [host("a", "running")],
+          queue: [
+            {
+              productSessionId: "q1",
+              workspaceId: "ws-1",
+              status: "queued",
+              reason: "user_quota",
+              prompt: "hello",
+              userPosition: 1,
+              userTotal: 1,
+              aheadCount: 0,
+              createdAt: "2026-12-24T00:00:00.000Z",
+            },
+          ],
+        },
+        "c",
+      ),
+    ).toBe(false);
+  });
+
+  it("parses overview.queue when present and derives queueReasonFor", () => {
+    const parsed = parseHostOverview({
+      limit: 3,
+      activeCount: 1,
+      hosts: [host("a", "running")],
+      platform: { limit: 4, activeCount: 4, idleCount: 0 },
+      queue: [
+        {
+          productSessionId: "q1",
+          workspaceId: "ws-1",
+          status: "dispatching",
+          reason: "platform_capacity",
+          prompt: "queued prompt",
+          userPosition: 1,
+          userTotal: 2,
+          aheadCount: 3,
+          createdAt: "2026-12-24T10:00:00.000Z",
+          name: "Task Q1",
+        },
+      ],
+    });
+    expect(parsed.queue).toEqual([
+      {
+        productSessionId: "q1",
+        workspaceId: "ws-1",
+        status: "dispatching",
+        reason: "platform_capacity",
+        prompt: "queued prompt",
+        userPosition: 1,
+        userTotal: 2,
+        aheadCount: 3,
+        createdAt: "2026-12-24T10:00:00.000Z",
+        name: "Task Q1",
+      },
+    ]);
+    expect(queueReasonFor(parsed, "q1")).toBe("platform_capacity");
+    expect(queueReasonFor(overview([host("a", "running"), host("b", "running")]), "c")).toBe("user_quota");
   });
 });

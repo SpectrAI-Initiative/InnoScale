@@ -6,6 +6,8 @@ import { loadConfig } from "../config";
 import { cookieFor, createMemoryDeps } from "../testing/memory-deps";
 import type { SandboxBroker } from "./broker";
 import { SandboxCheckpointError, SandboxError, SandboxNotFoundError } from "./errors";
+import type { SandboxQueueDispatcher } from "./queue-dispatcher";
+import { MemorySandboxQueueStore } from "./queue-store";
 
 const originalAuthMode = process.env.AUTH_MODE;
 
@@ -249,6 +251,179 @@ describe("sandbox HTTP routes", () => {
     expect(listResponse.json()).toMatchObject({ code: "unauthorized" });
     expect(release).not.toHaveBeenCalled();
     expect(listForUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("sandbox queue HTTP routes & tenant isolation", () => {
+  afterEach(() => {
+    if (originalAuthMode === undefined) delete process.env.AUTH_MODE;
+    else process.env.AUTH_MODE = originalAuthMode;
+  });
+
+  it("enqueues, appends, cancels, enforces ownership/billing, and keeps overview strictly isolated per tenant", async () => {
+    process.env.AUTH_MODE = "local";
+    const alice = user("alice");
+    const bob = user("bob");
+    const memory = createMemoryDeps({
+      users: [alice, bob],
+      workspaces: [
+        { id: "ws-a", folderPath: "/w/alice", ownerUserId: "alice" },
+        { id: "ws-b", folderPath: "/w/bob", ownerUserId: "bob" },
+      ],
+      productSessions: ["alice/ws-a/a1", "alice/ws-a/a2", "bob/ws-b/b1"],
+      runtime: {
+        baseUrl: "http://127.0.0.1:4096",
+        password: "test",
+        sandboxId: "static-sidecar",
+        pin: "2.4.3",
+        forceDeny: [],
+      },
+    });
+    const queueStore = new MemorySandboxQueueStore("test");
+    const kick = vi.fn();
+    memory.deps.sandboxBroker = {
+      listForUser: vi.fn(async () => []),
+      release: vi.fn(),
+      pause: vi.fn(),
+      hostOf: vi.fn(),
+      quotaLimit: 2,
+    } as unknown as SandboxBroker;
+    memory.deps.sandboxQueueStore = queueStore;
+    memory.deps.sandboxQueueDispatcher = { kick } as unknown as SandboxQueueDispatcher;
+
+    const app = await buildApp({
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    });
+    try {
+      // Unauthorized/foreign session is refused with 403.
+      const forbidden = await app.inject({
+        method: "POST",
+        url: "/api/sandbox/queue",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "b1", prompt: "secret" }),
+      });
+      expect(forbidden.statusCode).toBe(403);
+      expect(forbidden.json()).toMatchObject({ code: "forbidden" });
+
+      // Enqueue a1 (seq 1) for Alice, b1 (seq 2) for Bob, and a2 (seq 3) for Alice.
+      const r1 = await app.inject({
+        method: "POST",
+        url: "/api/sandbox/queue",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ workspaceId: "ws-a", sessionId: "a1", prompt: "A1 prompt", reason: "user_quota" }),
+      });
+      expect(r1.statusCode).toBe(200);
+      expect(r1.json()).toMatchObject({ created: true, item: { productSessionId: "a1", userPosition: 1, userTotal: 1, aheadCount: 0 } });
+
+      const r2 = await app.inject({
+        method: "POST",
+        url: "/api/sandbox/queue",
+        headers: { cookie: cookieFor(bob), "content-type": "application/json" },
+        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "b1", prompt: "Bob secret prompt", reason: "platform_capacity" }),
+      });
+      expect(r2.statusCode).toBe(200);
+
+      const r3 = await app.inject({
+        method: "POST",
+        url: "/api/sandbox/queue",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ workspaceId: "ws-a", sessionId: "a2", prompt: "A2 prompt", reason: "platform_capacity" }),
+      });
+      expect(r3.statusCode).toBe(200);
+
+      // Overview isolates Alice and Bob completely while exposing anonymized integer aheadCount.
+      const ovAlice = await app.inject({
+        method: "GET",
+        url: "/api/sandbox/overview",
+        headers: { cookie: cookieFor(alice) },
+      });
+      expect(ovAlice.statusCode).toBe(200);
+      const ovBody = ovAlice.json() as { queue: Array<{ productSessionId: string; userPosition: number; userTotal: number; aheadCount: number; prompt: string }> };
+      expect(ovBody.queue.map((q) => q.productSessionId)).toEqual(["a1", "a2"]);
+      expect(ovBody.queue[0]).toMatchObject({ userPosition: 1, userTotal: 2, aheadCount: 0, prompt: "A1 prompt" });
+      expect(ovBody.queue[1]).toMatchObject({ userPosition: 2, userTotal: 2, aheadCount: 2, prompt: "A2 prompt" });
+      expect(JSON.stringify(ovBody)).not.toContain("b1");
+      expect(JSON.stringify(ovBody)).not.toContain("Bob secret prompt");
+
+      // Patch appends follow-up prompt.
+      const patched = await app.inject({
+        method: "PATCH",
+        url: "/api/sandbox/queue/a1",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ prompt: "more detail" }),
+      });
+      expect(patched.statusCode).toBe(200);
+      expect(patched.json()).toMatchObject({ item: { prompt: "A1 prompt\nmore detail" } });
+
+      // Dispatching item cannot be patched or cancelled (409).
+      await queueStore.claim([...queueStore.rows.values()].find((r) => r.sessionId === "a2")!.id);
+      const patchDispatching = await app.inject({
+        method: "PATCH",
+        url: "/api/sandbox/queue/a2",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ prompt: "late" }),
+      });
+      expect(patchDispatching.statusCode).toBe(409);
+
+      // Cancel returns prompt for draft restoration.
+      const cancelled = await app.inject({
+        method: "DELETE",
+        url: "/api/sandbox/queue/a1",
+        headers: { cookie: cookieFor(alice) },
+      });
+      expect(cancelled.statusCode).toBe(200);
+      expect(cancelled.json()).toEqual({ cancelled: true, prompt: "A1 prompt\nmore detail" });
+      expect(kick).toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses enqueue with 402 when billing gate rejects", async () => {
+    process.env.AUTH_MODE = "local";
+    const alice = user("alice");
+    const memory = createMemoryDeps({
+      users: [alice],
+      workspaces: [{ id: "ws-a", folderPath: "/w/alice", ownerUserId: "alice" }],
+      productSessions: ["alice/ws-a/a1"],
+      runtime: { baseUrl: "http://127.0.0.1:4096", password: "pw", sandboxId: "s", pin: "2.4.3", forceDeny: [] },
+      eligibility: async () => ({ status: 402, body: { error: "余额不足", code: "billing_rejected" } }),
+    });
+    memory.deps.sandboxBroker = {
+      listForUser: vi.fn(async () => []),
+      release: vi.fn(),
+      pause: vi.fn(),
+      hostOf: vi.fn(),
+      quotaLimit: 2,
+    } as unknown as SandboxBroker;
+    memory.deps.sandboxQueueStore = new MemorySandboxQueueStore("test");
+    const app = await buildApp({
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/sandbox/queue",
+        headers: { cookie: cookieFor(alice), "content-type": "application/json" },
+        payload: JSON.stringify({ workspaceId: "ws-a", sessionId: "a1", prompt: "test" }),
+      });
+      expect(response.statusCode).toBe(402);
+      expect(response.json()).toMatchObject({ code: "billing_rejected" });
+    } finally {
+      await app.close();
+    }
   });
 });
 

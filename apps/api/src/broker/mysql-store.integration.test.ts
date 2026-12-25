@@ -53,7 +53,7 @@ describeMysql("MysqlSandboxStore (MySQL)", () => {
     const [rows] = await pool.query<mysql.RowDataPacket[]>(
       "select table_name as t from information_schema.tables where table_schema = database() and table_name like 'sandbox_%' order by 1",
     );
-    expect(rows.map((r) => r.t)).toEqual(["sandbox_events", "sandbox_instances"]);
+    expect(rows.map((r) => r.t)).toEqual(["sandbox_events", "sandbox_instances", "sandbox_queue"]);
   });
 
   it("keeps lock names inside MySQL's 64-character limit", () => {

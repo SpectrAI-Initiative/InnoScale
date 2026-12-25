@@ -94,18 +94,20 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
   // Host state as the control plane last said for this conversation; the shared overview refines it.
   const answeredHost = runtime.info?.host?.state ?? null;
   const coldHost = hosts.hostOf(sessionId)?.state ?? answeredHost ?? "none";
-  const pendingNote = runtime.pendingPrompt
+  const serverQueued = runtime.serverQueueItem;
+  const activeQueuedPrompt = serverQueued?.prompt ?? runtime.pendingPrompt;
+  const pendingNote = activeQueuedPrompt
     ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
     : undefined;
   const startingFooterText = runtime.status === "restoring"
     ? (zh
-        ? `正在恢复对话现场${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? "，就绪后将自动发送消息" : "…"}`
-        : `Restoring conversation${runtime.progress ? ` · ${runtime.progress}` : runtime.pendingPrompt ? " — your message will send once ready" : "…"}`)
+        ? `正在恢复对话现场${runtime.progress ? ` · ${runtime.progress}` : activeQueuedPrompt ? "，就绪后将自动发送消息" : "…"}`
+        : `Restoring conversation${runtime.progress ? ` · ${runtime.progress}` : activeQueuedPrompt ? " — your message will send once ready" : "…"}`)
     : runtime.interrupted
       ? (zh ? "连接已中断，正在重新启动主机…" : "Connection interrupted; restarting the host…")
       : (zh
-          ? (runtime.pendingPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
-          : (runtime.pendingPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
+          ? (activeQueuedPrompt ? "正在启动主机，就绪后将自动发送消息" : "正在启动主机…")
+          : (activeQueuedPrompt ? "Starting host — your message will send once ready" : "Starting host…"));
   const inlineStartingFooter = (
     <div className="quota-footer starting-footer" data-testid="starting-footer">
       <div className="quota-footer-bar">
@@ -130,6 +132,46 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
         title={t("pinMismatchTitle")}
         body={t("pinMismatchBody", { runtimePin: runtimePin ?? "—", appPin: appPin ?? "—" })}
         action={retryAction()}
+      />
+    );
+  } else if (
+    serverQueued &&
+    !runtime.mounted &&
+    runtime.status !== "forbidden" &&
+    runtime.status !== "unauthorized" &&
+    runtime.status !== "billing_rejected"
+  ) {
+    content = (
+      <ColdHistoryView
+        key={`${workspaceId}:${sessionId}`}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        locale={locale}
+        hostState={serverQueued.status === "dispatching" ? "starting" : "queued"}
+        queuedPrompt={serverQueued.prompt}
+        queuedWaiting={true}
+        draft={runtime.coldDraft}
+        onSend={runtime.sendFromCold}
+        onWake={runtime.continueSession}
+        onOpenPreview={onOpenPreview}
+        footer={
+          serverQueued.status === "dispatching" ? (
+            inlineStartingFooter
+          ) : (
+            <QuotaCard
+              quota={runtime.serverQuota}
+              interrupted={runtime.interrupted}
+              workspaceId={workspaceId}
+              onSelectSession={onSelectSession}
+              onOpenElsewhere={onOpenElsewhere}
+              onRetry={runtime.continueSession}
+              onCancelWait={runtime.cancelWaitForSlot}
+              waiting={true}
+              pendingPrompt={serverQueued.prompt}
+              queuePosition={runtime.queuePosition}
+            />
+          )
+        }
       />
     );
   } else {

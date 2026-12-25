@@ -26,7 +26,7 @@ interface QuotaCardProps {
   /** A message is waiting to be sent once the host is up. */
   pendingPrompt?: string | null;
   /** 1-based FIFO position when multiple conversations are queued. */
-  queuePosition?: { position: number; total: number } | null;
+  queuePosition?: { position: number; total: number; aheadCount?: number } | null;
 }
 
 /**
@@ -87,10 +87,16 @@ export function QuotaCard({ quota, interrupted, workspaceId, onSelectSession, on
     }
   };
 
-  const queueBadge =
-    queuePosition && queuePosition.total > 1
-      ? (zh ? `（第 ${queuePosition.position}/${queuePosition.total} 位）` : ` (#${queuePosition.position} of ${queuePosition.total})`)
-      : "";
+  const aheadCount = queuePosition?.aheadCount ?? 0;
+  const queueBadge = isPlatform
+    ? (aheadCount > 0
+        ? (zh ? `（前方还有 ${aheadCount} 个任务）` : ` (${aheadCount} task${aheadCount === 1 ? "" : "s"} ahead)`)
+        : queuePosition && queuePosition.total > 1
+          ? (zh ? `（第 ${queuePosition.position}/${queuePosition.total} 位）` : ` (#${queuePosition.position} of ${queuePosition.total})`)
+          : "")
+    : (queuePosition && queuePosition.total > 1
+        ? (zh ? `（第 ${queuePosition.position}/${queuePosition.total} 位）` : ` (#${queuePosition.position} of ${queuePosition.total})`)
+        : "");
   const summary = isPlatform
     ? (waiting
         ? (zh
