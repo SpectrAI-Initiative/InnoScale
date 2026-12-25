@@ -109,6 +109,7 @@ describe("OpencodeChat COS history preservation", () => {
       expect(screen.getByText("之前的问题")).toBeTruthy();
       expect(screen.getByText("之前的完整答案")).toBeTruthy();
       expect(screen.getByText("排队后的新问题")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "正在提交消息…" })).toBeDisabled();
     });
   });
 
@@ -226,6 +227,7 @@ describe("OpencodeChat COS history preservation", () => {
   });
 
   it("never overwrites earlier sandbox round credits when a rebuilt sandbox settles round 3 (P0-1 / BUG-06)", async () => {
+    let billingReads = 0;
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       if (url.includes("/api/opencode/api/event")) {
@@ -286,17 +288,19 @@ describe("OpencodeChat COS history preservation", () => {
         });
       }
       if (url.includes("/api/billing/session-usage")) {
-        // Even if the ledger response carries both sessions (or only oc_rebuilt),
-        // oc_old's round 1 (0.2) must stay 0.2 and never be overwritten by oc_rebuilt's 0.1.
+        // A reload after completion can see only the old sandbox at first.
+        if (++billingReads === 1) {
+          return jsonResponse({ bySession: { oc_old: [{ credits: 0.1 }, { credits: 0.2 }] } });
+        }
         return jsonResponse({
-          turns: [{ sessionId: "oc_rebuilt", tokens: 1200, credits: 0.1, at: "2026-12-24T10:01:00Z" }],
+          turns: [{ sessionId: "oc_rebuilt", tokens: 8000, credits: 0.4, at: "2026-12-24T10:01:00Z" }],
           bySession: {
             oc_old: [
               { tokens: 1000, credits: 0.1, at: "2026-12-24T09:20:00Z" },
               { tokens: 4000, credits: 0.2, at: "2026-12-24T09:10:00Z" },
             ],
             oc_rebuilt: [
-              { tokens: 1200, credits: 0.1, at: "2026-12-24T10:01:00Z" },
+              { tokens: 8000, credits: 0.4, at: "2026-12-24T10:01:00Z" },
             ],
           },
         });
@@ -325,6 +329,10 @@ describe("OpencodeChat COS history preservation", () => {
     });
     const labels = Array.from(document.querySelectorAll(".oc-chat-usage")).map((el) => el.textContent?.trim());
     expect(labels).toEqual(["已消耗 0.2 算力", "已消耗 0.1 算力", "已消耗 0.1 算力"]);
+    await waitFor(() => {
+      expect(Array.from(document.querySelectorAll(".oc-chat-usage"), (el) => el.textContent?.trim()))
+        .toEqual(["已消耗 0.2 算力", "已消耗 0.1 算力", "已消耗 0.4 算力"]);
+    }, { timeout: 4000 });
 
     // Direct check: even when settledBySession only contains the new sandbox, old sandbox credits stay intact.
     const overlaid = applySettledCreditsBySession(
@@ -337,6 +345,65 @@ describe("OpencodeChat COS history preservation", () => {
       "oc_new",
     );
     expect(overlaid.map((m) => m.usage?.credits)).toEqual([0.2, 0.1, 0.1]);
+  });
+
+  it("reloads the final COS export after the host finishes releasing, preserving the draft", async () => {
+    const detail = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ messages: [{ id: "q", role: "user", text: "旧快照" }] }))
+      .mockResolvedValueOnce(jsonResponse({ messages: [
+        { id: "q", role: "user", text: "旧快照" },
+        { id: "a", type: "assistant", content: [{ type: "text", text: "停止前的部分正文" }] },
+        { id: "i", type: "idle", outcome: "interrupted" },
+      ] }));
+    vi.stubGlobal("fetch", (input: string | URL | Request) =>
+      String(input).includes("/agent-sessions/prod-release") ? detail() : Promise.resolve(jsonResponse([])));
+    const view = (hostState: "releasing" | "none") => (
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1" sessionId="prod-release" locale="zh" hostState={hostState}
+          onSend={vi.fn()} onWake={vi.fn()}
+        />
+      </LocaleProvider>
+    );
+    const { rerender } = render(view("releasing"));
+    await screen.findByText("旧快照");
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "下一条" } });
+    rerender(view("none"));
+    await screen.findByText("停止前的部分正文");
+    expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
+    expect((screen.getByTestId("cold-composer-input") as HTMLTextAreaElement).value).toBe("下一条");
+    expect(detail).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mark a completed reply as stopped during the quiet window or an idle interrupt", async () => {
+    let stop: (() => Promise<void>) | null = null;
+    const bind = (fn: typeof stop) => { stop = fn; };
+    const now = Date.now();
+    sessionStorage.setItem("innoscale:active-turn:ses_completed", String(now));
+    vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/interrupt")) return jsonResponse({ interrupted: false });
+      if (url.includes("/ses_completed/message")) return jsonResponse({ data: [
+        { id: "q", type: "user", text: "提问", time: { created: now } },
+        { id: "a", type: "assistant", finish: "stop", time: { created: now, completed: now + 1 },
+          content: [{ type: "text", text: "已完成的回答" }] },
+      ] });
+      return jsonResponse({ messages: [] });
+    });
+    render(
+      <LocaleProvider>
+        <OpencodeChat
+          serverUrl="/api/opencode" sessionId="ses_completed" productSessionId="prod-completed"
+          workspaceId="ws-1" locale="zh" onGatewaySignal={vi.fn()} onBindStop={bind}
+        />
+      </LocaleProvider>,
+    );
+    await screen.findByText("已完成的回答");
+    expect(document.querySelector(".oc-chat-stop")).toBeNull();
+    expect(stop).toBeTypeOf("function");
+    await act(async () => { await stop!(); });
+    expect(screen.queryByTestId("oc-chat-interrupted-mark")).toBeNull();
+    expect(screen.queryByText("已停止生成")).toBeNull();
   });
 
   it("persists interrupted terminal state instead of labeling aborted replies as 结论 (P0-2 / BUG-05)", async () => {

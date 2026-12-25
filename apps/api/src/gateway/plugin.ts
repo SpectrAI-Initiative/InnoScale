@@ -73,7 +73,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       settlePollMs: options.settlePollMs,
       settleMaxUnreachablePolls: options.settleMaxUnreachablePolls,
     });
-  const { runtimeOf, headersFor, readableHeaders, startTurn, endTurn, sessionUsageState, settleTurn } = runner;
+  const { runtimeOf, headersFor, readableHeaders, startTurn, endTurn, usageBeforePrompt, settleTurn } = runner;
 
   // The raw bytes are what gets forwarded; only a few routes have their JSON read.
   const keepRaw = (
@@ -298,7 +298,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // this turn are all counted. Read failure degrades to 0 (the idle-based
     // final counter still bounds the charge).
     const beforeUsageResult = billableSessionId
-      ? await sessionUsageState(billableSessionId, binding, headers, runtime)
+      ? await usageBeforePrompt(billableSessionId, binding, headers, runtime)
       : null;
     const beforeUsage = beforeUsageResult?.kind === "ok" ? beforeUsageResult.usage : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;

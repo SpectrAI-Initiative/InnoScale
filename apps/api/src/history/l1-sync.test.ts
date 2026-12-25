@@ -263,6 +263,44 @@ describe("syncSandboxTranscript (L1 sync)", () => {
     expect(putOpenCodeSnapshot).toHaveBeenCalledTimes(1);
   });
 
+  it("re-reads the mutable assistant before an empty cursor page across stop and failed COS writes", async () => {
+    const cursorStore = createL1SyncCursorCache();
+    let stopped = false;
+    const putOpenCodeSnapshot = vi.fn(async () => undefined);
+    const sync = () => syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      cursorStore,
+      pageLimit: 1,
+      fetchImpl: async (input) => {
+        const page = new URL(String(input)).searchParams.get("cursor");
+        if (!page) return Response.json({ data: [{ id: "u", type: "user" }], cursor: { next: "answer" } });
+        if (page === "answer") return Response.json({
+          data: [{ id: "a", type: "assistant", content: [{ type: "text", text: stopped ? "partial" : "" }] }],
+          cursor: { next: "after-answer" },
+        });
+        if (page === "after-answer" && stopped) return Response.json({
+          data: [{ id: "i", type: "idle", outcome: "interrupted" }], cursor: { next: "end" },
+        });
+        return Response.json({ data: [], cursor: {} });
+      },
+    });
+    await sync();
+    expect(cursorStore.get("sbx_1", "ses_oc_1")).toBe("answer");
+    stopped = true;
+    putOpenCodeSnapshot.mockRejectedValueOnce(new Error("COS unavailable"));
+    await expect(sync()).rejects.toThrow("COS unavailable");
+    expect(cursorStore.get("sbx_1", "ses_oc_1")).toBe("answer");
+    await sync();
+    const final = (putOpenCodeSnapshot.mock.calls[2] as unknown[])[3] as OpenCodeTranscriptSnapshot;
+    expect(final.messages).toMatchObject([
+      { id: "a", content: [{ type: "text", text: "partial" }] },
+      { id: "i", outcome: "interrupted" },
+    ]);
+    expect(cursorStore.get("sbx_1", "ses_oc_1")).toBe("after-answer");
+  });
+
   it("L5: resumes from the last tail-page cursor on incremental syncs and falls back on stale cursor", async () => {
     const cursorStore = createL1SyncCursorCache();
     const putOpenCodeSnapshot = vi.fn(async () => undefined);

@@ -62,6 +62,14 @@ export function HostOverviewProvider({
   const latestServerVersionRef = useRef<number | null>(null);
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  // A background prompt can outlive its provider. Ignore both its delayed
+  // refresh callbacks and any response still in flight on unmount: applying
+  // that old capacity snapshot would dispatch the new provider's global queue.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const applyOverview = useCallback((next: HostOverview, fetchedAt: number, fromSse = false): boolean => {
     if (typeof next.version === "number") {
@@ -91,12 +99,13 @@ export function HostOverviewProvider({
   }, []);
 
   const runRefresh = useCallback(async (): Promise<HostOverview | null> => {
-    if (!supportedRef.current) return null;
+    if (!mounted.current || !supportedRef.current) return null;
     const startedAt = Date.now();
     let run!: Promise<HostOverview | null>;
     run = (async () => {
       try {
         const next = await fetchOverview();
+        if (!mounted.current) return null;
         applyOverview(next, startedAt, false);
         return next;
       } catch (error) {

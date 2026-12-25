@@ -12,7 +12,35 @@ export type SandboxHubListener = (event: SandboxHubEvent) => void;
  */
 export class SandboxEventHub {
   private version = 0;
+  private blocked = false;
+  private checking = false;
+  private dirty = false;
   private readonly listenersByUser = new Map<string, Set<SandboxHubListener>>();
+
+  /** An idle tenant has no personal event when other users take the final
+   * slot. Invalidate every subscriber only when admission actually flips.
+   * Each stream still builds its own authenticated overview. */
+  async refreshCapacity(read: () => Promise<{ activeCount: number; limit: number; idleCount: number }>) {
+    if (!this.connectionCount()) return;
+    if (this.checking) {
+      this.dirty = true;
+      return;
+    }
+    this.checking = true;
+    try {
+      do {
+        this.dirty = false;
+        const capacity = await read();
+        const blocked = capacity.activeCount >= capacity.limit && capacity.idleCount === 0;
+        if (this.blocked !== blocked) {
+          this.blocked = blocked;
+          this.publishAll("platform_availability");
+        }
+      } while (this.dirty);
+    } finally {
+      this.checking = false;
+    }
+  }
 
   currentVersion(): number {
     return this.version;

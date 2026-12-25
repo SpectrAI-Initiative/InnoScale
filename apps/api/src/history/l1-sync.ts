@@ -125,6 +125,7 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
   }
 
   const messages: unknown[] = [];
+  const pendingCursors = new Map<string, string | null>();
   let truncated = false;
   let succeededCount = 0;
   let failedCount = 0;
@@ -229,13 +230,16 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
       }
 
       fetchedFirstPage = true;
-      lastPageStartCursor = cursor;
+      // OpenCode 2.4 also emits a next cursor on the final non-empty page.
+      // The following empty page is a probe, not a safe resume point. The
+      // preceding assistant may still receive text, usage or a stop outcome.
+      if (parsedPage.messages.length > 0) lastPageStartCursor = cursor;
       for (const item of parsedPage.messages) {
         messages.push(tagMessage(item, opencodeSessionId));
       }
 
-      if (!parsedPage.nextCursor) {
-        input.cursorStore?.set(input.record.id, opencodeSessionId, lastPageStartCursor);
+      if (!parsedPage.nextCursor || parsedPage.messages.length === 0) {
+        pendingCursors.set(opencodeSessionId, lastPageStartCursor);
         break;
       }
       if (page + 1 >= maxPagesPerSession || seenCursors.has(parsedPage.nextCursor)) {
@@ -278,4 +282,8 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
     binding.productSessionId,
     snapshot,
   );
+  // Do not skip pages on retry if writing the snapshot failed.
+  for (const [sessionId, cursor] of pendingCursors) {
+    input.cursorStore?.set(input.record.id, sessionId, cursor);
+  }
 }

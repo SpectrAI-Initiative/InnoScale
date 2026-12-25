@@ -142,6 +142,8 @@ export interface CosSessionBodyStore {
 }
 
 export interface AgentHistoryStore {
+  /** Directory-only lookup. Never trigger legacy index imports from host events. */
+  getSessionNamesByIds?(ownerUserId: string, sessionIds: string[]): Promise<Map<string, string>>;
   indexKey(ownerUserId: string, workspaceId: string): string;
   sessionKey(ownerUserId: string, workspaceId: string, sessionId: string): string;
   listSessions(

@@ -2,6 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthContext } from "@/types/auth";
+import * as ledger from "@/lib/billing/ledger";
 import { buildApp, type AppOptions } from "../app";
 import { SandboxPausedError, SandboxProviderError, SandboxQuotaExceededError, SandboxStoppedError } from "../broker/errors";
 import { loadConfig } from "../config";
@@ -616,6 +617,37 @@ describe("gateway", () => {
   });
 
   describe("turn settlement and host lifecycle", () => {
+    it("closes a completed turn at the next prompt's baseline before the stable polls finish", async () => {
+      const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+      const session = fake.sessions.find((item) => item.id === "ses_live")!;
+      session.manualIdle = true;
+      session.idle = 1;
+      session.tokens = { input: 10 };
+      const app = await buildApp({ ...options, gatewaySettlePollMs: 50 });
+      const prompt = () => app.inject({
+        method: "POST",
+        url: `${GATEWAY}/api/session/ses_live/prompt`,
+        headers: { cookie: cookieFor(alice), "x-innoscale-session": PRODUCT, "content-type": "application/json" },
+        payload: JSON.stringify({ text: "continue" }),
+      });
+      try {
+        expect((await prompt()).statusCode).toBe(200);
+        session.tokens = { input: 70 };
+        session.idle = 2;
+        expect((await prompt()).statusCode).toBe(200);
+        session.tokens = { input: 170 };
+        session.idle = 3;
+        await until(() => settle.mock.calls.length >= 2, "both individual settlements");
+        expect(settle.mock.calls.map(([, key, usage]) => [key, usage.tokens])).toEqual([
+          ["gateway-turn:ses_live:70", 60],
+          ["gateway-turn:ses_live:170", 100],
+        ]);
+      } finally {
+        settle.mockRestore();
+        await app.close();
+      }
+    });
+
     it("keeps the host running while /api/session/active reports running even if idle timestamp already exceeds startedAt", async () => {
       const events: string[] = [];
       const unreachable = vi.fn(async () => undefined);

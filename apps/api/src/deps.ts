@@ -491,8 +491,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
 
   if (sandboxBroker && sandboxEventHub) {
     const hub = sandboxEventHub;
+    const broker = sandboxBroker;
     const queueStoreRef = sandboxQueueStore;
     const broadcastStateChange = (userId: string | null, reason: string) => {
+      // A failed capacity refresh is retried on the next change or poll.
+      void hub.refreshCapacity(() => broker.platformCapacity()).catch(() => undefined);
       if (!userId) {
         hub.publishAll(reason);
         return;
@@ -624,6 +627,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       : undefined,
     sessionNames: sandboxBroker
       ? (authContext, hosts) =>
+          historyStore.getSessionNamesByIds?.(authContext.user.id, hosts.map((host) => host.sessionId)) ??
           activeSessionNames({
             sessionIds: hosts.map((host) => host.sessionId),
             sandboxes: async () => hosts,

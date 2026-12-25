@@ -111,6 +111,7 @@ describe("createMysqlAgentHistoryStore", () => {
 
     const nameMap = await store.getSessionNamesByIds("alice", [seeded.id, createdIds[0]]);
     expect(nameMap.get(seeded.id)).toBe("T16-Renamed");
+    expect(await store.getSessionNamesByIds("bob", [seeded.id, ...createdIds])).toEqual(new Map());
     expect(await store.peekSessions("alice", "ws-fast")).toHaveLength(6);
 
     expect(cos.counts()).toEqual({ gets: 0, puts: 0, deletes: 0 });
@@ -124,6 +125,9 @@ describe("createMysqlAgentHistoryStore", () => {
     ]);
     cos.resetCounts();
 
+    // A host overview must not trigger a legacy import before this workspace is opened.
+    expect(await store.getSessionNamesByIds("alice", [legacy.session.id])).toEqual(new Map());
+    expect(cos.counts().gets).toBe(0);
     const listed1 = await store.listSessions("alice", "ws-legacy");
     expect(listed1.sessions).toHaveLength(1);
     expect(listed1.sessions[0].name).toBe("Legacy Study");

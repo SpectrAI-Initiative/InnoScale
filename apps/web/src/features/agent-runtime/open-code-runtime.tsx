@@ -97,7 +97,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
   const isStopping = Boolean(hosts.stoppingSessionIds?.has(sessionId));
   // Host state as the control plane last said for this conversation; the shared overview refines it.
   const answeredHost = runtime.info?.host?.state ?? null;
-  const coldHost = hosts.hostOf(sessionId)?.state ?? answeredHost ?? "none";
+  const coldHost = hosts.hostOf(sessionId)?.state ??
+    (hosts.overview && (answeredHost === "releasing" || answeredHost === "pausing") ? "none" : answeredHost ?? "none");
   const serverQueued = runtime.serverQueueItem;
   const activeQueuedPrompt = serverQueued?.prompt ?? runtime.pendingPrompt;
   const pendingNote = activeQueuedPrompt

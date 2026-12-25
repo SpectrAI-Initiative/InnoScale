@@ -9,6 +9,8 @@ import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
 import { HostCapsule, HostDot } from "./host-capsule";
 import { HostOverviewProvider } from "./host-overview";
+import { useHostOverview } from "./host-overview-context";
+import * as launches from "./background-launches";
 
 const OVERVIEW: HostOverview = {
   limit: 2,
@@ -22,6 +24,34 @@ const OVERVIEW: HostOverview = {
 
 describe("HostCapsule", () => {
   afterEach(() => cleanup());
+
+  it("ignores old capacity responses and delayed prompt callbacks after the provider unmounts", async () => {
+    let resolve!: (overview: HostOverview) => void;
+    const pending = new Promise<HostOverview>((done) => { resolve = done; });
+    const fetchOverview = vi.fn(() => pending);
+    const advance = vi.spyOn(launches, "advanceQueuedLaunches");
+    let refresh!: ReturnType<typeof useHostOverview>["refresh"];
+    function CaptureRefresh() {
+      refresh = useHostOverview().refresh;
+      return null;
+    }
+    try {
+      const view = render(
+        <HostOverviewProvider fetchOverview={fetchOverview} poll={false}>
+          <CaptureRefresh />
+        </HostOverviewProvider>,
+      );
+      expect(fetchOverview).toHaveBeenCalledTimes(1);
+      view.unmount();
+      resolve({ limit: 2, activeCount: 0, hosts: [] });
+      await pending;
+      await refresh();
+      expect(advance).not.toHaveBeenCalled();
+      expect(fetchOverview).toHaveBeenCalledTimes(1);
+    } finally {
+      advance.mockRestore();
+    }
+  });
 
   it("shows active slots in use, hides sleeping hosts, and releases a host", async () => {
     const fetchOverview = vi.fn().mockResolvedValue(OVERVIEW);

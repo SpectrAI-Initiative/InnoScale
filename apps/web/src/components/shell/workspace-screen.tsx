@@ -171,22 +171,17 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
       const serverHost = hosts.hostOf(sessionId);
       const serverState = serverHost?.state ?? "none";
       if (serverState === "pausing" || serverState === "releasing") return serverState;
-      const slotsFull =
-        hosts.overview !== null &&
-        hosts.overview.activeCount >= hosts.overview.limit &&
-        !serverHost?.holdsSlot;
-
-      if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) {
-        return slotsFull ? "queued" : "starting";
+      // Only the overview can grant a slot. During a yield the previous
+      // host may already be pausing before a replacement has been admitted.
+      const starting = launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId);
+      const handingOff = launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId);
+      if (serverHost?.holdsSlot) {
+        if (handingOff) return "running";
+        if (starting && serverState !== "running") return "starting";
+        return serverState;
       }
-      if (launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId)) {
-        return slotsFull ? "queued" : "running";
-      }
-      const q = hosts.queueOf?.(sessionId);
-      if (q) {
-        return q.status === "dispatching" && !slotsFull ? "starting" : "queued";
-      }
-      if (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId)) return "queued";
+      if (hosts.queueOf?.(sessionId) || starting || handingOff ||
+          (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId))) return "queued";
       return serverState;
     },
     [hosts, launchEpoch],

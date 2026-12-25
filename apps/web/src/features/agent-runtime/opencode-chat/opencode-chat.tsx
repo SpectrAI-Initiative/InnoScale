@@ -2028,6 +2028,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       ? `sessions=${encodeURIComponent(ids.join(","))}`
       : `session=${encodeURIComponent(ids[0] ?? sessionId)}`;
 
+    const expected = messages.filter((message) =>
+      message.role === "assistant" && !message.interrupted && !message.error &&
+      message.usage && message.opencodeSessionId === sessionId && isTerminalFinish(message.finish),
+    ).length;
     const load = async (): Promise<boolean> => {
       try {
         const response = await fetch(`/api/billing/session-usage?${query}`, {
@@ -2044,20 +2048,26 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         if (Object.keys(parsed).length > 0) {
           setSettledCreditsBySession((prev) => ({ ...prev, ...parsed }));
         }
-        return Object.keys(parsed).length > 0;
+        return (parsed[sessionId]?.length ?? 0) >= expected;
       } catch {
         return false;
       }
     };
 
-    void load();
-    // Only retry while a turn may still be settling. Once settled, the periodic
-    // message poll refreshes `messages` and this effect re-runs naturally.
-    if (turnActive) {
-      const retry = window.setInterval(() => { void load(); }, 1500);
-      return () => { cancelled = true; window.clearInterval(retry); };
-    }
-    return () => { cancelled = true; };
+    // Refresh can land between finish=stop and ledger commit. An unchanged
+    // transcript does not re-trigger this effect. Older sandbox rows alone
+    // do not confirm that the current sandbox has settled.
+    let retry: number | undefined;
+    let remaining = 10;
+    const reconcile = async () => {
+      const complete = await load();
+      if (cancelled) return;
+      if (turnActive || (!complete && expected > 0 && remaining-- > 0)) {
+        retry = window.setTimeout(() => void reconcile(), 1500);
+      }
+    };
+    void reconcile();
+    return () => { cancelled = true; window.clearTimeout(retry); };
   }, [sessionId, billingSessionKey, messages, turnActive]);
 
   // Keep the gateway-failure detection that used to live in the iframe slot.
@@ -2194,6 +2204,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // visible whenever SSE has content for this turn.
   const empty = useMemo(() => messages.length === 0 && !live, [messages.length, live]);
   const lastMessage = messages[messages.length - 1];
+  // An optimistic user bubble can appear seconds before OpenCode accepts
+  // the prompt. Interrupting an idle runtime in that window is a no-op.
+  const awaitingDispatch = !live && (!lastMessage || lastMessage.id.startsWith("local-"));
   // An answer counts as in-flight while its POST is pending OR while the latest
   // assistant turn has not reported a completion timestamp. This keeps the live
   // duration ticking through polling, not just during the short POST window.
@@ -2418,41 +2431,23 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setSteerConfirm(false);
   }, [input]);
 
-  // Stop the in-flight answer. OpenCode v2.1.4 exposes this as
-  // POST /api/session/{id}/interrupt (verified: 200 {"interrupted":...}; the
-  // gateway policy passes /api/session/* through as a session route). Close the
-  // browser's SSE/live streams too, pull the partial answer generated so far,
-  // then freeze the transcript. The message may carry no terminal `finish`, so
-  // `interruptedTurn` tells MessageBubble to treat it as a finished answer.
+  // OpenCode returns HTTP 200 even when the turn completed before the click.
+  // Only a confirmed interrupt can turn an ordinary answer into a stopped one.
   const stoppingRef = useRef(false);
   const stopGeneration = useCallback(async () => {
-    // 停止按钮的显示条件是 turnActive || busy || assistantInFlight，比旧的
-    // 守卫更宽：一旦只有 assistantInFlight 为真（刷新回来、轮次交接等中间态），
-    // 按钮可见但点击被旧守卫直接 return —— 用户看到「点了停不下来」。
-    // 现在点击即生效，并用 stoppingRef 防重复，不再依赖任何渲染态判断。
     if (stoppingRef.current) return;
     stoppingRef.current = true;
+    const generation = loadGen.current;
+    const started = turnStartRef.current;
     const turn = turnStartRef.current || Date.now();
     setSteerConfirm(false);
     setQueueHeld(true);
-
-    // 1) 立即本地停止：先把 UI 从「思考中」切走，不等待任何网络往返。
-    liveAbortRef.current?.abort();
-    liveRef.current = null;
-    setLive(null);
-    settledTurnRef.current = turn;
-    lastSentRef.current = 0;
-    turnActiveRef.current = false;
-    setTurnActive(false);
-    setBusy(false);
-    setInterruptedTurn(turn);
-    try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
-    setNotice(zh ? "已停止生成" : "Generation stopped");
-
-    // 2) 后台通知 opencode 真正中断这一轮；失败也要让本地保持已停止。
+    setNotice(zh ? "正在停止生成…" : "Stopping generation…");
+    const stillCurrent = () => generation === loadGen.current && started === turnStartRef.current;
     try {
-      await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/interrupt`, {
+      const response = await fetch(`${baseRef.current}/session/${encodeURIComponent(sessionId)}/interrupt`, {
         method: "POST",
+        keepalive: true,
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
@@ -2461,12 +2456,30 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         credentials: "same-origin",
         body: "{}",
       });
+      const result = response.ok ? record(await response.json()) : {};
+      if (!stillCurrent()) return;
+      if (result.interrupted === true) {
+        liveRef.current = null;
+        setLive(null);
+        settledTurnRef.current = turn;
+        lastSentRef.current = 0;
+        turnActiveRef.current = false;
+        setTurnActive(false);
+        setBusy(false);
+        setInterruptedTurn(turn);
+        try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
+        setNotice(zh ? "已停止生成" : "Generation stopped");
+      } else if (result.interrupted === false) {
+        setNotice(null);
+      } else {
+        setNotice(zh ? "未能确认停止，请重试" : "Could not confirm stop. Please retry.");
+      }
     } catch {
-      // Local state already stopped; nothing else to roll back.
+      if (stillCurrent()) setNotice(zh ? "未能确认停止，请重试" : "Could not confirm stop. Please retry.");
+    } finally {
+      stoppingRef.current = false;
     }
-    // 3) 补拉一次中断前已产出的内容。
-    try { await refresh(); } catch { /* keep going */ }
-    stoppingRef.current = false;
+    if (stillCurrent()) await refresh();
   }, [sessionId, productSessionId, refresh, zh]);
 
   useEffect(() => {
@@ -2886,15 +2899,18 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               >
                 <Eraser className="h-4 w-4" />
               </button>
-              {(!input.trim() && attachments.length === 0) && (turnActive || busy || assistantInFlight || effectiveHostRunning) ? (
+              {(!input.trim() && attachments.length === 0) && !stoppedThisTurn && !lastAssistantTerminal && (turnActive || busy || assistantInFlight || effectiveHostRunning) ? (
                 <button
                   type="button"
                   className="oc-chat-send oc-chat-stop"
-                  title={zh ? "终止" : "Stop"}
-                  aria-label={zh ? "终止" : "Stop"}
+                  disabled={awaitingDispatch}
+                  title={awaitingDispatch ? (zh ? "正在提交消息…" : "Sending…") : (zh ? "终止" : "Stop")}
+                  aria-label={awaitingDispatch ? (zh ? "正在提交消息…" : "Sending…") : (zh ? "终止" : "Stop")}
                   onClick={() => void stopGeneration()}
                 >
-                  <Square className="h-3.5 w-3.5" fill="currentColor" />
+                  {awaitingDispatch
+                    ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    : <Square className="h-3.5 w-3.5" fill="currentColor" />}
                 </button>
               ) : (
                 <button
@@ -2983,6 +2999,9 @@ export function ColdHistoryView({
   const scope = storageScope ?? "anonymous";
   const zh = (activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale) === "zh";
   const loadKey = `${workspaceId}:${sessionId}`;
+  // The slot is available before the broker finishes exporting L2 to COS.
+  // A refresh during release may read an earlier, incomplete L1 snapshot.
+  const syncingHistory = hostState === "releasing" || hostState === "pausing";
   const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[]; error?: boolean } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
@@ -3022,7 +3041,7 @@ export function ColdHistoryView({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, sessionId, loadKey, retryNonce]);
+  }, [workspaceId, sessionId, loadKey, retryNonce, syncingHistory]);
 
   const rawMessages = useMemo(
     () => (loaded?.key === loadKey ? loaded.messages : []),

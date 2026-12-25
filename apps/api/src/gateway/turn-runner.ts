@@ -98,7 +98,7 @@ export interface GatewayTurnRunner {
   readableHeaders(headers: Headers): Headers;
   startTurn(productSessionId: string, log: FastifyBaseLogger | TurnLogger): Promise<void>;
   endTurn(productSessionId: string, log: FastifyBaseLogger | TurnLogger): Promise<void>;
-  sessionUsageState(
+  usageBeforePrompt(
     sessionId: string,
     binding: RuntimeSession,
     headers: Headers,
@@ -124,6 +124,20 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
   const progressSyncMinIntervalMs = options.progressSyncMinIntervalMs ?? PROGRESS_SYNC_MIN_INTERVAL_MS;
   const activeTurns = new Map<string, number>();
   const lastSettledTotal = new Map<string, number>();
+  // A subsequent prompt can arrive while the previous turn is still waiting
+  // for stable counters. Freeze that turn at the last pre-dispatch snapshot,
+  // before the runtime can add tokens or replace its completion outcome.
+  type PendingSettlement = { idleFloor: number; boundary?: SessionUsage };
+  const pending = new Map<string, PendingSettlement>();
+
+  async function usageBeforePrompt(...args: Parameters<typeof sessionUsageState>) {
+    const previous = pending.get(args[0]);
+    const result = await sessionUsageState(...args);
+    if (previous && result.kind === "ok" && result.usage.idle > previous.idleFloor) {
+      previous.boundary ??= result.usage;
+    }
+    return result;
+  }
 
   async function turnHook(
     hook: AppDeps["onTurnStart"],
@@ -276,6 +290,16 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
   }
 
   async function settleTurn(args: SettleTurnArgs): Promise<void> {
+    const turn = { idleFloor: args.beforeIdle ?? args.startedAt - 1 };
+    pending.set(args.sessionId, turn);
+    try {
+      await pollAndSettle(args, turn);
+    } finally {
+      if (pending.get(args.sessionId) === turn) pending.delete(args.sessionId);
+    }
+  }
+
+  async function pollAndSettle(args: SettleTurnArgs, turn: PendingSettlement): Promise<void> {
     const {
       sessionId,
       binding,
@@ -288,7 +312,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       log,
       beforeTotal: baselineTotal,
     } = args;
-    let beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
+    const beforeTotal = Math.max(baselineTotal, lastSettledTotal.get(sessionId) ?? 0);
 
     const deadline = Date.now() + SETTLE_MAX_WAIT_MS;
     let currentRuntime = runtime;
@@ -344,7 +368,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       }
     }
 
-    while (Date.now() < deadline) {
+    while (!turn.boundary && Date.now() < deadline) {
       if (Date.now() - lastRefreshAt >= SETTLE_TARGET_REFRESH_MS) {
         const refreshed = await refreshTarget();
         if (refreshed === "stopped") {
@@ -469,11 +493,15 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       await new Promise((resolve) => setTimeout(resolve, settlePollMs));
     }
 
-    if (!intentionallyStopped) {
+    if (!intentionallyStopped && !turn.boundary) {
       const endUsage = await sessionUsageState(sessionId, binding, currentHeaders, currentRuntime);
       if (endUsage.kind === "ok" && endUsage.usage.outcome) {
         lastOutcome = endUsage.usage.outcome;
       }
+    }
+    if (turn.boundary) {
+      finalTotal = totalTokens(turn.boundary.tokens);
+      lastOutcome = turn.boundary.outcome;
     }
     if (!isBillableOutcome(lastOutcome)) {
       const spentTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
@@ -482,7 +510,6 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       return;
     }
 
-    finalTotal = Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0);
     const tokens = finalTotal - beforeTotal;
     if (tokens <= 0) return;
     const credits = tokensToCredits(tokens);
@@ -493,7 +520,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       new AbortController().signal,
       `opencode:${sessionId}`,
     );
-    lastSettledTotal.set(sessionId, finalTotal);
+    lastSettledTotal.set(sessionId, Math.max(finalTotal, lastSettledTotal.get(sessionId) ?? 0));
     log.info({ userId, sessionId, tokens, credits, total: finalTotal }, "gateway turn settled");
   }
 
@@ -507,7 +534,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     const runtime = await runtimeOf(binding);
     const headers = ownHeaders(runtime, binding.directory);
     const promptHeaders: Headers = { ...headers, "content-type": "application/json" };
-    const beforeUsageResult = await sessionUsageState(opencodeSessionId, binding, headers, runtime);
+    const beforeUsageResult = await usageBeforePrompt(opencodeSessionId, binding, headers, runtime);
     const beforeUsage = beforeUsageResult.kind === "ok" ? beforeUsageResult.usage : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
     const beforeIdle = beforeUsage && beforeUsage.idle > 0 ? beforeUsage.idle : null;
@@ -583,7 +610,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     readableHeaders,
     startTurn,
     endTurn,
-    sessionUsageState,
+    usageBeforePrompt,
     sessionActiveState,
     settleTurn,
     dispatchInternalPrompt,
