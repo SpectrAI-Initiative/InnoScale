@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import { CsvUpload } from "./csv-upload";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -543,10 +544,126 @@ function appendLocal(previous: ChatMessage[], local: ChatMessage): ChatMessage[]
  * `running`/`pending` tool steps: mark them `interrupted: true` (and stop stuck
  * tool spinners) instead of falsely synthesizing `finish: "stop"` ("结论").
  */
+function isInterruptedIdleRecord(raw: unknown): boolean {
+  const item = record(raw);
+  const info = record(item.info);
+  const type = text(item.type) || text(info.type);
+  const outcome = text(item.outcome) || text(info.outcome);
+  return type === "idle" && /^(interrupted|aborted|cancelled|canceled)$/i.test(outcome);
+}
+
+function readRawMessageTime(raw: unknown): number {
+  const item = record(raw);
+  const info = record(item.info);
+  const time = record(item.time);
+  const infoTime = record(info.time);
+  const created =
+    time.created
+    ?? infoTime.created
+    ?? info.timeCreated
+    ?? (typeof item.time === "number" ? item.time : undefined)
+    ?? (typeof info.time === "number" ? info.time : undefined);
+  const parsed = typeof created === "number" ? created : Date.parse(text(created));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Normalize raw OpenCode/COS message records into ChatMessages while pairing
+ * OpenCode v2.4+'s separate `{ type: "idle", outcome: "interrupted" }` records
+ * onto the preceding assistant turn (including turns stopped during early
+ * reasoning before any visible text or tool block was flushed).
+ */
+function normalizeRawMessages(raw: unknown[], fallbackOpencodeSessionId?: string): ChatMessage[] {
+  const items = asArray(raw);
+  const firstTime = items.length > 1 ? readRawMessageTime(items[0]) : 0;
+  const lastTime = items.length > 1 ? readRawMessageTime(items[items.length - 1]) : 0;
+  const orderedRaw = firstTime > 0 && lastTime > 0 && firstTime > lastTime ? [...items].reverse() : items;
+
+  const result: ChatMessage[] = [];
+  let pendingEmptyAssistant: {
+    id: string;
+    time: number;
+    opencodeSessionId?: string;
+    model?: string;
+  } | null = null;
+
+  for (let i = 0; i < orderedRaw.length; i += 1) {
+    const entry = orderedRaw[i];
+    if (isInterruptedIdleRecord(entry)) {
+      const item = record(entry);
+      const info = record(item.info);
+      const ocSessionId =
+        text(item.opencodeSessionId)
+        || text(item.sessionID)
+        || text(info.sessionID)
+        || text(info.opencodeSessionId)
+        || pendingEmptyAssistant?.opencodeSessionId
+        || fallbackOpencodeSessionId;
+      const prev = result[result.length - 1];
+      if (prev && prev.role === "assistant") {
+        const blocks = prev.blocks.map((b) =>
+          b.type === "tool" && (b.state === "running" || b.state === "pending")
+            ? { ...b, state: "error" }
+            : b,
+        );
+        result[result.length - 1] = {
+          ...prev,
+          blocks,
+          error: null,
+          interrupted: true,
+          opencodeSessionId: prev.opencodeSessionId ?? ocSessionId,
+        };
+      } else if (pendingEmptyAssistant || (prev && prev.role === "user")) {
+        result.push({
+          id: pendingEmptyAssistant?.id ?? messageId(item, i, "assistant"),
+          role: "assistant",
+          blocks: [],
+          error: null,
+          interrupted: true,
+          opencodeSessionId: ocSessionId,
+          time: pendingEmptyAssistant?.time || readRawMessageTime(entry),
+          model: pendingEmptyAssistant?.model,
+        });
+      }
+      pendingEmptyAssistant = null;
+      continue;
+    }
+
+    const msg = normalizeMessage(entry, i);
+    if (msg) {
+      pendingEmptyAssistant = null;
+      result.push(
+        fallbackOpencodeSessionId && !msg.opencodeSessionId
+          ? { ...msg, opencodeSessionId: fallbackOpencodeSessionId }
+          : msg,
+      );
+      continue;
+    }
+
+    const item = record(entry);
+    const info = record(item.info);
+    const declared = item.role ?? info.role ?? item.type;
+    if (declared === "assistant") {
+      pendingEmptyAssistant = {
+        id: messageId(item, i, "assistant"),
+        time: readRawMessageTime(entry),
+        opencodeSessionId:
+          text(item.opencodeSessionId)
+          || text(item.sessionID)
+          || text(info.sessionID)
+          || text(info.opencodeSessionId)
+          || fallbackOpencodeSessionId,
+        model: text(record(item.model).id) || text(record(info.model).id) || undefined,
+      };
+    } else if (declared === "user") {
+      pendingEmptyAssistant = null;
+    }
+  }
+  return result;
+}
+
 export function finalizeStoredTranscript(raw: unknown[], activeOpencodeSessionId?: string): ChatMessage[] {
-  const normalized = asArray(raw)
-    .map(normalizeMessage)
-    .filter((m): m is ChatMessage => m !== null);
+  const normalized = normalizeRawMessages(raw);
   return mergeTurns(toDisplayOrder(normalized)).map((m) => {
     if (m.role !== "assistant") return m;
     if (m.opencodeSessionId) {
@@ -1725,10 +1842,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       let list: ChatMessage[] = [];
       if (response.ok) {
         const payload: unknown = await response.json();
-        list = asArray(payload)
-          .map(normalizeMessage)
-          .filter((m): m is ChatMessage => m !== null)
-          .map((m) => (m.opencodeSessionId ? m : { ...m, opencodeSessionId: sessionId }));
+        list = normalizeRawMessages(asArray(payload), sessionId);
       }
       if (token !== loadGen.current) return;
 
@@ -2688,6 +2802,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             >
               <Plus className="h-4 w-4" />
             </button>
+            <CsvUpload workspaceId={workspaceId} zh={zh} />
             <button
               type="button"
               className="oc-chat-tool"
@@ -3119,6 +3234,7 @@ export function ColdHistoryView({
               aria-label={zh ? "输入消息" : "Message"}
             />
             <div className="oc-chat-tools">
+              <CsvUpload workspaceId={workspaceId} zh={zh} />
               <div className="oc-chat-tools-right">
                 <button
                   type="submit"

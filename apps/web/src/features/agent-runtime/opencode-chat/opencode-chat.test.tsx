@@ -653,4 +653,114 @@ describe("OpencodeChat COS history preservation", () => {
       expect(promptCalls).toEqual(["第一轮", "第二轮"]);
     });
   }, 15000);
+
+  it("preserves OpenCode v2.4 idle(outcome=interrupted) turns across live reload and cold L1 reload even when stopped during early reasoning (P0-2 / T13)", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-stop-v24")) {
+        return jsonResponse({
+          id: "prod-stop-v24",
+          name: "T13-StopPersist",
+          createdAt: "2026-12-25T05:47:41.342Z",
+          messages: [],
+          opencode: {
+            version: 1,
+            format: "opencode",
+            syncedAt: "2026-12-25T05:47:57.084Z",
+            messages: [
+              {
+                id: "msg_u1",
+                type: "user",
+                opencodeSessionId: "ses_v24",
+                text: "先介绍圆形定义，再运行 sleep",
+                time: { created: 1798177668098 },
+              },
+              {
+                id: "msg_a1",
+                type: "assistant",
+                opencodeSessionId: "ses_v24",
+                content: [{ type: "reasoning", text: "", time: { created: 1798177669943 } }],
+                time: { created: 1798177668149, firstToken: 1798177669940 },
+              },
+              {
+                id: "msg_idle1",
+                type: "idle",
+                outcome: "interrupted",
+                opencodeSessionId: "ses_v24",
+                time: { created: 1798177674739 },
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes("/api/opencode/api/event")) {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.includes("/api/opencode/api/session/ses_v24_partial/message")) {
+        return jsonResponse({
+          data: [
+            { id: "u1", type: "user", text: "列出几何图形", time: { created: 1000 } },
+            {
+              id: "a1",
+              type: "assistant",
+              content: [{ type: "text", text: "1. 圆形是平面上到定点距离相等的点集" }],
+              time: { created: 2000 },
+            },
+            { id: "i1", type: "idle", outcome: "interrupted", time: { created: 3000 } },
+          ],
+        });
+      }
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-stop-partial")) {
+        return jsonResponse({ id: "prod-stop-partial", name: "T13-Partial", messages: [] });
+      }
+      if (url.includes("/api/billing/session-usage")) return jsonResponse({ turns: [] });
+      if (url.includes("/api/skills")) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Cold L1 view with empty-reasoning assistant + idle(outcome="interrupted")
+    const cold = render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-stop-v24"
+          sessionName="T13-StopPersist"
+          locale="zh"
+          hostState="none"
+          onSend={vi.fn()}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
+    });
+    expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
+    expect(document.querySelector(".oc-chat-error")).toBeNull();
+    cold.unmount();
+
+    // 2. Live OpencodeChat view with partial prose + idle(outcome="interrupted")
+    render(
+      <LocaleProvider>
+        <OpencodeChat
+          serverUrl="/api/opencode"
+          sessionId="ses_v24_partial"
+          productSessionId="prod-stop-partial"
+          workspaceId="ws-1"
+          locale="zh"
+          onGatewaySignal={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/圆形是平面上到定点距离相等的点集/)).toBeTruthy();
+      expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
+    });
+    expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
+    expect(document.querySelector(".oc-chat-usage")).toBeNull();
+  });
 });
