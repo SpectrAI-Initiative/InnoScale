@@ -1,7 +1,7 @@
 // Standalone Node.js unit-test suite for resource/bio-harness (v65-oc-qw4 finalized release)
 // Run: node resource/bio-harness/tests/test_plugins.mjs
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs"
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -971,6 +971,51 @@ async function testConversationSeqOptions() {
     assert.ok(getResultText(r50).includes("All 4 options are shown") && !getResultText(r50).includes(VERIFY_READY_TAG),
       "Conversation-mode reveal at call 50 MUST NOT emit [verify-ready] (+1 title call hits budget-guard deny@51)"); checks++
 
+    // Round-4 P1: Multimodal Turn-2 MCQ array content + budget-guard in-place append (`\n\n[budget]...`)
+    // MUST strip trailing synthetic notice cleanly so `mcqMsgKey` and `mcqMaskedKey` stay identical on Call 56!
+    const ctxMmBg = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, conversationSeqOptions: true, revealAllAt: 0.99 }, dir)
+    await seqOptions.setup(ctxMmBg)
+    const imgObj = { type: "image", image: "data:image/png;base64,iVBORw0KGgo=" }
+    const evMm55 = {
+      sessionID: "S_MM_BG",
+      tools: { shell: {} },
+      messages: [
+        { role: "user", content: "Turn 1 warmup." },
+        { role: "assistant", content: "Done." },
+        { role: "user", content: [imgObj, { type: "text", text: natEn }, { type: "text", text: `\n${FINALIZE_NOTICE}` }] },
+      ],
+    }
+    ctxMmBg.hooks.session.context(evMm55)
+    assert.deepEqual(evMm55.messages[2].content[0], imgObj, "Multimodal Turn-2 image part preserved on FINALIZE_NOTICE"); checks++
+    assert.ok(JSON.stringify(evMm55.messages).includes("All options:") && JSON.stringify(evMm55.messages).includes("Protein localizes to mitochondria"),
+      "Multimodal Turn-2 array content with FINALIZE_NOTICE triggers budget-sync reveal"); checks++
+    assert.ok(evMm55.messages[2].content[2].text.includes(FINALIZE_NOTICE), "FINALIZE_NOTICE part preserved intact"); checks++
+    // Call 56: fresh unmasked multimodal history (without [budget] part) MUST match same MCQ key and NOT falsely retire!
+    const evMm56 = {
+      sessionID: "S_MM_BG",
+      tools: { shell: {} },
+      messages: [
+        { role: "user", content: "Turn 1 warmup." },
+        { role: "assistant", content: "Done." },
+        { role: "user", content: [imgObj, { type: "text", text: natEn }] },
+        { role: "assistant", content: "Checking..." },
+        toolTurn("ok"),
+      ],
+    }
+    ctxMmBg.hooks.session.context(evMm56)
+    assert.ok(evMm56.messages[2].content[1].text.includes("Options shown so far (1 of 4)") && !evMm56.messages[2].content[1].text.includes("Protein localizes to mitochondria"),
+      "Multimodal Turn-2 Call 56 stays on SAME MCQ key (zero false retirement from \\n\\n[budget] key drift)"); checks++
+
+    // Round-4: hasWorkspaceFiguresInDir recognizes figures inside images/ subdirectory (T07-T10 layout)
+    const figSubDir = mkdtempSync(join(tmpdir(), "bio-harness-figsub-"))
+    try {
+      mkdirSync(join(figSubDir, "images"), { recursive: true })
+      writeFileSync(join(figSubDir, "images", "panel.png"), "fake")
+      assert.equal(hasWorkspaceFiguresInDir(figSubDir), true, "hasWorkspaceFiguresInDir MUST detect images/*.png"); checks++
+    } finally {
+      rmSync(figSubDir, { recursive: true, force: true })
+    }
+
     // P1 #5: Eval mode (BIOAGENT_SEQ_OPTIONS=1) with missing solver-prompt.txt stays silent (bio21 parity)
     process.env.BIOAGENT_SEQ_OPTIONS = "1"
     const emptyDir = mkdtempSync(join(tmpdir(), "bio-harness-eval-fb-"))
@@ -1011,7 +1056,7 @@ const suites = [
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
   ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
-  ["Suite 9: bio25 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3)", testConversationSeqOptions],
+  ["Suite 9: bio26 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3/R4)", testConversationSeqOptions],
 ]
 
 let failed = 0

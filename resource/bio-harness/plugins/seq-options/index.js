@@ -33,11 +33,13 @@ export const formatInactiveVerifierReminder = (hasFigs) =>
     : "[seq-options] Verification reminder (call 12): you have not run a blind `verifier` yet. Dispatch a blind `verifier` subagent with the exact question and relevant local workspace files/paper paths (never draft answers or verdicts) while ample budget remains."
 
 export function hasWorkspaceFiguresInDir(dir) {
-  try {
-    return readdirSync(dir).some((f) => /\.(?:png|jpe?g|webp|tiff?|gif)$/i.test(f))
-  } catch {
-    return false
+  const imgRe = /\.(?:png|jpe?g|webp|tiff?|gif)$/i
+  for (const d of [dir, join(dir, "images")]) {
+    try {
+      if (readdirSync(d).some((f) => imgRe.test(f))) return true
+    } catch {}
   }
+  return false
 }
 export const VERIFY_READY_TAG = "[verify-ready]"
 export const VERDICT_FILE_RE = /(?:option_verdicts|\.seq-options-verdicts)/i
@@ -68,7 +70,7 @@ const NON_MCQ_TASK_CUE =
   /(?:修改建议|改进方案|润色|改写|重写|翻译|译成|译为|校对|勘误|指出并修改|教学解析|命题陷阱|出题|改编|补(?:写)?单测|单元测试|代码实现|重构|简述|阐述|说明理由|解释原因|说明原因|分子机制|如何设计|实验设计|核查[^\n。！？!?]{0,24}?是否[^\n。！？!?]{0,16}?并|检查[^\n。！？!?]{0,24}?并给出|\b(?:rewrite|polish|translate|proofread|edit\s+accordingly|fix\s+(?:any\s+)?(?:factual\s+)?errors?|teaching\s+explanation|distractor|refactor|implement|write\s+(?:unit\s+)?tests?|suggest\s+improvements?|explain\s+(?:why|how|the\s+mechanism)|describe\s+how|propose\s+an?\s+experiment)\b)/i
 const SUBAGENT_SYS_RE = /\b(?:subagent\s+spawned\s+by\s+another\s+session|independent\s+scientific\s+reviewer\s+and\s+falsifier)\b/i
 const SYNTHETIC_USER_RE = /^\s*(?:\[(?:budget|harness|seq-options)\]|<conversation-checkpoint\b)/i
-const TRAILING_SYNTHETIC_LINES_RE = /(?:\r?\n\[(?:budget|harness|seq-options)\][^\n]*)+$/
+const TRAILING_SYNTHETIC_LINES_RE = /(?:(?:\r?\n)+\[(?:budget|harness|seq-options)\][^\n]*)+$/
 const BUDGET_FINALIZE_OR_LOCK_RE = /\[budget\][^\n]*(?:Time or model-call budget is running low|write your complete final answer|Tool calls are locked|FINALIZE|HARD LOCK|Tools are now removed|Output ONLY the final answer|No new tool calls|Stop calling tools|budget exhausted|Stop tool calls)/i
 
 const VERDICT_LINE = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}[ \t]*[:：][ \t]*(?:`|\*\*){0,2}(true|false|正确|错误|不正确|对|错|[tf](?![a-z]))(?:`|\*\*){0,2}(?:[ \t]*[|｜:：,，\-–—(（][ \t]*|[ \t]+|$)(.*)$/i
@@ -1387,7 +1389,9 @@ export default {
                 swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.ask, BLIND, true, eng.initialRender)
                 if (!rec.mcqMaskedKey && rec.mcqMsgIdx >= 0 && rec.mcqMsgIdx < ev.messages.length && isRealUserMessage(ev.messages[rec.mcqMsgIdx])) {
                   const mm = ev.messages[rec.mcqMsgIdx]
-                  rec.mcqMaskedKey = (typeof mm.id === "string" && mm.id) ? `id:${mm.id}` : `txt:${msgTextOf(mm)}`
+                  rec.mcqMaskedKey = (typeof mm.id === "string" && mm.id)
+                    ? `id:${mm.id}`
+                    : `txt:${msgTextOf(mm).replace(TRAILING_SYNTHETIC_LINES_RE, "")}`
                 }
                 if (edits > 0 && (c === 1 || rec.sessionCalls === 1 || eng.calls === rec.sessionCalls + 1)) {
                   if (!rec._loggedActive) {

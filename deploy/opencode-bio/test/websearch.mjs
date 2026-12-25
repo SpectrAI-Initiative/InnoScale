@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio21-clean";
+const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio26";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14099, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
 

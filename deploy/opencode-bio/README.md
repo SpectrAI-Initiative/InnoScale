@@ -1,6 +1,7 @@
 # InnoScale Bio OpenCode 运行时镜像打包与发布手册
 
-> **当前基线版本**：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17`  
+> **最新交付版本（2026-12-25）**：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio26`（由 [`Dockerfile.bio26`](Dockerfile.bio26) 直接基于 `v2.4.3-bio21` 构建：保留 182 干净技能库、`probe_scp`、Relay header 鉴权搜索，并默认开启对话模式命题选择题逐项盲审 `conversationSeqOptions=true`，支持紧急回退开关 `BIOAGENT_CONV_SEQ_OPTIONS=0`；详见 `resource/bio-harness/plugins/seq-options/index.js`）  
+> **全量构建基线参考**：`v2.4.3-bio17`（下方第 1–8 节记录从 `v2.4.3` Pin 镜像全量构建 `bio15 -> bio17` 的完整规范与避坑指南）  
 > **适用人群**：生物 Agent / 沙箱运行时 / 预发与线上部署维护同学  
 > **配套环境变量与密钥隔离规范**：[PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)
 
