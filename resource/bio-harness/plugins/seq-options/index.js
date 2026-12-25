@@ -1,16 +1,20 @@
-// seq-options v9 (opencode 2.1.4 server plugin): sequential, one-at-a-time option judgement for proposition MCQs.
+// seq-options v10 (opencode 2.1.4 server plugin): sequential, one-at-a-time option judgement for proposition MCQs.
 //
-// Razor-minimal v65-oc build anchored on v62-oc (v6):
-//   - Preserves 100% of v62-oc: surgical `redactVerdictText()` (0 FP on scientific tables), `verifyReadyMaxCalls=58`,
-//     persistent pressure-reveal & `session.compaction` survival, `[A-J]`, CN `{0,35}`, 3-layer blind verifier isolation,
-//     Winsorized `getEstReqS()`, sustained 2-of-3 slow-reveal @115s, `revealAllAt=0.78`, structured ledger + <=2-check tie-breaker.
-//   - Cherry-picks ONLY two verified additions:
-//     (1) `inactiveRemindAtCall = 12`: one-shot non-blocking verifier reminder at call 12 in inactive mode when
-//         `BIOAGENT_SEQ_OPTIONS=1` and no subagent has run yet.
-//     (2) `hasWorkspaceFiguresInDir(dir)`: explicit high-DPI labeled panel `--montage` PNG handoff when workspace has figures.
-//   - Explicitly omits post-verifier wrap-up nudge. Zero literal benchmark tag names.
+// Builds on v9 (bio21):
+//   - Preserves 100% of eval mode (BIOAGENT_SEQ_OPTIONS=1 on staged solver-prompt.txt), surgical
+//     `redactVerdictText()` (0 FP on scientific tables), `verifyReadyMaxCalls=58`, persistent
+//     pressure-reveal & `session.compaction` survival, `[A-J]`, CN `{0,35}`, 3-layer blind verifier
+//     isolation, Winsorized `getEstReqS()`, sustained 2-of-3 slow-reveal @115s, `revealAllAt=0.78`,
+//     structured ledger + <=2-check tie-breaker, and bio21's `countUndeclared`/`UNDECLARED_COUNT_NOTE`
+//     detector + switch (`BIOAGENT_UNDECLARED_COUNT`).
+//   - Adds native per-session conversation-mode 5-step sequential review (`conversationSeqOptions: true`,
+//     env override `BIOAGENT_CONV_SEQ_OPTIONS=0|1`): parses proposition MCQs directly from the first
+//     user message (structured `[Options]:` or natural `A./B./C.` lists) without requiring
+//     `solver-prompt.txt` or `BIOAGENT_SEQ_OPTIONS=1` (zero coupling to `budget-guard`), never mutates
+//     stored user history (ephemeral KV-cache-stable masking in `session.hook("context")`), and keeps
+//     full 3-layer blind verifier isolation and zero overhead on non-MCQ sessions.
 //
-// Generic structure only; never reads question IDs or entities. Active only when env BIOAGENT_SEQ_OPTIONS=1.
+// Generic structure only; never reads question IDs or entities.
 import { readFileSync, writeFileSync, rmSync, mkdirSync, existsSync, readdirSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -78,25 +82,10 @@ const TRAIL_TAG = /(?:[\s。！？!?；;：:（）()]|多选|单选)+$/
 const LEAD_TAG = /^(?:[？?。！!；;：:（）()\s]|多选|单选)*/
 const SENT_SPLIT = /(?:[。！？!?；;\n]+|(?<!\b(?:Fig|Figs|Tab|No|Vol|Ref|Eq|Dr|Mr|Ms|Mrs|Prof|Suppl))\.(?=\s+[A-Z][a-z]))/
 
-/**
- * Whether a turn says it wants every letter that holds.
- *
- * Measured against the ten bio-cases on 2026-12-23: NONE of the four see-case
- * questions matches. They ask 判断下列错误的是 / 推断下列错误的是, where 的是
- * carries no number -- Chinese states neither one answer nor several, and the
- * cases say which it is only in the line under [Options], a line a conversation
- * never carries. T07..T10 are exactly the questions whose answers came back
- * short, so in a conversation this cue does not fire on the questions that
- * need it, and the note below them is not what fixes them.
- *
- * Matching more words will not close that: the signal is absent from the
- * question, not missing from this list. Making it work means either arming on
- * the presence of an options block whatever the wording, or asking the model to
- * decide how many the question wants before it answers -- neither of which is
- * a regex, and neither of which is measured yet.
- */
 export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确的有|不正确的有|错误的有|select\s+all|which\s+statements/i
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
+
+const TAIL_INSTRUCTION_RE = /\r?\n\s*\r?\n(?=\s*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|请先给出|请给出|请严格|严格按照|注意[：:]|输出格式|返回格式|\{\s*"analysis"))/i
 
 /**
  * The conversation's own text, for the modes that have no solver-prompt.txt.
@@ -116,6 +105,18 @@ export function userTextOf(messages) {
     }
   }
   return out.join("\n")
+}
+
+export function firstUserTextOf(messages) {
+  if (!Array.isArray(messages)) return ""
+  const m = messages.find((msg) => msg && typeof msg === "object" && msg.role === "user")
+  if (!m) return ""
+  if (typeof m.content === "string") return m.content
+  if (!Array.isArray(m.content)) return ""
+  return m.content
+    .filter((p) => p && p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n")
 }
 
 /**
@@ -140,18 +141,6 @@ export function hasOptionBlock(text) {
 
 /**
  * The question comes with options but never says how many to pick.
- *
- * Measured on the ten cases: T07..T10 each carry four or five options and ask
- * "判断下列...的是" / "推断下列错误的是", which names no number, and their
- * preamble says outright that the question "may be either single-choice or
- * multiple-choice". Neither MULTI_CUE nor SINGLE_EXPLICIT matches any of them,
- * so nothing was injected and the model answered as if one letter were asked.
- *
- * The count cannot be read off the wording, and must not be guessed: T07's key
- * is the single letter A while T08 and T10 are ABC and T09 is CE, and all four
- * are phrased the same way. So this arms a rule about method -- judge every
- * option, then let the verdicts decide the count -- and never one about how
- * many letters to produce.
  */
 export const COUNT_PREAMBLE =
   /may\s+be\s+(?:either\s+)?single[- ]choice\s+or\s+multiple[- ]choice|单选或多选|不定项|可能(?:是|为)单选/i
@@ -167,10 +156,95 @@ export function countUndeclared(text) {
 }
 
 /**
+ * Parse a proposition MCQ directly from a user conversation message, supporting both
+ * structured `[Options]:` prompts and natural newline-separated `A. / B. / C.` lists.
+ * Returns null for non-MCQ, open-ended, coding, sequence, or superlative prompts.
+ */
+export function extractConversationMCQ(text) {
+  if (typeof text !== "string" || !text.trim()) return null
+
+  const start = text.indexOf(MARK_START)
+  if (start >= 0) {
+    let end = text.indexOf(MARK_END, start)
+    if (end < 0) {
+      const mTail = TAIL_INSTRUCTION_RE.exec(text.slice(start))
+      end = mTail ? start + mTail.index : text.length
+    }
+    const block = text.slice(start, end)
+    const body = block.slice(MARK_START.length)
+    const parsed = parseOptions(body)
+    if (parsed && parsed.letters.length >= 2) {
+      const qi = text.lastIndexOf("[Question text]:", start)
+      const region = text.slice(qi >= 0 ? qi : 0, start).trimEnd()
+      const ask = extractAsk(region)
+      if (ask) {
+        const isMultiCue = MULTI_CUE.test(region)
+        const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
+        return {
+          layout: "structured",
+          region,
+          block,
+          blockStart: start,
+          blockEnd: end,
+          letters: parsed.letters,
+          options: parsed.options,
+          ask,
+          isMultiCue,
+          isSingleExplicit,
+        }
+      }
+    }
+  }
+
+  const marks = [...text.matchAll(OPTION_START)]
+  if (marks.length < 3) return null
+  let bestRun = null
+  for (let i = 0; i < marks.length; i++) {
+    if (marks[i][2] !== "A") continue
+    const run = [marks[i]]
+    for (let j = i + 1; j < marks.length; j++) {
+      const expected = String.fromCharCode(65 + run.length)
+      if (marks[j][2] === expected) run.push(marks[j])
+      else break
+    }
+    if (run.length >= 3) bestRun = run
+  }
+  if (!bestRun) return null
+
+  const firstMark = bestRun[0]
+  const blockStart = firstMark.index + firstMark[1].length
+  const lastMark = bestRun[bestRun.length - 1]
+  const afterLast = text.slice(lastMark.index + lastMark[1].length)
+  const tailMatch = TAIL_INSTRUCTION_RE.exec(afterLast)
+  const blockEnd = tailMatch ? (lastMark.index + lastMark[1].length + tailMatch.index) : text.length
+  const block = text.slice(blockStart, blockEnd)
+  const parsed = parseOptions(block)
+  if (!parsed || parsed.letters.length < 3) return null
+
+  const region = text.slice(0, blockStart).trimEnd()
+  const ask = extractAsk(region)
+  if (!ask) return null
+  const isMultiCue = MULTI_CUE.test(region)
+  const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
+  return {
+    layout: "natural",
+    region,
+    block,
+    blockStart,
+    blockEnd,
+    letters: parsed.letters,
+    options: parsed.options,
+    ask,
+    isMultiCue,
+    isSingleExplicit,
+  }
+}
+
+/**
  * Deliberately says nothing about how many letters to produce. Telling a model
  * the answer "may well be more than one" is right for a question that asked for
- * every statement and wrong for T07, whose key is one letter and whose wording
- * is identical; what both need is that no option goes unexamined.
+ * every statement and wrong for single-answer questions with identical wording;
+ * what both need is that no option goes unexamined.
  */
 export const UNDECLARED_COUNT_NOTE =
   "[harness] This question does not say how many options to pick, so the count is something you work " +
@@ -243,9 +317,6 @@ export function sharesContiguousChunk(haystackNorm, needleNorm, minLen = 12) {
   return false
 }
 
-// Surgical redaction: redacts ONLY (a) lines matching verdict filenames, or (b) verdict lines sharing
-// >=12 contiguous chars (or exact normalized evidence) with primary's recorded verdictsMap, or raw full
-// normalized primary evidence lines (>=16 chars) — never falsely redacting benign scientific table lines!
 export function redactVerdictText(text, verdictsMap = {}) {
   if (typeof text !== "string" || !text) return { text, changed: false }
   const normEvByLetter = {}
@@ -399,9 +470,9 @@ export function parseVerdicts(txt, minEvidence = 8) {
   return { v, failedLines }
 }
 
-export function replaceInStem(text, from, to) {
+export function replaceInStem(text, from, to, anchor = MARK_START) {
   if (typeof text !== "string" || !from || from === to) return { text, changed: false }
-  const markIdx = text.indexOf(MARK_START)
+  const markIdx = anchor ? text.indexOf(anchor) : -1
   const searchEnd = markIdx >= 0 ? markIdx : text.length
   if (from.length > searchEnd) return { text, changed: false }
   const idx = text.lastIndexOf(from, searchEnd - from.length)
@@ -422,7 +493,6 @@ export function replaceOnce(text, from, to) {
   }
 }
 
-// Appends trailing text without EVER mutating user message 0 (KV-cache safe).
 export function injectTrailingText(messages, text) {
   if (!Array.isArray(messages) || !messages.length || !text) return false
   const firstUserIdx = messages.findIndex((m) => m && typeof m === "object" && m.role === "user")
@@ -467,6 +537,277 @@ export function injectTrailingText(messages, text) {
   return true
 }
 
+function createSequentialEngine({
+  dir,
+  verdictPath,
+  hiddenDir,
+  hiddenVerdictPath,
+  letters,
+  options,
+  ask,
+  block,
+  isSingleExplicit,
+  revealAllAt,
+  minEvidence,
+  paceMinSpent,
+  paceFactor,
+  slowRevealEstReqS,
+  slowTurnThresholdS,
+  slowTurnMinCount,
+  verifyReadyMinRemMs,
+  fastVerifyMinRemMs,
+  verifyReadyMaxCalls,
+  maxRequests,
+  limitMs,
+  startMs,
+  onRevealAll,
+  log,
+}) {
+  const n = options.length
+  let shown = 1
+  let allShown = false
+  let persistedReveal = false
+  let failed = false
+  let calls = 0
+  let why = ""
+  let sinceCall = 0
+  let lastHintedRaw = ""
+  const paced = {}
+  let ctxAt = 0
+  let measured = true
+  let ewmaReqS = 0
+  const recent3 = []
+  const recent5 = []
+
+  const getEstReqS = () => {
+    if (!recent5.length) return 0
+    const steady = medianOf(recent5)
+    return Math.min(240, Math.max(steady, 0.7 * ewmaReqS))
+  }
+  const markLatency = () => {
+    if (measured || !ctxAt) return
+    measured = true
+    const s = (Date.now() - ctxAt) / 1000
+    if (!Number.isFinite(s) || s < 0) return
+    const steadyBefore = medianOf(recent5)
+    const sClamped = Math.min(s, Math.max(180, 3.0 * Math.max(30, steadyBefore)))
+    ewmaReqS = recent5.length === 0 ? sClamped : 0.35 * sClamped + 0.65 * ewmaReqS
+    recent3.push(s)
+    if (recent3.length > 3) recent3.shift()
+    recent5.push(s)
+    if (recent5.length > 5) recent5.shift()
+  }
+
+  const elapsedMs = () => Math.max(0, Date.now() - startMs)
+  const remainingMs = () => Math.max(0, limitMs - elapsedMs())
+  const pressure = () => Math.max(calls / maxRequests, elapsedMs() / limitMs)
+  const mem = { v: {}, raw: "", failedLines: [] }
+  const readVerdicts = () => {
+    let latestRaw = ""
+    let latestFailed = []
+    for (const p of [hiddenVerdictPath, verdictPath]) {
+      let txt = ""
+      try { txt = readFileSync(p, "utf8") } catch { continue }
+      const parsedV = parseVerdicts(txt, minEvidence)
+      for (const [k, val] of Object.entries(parsedV.v)) mem.v[k] = val
+      latestRaw = txt
+      latestFailed = parsedV.failedLines
+    }
+    mem.raw = latestRaw
+    mem.failedLines = latestFailed
+    return mem
+  }
+
+  const archiveVerdictsForBlindIsolation = () => {
+    try {
+      readVerdicts()
+      if (existsSync(verdictPath)) {
+        const raw = readFileSync(verdictPath, "utf8")
+        mkdirSync(hiddenDir, { recursive: true })
+        writeFileSync(hiddenVerdictPath, raw)
+        rmSync(verdictPath, { force: true })
+      }
+    } catch (e) { log(`archiveVerdicts: ${e}`) }
+  }
+
+  const redactVerdictsFromResult = (event) => {
+    try {
+      if (!event || !event.result) return
+      const { v } = readVerdicts()
+      const c0 = event.result.content
+      if (typeof c0 === "string") {
+        const res = redactVerdictText(c0, v)
+        if (res.changed) event.result = { ...event.result, content: res.text }
+        return
+      }
+      if (Array.isArray(c0)) {
+        let changed = false
+        const out = c0.map((p) => {
+          if (p && typeof p.text === "string") {
+            const res = redactVerdictText(p.text, v)
+            if (res.changed) { changed = true; return { ...p, text: res.text } }
+          }
+          return p
+        })
+        if (changed) event.result = { ...event.result, content: out }
+      }
+    } catch (e) { log(`redactVerdicts: ${e}`) }
+  }
+
+  const isSlowReveal = () => {
+    const estReqS = getEstReqS()
+    const recentSlowCount = recent3.filter((x) => x >= slowTurnThresholdS).length
+    const optsLeft = Math.max(1, n - shown + 1)
+    return calls >= 3 && recentSlowCount >= slowTurnMinCount && estReqS >= slowRevealEstReqS && remainingMs() < (optsLeft + 3.0) * estReqS * 1000
+  }
+  const shouldPressureReveal = () => pressure() >= revealAllAt || isSlowReveal()
+
+  const advance = () => {
+    if (failed || allShown) return null
+    const { v } = readVerdicts()
+    if (shown < n && v[letters[shown - 1]]) { shown += 1; sinceCall = calls; return "next" }
+    if (shown >= n && v[letters[n - 1]]) {
+      allShown = true; why = "all-verdicts"
+      if (onRevealAll) onRevealAll()
+      archiveVerdictsForBlindIsolation()
+      log(`all verdicts at call ${calls}`)
+      return "all"
+    }
+    if (shouldPressureReveal()) {
+      const slow = isSlowReveal() && pressure() < revealAllAt
+      shown = n; allShown = true; why = "pressure"
+      if (onRevealAll) onRevealAll()
+      archiveVerdictsForBlindIsolation()
+      log(`reveal-all (${slow ? "slow-latency" : "pressure"}) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
+      return "pressure"
+    }
+    return null
+  }
+
+  const parseHint = () => {
+    if (failed || allShown) return null
+    const { v, raw, failedLines } = readVerdicts()
+    if (!raw || raw === lastHintedRaw || !failedLines.length) return null
+    const unresolved = failedLines.filter((f) => !v[f.letter])
+    if (!unresolved.length) return null
+    lastHintedRaw = raw
+    const X = letters[shown - 1]
+    const badLetters = [...new Set(unresolved.map((f) => f.letter))].join(", ")
+    log(`verdict parse hint for ${badLetters} at call ${calls}`)
+    return `[harness] Could not parse verdict line(s) for ${badLetters} in option_verdicts.md. Use \`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\` with >=8 ASCII (or >=4 CJK) characters of concrete evidence, then save to reveal the next option.`
+  }
+
+  const paceNote = () => {
+    if (failed || allShown) return null
+    const X = letters[shown - 1]
+    if (paced[X]) return null
+    const spent = calls - sinceCall
+    if (spent < paceMinSpent) return null
+    const elapsed = elapsedMs()
+    const perCall = calls > 0 ? elapsed / calls : 0
+    const byCalls = revealAllAt * maxRequests - calls
+    const byTime = perCall > 0 ? (revealAllAt * limitMs - elapsed) / perCall : Infinity
+    const left = Math.max(0, Math.floor(Math.min(byCalls, byTime)))
+    const optsLeft = n - shown + 1
+    if (left >= paceFactor * optsLeft) return null
+    paced[X] = true
+    log(`pace note ${X} at call ${calls}: spent ${spent}, left ${left}, options left ${optsLeft}`)
+    const each = Math.max(1, Math.floor(left / optsLeft))
+    const rest = optsLeft > 1 ? `${optsLeft} options still need a verdict line (${X} and ${optsLeft - 1} more), about ${each} call${each === 1 ? "" : "s"} each` : `${X} still needs its verdict line`
+    const after = shown < n ? "the one-at-a-time review ends and the options not yet shown are revealed all at once" : "the one-at-a-time review ends"
+    const leftTxt = left <= 1 ? "At most 1 model call remains" : `About ${left} model calls remain`
+    return `[harness] Pace check: option ${X} has taken ${spent} model calls. ${leftTxt} before ${after}; ${rest}. Settle ${X} now from the evidence you already have: run at most one more quick check, and only if it would decide ${X}; do not start new searches, downloads or pixel-level measurements for it. Then APPEND its verdict line to option_verdicts.md (\`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\`) and give each remaining option a short, focused check.`
+  }
+
+  const CONTINUE = "Keep working with tool calls: a text reply ends the session, so do not reply with text until every option has a verdict line."
+  const nextNotice = () => {
+    const X = letters[shown - 1]
+    return `[harness] Verdict for ${letters[shown - 2]} saved. Next option (${X}, ${shown} of ${n}):\n${options[shown - 1]}\nJudge it by itself against the figures, source paper, and established knowledge with the 5-dimension checklist: (a) exact entity/panel/group/condition/time point, (b) value & direction (↑/↓/ns), (c) whether scope words (only/all/always/proves) or causal claims are actually tested by the experiment. Mark true if every claim holds; false if any claim contradicts the data, misstates a value/direction/group/condition/time point/panel, or overstates scope/causality. Then APPEND one line to option_verdicts.md (do not overwrite earlier lines): \`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\`. ${CONTINUE}`
+  }
+  const optionLines = (k) => options.slice(0, k).join("\n")
+
+  const initialRender = `${MARK_START}\nThis multiple-choice question has ${n} options (A–${letters[n - 1]}). The harness shows them one at a time, so that each option is judged on its own merits, with the same scrutiny as every other option.\n\nOptions shown so far (1 of ${n}):\n${optionLines(1)}\n\nHow to proceed:\n1. The question's selection instruction (whether the true or the false statements are to be selected) is withheld until every option has a verdict, so judge each statement only on whether it holds. Do not guess the instruction.\n2. Judge the newest option (${letters[0]}) by itself against the figures, source paper, and established knowledge — not relative to other options. Run a concise 5-dimension falsification check before recording \`${letters[0]}: true|false | <evidence>\`: (a) exact entity/panel/group/condition/time point, (b) value & direction (↑/↓/ns) and statistical significance, (c) whether scope words (only/all/always/proves/necessary/sufficient) or causal claims (causes/because/required for) are actually tested by the experiment. Mark \`true\` if every claim holds (including accurate summaries or reasonable hedged inferences consistent with the data); mark \`false\` if any claim contradicts the data, misstates a value/direction/group/condition/time point/panel, or overstates scope or causality beyond what was tested.\n3. APPEND one line to option_verdicts.md (never overwrite earlier lines): \`${letters[0]}: true | <decisive evidence>\` or \`${letters[0]}: false | <decisive evidence>\`. The harness then shows the next option in that tool result.\n4. ${CONTINUE} Give the final answer only after all ${n} options have a verdict line.\n\n`
+
+  const renderReveal = () => {
+    const { v } = readVerdicts()
+    const vs = letters.map((L) => (v[L] ? `${L}: ${v[L].verdict} | ${v[L].ev.slice(0, 220)}` : `${L}: (no verdict)`)).join("\n")
+    const montagePart = hasWorkspaceFiguresInDir(dir)
+      ? `first build a single high-DPI labeled panel \`--montage\` PNG (via \`bio_tools.py zoom --boxes ... --montage\`) covering every option-referenced panel, and pass <=2 images (overview figure PNG + that exact \`--montage\` PNG path)`
+      : `pass <=2 images (overview figure PNG + 1 high-DPI labeled panel \`--montage\` PNG if crops exist; NEVER 5+ loose crop files)`
+    if (why === "pressure") {
+      const canFastVerify = remainingMs() >= fastVerifyMinRemMs && calls <= verifyReadyMaxCalls
+      const fastVerifyHandoff = canFastVerify
+        ? `\n\n${VERIFY_READY_TAG} Fast-verifier handoff: finish judging ONLY the remaining unjudged options concisely from your evidence, then STILL spawn the blind \`verifier\` subagent for a focused 2-turn audit. Before spawning, ${montagePart}, plus (a) the exact unblinded question and all ${n} options, and (b) local workspace paper/text paths alongside DOI/PMCID so verifier reads local files directly instead of web-searching — NEVER share option_verdicts.md or draft verdicts. Ask verifier for a compact per-option ledger (\`Option X | true/false | Panel/Axis/Group | Exact Pixel/Value Reading | Falsification Check\`). On any disagreement, forbid >=4-turn wandering spirals: run at most 2 surgical falsification checks (\`zoom --grid\`/\`measure\`/\`blot\` on the disputed panel + exact local caption/results grep) and weight the blind verifier's fresh visual reading equally to your prior verdict.`
+        : ""
+      return `[harness] All options:\n${optionLines(n)}\n\n(All ${n} options are now shown early because the session budget/time is running low.)\nYour recorded verdicts so far (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\nJudge ONLY the remaining options without a verdict concisely on their own merits, make sure your final selection matches the selection instruction "${ask}" and your verdicts, then write the final answer in the requested format.\n${FORMAT_REMINDER}${fastVerifyHandoff}`
+    }
+    const canVerify = remainingMs() >= verifyReadyMinRemMs && calls <= verifyReadyMaxCalls
+    const verifyHandoff = canVerify
+      ? `\n\n${VERIFY_READY_TAG} MANDATORY blind audit before answering: spawn the blind \`verifier\` subagent once. Before spawning, ${montagePart}, plus (a) the exact unblinded question and all ${n} options, and (b) local workspace paper/text paths alongside resolved source-paper DOI/PMCID so verifier reads local files directly instead of drifting into web search — NEVER share option_verdicts.md or draft verdicts. Instruct verifier to return a compact per-option ledger: \`Option X | true/false | Panel/Axis/Group | Exact Pixel/Value Reading | Falsification Check\`. Falsification-first tie-breaker: on any primary-vs-verifier disagreement, NEVER enter >=4-turn wandering spirals — run at most 2 surgical falsification checks (\`zoom --grid\`/\`measure\`/\`blot\` on the disputed panel + exact local caption/results grep) and weight the blind verifier's fresh visual reading equally to your prior verdict before committing.`
+      : ""
+    const selfCheck = isSingleExplicit
+      ? `Self-check before answering: re-read what the question asks you to select and make sure your final answer follows from your own verdicts and that criterion. Because the stem explicitly asks for one option, if your verdicts yield zero or multiple matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
+      : `Self-check before answering: re-read what the question asks you to select (polarity and scope) and make sure your final answer follows mechanically from your own verdicts and that criterion. A choice question may have one or multiple matching options—include every option whose verdict matches the selection criterion, and never drop a valid option to force a single letter. If your verdicts yield zero matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
+    return `[harness] All options:\n${optionLines(n)}\n\nAll ${n} options are shown. Your own recorded verdicts (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\n${selfCheck} Then write the final answer in the requested format.\n${FORMAT_REMINDER}${verifyHandoff}`
+  }
+
+  return {
+    n,
+    letters,
+    options,
+    ask,
+    block,
+    initialRender,
+    get calls() { return calls },
+    get allShown() { return allShown },
+    get persistedReveal() { return persistedReveal },
+    set persistedReveal(v) { persistedReveal = v },
+    get failed() { return failed },
+    set failed(v) { failed = v },
+    incCalls() { calls += 1; ctxAt = Date.now(); measured = false; return calls },
+    markLatency,
+    getEstReqS,
+    remainingMs,
+    pressure,
+    isSlowReveal,
+    shouldPressureReveal,
+    forcePressureReveal() {
+      const slow = isSlowReveal() && pressure() < revealAllAt
+      shown = n; allShown = true; why = "pressure"
+      if (onRevealAll) onRevealAll()
+      archiveVerdictsForBlindIsolation()
+      log(`reveal-all (${slow ? "slow-latency" : "pressure"}, context fallback) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
+    },
+    advance,
+    parseHint,
+    paceNote,
+    nextNotice,
+    renderReveal,
+    archiveVerdictsForBlindIsolation,
+    redactVerdictsFromResult,
+  }
+}
+
+function swapUserMessages(messages, from, to, stemOnly = false, anchor = MARK_START, firstOnly = false) {
+  let k = 0
+  for (const m of messages) {
+    if (!m || m.role !== "user") continue
+    if (typeof m.content === "string") {
+      const res = stemOnly ? replaceInStem(m.content, from, to, anchor) : replaceOnce(m.content, from, to)
+      if (res.changed) { m.content = res.text; k++ }
+    } else if (Array.isArray(m.content)) {
+      for (const p of m.content) {
+        if (p && p.type === "text" && typeof p.text === "string") {
+          const res = stemOnly ? replaceInStem(p.text, from, to, anchor) : replaceOnce(p.text, from, to)
+          if (res.changed) { p.text = res.text; k++ }
+        }
+      }
+    }
+    if (firstOnly) break
+  }
+  return k
+}
+
 export default {
   id: "seq-options",
   async setup(ctx) {
@@ -489,30 +830,18 @@ export default {
     }
     try {
       const opt = (ctx && ctx.options) || {}
-      // The one-at-a-time review is an evaluation mode: it rewrites
-      // solver-prompt.txt, which only a staged case has, and BIOAGENT_SEQ_OPTIONS
-      // is how an evaluation run asks for it. The selection rule of
-      // multiSelectNote is not that mode -- it is for the conversations an
-      // evaluation run never sees -- so it does not wait for that variable.
-      // Setting the variable image-wide would not do instead: budget-guard reads
-      // the same name and would put every session on the evaluation budget.
       const multiSelectNote = opt.multiSelectNote === true || opt.multiSelectNote === "1" || opt.multiSelectNote === 1
-      // The undeclared-count rule is off unless asked for. Measured on the ten
-      // shipped cases it moved T09 from wrong to right and T07 from right to
-      // wrong, twice over: it performs the sequential review's mechanical
-      // assembly step without the three that make that step safe -- options
-      // revealed one at a time, the choice instruction withheld, and every
-      // verdict defended in option_verdicts.md under a blind re-check.
-      // Assembling unvalidated verdicts turns one bad per-option call straight
-      // into a bad answer, and a single-answer question has no second chance to
-      // catch it. BIOAGENT_UNDECLARED_COUNT exists so the next measurement costs
-      // a restart rather than a new image; it wins over the config either way.
       const undeclaredCountNote =
         process.env.BIOAGENT_UNDECLARED_COUNT === "1" ? true
         : process.env.BIOAGENT_UNDECLARED_COUNT === "0" ? false
         : (opt.undeclaredCountNote === true || opt.undeclaredCountNote === "1" || opt.undeclaredCountNote === 1)
-      if (process.env.BIOAGENT_SEQ_OPTIONS !== "1" && !multiSelectNote) { removeSelf(); return }
+      const convSeq =
+        process.env.BIOAGENT_CONV_SEQ_OPTIONS === "1" ? true
+        : process.env.BIOAGENT_CONV_SEQ_OPTIONS === "0" ? false
+        : (opt.conversationSeqOptions === true || opt.conversationSeqOptions === "1" || opt.conversationSeqOptions === 1)
       const seqMode = process.env.BIOAGENT_SEQ_OPTIONS === "1"
+      if (!seqMode && !multiSelectNote && !convSeq) { removeSelf(); return }
+
       const env = process.env
       const pos = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d }
       const revealAllAt = pos(opt.revealAllAt, DEFAULT_REVEAL_ALL_AT)
@@ -533,85 +862,197 @@ export default {
       const nonNeg = (v, d) => { const n = Number(v); return v !== undefined && v !== null && v !== "" && Number.isFinite(n) && n >= 0 ? n : d }
       const inactiveRemindAtCall = Math.floor(nonNeg(opt.inactiveRemindAtCall, DEFAULT_INACTIVE_REMIND_AT_CALL))
 
-      // Lightweight inactive-mode hook (BIOAGENT_SEQ_OPTIONS=1, no sequential option block):
-      // One-shot non-blocking early-verifier reminder at call 12 if no subagent has run yet.
-      const registerInactiveHooks = async (reason) => {
-        // Nothing asked for: register nothing. Inactive mode is meant to cost a
-        // session that is not a proposition MCQ exactly zero hooks.
-        if (inactiveRemindAtCall <= 0 && !multiSelectNote) {
+      promptPath = join(dir, "solver-prompt.txt")
+      const verdictPath = join(dir, "option_verdicts.md")
+      const hiddenDir = join(dir, ".tmp")
+      const hiddenVerdictPath = join(hiddenDir, ".seq-options-verdicts.md")
+
+      // ---------------------------------------------------------------------
+      // Mode 1: Conversation mode (no BIOAGENT_SEQ_OPTIONS=1 / no solver-prompt.txt)
+      // When `conversationSeqOptions` is enabled, proposition MCQs automatically
+      // run the full 5-step sequential blind review per sessionID without touching
+      // `BIOAGENT_SEQ_OPTIONS` (budget-guard stays untouched) or stored user text.
+      // ---------------------------------------------------------------------
+      const registerConversationHooks = async (reason) => {
+        if (inactiveRemindAtCall <= 0 && !multiSelectNote && !convSeq) {
           log(`${reason}; inactive mode registers nothing (remindAt=0, multiSelectNote off)`)
           return
         }
-        log(
-          `${reason}; inactive mode armed (remindAt=${inactiveRemindAtCall}, multiSelectNote=${multiSelectNote})`,
-        )
-        let primarySID = null
+        log(`${reason}; conversation mode armed (convSeq=${convSeq}, multiSelectNote=${multiSelectNote}, undeclaredCountNote=${undeclaredCountNote}, remindAt=${inactiveRemindAtCall})`)
+
+        const sessions = new Map()
+        const childSids = new Set()
+        const multiSelectLoggedSids = new Set()
+        let latestActiveEngine = null
+        let anySubagentInFlight = 0
+
+        const sidOf = (ev) => (ev && typeof ev.sessionID === "string" && ev.sessionID) ? ev.sessionID : "__default__"
+        const isVerifierEv = (ev) => Boolean(ev && ev.agent && String(ev.agent).toLowerCase() === "verifier")
+        const isNonPrimaryConv = (ev) => {
+          if (!ev || typeof ev !== "object") return false
+          if (isVerifierEv(ev)) return true
+          const sid = sidOf(ev)
+          if (childSids.has(sid)) return true
+          if (!sessions.has(sid) && anySubagentInFlight > 0) {
+            childSids.add(sid)
+            return true
+          }
+          return false
+        }
+
+        let firstPrimarySid = null
         let inactiveCalls = 0
         let seenSubagent = false
         let reminderSent = false
-        let multiSelectLogged = false
-        const isNonPrim = (ev) => {
-          if (!ev || typeof ev !== "object") return false
-          if (ev.agent && String(ev.agent).toLowerCase() === "verifier") return true
-          return Boolean(primarySID && typeof ev.sessionID === "string" && ev.sessionID && ev.sessionID !== primarySID)
-        }
+
+        try {
+          await ctx.session.hook("compaction", (ev) => {
+            if (!ev || isNonPrimaryConv(ev)) return
+            const rec = sessions.get(sidOf(ev))
+            if (rec && rec.active && rec.engine) rec.engine.persistedReveal = false
+          })
+        } catch (e) { log(`register conv compaction: ${e}`) }
+
         try {
           await ctx.permission.hook("evaluate", (ev) => {
             if (!ev) return
-            if (isNonPrim(ev) || ev.action === "subagent") seenSubagent = true
+            if (ev.action === "subagent") seenSubagent = true
+            if (isNonPrimaryConv(ev)) {
+              seenSubagent = true
+              if (latestActiveEngine && referencesVerdictsFile(ev)) {
+                ev.effect = "deny"
+                ev.message = VERDICT_DENY_MSG
+                log(`denied non-primary permission (${ev.sessionID || ev.agent || "?"}) for option_verdicts`)
+              }
+              return
+            }
+            const rec = sessions.get(sidOf(ev))
+            if (rec && rec.active && rec.engine) rec.engine.markLatency()
           })
         } catch {}
+
         try {
           await ctx.tool.hook("execute.before", (ev) => {
             if (!ev) return
-            if (isNonPrim(ev) || String(ev.tool || "").toLowerCase() === "subagent") seenSubagent = true
+            const isSubTool = String(ev.tool || "").toLowerCase() === "subagent"
+            if (isSubTool) seenSubagent = true
+            if (isNonPrimaryConv(ev)) {
+              seenSubagent = true
+              if (latestActiveEngine && referencesVerdictsFile(ev)) {
+                log(`blocked non-primary tool (${ev.tool || "?"} / ${ev.sessionID || ev.agent || "?"}) for option_verdicts`)
+                throw new Error(VERDICT_DENY_MSG)
+              }
+              return
+            }
+            const rec = sessions.get(sidOf(ev))
+            if (isSubTool) {
+              anySubagentInFlight += 1
+              if (rec && rec.active) rec.subagentInFlight += 1
+            }
+            if (rec && rec.active && rec.engine) {
+              try { rec.engine.markLatency() } catch {}
+            }
           })
         } catch {}
-        try {
-          await ctx.tool.hook("execute.after", (ev) => {
-            if (!ev) return
-            if (isNonPrim(ev) || String(ev.tool || "").toLowerCase() === "subagent") seenSubagent = true
-          })
-        } catch {}
+
         try {
           await ctx.session.hook("context", (ev) => {
             if (!ev || !Array.isArray(ev.messages)) return
-            // No options block here, so the one-at-a-time review cannot run: a
-            // conversation carries its question in the message, not in a
-            // solver-prompt.txt this plugin could mask. The rule it would have
-            // enforced is restated instead, on every call rather than once, so
-            // that it is still in front of the model at the turn it answers --
-            // AGENTS.md carries the same rule in the system prompt, where it
-            // has been read and then not followed.
-            //
-            // This goes before the primary-session bookkeeping below, and is not
-            // gated on it: that bookkeeping calls every session after the
-            // container's first one non-primary, and a sandbox serves more than
-            // one -- the rule belongs to whichever turn asks for every letter,
-            // not to the first turn the container happened to see. The blind
-            // verifier is the exception: it is handed the question by its parent
-            // and audits every option already, and how the parent was told to
-            // answer is not something an independent audit should be given.
-            const verifierSession = Boolean(ev.agent) && String(ev.agent).toLowerCase() === "verifier"
-            if (multiSelectNote && !verifierSession) {
+            if (isNonPrimaryConv(ev)) { seenSubagent = true; return }
+
+            const sid = sidOf(ev)
+            let rec = sessions.get(sid)
+            if (!rec) {
+              const firstTxt = firstUserTextOf(ev.messages)
+              const mcq = convSeq ? extractConversationMCQ(firstTxt) : null
+              if (mcq) {
+                try {
+                  if (existsSync(verdictPath)) rmSync(verdictPath, { force: true })
+                  if (existsSync(hiddenVerdictPath)) rmSync(hiddenVerdictPath, { force: true })
+                } catch {}
+                const engine = createSequentialEngine({
+                  dir,
+                  verdictPath,
+                  hiddenDir,
+                  hiddenVerdictPath,
+                  letters: mcq.letters,
+                  options: mcq.options,
+                  ask: mcq.ask,
+                  block: mcq.block,
+                  isSingleExplicit: mcq.isSingleExplicit,
+                  revealAllAt,
+                  minEvidence,
+                  paceMinSpent,
+                  paceFactor,
+                  slowRevealEstReqS,
+                  slowTurnThresholdS,
+                  slowTurnMinCount,
+                  verifyReadyMinRemMs,
+                  fastVerifyMinRemMs,
+                  verifyReadyMaxCalls,
+                  maxRequests,
+                  limitMs,
+                  startMs: Date.now(),
+                  onRevealAll: null,
+                  log,
+                })
+                rec = { active: true, sid, mcq, engine, subagentInFlight: 0 }
+                sessions.set(sid, rec)
+                latestActiveEngine = engine
+              } else {
+                rec = { active: false, sid }
+                sessions.set(sid, rec)
+              }
+            }
+
+            if (rec.active && rec.engine) {
+              const eng = rec.engine
+              try {
+                const c = eng.incCalls()
+                if (eng.failed) {
+                  swapUserMessages(ev.messages, eng.initialRender, eng.block, false, MARK_START, true)
+                  swapUserMessages(ev.messages, BLIND, eng.ask, true, eng.block, true)
+                  return
+                }
+                const edits = swapUserMessages(ev.messages, eng.block, eng.initialRender, false, MARK_START, true)
+                swapUserMessages(ev.messages, eng.ask, BLIND, true, eng.initialRender, true)
+                if (c === 1) {
+                  log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; edits=${edits}`)
+                }
+                if (!eng.allShown && eng.shouldPressureReveal()) {
+                  eng.forcePressureReveal()
+                }
+                if (eng.allShown && !eng.persistedReveal) {
+                  injectTrailingText(ev.messages, eng.renderReveal())
+                }
+              } catch (e) {
+                log(`conv context: ${(e && e.stack) || e}`)
+                eng.failed = true
+                try {
+                  swapUserMessages(ev.messages, eng.initialRender, eng.block, false, MARK_START, true)
+                  swapUserMessages(ev.messages, BLIND, eng.ask, true, eng.block, true)
+                } catch {}
+              }
+              return
+            }
+
+            // Non-active session: fallback note injection (multi-select or explicit BIOAGENT_UNDECLARED_COUNT=1)
+            if (multiSelectNote) {
               const userText = userTextOf(ev.messages)
-              // An explicit "every statement that holds" gets the stronger note;
-              // a question that never states its count gets the one that asks
-              // for a verdict per option and nothing about how many letters.
               const note = wantsEveryLetter(userText)
                 ? MULTI_SELECT_NOTE
                 : (undeclaredCountNote && countUndeclared(userText))
                   ? UNDECLARED_COUNT_NOTE
                   : null
               if (note && injectTrailingText(ev.messages, note)) {
-                if (!multiSelectLogged) {
-                  multiSelectLogged = true
+                if (!multiSelectLoggedSids.has(sid)) {
+                  multiSelectLoggedSids.add(sid)
                   log(note === MULTI_SELECT_NOTE ? `multi-select note injected` : `undeclared-count note injected`)
                 }
               }
             }
-            if (isNonPrim(ev)) { seenSubagent = true; return }
-            if (!primarySID && typeof ev.sessionID === "string" && ev.sessionID) primarySID = ev.sessionID
+            if (!firstPrimarySid && typeof ev.sessionID === "string" && ev.sessionID) firstPrimarySid = ev.sessionID
+            if (firstPrimarySid && ev.sessionID && ev.sessionID !== firstPrimarySid) { seenSubagent = true; return }
             inactiveCalls += 1
             if (inactiveRemindAtCall > 0 && !seenSubagent && !reminderSent && inactiveCalls >= inactiveRemindAtCall) {
               reminderSent = true
@@ -619,38 +1060,83 @@ export default {
               log(`inactive early-verifier reminder at call ${inactiveCalls}`)
             }
           })
-        } catch (e) { log(`register inactive context: ${e}`) }
+        } catch (e) { log(`register conv context: ${e}`) }
+
+        try {
+          await ctx.tool.hook("execute.after", (ev) => {
+            try {
+              if (!ev) return
+              const isSubTool = String(ev.tool || "").toLowerCase() === "subagent"
+              if (isNonPrimaryConv(ev)) {
+                seenSubagent = true
+                if (latestActiveEngine && ev.result) latestActiveEngine.redactVerdictsFromResult(ev)
+                return
+              }
+              const rec = sessions.get(sidOf(ev))
+              if (isSubTool) {
+                seenSubagent = true
+                anySubagentInFlight = Math.max(0, anySubagentInFlight - 1)
+                if (rec && rec.active) rec.subagentInFlight = Math.max(0, rec.subagentInFlight - 1)
+              }
+              if (!rec || !rec.active || !rec.engine || !ev.result || rec.engine.failed) return
+              const eng = rec.engine
+              if (!isSubTool) eng.markLatency()
+              let text = null
+              if (!eng.allShown) {
+                const st = eng.advance()
+                if (st === "next") text = eng.nextNotice()
+                else if (st === "all" || st === "pressure") { eng.archiveVerdictsForBlindIsolation(); eng.persistedReveal = true; text = eng.renderReveal() }
+                else {
+                  const parts = []
+                  const ph = eng.parseHint()
+                  if (ph) parts.push(ph)
+                  const pn = eng.paceNote()
+                  if (pn) parts.push(pn)
+                  if (parts.length) text = parts.join("\n")
+                }
+              } else if (!eng.persistedReveal) {
+                eng.persistedReveal = true
+                text = eng.renderReveal()
+              }
+              if (!text) return
+              const c0 = ev.result.content
+              if (typeof c0 === "string") {
+                ev.result = { ...ev.result, content: c0 ? `${c0}\n${text}` : text }
+              } else {
+                const content = Array.isArray(c0) ? c0 : []
+                ev.result = { ...ev.result, content: [...content, { type: "text", text: `\n${text}` }] }
+              }
+            } catch (e) { log(`conv execute.after: ${(e && e.stack) || e}`) }
+          })
+        } catch (e) { log(`register conv execute.after: ${e}`) }
       }
 
-      promptPath = join(dir, "solver-prompt.txt")
-      const verdictPath = join(dir, "option_verdicts.md")
-      const hiddenDir = join(dir, ".tmp")
-      const hiddenVerdictPath = join(hiddenDir, ".seq-options-verdicts.md")
-      if (!seqMode) { await registerInactiveHooks("BIOAGENT_SEQ_OPTIONS not set"); removeSelf(); return }
-      try { full = readFileSync(promptPath, "utf8") } catch { await registerInactiveHooks("no solver-prompt.txt"); removeSelf(); return }
+      // ---------------------------------------------------------------------
+      // Mode 2: Eval mode (BIOAGENT_SEQ_OPTIONS=1 with staged solver-prompt.txt)
+      // ---------------------------------------------------------------------
+      if (!seqMode) { await registerConversationHooks("BIOAGENT_SEQ_OPTIONS not set"); removeSelf(); return }
+      try { full = readFileSync(promptPath, "utf8") } catch { await registerConversationHooks("no solver-prompt.txt"); removeSelf(); return }
       const start = full.indexOf(MARK_START)
       const end = start < 0 ? -1 : full.indexOf(MARK_END, start)
-      if (start < 0 || end < 0) { await registerInactiveHooks("no options block"); removeSelf(); return }
+      if (start < 0 || end < 0) { await registerConversationHooks("no options block"); removeSelf(); return }
       const block = full.slice(start, end)
       const body = block.slice(MARK_START.length)
       const parsed = parseOptions(body)
-      if (!parsed) { await registerInactiveHooks("option letters not A.. in order"); removeSelf(); return }
+      if (!parsed) { await registerConversationHooks("option letters not A.. in order"); removeSelf(); return }
       const { letters, options } = parsed
       const qi = full.lastIndexOf("[Question text]:", start)
       const region = full.slice(qi >= 0 ? qi : 0, start).trimEnd()
       const ask = extractAsk(region)
-      if (!ask) { await registerInactiveHooks("no proposition selection clause (factual/comparative/open)"); removeSelf(); return }
+      if (!ask) { await registerConversationHooks("no proposition selection clause (factual/comparative/open)"); removeSelf(); return }
       const isMultiCue = MULTI_CUE.test(region)
       const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
-      const n = options.length
       try {
         const stemReplaced = replaceInStem(full.slice(0, start), ask, BLIND).text
         const masked = stemReplaced + FILE_NOTE + full.slice(end)
         writeFileSync(promptPath, masked)
         fileMasked = true
-      } catch (e) { await registerInactiveHooks(`cannot rewrite solver-prompt.txt (${e})`); removeSelf(); return }
+      } catch (e) { await registerConversationHooks(`cannot rewrite solver-prompt.txt (${e})`); removeSelf(); return }
 
-      // Strict primarySessionID isolation
       let primarySessionID = null
       const capturePrimary = (event) => {
         if (!primarySessionID && event && typeof event.sessionID === "string" && event.sessionID) {
@@ -663,218 +1149,32 @@ export default {
         return Boolean(primarySessionID && typeof event.sessionID === "string" && event.sessionID && event.sessionID !== primarySessionID)
       }
 
-      let shown = 1
-      let allShown = false
-      let persistedReveal = false
-      let failed = false
-      let calls = 0
-      let why = ""
-      let sinceCall = 0
-      let lastHintedRaw = ""
-      const paced = {}
-
-      // Primary-only Winsorized median-anchored latency tracker (single blip never poisons estReqS)
-      let ctxAt = 0
-      let measured = true
-      let ewmaReqS = 0
-      const recent3 = []
-      const recent5 = []
-      const getEstReqS = () => {
-        if (!recent5.length) return 0
-        const steady = medianOf(recent5)
-        return Math.min(240, Math.max(steady, 0.7 * ewmaReqS))
-      }
-      const markLatency = () => {
-        if (measured || !ctxAt) return
-        measured = true
-        const s = (Date.now() - ctxAt) / 1000
-        if (!Number.isFinite(s) || s < 0) return
-        const steadyBefore = medianOf(recent5)
-        const sClamped = Math.min(s, Math.max(180, 3.0 * Math.max(30, steadyBefore)))
-        ewmaReqS = recent5.length === 0 ? sClamped : 0.35 * sClamped + 0.65 * ewmaReqS
-        recent3.push(s)
-        if (recent3.length > 3) recent3.shift()
-        recent5.push(s)
-        if (recent5.length > 5) recent5.shift()
-      }
-
-      const elapsedMs = () => Math.max(0, Date.now() - startMs)
-      const remainingMs = () => Math.max(0, limitMs - elapsedMs())
-      const pressure = () => Math.max(calls / maxRequests, elapsedMs() / limitMs)
-      const mem = { v: {}, raw: "", failedLines: [] }
-      const readVerdicts = () => {
-        let latestRaw = ""
-        let latestFailed = []
-        for (const p of [hiddenVerdictPath, verdictPath]) {
-          let txt = ""
-          try { txt = readFileSync(p, "utf8") } catch { continue }
-          const parsedV = parseVerdicts(txt, minEvidence)
-          for (const [k, val] of Object.entries(parsedV.v)) mem.v[k] = val
-          latestRaw = txt
-          latestFailed = parsedV.failedLines
-        }
-        mem.raw = latestRaw
-        mem.failedLines = latestFailed
-        return mem
-      }
-
-      // Layer 1 blind isolation: archive root option_verdicts.md -> .tmp/.seq-options-verdicts.md and unlink root copy
-      const archiveVerdictsForBlindIsolation = () => {
-        try {
-          readVerdicts()
-          if (existsSync(verdictPath)) {
-            const raw = readFileSync(verdictPath, "utf8")
-            mkdirSync(hiddenDir, { recursive: true })
-            writeFileSync(hiddenVerdictPath, raw)
-            rmSync(verdictPath, { force: true })
-          }
-        } catch (e) { log(`archiveVerdicts: ${e}`) }
-      }
-
-      // Layer 3 blind isolation: redact any leaked primary verdict lines from non-primary tool outputs
-      const redactVerdictsFromResult = (event) => {
-        try {
-          if (!event || !event.result) return
-          const { v } = readVerdicts()
-          const c0 = event.result.content
-          if (typeof c0 === "string") {
-            const res = redactVerdictText(c0, v)
-            if (res.changed) event.result = { ...event.result, content: res.text }
-            return
-          }
-          if (Array.isArray(c0)) {
-            let changed = false
-            const out = c0.map((p) => {
-              if (p && typeof p.text === "string") {
-                const res = redactVerdictText(p.text, v)
-                if (res.changed) {
-                  changed = true
-                  return { ...p, text: res.text }
-                }
-              }
-              return p
-            })
-            if (changed) event.result = { ...event.result, content: out }
-          }
-        } catch (e) { log(`redactVerdicts: ${e}`) }
-      }
-
-      // Sustained slow-reveal gate: requires estReqS >= 115s AND >= 2 of last 3 turns >= 100s
-      const isSlowReveal = () => {
-        const estReqS = getEstReqS()
-        const recentSlowCount = recent3.filter((x) => x >= slowTurnThresholdS).length
-        const optsLeft = Math.max(1, n - shown + 1)
-        return (
-          calls >= 3 &&
-          recentSlowCount >= slowTurnMinCount &&
-          estReqS >= slowRevealEstReqS &&
-          remainingMs() < (optsLeft + 3.0) * estReqS * 1000
-        )
-      }
-      const shouldPressureReveal = () => pressure() >= revealAllAt || isSlowReveal()
-
-      // advance by at most one option per call; returns "next" | "all" | "pressure" | null
-      const advance = () => {
-        if (failed || allShown) return null
-        const { v } = readVerdicts()
-        if (shown < n && v[letters[shown - 1]]) { shown += 1; sinceCall = calls; return "next" }
-        if (shown >= n && v[letters[n - 1]]) { allShown = true; why = "all-verdicts"; restoreFile(); archiveVerdictsForBlindIsolation(); log(`all verdicts at call ${calls}`); return "all" }
-        if (shouldPressureReveal()) {
-          const slow = isSlowReveal() && pressure() < revealAllAt
-          shown = n; allShown = true; why = "pressure"; restoreFile(); archiveVerdictsForBlindIsolation()
-          log(`reveal-all (${slow ? "slow-latency" : "pressure"}) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
-          return "pressure"
-        }
-        return null
-      }
-
-      const parseHint = () => {
-        if (failed || allShown) return null
-        const { v, raw, failedLines } = readVerdicts()
-        if (!raw || raw === lastHintedRaw || !failedLines.length) return null
-        const unresolved = failedLines.filter((f) => !v[f.letter])
-        if (!unresolved.length) return null
-        lastHintedRaw = raw
-        const X = letters[shown - 1]
-        const badLetters = [...new Set(unresolved.map((f) => f.letter))].join(", ")
-        log(`verdict parse hint for ${badLetters} at call ${calls}`)
-        return `[harness] Could not parse verdict line(s) for ${badLetters} in option_verdicts.md. Use \`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\` with >=8 ASCII (or >=4 CJK) characters of concrete evidence, then save to reveal the next option.`
-      }
-
-      const paceNote = () => {
-        if (failed || allShown) return null
-        const X = letters[shown - 1]
-        if (paced[X]) return null
-        const spent = calls - sinceCall
-        if (spent < paceMinSpent) return null
-        const elapsed = elapsedMs()
-        const perCall = calls > 0 ? elapsed / calls : 0
-        const byCalls = revealAllAt * maxRequests - calls
-        const byTime = perCall > 0 ? (revealAllAt * limitMs - elapsed) / perCall : Infinity
-        const left = Math.max(0, Math.floor(Math.min(byCalls, byTime)))
-        const optsLeft = n - shown + 1
-        if (left >= paceFactor * optsLeft) return null
-        paced[X] = true
-        log(`pace note ${X} at call ${calls}: spent ${spent}, left ${left}, options left ${optsLeft}`)
-        const each = Math.max(1, Math.floor(left / optsLeft))
-        const rest = optsLeft > 1 ? `${optsLeft} options still need a verdict line (${X} and ${optsLeft - 1} more), about ${each} call${each === 1 ? "" : "s"} each` : `${X} still needs its verdict line`
-        const after = shown < n ? "the one-at-a-time review ends and the options not yet shown are revealed all at once" : "the one-at-a-time review ends"
-        const leftTxt = left <= 1 ? "At most 1 model call remains" : `About ${left} model calls remain`
-        return `[harness] Pace check: option ${X} has taken ${spent} model calls. ${leftTxt} before ${after}; ${rest}. Settle ${X} now from the evidence you already have: run at most one more quick check, and only if it would decide ${X}; do not start new searches, downloads or pixel-level measurements for it. Then APPEND its verdict line to option_verdicts.md (\`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\`) and give each remaining option a short, focused check.`
-      }
-
-      const CONTINUE = "Keep working with tool calls: a text reply ends the session, so do not reply with text until every option has a verdict line."
-      const nextNotice = () => {
-        const X = letters[shown - 1]
-        return `[harness] Verdict for ${letters[shown - 2]} saved. Next option (${X}, ${shown} of ${n}):\n${options[shown - 1]}\nJudge it by itself against the figures, source paper, and established knowledge with the 5-dimension checklist: (a) exact entity/panel/group/condition/time point, (b) value & direction (↑/↓/ns), (c) whether scope words (only/all/always/proves) or causal claims are actually tested by the experiment. Mark true if every claim holds; false if any claim contradicts the data, misstates a value/direction/group/condition/time point/panel, or overstates scope/causality. Then APPEND one line to option_verdicts.md (do not overwrite earlier lines): \`${X}: true | <decisive evidence>\` or \`${X}: false | <decisive evidence>\`. ${CONTINUE}`
-      }
-      const optionLines = (k) => options.slice(0, k).join("\n")
-
-      // Static user-message-0 rendering (Option A only): NEVER mutated across turns so KV-cache prefix stays 100% intact.
-      const initialRender = `${MARK_START}\nThis multiple-choice question has ${n} options (A–${letters[n - 1]}). The harness shows them one at a time, so that each option is judged on its own merits, with the same scrutiny as every other option.\n\nOptions shown so far (1 of ${n}):\n${optionLines(1)}\n\nHow to proceed:\n1. The question's selection instruction (whether the true or the false statements are to be selected) is withheld until every option has a verdict, so judge each statement only on whether it holds. Do not guess the instruction.\n2. Judge the newest option (${letters[0]}) by itself against the figures, source paper, and established knowledge — not relative to other options. Run a concise 5-dimension falsification check before recording \`${letters[0]}: true|false | <evidence>\`: (a) exact entity/panel/group/condition/time point, (b) value & direction (↑/↓/ns) and statistical significance, (c) whether scope words (only/all/always/proves/necessary/sufficient) or causal claims (causes/because/required for) are actually tested by the experiment. Mark \`true\` if every claim holds (including accurate summaries or reasonable hedged inferences consistent with the data); mark \`false\` if any claim contradicts the data, misstates a value/direction/group/condition/time point/panel, or overstates scope or causality beyond what was tested.\n3. APPEND one line to option_verdicts.md (never overwrite earlier lines): \`${letters[0]}: true | <decisive evidence>\` or \`${letters[0]}: false | <decisive evidence>\`. The harness then shows the next option in that tool result.\n4. ${CONTINUE} Give the final answer only after all ${n} options have a verdict line.\n\n`
-
-      const renderReveal = () => {
-        const { v } = readVerdicts()
-        const vs = letters.map((L) => (v[L] ? `${L}: ${v[L].verdict} | ${v[L].ev.slice(0, 220)}` : `${L}: (no verdict)`)).join("\n")
-        const montagePart = hasWorkspaceFiguresInDir(dir)
-          ? `first build a single high-DPI labeled panel \`--montage\` PNG (via \`bio_tools.py zoom --boxes ... --montage\`) covering every option-referenced panel, and pass <=2 images (overview figure PNG + that exact \`--montage\` PNG path)`
-          : `pass <=2 images (overview figure PNG + 1 high-DPI labeled panel \`--montage\` PNG if crops exist; NEVER 5+ loose crop files)`
-        if (why === "pressure") {
-          const canFastVerify = remainingMs() >= fastVerifyMinRemMs && calls <= verifyReadyMaxCalls
-          const fastVerifyHandoff = canFastVerify
-            ? `\n\n${VERIFY_READY_TAG} Fast-verifier handoff: finish judging ONLY the remaining unjudged options concisely from your evidence, then STILL spawn the blind \`verifier\` subagent for a focused 2-turn audit. Before spawning, ${montagePart}, plus (a) the exact unblinded question and all ${n} options, and (b) local workspace paper/text paths alongside DOI/PMCID so verifier reads local files directly instead of web-searching — NEVER share option_verdicts.md or draft verdicts. Ask verifier for a compact per-option ledger (\`Option X | true/false | Panel/Axis/Group | Exact Pixel/Value Reading | Falsification Check\`). On any disagreement, forbid >=4-turn wandering spirals: run at most 2 surgical falsification checks (\`zoom --grid\`/\`measure\`/\`blot\` on the disputed panel + exact local caption/results grep) and weight the blind verifier's fresh visual reading equally to your prior verdict.`
-            : ""
-          return `[harness] All options:\n${optionLines(n)}\n\n(All ${n} options are now shown early because the session budget/time is running low.)\nYour recorded verdicts so far (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\nJudge ONLY the remaining options without a verdict concisely on their own merits, make sure your final selection matches the selection instruction "${ask}" and your verdicts, then write the final answer in the requested format.\n${FORMAT_REMINDER}${fastVerifyHandoff}`
-        }
-        const canVerify = remainingMs() >= verifyReadyMinRemMs && calls <= verifyReadyMaxCalls
-        const verifyHandoff = canVerify
-          ? `\n\n${VERIFY_READY_TAG} MANDATORY blind audit before answering: spawn the blind \`verifier\` subagent once. Before spawning, ${montagePart}, plus (a) the exact unblinded question and all ${n} options, and (b) local workspace paper/text paths alongside resolved source-paper DOI/PMCID so verifier reads local files directly instead of drifting into web search — NEVER share option_verdicts.md or draft verdicts. Instruct verifier to return a compact per-option ledger: \`Option X | true/false | Panel/Axis/Group | Exact Pixel/Value Reading | Falsification Check\`. Falsification-first tie-breaker: on any primary-vs-verifier disagreement, NEVER enter >=4-turn wandering spirals — run at most 2 surgical falsification checks (\`zoom --grid\`/\`measure\`/\`blot\` on the disputed panel + exact local caption/results grep) and weight the blind verifier's fresh visual reading equally to your prior verdict before committing.`
-          : ""
-        const selfCheck = isSingleExplicit
-          ? `Self-check before answering: re-read what the question asks you to select and make sure your final answer follows from your own verdicts and that criterion. Because the stem explicitly asks for one option, if your verdicts yield zero or multiple matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
-          : `Self-check before answering: re-read what the question asks you to select (polarity and scope) and make sure your final answer follows mechanically from your own verdicts and that criterion. A choice question may have one or multiple matching options—include every option whose verdict matches the selection criterion, and never drop a valid option to force a single letter. If your verdicts yield zero matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
-        return `[harness] All options:\n${optionLines(n)}\n\nAll ${n} options are shown. Your own recorded verdicts (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\n${selfCheck} Then write the final answer in the requested format.\n${FORMAT_REMINDER}${verifyHandoff}`
-      }
-
-      const swapUser = (messages, from, to, stemOnly = false) => {
-        let k = 0
-        const fn = stemOnly ? replaceInStem : replaceOnce
-        for (const m of messages) {
-          if (!m || m.role !== "user") continue
-          if (typeof m.content === "string") {
-            const res = fn(m.content, from, to)
-            if (res.changed) { m.content = res.text; k++ }
-          } else if (Array.isArray(m.content)) {
-            for (const p of m.content) {
-              if (p && p.type === "text" && typeof p.text === "string") {
-                const res = fn(p.text, from, to)
-                if (res.changed) { p.text = res.text; k++ }
-              }
-            }
-          }
-        }
-        return k
-      }
+      const eng = createSequentialEngine({
+        dir,
+        verdictPath,
+        hiddenDir,
+        hiddenVerdictPath,
+        letters,
+        options,
+        ask,
+        block,
+        isSingleExplicit,
+        revealAllAt,
+        minEvidence,
+        paceMinSpent,
+        paceFactor,
+        slowRevealEstReqS,
+        slowTurnThresholdS,
+        slowTurnMinCount,
+        verifyReadyMinRemMs,
+        fastVerifyMinRemMs,
+        verifyReadyMaxCalls,
+        maxRequests,
+        limitMs,
+        startMs,
+        onRevealAll: restoreFile,
+        log,
+      })
 
       let promptHooked = false
       try {
@@ -895,7 +1195,7 @@ export default {
       try {
         await ctx.session.hook("compaction", (event) => {
           if (!event || isNonPrimary(event)) return
-          persistedReveal = false
+          eng.persistedReveal = false
         })
       } catch (e) { log(`register compaction: ${e}`) }
 
@@ -911,7 +1211,7 @@ export default {
               }
               return
             }
-            markLatency()
+            eng.markLatency()
           } catch (e) { log(`permission.evaluate: ${(e && e.stack) || e}`) }
         })
       } catch (e) { log(`register permission.evaluate: ${e}`) }
@@ -926,7 +1226,7 @@ export default {
             }
             return
           }
-          try { markLatency() } catch {}
+          try { eng.markLatency() } catch {}
         })
       } catch (e) { log(`register execute.before: ${e}`) }
 
@@ -935,71 +1235,59 @@ export default {
         if (isNonPrimary(event)) return
         try {
           capturePrimary(event)
-          calls += 1
-          ctxAt = Date.now()
-          measured = false
-          if (failed) {
-            swapUser(event.messages, PLACEHOLDER, block, false)
-            swapUser(event.messages, BLIND, ask, true)
+          const c = eng.incCalls()
+          if (eng.failed) {
+            swapUserMessages(event.messages, PLACEHOLDER, block, false)
+            swapUserMessages(event.messages, BLIND, ask, true)
             return
           }
-          // Always render the exact same static initialRender in user message 0 so KV-cache prefix NEVER busts.
-          const a = swapUser(event.messages, PLACEHOLDER, initialRender, false)
-          const b = swapUser(event.messages, block, initialRender, false)
-          swapUser(event.messages, ask, BLIND, true)
-          if (calls === 1) {
-            log(`active: ${n} options; primarySessionID=${primarySessionID || "?"}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; slowEst=${slowRevealEstReqS}s; slowMinCnt=${slowTurnMinCount}; prompt hooked ${promptHooked}; edits ${a}+${b}`)
+          const a = swapUserMessages(event.messages, PLACEHOLDER, eng.initialRender, false)
+          const b = swapUserMessages(event.messages, block, eng.initialRender, false)
+          swapUserMessages(event.messages, ask, BLIND, true)
+          if (c === 1) {
+            log(`active: ${eng.n} options; primarySessionID=${primarySessionID || "?"}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; slowEst=${slowRevealEstReqS}s; slowMinCnt=${slowTurnMinCount}; prompt hooked ${promptHooked}; edits ${a}+${b}`)
           }
-          if (!allShown && shouldPressureReveal()) {
-            const slow = isSlowReveal() && pressure() < revealAllAt
-            shown = n
-            allShown = true
-            why = "pressure"
-            restoreFile()
-            archiveVerdictsForBlindIsolation()
-            log(`reveal-all (${slow ? "slow-latency" : "pressure"}, context fallback) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
+          if (!eng.allShown && eng.shouldPressureReveal()) {
+            eng.forcePressureReveal()
           }
-          // Re-inject renderReveal() on EVERY subsequent turn until permanently persisted via execute.after (or after compaction)
-          if (allShown && !persistedReveal) {
-            injectTrailingText(event.messages, renderReveal())
+          if (eng.allShown && !eng.persistedReveal) {
+            injectTrailingText(event.messages, eng.renderReveal())
           }
         } catch (e) {
           log(`context: ${(e && e.stack) || e}`)
-          failed = true
+          eng.failed = true
           restoreFile()
-          try { swapUser(event.messages, PLACEHOLDER, block, false); swapUser(event.messages, BLIND, ask, true) } catch {}
+          try {
+            swapUserMessages(event.messages, PLACEHOLDER, block, false)
+            swapUserMessages(event.messages, BLIND, ask, true)
+          } catch {}
         }
       })
 
       await ctx.tool.hook("execute.after", (event) => {
         try {
-          if (!event || !event.result || failed) return
+          if (!event || !event.result || eng.failed) return
           if (isNonPrimary(event)) {
-            redactVerdictsFromResult(event)
+            eng.redactVerdictsFromResult(event)
             return
           }
-          if (event.tool !== "subagent") markLatency()
+          if (event.tool !== "subagent") eng.markLatency()
           let text = null
-          if (!allShown) {
-            const st = advance()
-            if (st === "next") {
-              text = nextNotice()
-            } else if (st === "all" || st === "pressure") {
-              archiveVerdictsForBlindIsolation()
-              persistedReveal = true
-              text = renderReveal()
-            } else {
+          if (!eng.allShown) {
+            const st = eng.advance()
+            if (st === "next") text = eng.nextNotice()
+            else if (st === "all" || st === "pressure") { eng.archiveVerdictsForBlindIsolation(); eng.persistedReveal = true; text = eng.renderReveal() }
+            else {
               const parts = []
-              const ph = parseHint()
+              const ph = eng.parseHint()
               if (ph) parts.push(ph)
-              const pn = paceNote()
+              const pn = eng.paceNote()
               if (pn) parts.push(pn)
               if (parts.length) text = parts.join("\n")
             }
-          } else if (!persistedReveal) {
-            // Persist a prior context-only pressure reveal (or post-compaction reveal) into session history
-            persistedReveal = true
-            text = renderReveal()
+          } else if (!eng.persistedReveal) {
+            eng.persistedReveal = true
+            text = eng.renderReveal()
           }
           if (!text) return
           const c0 = event.result.content
@@ -1018,4 +1306,3 @@ export default {
     removeSelf()
   },
 }
-

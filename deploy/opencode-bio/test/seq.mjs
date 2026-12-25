@@ -25,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio20-clean";
+const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio22";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14098, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
 // The question comes out of the image, which is what is shipped. T09 is the
@@ -86,9 +86,11 @@ async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask =
   if (stageBefore) stageQuestion();
 
   const relay = await startRelay({ apiKey: RELAY_KEY, model: MODEL });
-  const url = relay.url.replace("RELAY_HOST", "127.0.0.1");
+  const useBridge = process.platform !== "linux";
+  const url = relay.url.replace("RELAY_HOST", useBridge ? "host.docker.internal" : "127.0.0.1");
   docker(["rm", "-f", name]);
-  docker(["run", "-d", "--name", name, "--network", "host",
+  docker(["run", "-d", "--name", name,
+    ...(useBridge ? ["-p", `127.0.0.1:${PORT}:${PORT}`, "--add-host=host.docker.internal:host-gateway"] : ["--network", "host"]),
     "-e", `OPENCODE_SERVER_PASSWORD=${PASSWORD}`, "-e", `INNOSCALE_RELAY_BASE_URL=${url}`,
     "-e", `INNOSCALE_RELAY_API_KEY=${RELAY_KEY}`, "-e", `INNOSCALE_RELAY_MODEL=${MODEL}`,
     "-e", `PORT=${PORT}`, ...(seqEnv ? ["-e", "BIOAGENT_SEQ_OPTIONS=1"] : []), ...extraEnv,
@@ -130,14 +132,14 @@ async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask =
     const sessionID = parsedSession.data.id;
     const script = JSON.stringify({ steps: [{ tool: "shell", input: { command: "echo seq" } }] });
     await call("POST", `/api/session/${sessionID}/prompt`, {
-      text: ask ? `${ask}\n\n[[bio]]${script}` : `[[bio]]${script}`,
+      text: ask ? `[[bio]]${script}\n\n${ask}` : `[[bio]]${script}`,
     });
     await sleep(30_000);
     const log = (docker(["logs", name]).stdout + docker(["logs", name]).stderr)
       .split("\n")
       .filter((line) => line.includes("seq-options:"))
       .join("\n");
-    return { log, bodies: relay.bodies.join("\n") };
+    return { log, bodies: relay.bodies.join("\n"), rawBodies: [...relay.bodies] };
   } finally {
     docker(["rm", "-f", name]);
     await relay.close();
@@ -199,27 +201,38 @@ const undeclared = await run({
   stageBefore: false, label: "undeclared", seqEnv: false, agent: "bioresearch",
   ask: undeclaredAsk,
 });
-console.log(`\nE: a question that states no count:\n    ${undeclared.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
-// The rule ships off: on these ten cases it fixed T09 and broke T07, twice
-// over, because it assembles per-option verdicts that nothing validated. What
-// the image must prove is that it stays silent -- and that the switch is real.
-check("a question that states no count is left alone by default",
-  !undeclared.bodies.includes(UNDECLARED),
-  undeclared.bodies.includes(UNDECLARED) ? "the rule was sent even though it ships off" : "no rule was sent");
-check("and no every-letter rule either",
-  !undeclared.bodies.includes(RULE),
-  undeclared.bodies.includes(RULE) ? "the every-letter rule was sent" : "the every-letter rule was not sent");
+const undeclaredAgentBodies = undeclared.rawBodies
+  .map((raw) => JSON.parse(raw))
+  .filter((b) => (b.tools ?? []).length > 0)
+  .map((b) => JSON.stringify(b))
+  .join("\n");
+console.log(`\nE: a proposition MCQ in conversation mode (bio22 default conversationSeqOptions=true):\n    ${undeclared.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("bio22 arms full sequential blind review on conversation MCQs",
+  /conversation-seq active: 4 options/.test(undeclared.log) && undeclaredAgentBodies.includes("Options shown so far (1 of 4)") && !undeclaredAgentBodies.includes("B. 定位未发生改变"),
+  /conversation-seq active: 4 options/.exec(undeclared.log)?.[0] ?? "did not arm conversation-seq");
+check("and does not inject either legacy soft note when sequential review is active",
+  !undeclaredAgentBodies.includes(UNDECLARED) && !undeclaredAgentBodies.includes(RULE),
+  "legacy soft notes suppressed");
 
-// F. The same question with the switch on. Without this the suite would pass
-// just as well if the rule had been deleted, and the next person measuring it
-// would have nothing to turn on.
-const switched = await run({
-  stageBefore: false, label: "undeclared-on", seqEnv: false, agent: "bioresearch",
-  extraEnv: ["-e", "BIOAGENT_UNDECLARED_COUNT=1"],
+// F. Kill-switch BIOAGENT_CONV_SEQ_OPTIONS=0 restores bio21 silent fallback.
+const convOff = await run({
+  stageBefore: false, label: "conv-off", seqEnv: false, agent: "bioresearch",
+  extraEnv: ["-e", "BIOAGENT_CONV_SEQ_OPTIONS=0"],
   ask: undeclaredAsk,
 });
-console.log(`\nF: the same question with BIOAGENT_UNDECLARED_COUNT=1:\n    ${switched.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
-check("the switch turns the per-option rule on",
+console.log(`\nF: same question with BIOAGENT_CONV_SEQ_OPTIONS=0:\n    ${convOff.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("BIOAGENT_CONV_SEQ_OPTIONS=0 disables sequential review and stays silent",
+  !/conversation-seq active/.test(convOff.log) && !convOff.bodies.includes(UNDECLARED) && !convOff.bodies.includes(RULE),
+  "silent fallback confirmed");
+
+// G. With BIOAGENT_CONV_SEQ_OPTIONS=0 and BIOAGENT_UNDECLARED_COUNT=1, the legacy switch still works.
+const switched = await run({
+  stageBefore: false, label: "undeclared-on", seqEnv: false, agent: "bioresearch",
+  extraEnv: ["-e", "BIOAGENT_CONV_SEQ_OPTIONS=0", "-e", "BIOAGENT_UNDECLARED_COUNT=1"],
+  ask: undeclaredAsk,
+});
+console.log(`\nG: same question with BIOAGENT_CONV_SEQ_OPTIONS=0 + BIOAGENT_UNDECLARED_COUNT=1:\n    ${switched.log.replace(/\n/g, "\n    ") || "(nothing)"}`);
+check("the legacy undeclared-count switch still turns the per-option note on",
   switched.bodies.includes(UNDECLARED),
   switched.bodies.includes(UNDECLARED) ? "found in what the relay received" : "NOT in any request body");
 

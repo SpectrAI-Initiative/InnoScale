@@ -274,7 +274,8 @@
         "slowTurnThresholdS": 100,
         "slowTurnMinCount": 2,
         "multiSelectNote": true,
-        "undeclaredCountNote": false
+        "undeclaredCountNote": false,
+        "conversationSeqOptions": true
       }
     },
     {

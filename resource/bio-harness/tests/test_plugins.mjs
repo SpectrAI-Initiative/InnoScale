@@ -625,6 +625,107 @@ function testSearchCredentialPath() {
   return `${allowed.length} allowlisted, ${usable.length} can carry the credential, ${others.length} refused`
 }
 
+// Suite 9: bio22 native conversation-mode sequential review (conversationSeqOptions)
+async function testConversationSeqOptions() {
+  let checks = 0
+  const seq = await import("../plugins/seq-options/index.js")
+  const cfg = JSON.parse(readFileSync(join(HARNESS_DIR, "harness-config.json"), "utf8"))
+  const seqPlugin = cfg.plugins.find((pl) => JSON.stringify(pl).includes("seq-options"))
+  assert.equal(seqPlugin.options.conversationSeqOptions, true,
+    "bio22 harness-config.json MUST enable conversationSeqOptions"); checks++
+
+  // 1. Measured on all 10 shipped prompts: 4/4 choice cases parsed, 0/6 non-choice cases parsed
+  const casesDir = join(HARNESS_DIR, "cases")
+  for (const name of readdirSync(casesDir).sort()) {
+    const file = join(casesDir, name, "input", "prompt.txt")
+    if (!existsSync(file)) continue
+    const text = readFileSync(file, "utf8")
+    const mcq = seq.extractConversationMCQ(text)
+    if (/_see_/.test(name)) {
+      assert.ok(mcq && mcq.letters.length >= 4, `${name} MUST parse as conversation MCQ`); checks++
+    } else {
+      assert.equal(mcq, null, `${name} MUST NOT parse as conversation MCQ`); checks++
+    }
+  }
+
+  // 2. Natural Chinese/English conversation MCQs & negative controls
+  const natCn = "根据下方实验结果图，以下关于蛋白 X 功能的说法，正确的是：\nA. 处理组升高\nB. 定位在线粒体\nC. 敲除后凋亡减少\nD. 对照组不变\n\n请先给出分析再回答。"
+  const natPlain = "Please analyze this matrix and output:\nA. Volcano plot\nB. Boxplot\nC. CSV table"
+  const natSuper = "以下哪项是对该图最合理的解释？\nA. 甲\nB. 乙\nC. 丙\nD. 丁"
+  assert.ok(seq.extractConversationMCQ(natCn)?.layout === "natural"); checks++
+  assert.equal(seq.extractConversationMCQ(natPlain), null); checks++
+  assert.equal(seq.extractConversationMCQ(natSuper), null); checks++
+
+  // 3. Full 5-step conversation-mode lifecycle without BIOAGENT_SEQ_OPTIONS or solver-prompt.txt
+  const origSeq = process.env.BIOAGENT_SEQ_OPTIONS
+  const origConv = process.env.BIOAGENT_CONV_SEQ_OPTIONS
+  delete process.env.BIOAGENT_SEQ_OPTIONS
+  delete process.env.BIOAGENT_CONV_SEQ_OPTIONS
+  const dir = mkdtempSync(join(tmpdir(), "bio-harness-conv-seq-"))
+  try {
+    writeFileSync(join(dir, "fig1.png"), Buffer.from([137, 80, 78, 71]))
+    const ctx = makeMockCtx({
+      inactiveRemindAtCall: 0,
+      multiSelectNote: true,
+      undeclaredCountNote: false,
+      conversationSeqOptions: true,
+      revealAllAt: 0.99,
+    }, dir)
+    await seqOptions.setup(ctx)
+
+    // Prior non-MCQ session in same sandbox stays untouched
+    const evStage = { sessionID: "S_STAGE", messages: [{ role: "user", content: "Run mkdir -p images" }] }
+    ctx.hooks.session.context(evStage)
+    assert.equal(evStage.messages[0].content, "Run mkdir -p images"); checks++
+
+    // MCQ session masks options B-D and blinds ask; KV-cache prefix stays byte-identical across turns
+    const ev1 = { sessionID: "S_MCQ", messages: [{ role: "user", content: natCn }] }
+    ctx.hooks.session.context(ev1)
+    const masked1 = ev1.messages[0].content
+    assert.ok(masked1.includes("Options shown so far (1 of 4)") && masked1.includes("A. 处理组升高") && !masked1.includes("B. 定位在线粒体")); checks++
+    assert.ok(masked1.includes("本题的选择要求暂不显示")); checks++
+    const ev2 = { sessionID: "S_MCQ", messages: [{ role: "user", content: natCn }] }
+    ctx.hooks.session.context(ev2)
+    assert.equal(ev2.messages[0].content, masked1, "KV-cache stability on user msg 0"); checks++
+
+    // Sequential verdicts A -> B -> C -> D unlock next option, then reveal + archive + verifier handoff
+    writeFileSync(join(dir, "option_verdicts.md"), "A: true | 图1A显示处理组蛋白X升高2.3倍\n")
+    const rA = { sessionID: "S_MCQ", tool: "write", result: { content: "ok" } }
+    ctx.hooks.tool["execute.after"](rA)
+    assert.ok(getResultText(rA).includes("Next option (B, 2 of 4)")); checks++
+    writeFileSync(join(dir, "option_verdicts.md"), "A: true | 图1A显示处理组蛋白X升高2.3倍\nB: false | 免疫荧光显示核定位\nC: true | 敲除后凋亡率降低\nD: true | 对照组无变化\n")
+    ctx.hooks.tool["execute.after"]({ sessionID: "S_MCQ", tool: "write", result: { content: "ok" } })
+    ctx.hooks.tool["execute.after"]({ sessionID: "S_MCQ", tool: "write", result: { content: "ok" } })
+    const rD = { sessionID: "S_MCQ", tool: "write", result: { content: "ok" } }
+    ctx.hooks.tool["execute.after"](rD)
+    assert.ok(getResultText(rD).includes("All 4 options are shown") && getResultText(rD).includes(VERIFY_READY_TAG)); checks++
+    assert.ok(!existsSync(join(dir, "option_verdicts.md")) && existsSync(join(dir, ".tmp", ".seq-options-verdicts.md"))); checks++
+
+    // Blind verifier receives unblinded prompt untouched and is isolated from verdict files
+    ctx.hooks.tool["execute.before"]({ sessionID: "S_MCQ", tool: "subagent" })
+    const evVer = { sessionID: "S_V1", agent: "verifier", messages: [{ role: "user", content: natCn }] }
+    ctx.hooks.session.context(evVer)
+    assert.equal(evVer.messages[0].content, natCn, "verifier prompt MUST stay unblinded"); checks++
+    assert.throws(() => ctx.hooks.tool["execute.before"]({ sessionID: "S_V1", agent: "verifier", tool: "shell", command: "cat .tmp/.seq-options-verdicts.md" })); checks++
+    ctx.hooks.tool["execute.after"]({ sessionID: "S_MCQ", tool: "subagent", result: { content: "done" } })
+
+    // Kill-switch BIOAGENT_CONV_SEQ_OPTIONS=0 disables conversation-mode sequential masking
+    process.env.BIOAGENT_CONV_SEQ_OPTIONS = "0"
+    const ctxOff = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, undeclaredCountNote: false, conversationSeqOptions: true }, dir)
+    await seqOptions.setup(ctxOff)
+    const evOff = { sessionID: "S_OFF", messages: [{ role: "user", content: natCn }, toolTurn("ok")] }
+    ctxOff.hooks.session.context(evOff)
+    assert.equal(evOff.messages[0].content, natCn, "BIOAGENT_CONV_SEQ_OPTIONS=0 MUST leave prompt unmasked"); checks++
+  } finally {
+    if (origSeq === undefined) delete process.env.BIOAGENT_SEQ_OPTIONS
+    else process.env.BIOAGENT_SEQ_OPTIONS = origSeq
+    if (origConv === undefined) delete process.env.BIOAGENT_CONV_SEQ_OPTIONS
+    else process.env.BIOAGENT_CONV_SEQ_OPTIONS = origConv
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return `${checks} assertions passed`
+}
+
 const suites = [
   ["Suite 1: budget-guard Non-Sequential (subDeny@51, fin@55, subLock@56, hardLock@62)", testBudgetGuardNonSequential],
   ["Suite 2: budget-guard Sequential (subAllow@58, subDeny@59, fin@61, subLock@61, hardLock@63)", testBudgetGuardSequential],
@@ -634,6 +735,7 @@ const suites = [
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
   ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
+  ["Suite 9: bio22 native conversation-mode sequential review (conversationSeqOptions)", testConversationSeqOptions],
 ]
 
 let failed = 0
