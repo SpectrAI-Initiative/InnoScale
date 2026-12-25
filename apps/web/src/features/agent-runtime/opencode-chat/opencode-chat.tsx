@@ -1,4 +1,4 @@
-import { applySettledCreditsBySession } from "./settled-credits";
+import { applySettledCreditsBySession, parseSettledUsageBySession, type SettledBySession } from "./settled-credits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { CsvUpload } from "./csv-upload";
@@ -120,6 +120,7 @@ export interface ChatMessage {
 interface ReplyUsage {
   tokens: number;
   credits: number;
+  settled?: boolean;
 }
 
 const TOKENS_PER_CREDIT = 20_000;
@@ -130,14 +131,7 @@ function tokensToCredits(tokens: number): number {
   const rounded = Math.round(tokens / (TOKENS_PER_CREDIT / CREDIT_SCALE)) / CREDIT_SCALE;
   return Math.max(0.1, Math.round(rounded * CREDIT_SCALE) / CREDIT_SCALE);
 }
-/**
- * Read the per-message token counters OpenCode records on each assistant
- * message. This is the local equivalent of main's `billingUsage` metadata:
- * main's AI SDK does not expose tokens on the message, so it joins the billing
- * ledger afterwards; OpenCode already carries authoritative per-message usage,
- * so we derive the same {tokens, credits} directly — no ledger round-trip, no
- * change to the runtime.
- */
+/** OpenCode counters provide an estimate until the gateway settles the turn. */
 function readReplyUsage(raw: Record<string, unknown>, info: Record<string, unknown>): ReplyUsage | undefined {
   const tokensObj = record(raw.tokens ?? info.tokens);
   const input = number(tokensObj.input) ?? 0;
@@ -1187,7 +1181,9 @@ function AnswerActionBar({
           </button>
         </div>
         {usage && (
-          <span className="oc-chat-usage" title={`${usage.tokens.toLocaleString()} tokens · round(tokens/${TOKENS_PER_CREDIT} × 10) / 10`}>
+          <span className="oc-chat-usage" title={`${usage.tokens.toLocaleString()} tokens · ${usage.settled
+            ? (zh ? "按账单结算" : "Settled usage")
+            : (zh ? "本地估算" : "Estimated usage")}`}>
             <Gem className="h-3 w-3" />
             {zh ? `已消耗 ${usage.credits.toFixed(1)} 算力` : `${usage.credits.toFixed(1)} compute used`}
           </span>
@@ -1558,36 +1554,6 @@ function collectOpencodeSessionIds(messages: ChatMessage[], currentSessionId?: s
   return [...ids];
 }
 
-function parseSettledUsageBySession(
-  data: {
-    turns?: Array<{ credits?: number; sessionId?: string }>;
-    bySession?: Record<string, Array<{ credits?: number }>>;
-  },
-  fallbackSessionId?: string,
-): Record<string, number[]> {
-  const result: Record<string, number[]> = {};
-  if (data.bySession && typeof data.bySession === "object") {
-    for (const [sid, list] of Object.entries(data.bySession)) {
-      if (!sid || !Array.isArray(list)) continue;
-      const credits = list
-        .map((turn) => (typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0))
-        .filter((value) => value > 0);
-      if (credits.length > 0) result[sid] = credits;
-    }
-    if (Object.keys(result).length > 0) return result;
-  }
-  const turns = Array.isArray(data.turns) ? data.turns : [];
-  for (const turn of turns) {
-    const credit = typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0;
-    if (credit <= 0) continue;
-    const sid = (typeof turn.sessionId === "string" && turn.sessionId.trim()) || fallbackSessionId || "";
-    if (!sid) continue;
-    if (!result[sid]) result[sid] = [];
-    result[sid].push(credit);
-  }
-  return result;
-}
-
 function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   if (!ocSessionId) return [];
   const booted = getBootedPrompt(ocSessionId);
@@ -1677,7 +1643,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // Authoritative compute settled by the gateway ledger, keyed by
   // opencodeSessionId (newest turn first per session), so rebuilding a sandbox
   // never overwrites historical turns from earlier sandboxes.
-  const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
+  const [settledUsageBySession, setSettledUsageBySession] = useState<SettledBySession>({});
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   // Display choices. The local relay posts with a fixed model; these mirror the
@@ -1993,7 +1959,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [serverUrl, sessionId, refresh]);
 
   useEffect(() => {
-    setSettledCreditsBySession({});
+    setSettledUsageBySession({});
   }, [productSessionId]);
 
   // Replace the local token estimate with the authoritative ledger value once
@@ -2025,14 +1991,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           headers: { Accept: "application/json" },
         });
         if (!response.ok) return false;
-        const data = await response.json() as {
-          turns?: Array<{ credits?: number; sessionId?: string }>;
-          bySession?: Record<string, Array<{ credits?: number }>>;
-        };
+        const data = await response.json();
         const parsed = parseSettledUsageBySession(data, ids[0] ?? sessionId);
         if (cancelled) return true;
         if (Object.keys(parsed).length > 0) {
-          setSettledCreditsBySession((prev) => ({ ...prev, ...parsed }));
+          setSettledUsageBySession((prev) => ({ ...prev, ...parsed }));
         }
         return (parsed[sessionId]?.length ?? 0) >= expected;
       } catch {
@@ -2284,8 +2247,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     return [...messages, liveMsg];
   }, [messages, live, turnActive, effectiveHostRunning]);
   const finalMessages = useMemo(
-    () => applySettledCreditsBySession(viewMessages, settledCreditsBySession, sessionId),
-    [viewMessages, settledCreditsBySession, sessionId],
+    () => applySettledCreditsBySession(viewMessages, settledUsageBySession, sessionId),
+    [viewMessages, settledUsageBySession, sessionId],
   );
   const viewLast = finalMessages[finalMessages.length - 1];
 
@@ -2998,7 +2961,7 @@ export function ColdHistoryView({
   const syncingHistory = hostState === "releasing" || hostState === "pausing";
   const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[]; error?: boolean } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
+  const [settledUsageBySession, setSettledUsageBySession] = useState<SettledBySession>({});
   const [text, setText] = useState(() => recoverDraft(draft, readSessionDraft(scope, workspaceId, sessionId)));
   const hydratedDraftScopeRef = useRef<string | null>(scope);
   useEffect(() => {
@@ -3046,7 +3009,7 @@ export function ColdHistoryView({
     [rawMessages],
   );
   useEffect(() => {
-    setSettledCreditsBySession({});
+    setSettledUsageBySession({});
   }, [loadKey]);
   useEffect(() => {
     let cancelled = false;
@@ -3061,13 +3024,10 @@ export function ColdHistoryView({
     })
       .then(async (response) => {
         if (!response.ok) return;
-        const data = await response.json() as {
-          turns?: Array<{ credits?: number; sessionId?: string }>;
-          bySession?: Record<string, Array<{ credits?: number }>>;
-        };
+        const data = await response.json();
         const parsed = parseSettledUsageBySession(data, ids[0]);
         if (!cancelled && Object.keys(parsed).length > 0) {
-          setSettledCreditsBySession(parsed);
+          setSettledUsageBySession(parsed);
         }
       })
       .catch(() => undefined);
@@ -3077,8 +3037,8 @@ export function ColdHistoryView({
   }, [coldBillingKey]);
 
   const messages = useMemo(
-    () => applySettledCreditsBySession(rawMessages, settledCreditsBySession),
-    [rawMessages, settledCreditsBySession],
+    () => applySettledCreditsBySession(rawMessages, settledUsageBySession),
+    [rawMessages, settledUsageBySession],
   );
 
   useEffect(() => {

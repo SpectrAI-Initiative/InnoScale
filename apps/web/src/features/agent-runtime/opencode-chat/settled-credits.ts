@@ -1,5 +1,31 @@
 import type { ChatMessage } from "./opencode-chat";
 
+type UsageRow = { credits?: number; tokens?: number; sessionId?: string };
+type SettledTurn = { credits: number; tokens?: number };
+export type SettledBySession = Record<string, SettledTurn[]>;
+
+export function parseSettledUsageBySession(
+  data: { turns?: UsageRow[]; bySession?: Record<string, UsageRow[]> },
+  fallbackSessionId?: string,
+): SettledBySession {
+  const result: SettledBySession = Object.create(null);
+  function add(sid: string | undefined, row: UsageRow) {
+    if (!sid || typeof row?.credits !== "number" || !Number.isFinite(row.credits)) return;
+    const credits = Math.round(row.credits * 10) / 10;
+    if (credits <= 0) return;
+    const tokens = typeof row.tokens === "number" && Number.isSafeInteger(row.tokens) && row.tokens > 0
+      ? row.tokens : undefined;
+    (result[sid] ??= []).push({ credits, tokens });
+  }
+  for (const [sid, rows] of Object.entries(data.bySession ?? {})) {
+    if (Array.isArray(rows)) rows.forEach((row) => add(sid, row));
+  }
+  if (Object.keys(result).length === 0 && Array.isArray(data.turns)) {
+    for (const row of data.turns) add(row?.sessionId?.trim() || fallbackSessionId, row);
+  }
+  return result;
+}
+
 /**
  * Overlay authoritative, ledger-settled credits onto completed non-interrupted
  * assistant replies, strictly scoped by `opencodeSessionId` and aligned in
@@ -12,7 +38,7 @@ import type { ChatMessage } from "./opencode-chat";
  */
 export function applySettledCreditsBySession(
   viewMessages: ChatMessage[],
-  settledBySession: Record<string, number[]>,
+  settledBySession: SettledBySession,
   fallbackSessionId?: string,
 ): ChatMessage[] {
   if (Object.keys(settledBySession).length === 0) return viewMessages;
@@ -45,9 +71,13 @@ export function applySettledCreditsBySession(
     for (let i = 0; i < indexes.length && i < chronological.length; i += 1) {
       const idx = indexes[i];
       const msg = (next ?? viewMessages)[idx];
-      if (!msg.usage || msg.usage.credits === chronological[i]) continue;
+      if (!msg.usage) continue;
+      // The gateway may count more tokens than the runtime, even when both
+      // amounts round to the same credit. Keep each ledger row together.
+      const { credits, tokens } = chronological[i];
+      const usage = { credits, tokens: tokens ?? msg.usage.tokens, settled: tokens !== undefined };
       if (!next) next = [...viewMessages];
-      next[idx] = { ...msg, usage: { ...msg.usage, credits: chronological[i] } };
+      next[idx] = { ...msg, usage };
     }
   }
   return next ?? viewMessages;

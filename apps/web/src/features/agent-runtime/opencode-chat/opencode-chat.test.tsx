@@ -4,7 +4,7 @@ import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
 import { LOCALE_COOKIE } from "@/i18n";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { clearAllBackgroundLaunches, startBackgroundLaunch } from "../background-launches";
-import { applySettledCreditsBySession } from "./settled-credits";
+import { applySettledCreditsBySession, parseSettledUsageBySession } from "./settled-credits";
 import { ColdHistoryView, OpencodeChat } from "./opencode-chat";
 
 function readyInfo(productSessionId: string, ocId: string): AgentRuntimeInfo {
@@ -401,6 +401,9 @@ describe("OpencodeChat COS history preservation", () => {
         .toEqual(["已消耗 0.2 算力", "已消耗 0.1 算力", "已消耗 0.4 算力"]);
     }, { timeout: 4000 });
 
+    expect(document.querySelectorAll(".oc-chat-usage")[2].getAttribute("title"))
+      .toBe(`${(8000).toLocaleString()} tokens · 按账单结算`);
+
     // Direct check: even when settledBySession only contains the new sandbox, old sandbox credits stay intact.
     const overlaid = applySettledCreditsBySession(
       [
@@ -408,10 +411,25 @@ describe("OpencodeChat COS history preservation", () => {
         { id: "a2", role: "assistant", blocks: [], error: null, time: 2, opencodeSessionId: "oc_old", usage: { tokens: 1000, credits: 0.1 } },
         { id: "a3", role: "assistant", blocks: [], error: null, time: 3, opencodeSessionId: "oc_new", usage: { tokens: 1000, credits: 0.3 } },
       ],
-      { oc_new: [0.1] },
+      parseSettledUsageBySession({ turns: [{ credits: 0.1 }] }, "oc_new"),
       "oc_new",
     );
     expect(overlaid.map((m) => m.usage?.credits)).toEqual([0.2, 0.1, 0.1]);
+    expect(overlaid[2].usage?.tokens).toBe(1000);
+  });
+
+  it("keeps ledger tokens paired with credits even when the rounded amount is unchanged", () => {
+    const settled = parseSettledUsageBySession({ bySession: {
+      old: [{ credits: 0.3, tokens: 5018 }, { credits: 0.1, tokens: 356 }],
+    } });
+    const messages = [120, 4677, 77].map((tokens, i) => ({
+      id: String(i), role: "assistant" as const, blocks: [], error: null, time: i,
+      opencodeSessionId: "old", usage: { tokens, credits: i === 1 ? 0.2 : 0.1 },
+    }));
+    const result = applySettledCreditsBySession(messages, settled);
+    expect(result[0].usage).toEqual({ tokens: 356, credits: 0.1, settled: true });
+    expect(result[1].usage).toEqual({ tokens: 5018, credits: 0.3, settled: true });
+    expect(result[2]).toBe(messages[2]);
   });
 
   it("reloads the final COS export after the host finishes releasing, preserving the draft", async () => {
