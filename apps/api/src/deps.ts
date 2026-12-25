@@ -413,13 +413,13 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       // history with "已休眠", and only `continue` (sending a message / 唤醒)
       // brings it back. Silent wakes here used to steal another conversation's
       // slot whenever a stale tab polled (the wake-on-open ping-pong).
-      if (!record || record.status === "terminated" || record.status === "failed" || record.statusDetail === "releasing") {
+      if (!record || record.status === "terminated" || record.status === "failed" || record.status === "releasing" || record.statusDetail === "releasing") {
         throw new SandboxStoppedError();
       }
       if (record.status === "creating") {
         throw new SandboxError("This conversation's host is still starting", "sandbox_starting", 409);
       }
-      if (record.status === "paused" || record.statusDetail === "pausing" || !record.endpoint) {
+      if (record.status === "paused" || record.status === "pausing" || record.statusDetail === "pausing" || !record.endpoint) {
         throw new SandboxPausedError();
       }
       await sandboxBroker!.touch(binding.productSessionId);

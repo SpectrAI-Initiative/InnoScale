@@ -1235,3 +1235,39 @@ describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
     expect(second.orphansDestroyed).toEqual(["fresh-orphan"]);
   });
 });
+
+describe("shared sandbox state across broker replicas", () => {
+  it.each(["pause", "release"] as const)("claims %s before provider IO and prevents a second shutdown", async (operation) => {
+    const { broker, provider, store } = setup();
+    const peer = setup({}, { store }, provider).broker;
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    const method = operation === "pause" ? "pause" : "destroy";
+    const original = provider[method]!.bind(provider);
+    const expected = operation === "pause" ? "pausing" : "releasing";
+    const calls = vi.spyOn(provider, method).mockImplementation(async (ref) => {
+      expect((await store.get(sandboxId))?.status).toBe(expected);
+      expect(await peer.hasUsableSandbox("s1")).toBe(false);
+      await expect(peer.ensure(req("u1", "s1"))).rejects.toMatchObject({ code: "sandbox_busy" });
+      await expect(peer.release({ sandboxId, reason: "user" })).rejects.toMatchObject({ code: "sandbox_busy" });
+      await expect(peer.pause({ sandboxId, reason: "user" })).rejects.toMatchObject({ code: "sandbox_busy" });
+      await peer.reconcile();
+      expect((await store.get(sandboxId))?.status).toBe(expected);
+      await original(ref);
+    });
+    await broker[operation]({ sandboxId, reason: "user" });
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect((await store.get(sandboxId))?.status).toBe(operation === "pause" ? "paused" : "terminated");
+  });
+
+  it("allows only one replica to reconcile at a time", async () => {
+    const { broker, provider, store } = setup();
+    const peer = setup({}, { store }, provider).broker;
+    const original = provider.list.bind(provider);
+    const list = vi.spyOn(provider, "list").mockImplementationOnce(async () => {
+      expect(await peer.reconcile()).toEqual({ orphansDestroyed: [], markedFailed: [] });
+      return original();
+    });
+    await broker.reconcile();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+});

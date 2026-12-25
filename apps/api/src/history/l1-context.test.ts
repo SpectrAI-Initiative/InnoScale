@@ -92,6 +92,21 @@ describe("formatCosHistoryForContext", () => {
     expect(formatted!.length).toBeLessThanOrEqual(650);
   });
 
+  it("bounds 40 rounds with oversized tool output while retaining experiment constraints", () => {
+    const opencodeMessages = Array.from({ length: 40 }, (_, i) => [
+      { info: { role: "user" }, parts: [{ type: "text", text: i === 0 ? "OMEGA-204: keep pH at 7" : "repeat " + i }] },
+      { info: { role: "assistant" }, parts: [
+        { type: "tool", tool: "bash", state: { input: { command: "cat data.csv" }, output: "huge".repeat(25000) } },
+        { type: "text", text: "result " + i + " " + "x".repeat(3500) },
+      ] },
+    ]).flat();
+    const formatted = formatCosHistoryForContext(makeRecord({ opencodeMessages }))!;
+    expect(formatted.length).toBeLessThanOrEqual(24000);
+    expect(formatted).toContain("OMEGA-204: keep pH at 7");
+    expect(formatted).toContain("result 39");
+    expect(formatted).not.toContain("huge");
+  });
+
   it("preserves both Round 1 anchor and latest turns across 12+ round conversations without exceeding maxChars", () => {
     const opencodeMessages: unknown[] = [];
     for (let round = 1; round <= 12; round += 1) {

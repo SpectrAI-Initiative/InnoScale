@@ -4,7 +4,8 @@ import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
 import { LOCALE_COOKIE } from "@/i18n";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { clearAllBackgroundLaunches, startBackgroundLaunch } from "../background-launches";
-import { ColdHistoryView, OpencodeChat, applySettledCreditsBySession } from "./opencode-chat";
+import { applySettledCreditsBySession } from "./settled-credits";
+import { ColdHistoryView, OpencodeChat } from "./opencode-chat";
 
 function readyInfo(productSessionId: string, ocId: string): AgentRuntimeInfo {
   return {

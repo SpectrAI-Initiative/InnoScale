@@ -169,12 +169,24 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       return reply.code(403).send({ error: "This route is not available through the gateway" });
     }
 
+    // Only the first-party history reader can switch to L1. Never synthesize
+    // an empty OpenCode transcript or replay writes on transport failure.
+    const canReadArchive = method === "GET" &&
+      request.headers["x-innoscale-history-fallback"] === "l1" &&
+      "sessionId" in decision && binding.opencodeSessionIds.includes(decision.sessionId) &&
+      path === `/api/session/${decision.sessionId}/message`;
+    const useArchive = () => reply.header("cache-control", "no-store")
+      .header("x-innoscale-history-fallback", "l1").code(204).send();
+
     let runtime: RuntimeTarget;
     try {
       runtime = await runtimeOf(binding);
     } catch (error) {
       if (reply.raw.destroyed) return reply;
       if (error instanceof SandboxError) {
+        if (canReadArchive && (error instanceof SandboxStoppedError || error instanceof SandboxPausedError)) {
+          return useArchive();
+        }
         const expectedState =
           error instanceof SandboxStoppedError ||
           error instanceof SandboxPausedError ||
@@ -192,6 +204,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const headers = headersFor(request.headers, binding.directory, runtime);
     async function unavailable(pathForLog: string, error: unknown, label: string, bindingForNotify: RuntimeSession, reply: import("fastify").FastifyReply) {
       if (reply.raw.destroyed) return reply;
+      // A killed container can reset an in-flight history read before the
+      // broker observes its exit. Probe first, then check the persisted state.
+      if (canReadArchive) await options.onRuntimeUnreachable?.(bindingForNotify);
       if (options.runtimeFor) {
         try {
           await runtimeOf(bindingForNotify);
@@ -205,12 +220,15 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
               { code: stateError.code, path: pathForLog, productSessionId: bindingForNotify.productSessionId },
               "runtime became inactive during request",
             );
+            if (canReadArchive && (stateError instanceof SandboxStoppedError || stateError instanceof SandboxPausedError)) {
+              return useArchive();
+            }
             return reply.code(stateError.httpStatus).send({ error: stateError.message, code: stateError.code });
           }
         }
       }
       request.log.error({ err: error, path: pathForLog }, label);
-      await options.onRuntimeUnreachable?.(bindingForNotify);
+      if (!canReadArchive) await options.onRuntimeUnreachable?.(bindingForNotify);
       return reply.code(502).send({ error: "Agent runtime is unavailable" });
     }
 

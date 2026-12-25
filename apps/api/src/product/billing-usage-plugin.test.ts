@@ -7,6 +7,17 @@ const { getSessionSettledUsageMock, getSessionsSettledUsageMock } = vi.hoisted((
   getSessionsSettledUsageMock: vi.fn(),
 }));
 
+const product = vi.hoisted(() => ({ rows: vi.fn(), history: vi.fn(), binding: vi.fn() }));
+vi.mock("@/lib/db", () => ({
+  db: { select: () => ({ from: () => ({ where: () => ({ limit: product.rows }) }) }) },
+}));
+vi.mock("../runtime-sessions", () => ({
+  mysqlRuntimeSessions: { findByProductSessionId: product.binding },
+}));
+vi.mock("@/lib/storage/agent-history", () => ({
+  getAgentHistoryStore: () => ({ getSession: product.history }),
+}));
+
 vi.mock("@/lib/billing/ledger", () => ({
   ensurePeriodFreeGrant: vi.fn(),
   getSessionSettledUsage: getSessionSettledUsageMock,
@@ -38,6 +49,25 @@ const AUTH: AuthContext = {
 describe("billingUsagePlugin /api/billing/session-usage", () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("combines owned live and archived ids and denies unowned products before reading COS", async () => {
+    product.rows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ workspaceId: "ws" }]);
+    product.history.mockResolvedValue({ opencode: { messages: [
+      { opencodeSessionId: "old" }, { opencodeSessionId: "old" }, { opencodeSessionId: "new" },
+    ] } });
+    product.binding.mockResolvedValue({ workspaceId: "ws", ownerUserId: "u-1", opencodeSessionIds: ["new"] });
+    getSessionsSettledUsageMock.mockResolvedValue({ bySession: { old: [], new: [] } });
+    const app = Fastify();
+    await app.register(billingUsagePlugin, { authenticate: async () => AUTH });
+    const url = "/api/billing/session-usage?productSessionId=product-1";
+    expect((await app.inject({ url })).statusCode).toBe(403);
+    expect(product.history).not.toHaveBeenCalled();
+    expect(getSessionsSettledUsageMock).not.toHaveBeenCalled();
+    expect((await app.inject({ url })).statusCode).toBe(200);
+    expect(product.history).toHaveBeenCalledWith("u-1", "ws", "product-1");
+    expect(getSessionsSettledUsageMock).toHaveBeenCalledWith("u-1", ["new", "old"]);
+    await app.close();
   });
 
   it("queries multiple OpenCode sessions via ?sessions= and returns bySession map", async () => {

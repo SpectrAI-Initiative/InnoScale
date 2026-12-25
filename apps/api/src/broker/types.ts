@@ -29,12 +29,14 @@ export type SandboxStatus =
   | "creating"
   | "bound"
   | "busy"
+  | "pausing"
+  | "releasing"
   | "paused"
   | "terminated"
   | "failed";
 
 export const ACTIVE_STATUSES: readonly SandboxStatus[] = ["creating", "bound", "busy"];
-export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused"];
+export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused", "pausing", "releasing"];
 
 export type ReleaseReason =
   | "user"

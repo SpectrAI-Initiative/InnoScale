@@ -82,17 +82,36 @@ describeMysql("MysqlSandboxStore (MySQL)", () => {
   });
 
   it("holds the per-user cap across two app instances racing on the same database", async () => {
-    const a = newBroker();
-    const b = newBroker();
-    a.provider.createDelayMs = 30;
-    b.provider.createDelayMs = 30;
-
-    const results = await Promise.allSettled([
-      a.broker.ensure(req("race-user", "r1")),
-      b.broker.ensure(req("race-user", "r2")),
-      a.broker.ensure(req("race-user", "r3")),
-      b.broker.ensure(req("race-user", "r4")),
-    ]);
+    // A bound host is eligible for automatic yield. Keep both accepted
+    // creates in flight until all contenders have attempted allocation,
+    // even when the database takes longer than a fixed delay.
+    const cloud = new FakeSandboxProvider();
+    const a = newBroker(cloud);
+    const b = newBroker(cloud);
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const create = cloud.create.bind(cloud);
+    let decisions = 0;
+    cloud.create = async (input, signal) => {
+      decisions++;
+      await gate;
+      return create(input, signal);
+    };
+    const pending = Promise.allSettled([a, b, a, b].map(async ({ broker }, i) => {
+      try {
+        return await broker.ensure(req("race-user", "r" + (i + 1)));
+      } catch (error) {
+        decisions++;
+        throw error;
+      }
+    }));
+    try {
+      await vi.waitFor(() => expect(decisions).toBe(4), { timeout: 5000 });
+      expect(await a.store.countByStatus(["creating"], "race-user")).toBe(2);
+    } finally {
+      unblock();
+    }
+    const results = await pending;
 
     const ok = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");

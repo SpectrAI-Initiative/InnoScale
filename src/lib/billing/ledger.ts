@@ -146,7 +146,7 @@ export async function getSessionsSettledUsage(userId: string, opencodeSessionIds
   turns: Array<{ tokens: number; credits: number; at: string; sessionId: string }>;
   bySession: Record<string, Array<{ tokens: number; credits: number; at: string }>>;
 }> {
-  const uniqueIds = [...new Set(opencodeSessionIds.map((id) => id.trim()).filter(Boolean))].slice(0, 50);
+  const uniqueIds = [...new Set(opencodeSessionIds.map((id) => id.trim()).filter(Boolean))];
   if (uniqueIds.length === 0) return { tokens: 0, credits: 0, turns: [], bySession: {} };
   const reasons = uniqueIds.map((id) => `opencode:${id}`);
   // Newest first; each row is one gateway-settled turn with its own delta.

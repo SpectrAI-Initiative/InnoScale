@@ -393,6 +393,13 @@ export class SandboxBroker {
     return this.resume(decision.record);
   }
 
+  private assertStable(record: SandboxRecord) {
+    if (record.status === "pausing" || record.status === "releasing" ||
+        record.statusDetail === "pausing" || record.statusDetail === "releasing") {
+      throw new SandboxError("Sandbox shutdown is in progress", "sandbox_busy", 409);
+    }
+  }
+
   private async ensureOnce(input: EnsureInput, allowRetry: boolean, yieldAttempts = 0): Promise<EnsureResult> {
     const tier = resolveTier(input.tier ?? this.config.defaultTier);
     const env = assertRuntimeEnvAllowed(input.runtimeEnv);
@@ -401,6 +408,7 @@ export class SandboxBroker {
       const live = await this.store.findLiveBySession(input.sessionId);
       if (live && live.userId !== input.userId) throw new SandboxOwnershipError();
 
+      if (live) this.assertStable(live);
       if (live && (live.status === "bound" || live.status === "busy")) {
         return { kind: "reuse" as const, record: live };
       }
@@ -1134,14 +1142,23 @@ export class SandboxBroker {
 
     const markReleasing = async () => {
       if (markedReleasing) return;
-      markedReleasing = true;
-      this.stopping.set(record.id, "terminated");
-      await this.store.withGlobalLock("slot_alloc", async () => {
-        await this.store.updateIfStatus(record.id, LIVE_STATUSES, {
+      // Checkpointing may take seconds. Claim the current row before touching the
+      // provider, including when a different API replica completed creation.
+      record = await this.store.withGlobalLock("slot_alloc", async () => {
+        const latest = await this.store.get(record.id);
+        if (!latest || !LIVE_STATUSES.includes(latest.status)) throw new SandboxNotFoundError();
+        this.assertStable(latest);
+        if (input.reason === "quota_yield" && latest.status !== "bound") throw new QuotaYieldAbortedError();
+        const claimed = await this.store.updateIfStatus(record.id, [latest.status], {
+          status: "releasing",
           statusDetail: "releasing",
           updatedAt: this.now().toISOString(),
         });
+        if (!claimed) throw new SandboxError("Sandbox state changed", "sandbox_busy", 409);
+        return latest;
       });
+      markedReleasing = true;
+      this.stopping.set(record.id, "terminated");
       this.notifyStateChange(record.userId, "releasing");
     };
 
@@ -1164,7 +1181,7 @@ export class SandboxBroker {
       if (record.status === "creating") {
         this.creatingControllers.get(record.id)?.abort();
         nowIso = this.now().toISOString();
-        const terminatedCreate = await this.store.updateIfStatus(record.id, ["creating"], {
+        const terminatedCreate = await this.store.updateIfStatus(record.id, ["releasing"], {
           status: "terminated",
           statusDetail: null,
           releasedAt: nowIso,
@@ -1197,16 +1214,12 @@ export class SandboxBroker {
             reason: input.reason,
             error: message.slice(0, 500),
           });
-          await this.store
-            .updateIfStatus(record.id, LIVE_STATUSES, { statusDetail: null, updatedAt: this.now().toISOString() })
-            .catch(() => undefined);
-          this.notifyStateChange(record.userId, "release_failed");
           throw new SandboxProviderError(`Could not release the sandbox: ${message}`, error);
         }
       }
 
       nowIso = this.now().toISOString();
-      await this.store.updateIfStatus(record.id, LIVE_STATUSES, {
+      await this.store.updateIfStatus(record.id, ["releasing"], {
         status: "terminated",
         statusDetail: null,
         releasedAt: nowIso,
@@ -1216,9 +1229,9 @@ export class SandboxBroker {
         updatedAt: nowIso,
       });
     } catch (error) {
-      if (markedReleasing && !(error instanceof SandboxProviderError)) {
+      if (markedReleasing) {
         await this.store
-          .updateIfStatus(record.id, LIVE_STATUSES, { statusDetail: null, updatedAt: this.now().toISOString() })
+          .updateIfStatus(record.id, ["releasing"], { status: record.status, statusDetail: record.statusDetail, updatedAt: this.now().toISOString() })
           .catch(() => undefined);
         this.notifyStateChange(record.userId, "release_failed");
       }
@@ -1303,6 +1316,7 @@ export class SandboxBroker {
       if (!LIVE_STATUSES.includes(latest.status)) {
         throw new SandboxNotFoundError("Sandbox was already released");
       }
+      this.assertStable(latest);
       if ((input.reason === "quota_yield" || input.reason === "user") && latest.status !== "bound") {
         if (input.reason === "quota_yield") throw new QuotaYieldAbortedError();
         throw new SandboxError("The host is running a turn. Stop it or release the host.", "sandbox_busy", 409);
@@ -1310,11 +1324,13 @@ export class SandboxBroker {
       if (!allowedForPause.includes(latest.status)) {
         return { kind: "skip" as const, record: latest };
       }
-      this.stopping.set(record.id, "paused");
-      await this.store.updateIfStatus(record.id, allowedForPause, {
+      const claimed = await this.store.updateIfStatus(record.id, [latest.status], {
+        status: "pausing",
         statusDetail: "pausing",
         updatedAt: this.now().toISOString(),
       });
+      if (!claimed) throw new SandboxError("Sandbox state changed", "sandbox_busy", 409);
+      this.stopping.set(record.id, "paused");
       return { kind: "proceed" as const, record: latest };
     });
 
@@ -1330,7 +1346,7 @@ export class SandboxBroker {
     try {
       await this.provider.pause(gate.record.providerRef ?? record.providerRef);
       nowIso = this.now().toISOString();
-      await this.store.updateIfStatus(record.id, allowedForPause, {
+      await this.store.updateIfStatus(record.id, ["pausing"], {
         status: "paused",
         statusDetail: null,
         endpoint: null,
@@ -1340,7 +1356,7 @@ export class SandboxBroker {
       });
     } catch (error) {
       await this.store
-        .updateIfStatus(record.id, allowedForPause, { statusDetail: null, updatedAt: this.now().toISOString() })
+        .updateIfStatus(record.id, ["pausing"], { status: gate.record.status, statusDetail: gate.record.statusDetail, updatedAt: this.now().toISOString() })
         .catch(() => undefined);
       this.notifyStateChange(record.userId, "pause_failed");
       throw error;
@@ -1509,7 +1525,8 @@ export class SandboxBroker {
     return record;
   }
 
-  private async findForRelease(input: ReleaseInput): Promise<SandboxRecord> {    let record: SandboxRecord | null = null;
+  private async findForRelease(input: ReleaseInput): Promise<SandboxRecord> {
+    let record: SandboxRecord | null = null;
     if (input.sandboxId) record = await this.store.get(input.sandboxId);
     else if (input.sessionId) record = await this.store.findLiveBySession(input.sessionId);
     else throw new SandboxError("sessionId or sandboxId is required", "sandbox_bad_request", 400);
@@ -1517,6 +1534,7 @@ export class SandboxBroker {
     // Do not reveal other users' sandboxes.
     if (!record || (input.userId && record.userId !== input.userId)) throw new SandboxNotFoundError();
     if (!LIVE_STATUSES.includes(record.status)) throw new SandboxNotFoundError("Sandbox is already released");
+    this.assertStable(record);
     if (record.status === "creating" && !input.force && input.reason !== "session_closed") {
       throw new SandboxError("The sandbox is still starting; try again shortly", "sandbox_starting", 409);
     }
@@ -1666,6 +1684,12 @@ export class SandboxBroker {
       }
 
       for (const record of records) {
+        if (record.status === "pausing" || record.status === "releasing") {
+          // Give slow checkpoints time to finish. Recover abandoned claims after
+          // a control-plane crash, without making an uncertain runtime reusable.
+          if (nowMs - Date.parse(record.updatedAt) > 600_000) await this.markFailed(record, "shutdown timed out");
+          continue;
+        }
         if (record.status === "creating" || !record.providerRef) continue;
         if (!liveRefs.has(record.providerRef)) {
           await this.markFailed(record, "instance disappeared");
@@ -1813,7 +1837,7 @@ export class SandboxBroker {
 
   private async markFailed(record: SandboxRecord, why: string): Promise<void> {
     const nowIso = this.now().toISOString();
-    const updated = await this.store.updateIfStatus(record.id, LIVE_STATUSES, {
+    const updated = await this.store.updateIfStatus(record.id, [record.status], {
       status: "failed",
       statusDetail: why,
       releasedAt: nowIso,

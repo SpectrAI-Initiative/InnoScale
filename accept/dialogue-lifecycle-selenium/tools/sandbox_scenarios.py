@@ -631,6 +631,25 @@ def stop_and_resume(d, early):
 def t12(d):
     workspace(d, "T12")
     name = rename(d, "T12-Billing")
+    # Use one browser clock for Enter, chat readiness, and visible model text.
+    d.execute_script("""
+      window.coldTiming = {};
+      document.addEventListener('keydown', function sent(e) {
+        if (e.key !== 'Enter') return;
+        document.removeEventListener('keydown', sent, true);
+        const m = window.coldTiming;
+        const start = performance.now();
+        const obs = new MutationObserver(() => {
+          if (document.querySelector('[data-testid=opencode-chat]'))
+            m.chat_ms ??= Math.round(performance.now()-start);
+          if (document.querySelector('.oc-chat-row-assistant .oc-chat-prose')?.innerText.trim()) {
+            m.text_ms = Math.round(performance.now()-start);
+            obs.disconnect();
+          }
+        });
+        obs.observe(document.body, {subtree:true,childList:true,characterData:true,attributes:true});
+      },true);
+    """)
 
     def usage(n):
         def read():
@@ -645,6 +664,18 @@ def t12(d):
     )
     finish(d, "基线")
     first = usage(1)
+    click(d, CAP)
+    sid = wait(d, lambda: visible(d, "[data-testid^=host-row-]", name), name).get_attribute("data-testid")[9:]
+    assert re.fullmatch(r"[\w-]+", sid)
+    el(d, "body").send_keys(Keys.ESCAPE)
+    timing = d.execute_script("return window.coldTiming")
+    match = containers("--filter", f"label=innoscale.sandbox.session={sid}")
+    if len(match) == 1:
+        meta = json.loads(docker("inspect", "--format",
+            '{"created":"{{.Created}}","started":"{{.State.StartedAt}}"}', match[0]))
+        timing["container_ms"] = round((datetime.fromisoformat(meta["started"]) -
+                                        datetime.fromisoformat(meta["created"])).total_seconds() * 1000)
+    record(cold_timing=timing)
     send(d, "把首轮数值加6，只回复代号和结果，不用工具。")
     finish(d, "松石483", 2)
     assert "23" in replies(d)[1]["text"]
@@ -688,6 +719,13 @@ def t12(d):
                     return payload
 
     data = wait(d, settled, "three ledger rows from billing polling", 20)
+    product = d.execute_async_script("""
+      const [id, done] = arguments;
+      fetch('/api/billing/session-usage?productSessionId='+encodeURIComponent(id))
+        .then(r => r.json()).then(done, () => done(null));
+    """, sid)
+    assert product and product.get("bySession") == data["bySession"], product
+    record(product_ledger_rows=len(product["turns"]))
     groups = sorted(data["bySession"].values(), key=len, reverse=True)
     assert list(map(len, groups)) == [2, 1]
     turns = [*reversed(groups[0]), *groups[1]]
@@ -902,7 +940,6 @@ def capacity(n, *, build=False):
         "docker-compose.yml",
         "docker-compose.local.yml",
         "docker-compose.gateway.local.yml",
-        "docker-compose.parallel.local.yml",
         str(Path(__file__).with_suffix(".yml")),
     ):
         compose.extend(["-f", file])
@@ -937,6 +974,15 @@ def run(test):
         capacity(20)
 
 
+def check_fixture():
+    local = (ROOT / ".env.docker.local").read_text(encoding="utf-8-sig", errors="replace")
+    if not re.search(r"(?m)^DATABASE_URL=mysql://[^\n]+@mysql:3306/innoscale$", local):
+        raise RuntimeError("Expected the local mock MySQL service")
+    if not re.search(r"(?m)^COS_BUCKET=innoscale-agent-history-daily-", local):
+        raise RuntimeError("Expected the daily history bucket")
+    (OUT / "workspace").mkdir(parents=True, exist_ok=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -950,12 +996,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError("Assertions must be enabled")
-    local = (ROOT / ".env.docker.local").read_text(encoding="utf-8-sig", errors="replace")
-    if not re.search(r"(?m)^DATABASE_URL=mysql://[^\n]+@mysql:3306/innoscale$", local):
-        raise RuntimeError("Expected the local mock MySQL service")
-    if not re.search(r"(?m)^COS_BUCKET=innoscale-agent-history-daily-", local):
-        raise RuntimeError("Expected the daily history bucket")
-    (OUT / "workspace").mkdir(parents=True, exist_ok=True)
+    check_fixture()
     if args.build:
         capacity(20, build=True)
     results = [run(t) for t in args.tests]

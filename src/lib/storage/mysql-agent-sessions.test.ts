@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { UIMessage } from "ai";
 import { createAgentHistoryStore, type CosOps } from "./agent-history";
 import { CosPreconditionError } from "./cos-client";

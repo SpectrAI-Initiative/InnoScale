@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeConfig } from "@/api/runtime-config";
@@ -30,17 +30,15 @@ describe("HostCapsule", () => {
     const pending = new Promise<HostOverview>((done) => { resolve = done; });
     const fetchOverview = vi.fn(() => pending);
     const advance = vi.spyOn(launches, "advanceQueuedLaunches");
-    let refresh!: ReturnType<typeof useHostOverview>["refresh"];
-    function CaptureRefresh() {
-      refresh = useHostOverview().refresh;
-      return null;
-    }
     try {
-      const view = render(
-        <HostOverviewProvider fetchOverview={fetchOverview} poll={false}>
-          <CaptureRefresh />
-        </HostOverviewProvider>,
-      );
+      const view = renderHook(() => useHostOverview().refresh, {
+        wrapper: ({ children }) => (
+          <HostOverviewProvider fetchOverview={fetchOverview} poll={false}>
+            {children}
+          </HostOverviewProvider>
+        ),
+      });
+      const refresh = view.result.current;
       expect(fetchOverview).toHaveBeenCalledTimes(1);
       view.unmount();
       resolve({ limit: 2, activeCount: 0, hosts: [] });

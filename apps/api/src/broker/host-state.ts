@@ -1,8 +1,8 @@
 import { ACTIVE_STATUSES, type SandboxRecord, type SandboxStatus } from "./types";
 
 /**
- * What a user sees for a session's sandbox ("主机"). The Broker keeps six
- * machine states plus DB-backed transitional `statusDetail` markers (`pausing`
+ * What a user sees for a session's sandbox ("主机"). The Broker persists
+ * transitional states in MySQL and accepts older statusDetail markers (`pausing`
  * / `releasing`) so the UI never displays stale slot-holding dots while a host
  * is shutting down or yielding:
  *
@@ -27,6 +27,9 @@ export function hostStateOf(
     if (statusDetail === "releasing") return "releasing";
   }
   switch (status) {
+    case "pausing":
+    case "releasing":
+      return status;
     case "creating":
       return "starting";
     case "busy":

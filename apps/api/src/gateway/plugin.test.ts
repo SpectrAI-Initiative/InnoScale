@@ -375,6 +375,23 @@ describe("gateway", () => {
       expect(cached.statusCode).toBe(304);
     });
 
+    it("signals a cold read only to an opted-in reader after the broker confirms host loss", async () => {
+      let stopped = false;
+      memory.deps.runtimeFor = async () => {
+        if (stopped) throw new SandboxStoppedError();
+        return { ...memory.deps.runtime, baseUrl: "http://127.0.0.1:1" };
+      };
+      memory.deps.onRuntimeUnreachable = async () => { stopped = true; };
+      const path = "/api/session/ses_live/message";
+      const headers = { "x-innoscale-history-fallback": "l1" };
+      const lost = await via("GET", path, { headers });
+      expect(lost.statusCode).toBe(204);
+      expect(lost.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect((await via("GET", path)).statusCode).toBe(410);
+      expect((await via("GET", "/api/session/ses_other/message", { headers })).statusCode).toBe(410);
+      expect((await via("GET", path, { headers, as: bob })).statusCode).toBe(404);
+    });
+
     it("answers 502 when the runtime cannot be reached", async () => {
       memory.deps.runtime.baseUrl = "http://127.0.0.1:1";
 

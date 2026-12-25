@@ -1,3 +1,4 @@
+import { applySettledCreditsBySession } from "./settled-credits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { CsvUpload } from "./csv-upload";
@@ -96,7 +97,7 @@ interface ChatAttachment {
   uri: string;
 }
 
-interface ChatMessage {
+export interface ChatMessage {
   id: string;
   role: Role;
   blocks: ChatBlock[];
@@ -1586,59 +1587,6 @@ function parseSettledUsageBySession(
   return result;
 }
 
-/**
- * Overlay authoritative, ledger-settled credits onto completed non-interrupted
- * assistant replies, strictly scoped by `opencodeSessionId` and aligned in
- * chronological order (oldest-to-oldest) inside each OpenCode session.
- *
- * This guarantees that rebuilding a sandbox (which creates a fresh
- * `opencodeSessionId`) can never overwrite historical turns from an earlier
- * sandbox, and an unsettled newest turn keeps its local estimate until its
- * own ledger row arrives.
- */
-export function applySettledCreditsBySession(
-  viewMessages: ChatMessage[],
-  settledBySession: Record<string, number[]>,
-  fallbackSessionId?: string,
-): ChatMessage[] {
-  if (Object.keys(settledBySession).length === 0) return viewMessages;
-  const knownSessionIds = new Set(
-    viewMessages.map((m) => m.opencodeSessionId).filter((sid): sid is string => Boolean(sid)),
-  );
-  const canUseFallback =
-    Boolean(fallbackSessionId)
-    && (knownSessionIds.size === 0 || (knownSessionIds.size === 1 && knownSessionIds.has(fallbackSessionId!)));
-
-  const groups = new Map<string, number[]>();
-  viewMessages.forEach((message, index) => {
-    if (message.role !== "assistant" || message.interrupted || !message.usage) return;
-    const sid = message.opencodeSessionId || (canUseFallback ? fallbackSessionId : undefined);
-    if (!sid) return;
-    let bucket = groups.get(sid);
-    if (!bucket) {
-      bucket = [];
-      groups.set(sid, bucket);
-    }
-    bucket.push(index);
-  });
-  if (groups.size === 0) return viewMessages;
-
-  let next: ChatMessage[] | null = null;
-  for (const [sid, indexes] of groups.entries()) {
-    const newestFirst = settledBySession[sid];
-    if (!newestFirst || newestFirst.length === 0) continue;
-    const chronological = [...newestFirst].reverse();
-    for (let i = 0; i < indexes.length && i < chronological.length; i += 1) {
-      const idx = indexes[i];
-      const msg = (next ?? viewMessages)[idx];
-      if (!msg.usage || msg.usage.credits === chronological[i]) continue;
-      if (!next) next = [...viewMessages];
-      next[idx] = { ...msg, usage: { ...msg.usage, credits: chronological[i] } };
-    }
-  }
-  return next ?? viewMessages;
-}
-
 function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   if (!ocSessionId) return [];
   const booted = getBootedPrompt(ocSessionId);
@@ -1654,6 +1602,7 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
 
 export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
   const hosts = useHostOverview();
+  const refreshHosts = hosts.refresh;
   const scope = storageScope ?? "anonymous";
   const hostRunning = hosts.stateOf(productSessionId) === "running";
   const [contextNoticeDismissed, setContextNoticeDismissed] = useState(false);
@@ -1841,9 +1790,19 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     );
     try {
       const response = await fetch(url, {
-        headers: { Accept: "application/json", "x-innoscale-session": productSessionId },
+        headers: {
+          Accept: "application/json",
+          "x-innoscale-session": productSessionId,
+          "x-innoscale-history-fallback": "l1",
+        },
         credentials: "same-origin",
       });
+      if (response.status === 204 && response.headers.get("x-innoscale-history-fallback") === "l1") {
+        // The host exited during the read. Preserve the rendered transcript
+        // until the host overview switches this session to ColdHistoryView.
+        if (token === loadGen.current) void refreshHosts();
+        return;
+      }
       let list: ChatMessage[] = [];
       if (response.ok) {
         const payload: unknown = await response.json();
@@ -1961,7 +1920,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       }
       setLoaded(true);
     }
-  }, [sessionId, productSessionId, seedFromCos, noteTurnActivity]);
+  }, [sessionId, productSessionId, seedFromCos, noteTurnActivity, refreshHosts]);
 
   useEffect(() => {
     // serverUrl is the Gateway's same-origin path (`/api/opencode`). Keep it
