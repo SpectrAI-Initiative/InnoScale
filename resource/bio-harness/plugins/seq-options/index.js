@@ -58,14 +58,17 @@ const BLIND = "（本题的选择要求暂不显示：请先逐项判断每个�
 
 const OPTION_START = /(^|\n)[ \t]*["“']?(?:选项\s*)?[(（]?([A-J])[)）]?[ \t]*[\.．、，,:：。)）]/g
 // Stricter delimiter for natural-layout conversation prompts (no `[Options]:` header):
-// excludes `A:` / `A,` / `A。` which collide with figure legends, reagent/dataset lists, and prose.
-const NATURAL_OPTION_START = /(^|\n)[ \t]*["“']?(?:选项\s*)?(?:([A-J])(?:\.[ \t]+|\)[ \t]+|[．、）][ \t]*)|\(([A-J])\)[ \t]+|（([A-J])）[ \t]*)/g
+// excludes `A:` / `A,` / `A。` which collide with figure legends, reagent/dataset lists, and prose,
+// while supporting CN no-space `A.处理组` and markdown bold `**A.** ` / bullet `- A. `.
+const NATURAL_OPTION_START = /(^|\n)[ \t]*(?:[-*][ \t]+)?["“']?(?:\*\*)?(?:选项\s*)?(?:([A-J])(?:\.(?:\*\*[ \t]*|[ \t]+|(?=[\u4e00-\u9fff]))|\)(?:\*\*[ \t]*|[ \t]+)|[．、）](?:\*\*[ \t]*|[ \t]*))|\(([A-J])\)(?:\*\*[ \t]*|[ \t]+)|（([A-J])）(?:\*\*[ \t]*|[ \t]*))/g
 const INLINE_OPTION_START = /(^|[。！？!?;；\n\s])["“']?([A-J])\.\s+/g
 const NATURAL_MCQ_CUE =
-  /(?:以下|下列|上述)[^。！？!?\n]{0,28}?(?:正确|错误|不正确|不恰当|不符合|符合|成立|不成立|合理|不合理|有误|准确|不准确)[^。！？!?\n]{0,12}?的(?:是|有)|(?:哪(?:一?项|些|几个|个)|选出|请选择|判断(?:以下|下列|上述)|单选|多选|不定项)|\b(?:which\s+(?:of\s+the\s+following|these|statement|statements|option|options|conclusion|conclusions|one|ones)|select\s+(?:all|the\s+(?:correct|incorrect|true|false|valid|right|ones?))|choose\s+(?:all|the\s+(?:correct|incorrect|true|false|valid|right|ones?)))\b/i
+  /(?:以下|下列|上述)[^。！？!?\n]{0,28}?(?:正确|错误|不正确|不恰当|不符合|符合|成立|不成立|合理|不合理|有误|准确|不准确)[^。！？!?\n]{0,12}?的(?:是|有)|(?:哪(?:一?项|些|几个|个)|选出|请选择|选择(?:以下|下列|上述)|判断(?:以下|下列|上述)|单选|多选|不定项)|\b(?:which\s+(?:of\s+the\s+following|these|statement|statements|option|options|conclusion|conclusions|one|ones)|(?:select|choose|identify|mark)\s+(?:all|the\s+(?:correct|incorrect|true|false|valid|right|ones?)))\b/i
 const NON_MCQ_TASK_CUE =
-  /(?:修改建议|改进方案|润色|改写|重写|补(?:写)?单测|单元测试|代码实现|重构|简述|阐述|说明理由|解释原因|说明原因|分子机制|如何设计|实验设计|核查[^\n。！？!?]{0,24}?是否[^\n。！？!?]{0,16}?并|检查[^\n。！？!?]{0,24}?并给出|\b(?:rewrite|polish|edit\s+accordingly|refactor|implement|write\s+(?:unit\s+)?tests?|suggest\s+improvements?|explain\s+(?:why|how|the\s+mechanism)|describe\s+how|propose\s+an?\s+experiment)\b)/i
+  /(?:修改建议|改进方案|润色|改写|重写|翻译|译成|译为|校对|勘误|指出并修改|教学解析|命题陷阱|出题|改编|补(?:写)?单测|单元测试|代码实现|重构|简述|阐述|说明理由|解释原因|说明原因|分子机制|如何设计|实验设计|核查[^\n。！？!?]{0,24}?是否[^\n。！？!?]{0,16}?并|检查[^\n。！？!?]{0,24}?并给出|\b(?:rewrite|polish|translate|proofread|edit\s+accordingly|fix\s+(?:any\s+)?(?:factual\s+)?errors?|teaching\s+explanation|distractor|refactor|implement|write\s+(?:unit\s+)?tests?|suggest\s+improvements?|explain\s+(?:why|how|the\s+mechanism)|describe\s+how|propose\s+an?\s+experiment)\b)/i
 const SUBAGENT_SYS_RE = /\b(?:subagent\s+spawned\s+by\s+another\s+session|independent\s+scientific\s+reviewer\s+and\s+falsifier)\b/i
+const SYNTHETIC_USER_RE = /^\s*(?:\[(?:budget|harness|seq-options)\]|<conversation-checkpoint\b)/i
+const BUDGET_FINALIZE_OR_LOCK_RE = /\[budget\][^\n]*(?:FINALIZE|HARD LOCK|Tools are now removed|Output ONLY the final answer|No new tool calls|Stop calling tools|budget exhausted|Stop tool calls)/i
 
 const VERDICT_LINE = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}[ \t]*[:：][ \t]*(?:`|\*\*){0,2}(true|false|正确|错误|不正确|对|错|[tf](?![a-z]))(?:`|\*\*){0,2}(?:[ \t]*[|｜:：,，\-–—(（][ \t]*|[ \t]+|$)(.*)$/i
 const VERDICT_ATTEMPT = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}(?:[ \t]*[:：\-–—|｜]|[ \t]+(?:true|false|正确|错误|不正确|对|错|yes|no|supported|unsupported|valid|invalid|correct|incorrect|uncertain|maybe)\b)/i
@@ -81,7 +84,7 @@ const ASK = new RegExp(
   `|\\b(?:which\\s+of\\s+(?:the\\s+following|these)|select\\s+(?:all|the\\s+ones?)\\s+that)\\b[^。！？!?；;\\n]{0,80}?\\b${EN_PRED}\\b`,
   "i"
 )
-const SUPERLATIVE = /(?:最(?:为)?(?:正确|合理|准确|符合|恰当|贴切|可能|接近)|\b(?:most|best|least)\b)/i
+const SUPERLATIVE = /(?:最(?:为)?(?:不)?(?:正确|合理|准确|符合|恰当|贴切|可能|接近)|\b(?:most|best|least)\b)/i
 const QUESTION_CUE = /[？?]|请问|判断|选择|选出|回答|排序|哪|什么|\b(?:which|what|select|choose)\b/i
 const OPEN_ENDED_CUE = /(?:简述|阐述|说明理由|解释原因|说明原因|如何设计|请分析|论述理由|简答|\b(?:explain\s+why|describe\s+how|briefly\s+explain|justify\s+your|discuss\s+why|summarize\s+how|propose\s+an?\s+experiment)\b)/i
 const CHOICE_CUE = /(?:哪|选|以下|下列|项|选项|\b(?:which|select|choose|following|option|options)\b)/i
@@ -96,38 +99,83 @@ export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
 
 const TAIL_INSTRUCTION_RE = /\r?\n\s*\r?\n(?=\s*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|请先给出|请给出|请严格|严格按照|注意[：:]|输出格式|返回格式|\{\s*"analysis"))/i
-// Blank-line paragraph break after the last option that does NOT start another option line.
-const BLANK_LINE_AFTER_OPT_RE = /\r?\n[ \t]*\r?\n(?=[ \t]*\S)(?![ \t]*["“']?(?:选项\s*)?[(（]?[A-J][)）]?[ \t]*[.．、)）])/
+const SINGLE_NL_TAIL_RE = /\r?\n(?=[ \t]*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|Note[：:]|Additional\s+context[：:]|附图在|请先分析|请给出|请用(?:中文|英文)作答|输出格式))/i
 
 function msgTextOf(m) {
   if (!m || typeof m !== "object") return ""
   if (typeof m.content === "string") return m.content
   if (!Array.isArray(m.content)) return ""
-  return m.content
-    .filter((p) => p && p.type === "text" && typeof p.text === "string")
-    .map((p) => p.text)
-    .join("\n")
+  const out = []
+  for (const p of m.content) {
+    if (!p) continue
+    if (typeof p === "string") { out.push(p); continue }
+    if (p.type === "text" && typeof p.text === "string") { out.push(p.text); continue }
+    if (p.type === "tool-result") {
+      const r = p.result
+      if (typeof r === "string") out.push(r)
+      else if (r && typeof r.value === "string") out.push(r.value)
+      else if (r && Array.isArray(r.value)) {
+        for (const sub of r.value) {
+          if (sub && typeof sub.text === "string") out.push(sub.text)
+        }
+      }
+    }
+  }
+  return out.join("\n")
 }
 
-export function findLastUserMessage(messages) {
-  if (!Array.isArray(messages)) return { idx: -1, text: "", userCount: 0 }
+function isRealUserMessage(m) {
+  if (!m || typeof m !== "object" || m.role !== "user") return false
+  const txt = msgTextOf(m)
+  if (!txt.trim()) return false
+  if (SYNTHETIC_USER_RE.test(txt)) return false
+  return true
+}
+
+export function findLastRealUserMessage(messages) {
+  if (!Array.isArray(messages)) return { idx: -1, text: "", key: null, userCount: 0 }
   let idx = -1
   let userCount = 0
   for (let i = 0; i < messages.length; i++) {
-    const m = messages[i]
-    if (m && typeof m === "object" && m.role === "user") {
+    if (isRealUserMessage(messages[i])) {
       idx = i
       userCount += 1
     }
   }
-  return { idx, text: idx >= 0 ? msgTextOf(messages[idx]) : "", userCount }
+  if (idx < 0) return { idx: -1, text: "", key: null, userCount: 0 }
+  const m = messages[idx]
+  const text = msgTextOf(m)
+  const key = (typeof m.id === "string" && m.id) ? `id:${m.id}` : `txt:${text}`
+  return { idx, text, key, userCount }
 }
 
-function isSubagentSystemPrompt(messages) {
+export const findLastUserMessage = findLastRealUserMessage
+
+function isSubagentSystemPrompt(ev) {
+  if (!ev || typeof ev !== "object") return false
+  // OpenCode 2.4.3 passes system prompts in top-level `ev.system` (string or array).
+  if (typeof ev.system === "string" && SUBAGENT_SYS_RE.test(ev.system)) return true
+  if (Array.isArray(ev.system)) {
+    for (const s of ev.system) {
+      const t = typeof s === "string" ? s : (s && typeof s.text === "string" ? s.text : "")
+      if (t && SUBAGENT_SYS_RE.test(t)) return true
+    }
+  }
+  if (Array.isArray(ev.messages)) {
+    for (const m of ev.messages) {
+      if (!m || m.role !== "system") continue
+      if (SUBAGENT_SYS_RE.test(msgTextOf(m))) return true
+    }
+  }
+  return false
+}
+
+function hasBudgetFinalizeOrLock(messages) {
   if (!Array.isArray(messages)) return false
-  for (const m of messages) {
-    if (!m || m.role !== "system") continue
-    if (SUBAGENT_SYS_RE.test(msgTextOf(m))) return true
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (!m || (m.role !== "user" && m.role !== "tool")) continue
+    if (BUDGET_FINALIZE_OR_LOCK_RE.test(msgTextOf(m))) return true
   }
   return false
 }
@@ -202,74 +250,94 @@ export function countUndeclared(text) {
 
 /**
  * Find where an options block ends after the start of its final option line,
- * stopping cleanly before any trailing blank-line paragraph (user notes, file paths,
- * formatting instructions) so those notes are never swallowed into the last option.
+ * stopping cleanly before any trailing paragraph (user notes, file paths,
+ * formatting instructions) while preserving indented sub-bullets inside the last option
+ * and rejecting stray repeated `A.` paragraphs after the last option.
  */
-function findOptionTailEnd(text, lastOptStart) {
+function findOptionTailEnd(text, lastOptStart, lastOptLetter = "D") {
   const afterLast = text.slice(lastOptStart)
-  const mTail = TAIL_INSTRUCTION_RE.exec(afterLast)
-  const mBlank = BLANK_LINE_AFTER_OPT_RE.exec(afterLast)
   let cut = text.length
+  const mTail = TAIL_INSTRUCTION_RE.exec(afterLast)
   if (mTail) cut = Math.min(cut, lastOptStart + mTail.index)
-  if (mBlank) cut = Math.min(cut, lastOptStart + mBlank.index)
+  const mSingle = SINGLE_NL_TAIL_RE.exec(afterLast)
+  if (mSingle) cut = Math.min(cut, lastOptStart + mSingle.index)
+  const nextLetter = String.fromCharCode(lastOptLetter.charCodeAt(0) + 1)
+  const nextOptRe = new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?["“']?(?:\\*\\*)?(?:选项\\s*)?[(（]?${nextLetter}[)）]?[ \\t]*[.．、)）]`)
+  const indentedSubRe = /^[ \t]{2,}[-*•\d]/
+  const blankRe = /\r?\n[ \t]*\r?\n/g
+  let bm
+  while ((bm = blankRe.exec(afterLast)) !== null) {
+    const rest = afterLast.slice(bm.index + bm[0].length)
+    if (!rest.trim()) break
+    if (indentedSubRe.test(rest)) continue
+    if (nextOptRe.test(rest)) continue
+    cut = Math.min(cut, lastOptStart + bm.index)
+    break
+  }
   return cut
 }
 
 /**
  * Parse a proposition MCQ directly from a user conversation message, supporting both
  * structured `[Options]:` prompts and natural newline-separated `A. / B. / C.` lists.
- * Returns null for non-MCQ, open-ended, editing/review, coding, sequence, or superlative prompts.
+ * Returns null for non-MCQ, open-ended, editing/review/translation, coding, sequence, or superlative prompts.
  */
 export function extractConversationMCQ(text) {
   if (typeof text !== "string" || !text.trim()) return null
 
   const start = text.indexOf(MARK_START)
   if (start >= 0) {
-    let end = text.indexOf(MARK_END, start)
-    if (end < 0) {
-      const bodyStart = start + MARK_START.length
-      const bodySlice = text.slice(bodyStart)
-      const optMarks = [...bodySlice.matchAll(OPTION_START)]
-      let lastOptPos = start
-      if (optMarks.length >= 2) {
-        // Follow contiguous A, B, C... run from the first A marker
-        let runEndMark = null
-        for (let i = 0; i < optMarks.length; i++) {
-          if (optMarks[i][2] !== "A") continue
-          let cur = optMarks[i]
-          let count = 1
-          for (let j = i + 1; j < optMarks.length; j++) {
-            const expected = String.fromCharCode(65 + count)
-            if (optMarks[j][2] === expected) { cur = optMarks[j]; count += 1 }
-            else break
+    const preOptions = text.slice(0, start)
+    if (!NON_MCQ_TASK_CUE.test(preOptions)) {
+      let end = text.indexOf(MARK_END, start)
+      if (end < 0) {
+        const bodyStart = start + MARK_START.length
+        const bodySlice = text.slice(bodyStart)
+        const optMarks = [...bodySlice.matchAll(OPTION_START)]
+        let lastOptPos = start
+        let lastOptLetter = "D"
+        if (optMarks.length >= 2) {
+          let runEndMark = null
+          for (let i = 0; i < optMarks.length; i++) {
+            if (optMarks[i][2] !== "A") continue
+            let cur = optMarks[i]
+            let count = 1
+            for (let j = i + 1; j < optMarks.length; j++) {
+              const expected = String.fromCharCode(65 + count)
+              if (optMarks[j][2] === expected) { cur = optMarks[j]; count += 1 }
+              else break
+            }
+            if (count >= 2) { runEndMark = cur; break }
           }
-          if (count >= 2) { runEndMark = cur; break }
+          if (runEndMark) {
+            lastOptPos = bodyStart + runEndMark.index + runEndMark[1].length
+            lastOptLetter = runEndMark[2]
+          }
         }
-        if (runEndMark) lastOptPos = bodyStart + runEndMark.index + runEndMark[1].length
+        end = findOptionTailEnd(text, lastOptPos, lastOptLetter)
       }
-      end = findOptionTailEnd(text, lastOptPos)
-    }
-    const block = text.slice(start, end)
-    const body = block.slice(MARK_START.length)
-    const parsed = parseOptions(body)
-    if (parsed && parsed.letters.length >= 2) {
-      const qi = text.lastIndexOf("[Question text]:", start)
-      const region = text.slice(qi >= 0 ? qi : 0, start).trimEnd()
-      const ask = extractAsk(region)
-      if (ask) {
-        const isMultiCue = MULTI_CUE.test(region)
-        const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
-        return {
-          layout: "structured",
-          region,
-          block,
-          blockStart: start,
-          blockEnd: end,
-          letters: parsed.letters,
-          options: parsed.options,
-          ask,
-          isMultiCue,
-          isSingleExplicit,
+      const block = text.slice(start, end)
+      const body = block.slice(MARK_START.length)
+      const parsed = parseOptions(body, false)
+      if (parsed && parsed.letters.length >= 2) {
+        const qi = text.lastIndexOf("[Question text]:", start)
+        const region = text.slice(qi >= 0 ? qi : 0, start).trimEnd()
+        const ask = extractAsk(region)
+        if (ask) {
+          const isMultiCue = MULTI_CUE.test(region)
+          const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
+          return {
+            layout: "structured",
+            region,
+            block,
+            blockStart: start,
+            blockEnd: end,
+            letters: parsed.letters,
+            options: parsed.options,
+            ask,
+            isMultiCue,
+            isSingleExplicit,
+          }
         }
       }
     }
@@ -296,9 +364,10 @@ export function extractConversationMCQ(text) {
   const blockStart = firstMark.index + firstMark[1].length
   const lastMark = bestRun[bestRun.length - 1]
   const lastOptStart = lastMark.index + lastMark[1].length
-  const blockEnd = findOptionTailEnd(text, lastOptStart)
+  const lastOptLetter = letterOf(lastMark)
+  const blockEnd = findOptionTailEnd(text, lastOptStart, lastOptLetter)
   const block = text.slice(blockStart, blockEnd)
-  const parsed = parseOptions(block)
+  const parsed = parseOptions(block, true)
   if (!parsed || parsed.letters.length < 3) return null
 
   const region = text.slice(0, blockStart).trimEnd()
@@ -491,13 +560,13 @@ export function extractAsk(region) {
   }
 }
 
-export function parseOptions(body) {
+export function parseOptions(body, naturalMode = false) {
   if (typeof body !== "string" || !body.trim()) return null
   const tryRegex = (re, inlineMode) => {
     const marks = [...body.matchAll(re)]
     if (!marks.length) return null
-    const letters = marks.map((m) => m[2])
-    const minLen = inlineMode ? 3 : 2
+    const letters = marks.map((m) => m[2] || m[3] || m[4])
+    const minLen = (inlineMode || naturalMode) ? 3 : 2
     if (inlineMode && marks[0].index > 40) return null
     const ok = letters.length >= minLen && letters.every((L, i) => L === String.fromCharCode(65 + i))
     if (!ok) return null
@@ -512,6 +581,7 @@ export function parseOptions(body) {
     })
     return { letters, options }
   }
+  if (naturalMode) return tryRegex(NATURAL_OPTION_START, false)
   return tryRegex(OPTION_START, false) || tryRegex(INLINE_OPTION_START, true)
 }
 
@@ -630,6 +700,7 @@ function createSequentialEngine({
   block,
   isSingleExplicit,
   hasOutputFormat = true,
+  initialCalls = 0,
   revealAllAt,
   minEvidence,
   paceMinSpent,
@@ -650,11 +721,11 @@ function createSequentialEngine({
   let shown = 1
   let allShown = false
   let persistedReveal = false
-  let needsActiveOptionReinject = false
+  let persistedActiveState = true
   let failed = false
-  let calls = 0
+  let calls = Math.max(0, Math.floor(Number(initialCalls) || 0))
   let why = ""
-  let sinceCall = 0
+  let sinceCall = calls
   let lastHintedRaw = ""
   const paced = {}
   let ctxAt = 0
@@ -856,8 +927,8 @@ function createSequentialEngine({
     get allShown() { return allShown },
     get persistedReveal() { return persistedReveal },
     set persistedReveal(v) { persistedReveal = v },
-    get needsActiveOptionReinject() { return needsActiveOptionReinject },
-    set needsActiveOptionReinject(v) { needsActiveOptionReinject = v },
+    get persistedActiveState() { return persistedActiveState },
+    set persistedActiveState(v) { persistedActiveState = v },
     get failed() { return failed },
     set failed(v) { failed = v },
     incCalls() { calls += 1; ctxAt = Date.now(); measured = false; return calls },
@@ -867,12 +938,12 @@ function createSequentialEngine({
     pressure,
     isSlowReveal,
     shouldPressureReveal,
-    forcePressureReveal() {
-      const slow = isSlowReveal() && pressure() < revealAllAt
-      shown = n; allShown = true; why = "pressure"
+    forcePressureReveal(reasonOverride = null) {
+      const slow = !reasonOverride && isSlowReveal() && pressure() < revealAllAt
+      shown = n; allShown = true; why = "pressure"; persistedActiveState = true
       if (onRevealAll) onRevealAll()
       archiveVerdictsForBlindIsolation()
-      log(`reveal-all (${slow ? "slow-latency" : "pressure"}, context fallback) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
+      log(`reveal-all (${reasonOverride || (slow ? "slow-latency" : "pressure")}, context fallback) at call ${calls} (estReqS=${getEstReqS().toFixed(1)}s, rem=${Math.round(remainingMs() / 1000)}s)`)
     },
     advance,
     parseHint,
@@ -998,7 +1069,10 @@ export default {
         const childSids = new Set()
         const parentOfChild = new Map()
         const multiSelectLoggedSids = new Set()
-        const convVerifyMaxCalls = Math.min(verifyReadyMaxCalls, 50)
+        // Align with non-sequential budget-guard: +1 margin for OpenCode's session.title call
+        // (subagent denied at call 51 -> cap at 49) and subagentMinRemS=600s.
+        const convVerifyMaxCalls = Math.min(verifyReadyMaxCalls, 49)
+        const convVerifyMinRemMs = Math.max(verifyReadyMinRemMs, 600_000)
 
         const sidOf = (ev) => (ev && typeof ev.sessionID === "string" && ev.sessionID) ? ev.sessionID : "__default__"
         const parentSidOf = (ev) => (ev && typeof (ev.parentID || ev.parentSessionID || ev.parent_session_id) === "string")
@@ -1006,6 +1080,32 @@ export default {
           : null
         const isVerifierEv = (ev) => Boolean(ev && ev.agent && String(ev.agent).toLowerCase() === "verifier")
         const isPrimaryAgentEv = (ev) => Boolean(ev && ev.agent && /^(?:bioresearch|bioeval)$/i.test(String(ev.agent)))
+        const safeReadVerdictRaw = () => { try { return readFileSync(verdictPath, "utf8") } catch { return "" } }
+        const makeSessionRec = (sid) => ({
+          active: false,
+          retired: false,
+          sid,
+          mcqMsgIdx: -1,
+          mcqMsgKey: null,
+          mcqMaskedKey: null,
+          mcqUserCount: 0,
+          lastScannedMsgKey: null,
+          sessionCalls: 0,
+          sessionStartMs: Date.now(),
+          engine: null,
+          mcq: null,
+          subagentInFlight: 0,
+          subagentStartedAt: 0,
+          verdictRawBefore: "",
+        })
+        const activeMcqCount = () => {
+          let k = 0
+          for (const r of sessions.values()) {
+            if (r.active && !r.retired && r.engine && !r.engine.allShown) k += 1
+          }
+          return k
+        }
+        const anySubagentActive = () => [...sessions.values()].some((r) => r.subagentInFlight > 0)
 
         const findInFlightParent = () => {
           let best = null
@@ -1038,7 +1138,7 @@ export default {
             return true
           }
           if (childSids.has(sid)) return true
-          if (Array.isArray(ev.messages) && isSubagentSystemPrompt(ev.messages)) {
+          if (isSubagentSystemPrompt(ev)) {
             if (sid !== "__default__") {
               childSids.add(sid)
               if (!parentOfChild.has(sid)) {
@@ -1073,14 +1173,17 @@ export default {
           }
           if (pSid) {
             const prec = sessions.get(pSid)
-            return (prec && prec.active && !prec.retired && prec.engine) ? prec.engine : null
+            if (prec && prec.engine) {
+              if (prec.active && !prec.retired) return prec.engine
+              // If parent already retired but archived verdicts still exist on disk, keep isolating its own child.
+              if (existsSync(verdictPath) || existsSync(hiddenVerdictPath)) return prec.engine
+            }
+            return null
           }
-          // Unknown parent fallback (e.g., async verifier after timeout with no parentID):
-          // only isolate when an un-retired active MCQ session exists AND verdict files exist on disk.
           if (!existsSync(verdictPath) && !existsSync(hiddenVerdictPath)) return null
           let fallbackEng = null
           for (const rec of sessions.values()) {
-            if (rec.active && !rec.retired && rec.engine) fallbackEng = rec.engine
+            if (rec.engine && (rec.active || !rec.retired)) fallbackEng = rec.engine
           }
           return fallbackEng
         }
@@ -1094,7 +1197,9 @@ export default {
           await ctx.session.hook("compaction", (ev) => {
             if (!ev || isNonPrimaryConv(ev, false)) return
             const rec = sessions.get(sidOf(ev))
-            if (!rec || !rec.active || !rec.engine || rec.retired) return
+            if (!rec) return
+            rec.sessionCalls += 1
+            if (!rec.active || !rec.engine || rec.retired) return
             const eng = rec.engine
             if (!eng.allShown) {
               // Mask unrevealed options and unblinded ask before compaction summarizer reads history.
@@ -1104,7 +1209,7 @@ export default {
                   swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.ask, BLIND, true, eng.initialRender)
                 } catch {}
               }
-              eng.needsActiveOptionReinject = true
+              eng.persistedActiveState = false
             } else {
               eng.persistedReveal = false
             }
@@ -1147,7 +1252,7 @@ export default {
             const sid = sidOf(ev)
             let rec = sessions.get(sid)
             if (!rec) {
-              rec = { active: false, retired: false, sid, mcqMsgIdx: -1, mcqUserCount: 0, lastScannedUserCount: 0, engine: null, mcq: null, subagentInFlight: 0, subagentStartedAt: 0 }
+              rec = makeSessionRec(sid)
               sessions.set(sid, rec)
             }
             if (isSubTool) {
@@ -1155,6 +1260,7 @@ export default {
               rec.subagentStartedAt = Date.now()
             }
             if (rec.active && !rec.retired && rec.engine) {
+              rec.verdictRawBefore = safeReadVerdictRaw()
               try { rec.engine.markLatency() } catch {}
             }
           })
@@ -1168,24 +1274,32 @@ export default {
             const sid = sidOf(ev)
             let rec = sessions.get(sid)
             if (!rec) {
-              rec = { active: false, retired: false, sid, mcqMsgIdx: -1, mcqUserCount: 0, lastScannedUserCount: 0, engine: null, mcq: null, subagentInFlight: 0, subagentStartedAt: 0 }
+              rec = makeSessionRec(sid)
               sessions.set(sid, rec)
             }
             // Primary session back in context => any prior synchronous subagent call has completed or aborted.
             if (rec.subagentInFlight > 0) rec.subagentInFlight = 0
 
-            const { idx: lastUserIdx, text: lastUserTxt, userCount } = findLastUserMessage(ev.messages)
+            const lastReal = findLastRealUserMessage(ev.messages)
+            const isSameMcqTurn = (key) => Boolean(key && (key === rec.mcqMsgKey || key === rec.mcqMaskedKey))
 
-            // If an active MCQ has already revealed all options and the user sent a new follow-up turn, retire it.
-            if (rec.active && rec.engine && rec.engine.allShown && userCount > rec.mcqUserCount) {
+            // Retire a completed MCQ as soon as a genuinely DIFFERENT real user message arrives
+            // (immune to synthetic [budget]/[harness] user pushes AND <conversation-checkpoint> resets).
+            if (rec.active && rec.engine && rec.engine.allShown && lastReal.key && !isSameMcqTurn(lastReal.key)) {
               rec.active = false
               rec.retired = true
+              if (activeMcqCount() === 0 && !anySubagentActive()) {
+                try {
+                  if (existsSync(verdictPath)) rmSync(verdictPath, { force: true })
+                  if (existsSync(hiddenVerdictPath)) rmSync(hiddenVerdictPath, { force: true })
+                } catch {}
+              }
             }
 
-            // Scan any new user turn (Turn 1, Turn 2 after non-MCQ, or new MCQ after retired turn) for an MCQ.
-            if (!rec.active && convActive && userCount > rec.lastScannedUserCount) {
-              rec.lastScannedUserCount = userCount
-              const mcq = extractConversationMCQ(lastUserTxt)
+            // Scan any new real user turn (Turn 1, Turn 2 after non-MCQ, or post-compaction MCQ) for an MCQ.
+            if (!rec.active && convActive && lastReal.key && lastReal.key !== rec.lastScannedMsgKey) {
+              rec.lastScannedMsgKey = lastReal.key
+              const mcq = extractConversationMCQ(lastReal.text)
               if (mcq) {
                 const otherUnrevealed = [...sessions.values()].some(
                   (other) => other.sid !== sid && other.active && !other.retired && other.engine && !other.engine.allShown
@@ -1206,7 +1320,9 @@ export default {
                   ask: mcq.ask,
                   block: mcq.block,
                   isSingleExplicit: mcq.isSingleExplicit,
-                  hasOutputFormat: /\[Output\s+format\]/i.test(lastUserTxt),
+                  hasOutputFormat: /\[Output\s+format\]/i.test(lastReal.text),
+                  // Account for prior calls in this session + 1 call margin for OpenCode's session.title.
+                  initialCalls: rec.sessionCalls > 0 ? rec.sessionCalls + 1 : 0,
                   revealAllAt,
                   minEvidence,
                   paceMinSpent,
@@ -1214,23 +1330,28 @@ export default {
                   slowRevealEstReqS,
                   slowTurnThresholdS,
                   slowTurnMinCount,
-                  verifyReadyMinRemMs,
+                  verifyReadyMinRemMs: convVerifyMinRemMs,
                   fastVerifyMinRemMs,
                   verifyReadyMaxCalls: convVerifyMaxCalls,
                   maxRequests,
                   limitMs,
-                  startMs: Date.now(),
+                  startMs: rec.sessionStartMs,
                   onRevealAll: null,
                   log,
                 })
                 rec.active = true
                 rec.retired = false
+                rec._loggedActive = false
                 rec.mcq = mcq
                 rec.engine = engine
-                rec.mcqMsgIdx = lastUserIdx
-                rec.mcqUserCount = userCount
+                rec.mcqMsgIdx = lastReal.idx
+                rec.mcqMsgKey = lastReal.key
+                rec.mcqMaskedKey = null
+                rec.mcqUserCount = lastReal.userCount
               }
             }
+
+            rec.sessionCalls += 1
 
             if (rec.active && !rec.retired && rec.engine) {
               const eng = rec.engine
@@ -1243,14 +1364,25 @@ export default {
                 }
                 const edits = swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.block, eng.initialRender, false, MARK_START)
                 swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.ask, BLIND, true, eng.initialRender)
-                if (c === 1) {
-                  log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; turn=${rec.mcqUserCount}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; verifyMax=${convVerifyMaxCalls}; edits=${edits}`)
+                if (!rec.mcqMaskedKey && rec.mcqMsgIdx >= 0 && rec.mcqMsgIdx < ev.messages.length && isRealUserMessage(ev.messages[rec.mcqMsgIdx])) {
+                  const mm = ev.messages[rec.mcqMsgIdx]
+                  rec.mcqMaskedKey = (typeof mm.id === "string" && mm.id) ? `id:${mm.id}` : `txt:${msgTextOf(mm)}`
                 }
-                if (!eng.allShown && eng.shouldPressureReveal()) {
-                  eng.forcePressureReveal()
+                if (edits > 0 && (c === 1 || rec.sessionCalls === 1 || eng.calls === rec.sessionCalls + 1)) {
+                  if (!rec._loggedActive) {
+                    rec._loggedActive = true
+                    log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; turn=${rec.mcqUserCount}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; verifyMax=${convVerifyMaxCalls}; edits=${edits}`)
+                  }
                 }
-                if (!eng.allShown && eng.needsActiveOptionReinject) {
-                  eng.needsActiveOptionReinject = false
+                const toolsStripped = Boolean(
+                  ev.tools && typeof ev.tools === "object" &&
+                  (Array.isArray(ev.tools) ? ev.tools.length === 0 : Object.keys(ev.tools).length === 0)
+                )
+                const budgetSyncNeeded = toolsStripped || hasBudgetFinalizeOrLock(ev.messages)
+                if (!eng.allShown && (eng.shouldPressureReveal() || budgetSyncNeeded)) {
+                  eng.forcePressureReveal(budgetSyncNeeded ? "budget-sync" : null)
+                }
+                if (!eng.allShown && !eng.persistedActiveState) {
                   injectTrailingText(ev.messages, eng.renderPostCompactionState())
                 } else if (eng.allShown && !eng.persistedReveal) {
                   injectTrailingText(ev.messages, eng.renderReveal())
@@ -1266,17 +1398,18 @@ export default {
               return
             }
 
-            // Non-active session (or follow-up turn after retired MCQ): fallback soft note on latest turn only if not retired.
-            if (multiSelectNote && !rec.retired) {
-              const userText = userTextOf(ev.messages)
+            // Non-active session or follow-up turn after retired MCQ: check ONLY the current real user turn.
+            if (multiSelectNote && lastReal.text) {
+              const userText = lastReal.text
               const note = wantsEveryLetter(userText)
                 ? MULTI_SELECT_NOTE
                 : (undeclaredCountNote && countUndeclared(userText))
                   ? UNDECLARED_COUNT_NOTE
                   : null
               if (note && injectTrailingText(ev.messages, note)) {
-                if (!multiSelectLoggedSids.has(sid)) {
-                  multiSelectLoggedSids.add(sid)
+                const logKey = `${sid}:${lastReal.key}`
+                if (!multiSelectLoggedSids.has(logKey)) {
+                  multiSelectLoggedSids.add(logKey)
                   log(note === MULTI_SELECT_NOTE ? `multi-select note injected` : `undeclared-count note injected`)
                 }
               }
@@ -1311,14 +1444,20 @@ export default {
               if (!rec || !rec.active || rec.retired || !rec.engine || !ev.result || rec.engine.failed) return
               const eng = rec.engine
               if (!isSubTool) eng.markLatency()
+              // If >1 concurrent active MCQ sessions share one workspace, only advance when THIS session
+              // actually touched or modified option_verdicts.md.
+              const canAdvance = activeMcqCount() <= 1 || referencesVerdictsFile(ev) || safeReadVerdictRaw() !== rec.verdictRawBefore
               let text = null
               if (!eng.allShown) {
-                const st = eng.advance()
-                if (st === "next") text = eng.nextNotice()
-                else if (st === "all" || st === "pressure") { eng.archiveVerdictsForBlindIsolation(); eng.persistedReveal = true; text = eng.renderReveal() }
-                else {
+                const st = canAdvance ? eng.advance() : null
+                if (st === "next") { eng.persistedActiveState = true; text = eng.nextNotice() }
+                else if (st === "all" || st === "pressure") { eng.archiveVerdictsForBlindIsolation(); eng.persistedActiveState = true; eng.persistedReveal = true; text = eng.renderReveal() }
+                else if (!eng.persistedActiveState) {
+                  eng.persistedActiveState = true
+                  text = eng.renderPostCompactionState()
+                } else {
                   const parts = []
-                  const ph = eng.parseHint()
+                  const ph = canAdvance ? eng.parseHint() : null
                   if (ph) parts.push(ph)
                   const pn = eng.paceNote()
                   if (pn) parts.push(pn)

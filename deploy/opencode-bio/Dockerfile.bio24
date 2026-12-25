@@ -1,0 +1,71 @@
+# innoscale-opencode-runtime:v2.4.3-bio24
+#
+# Built directly on top of v2.4.3-bio21 (preserving 100% of bio21's clean skill
+# library, probe_scp, search relay-credential header auth, and undeclared-count
+# detector/switch) with all bio22/bio23 conversation-mode sequential review
+# features PLUS Round-2 adversarial audit fixes (P0-1..3, P1-1..5, P2-1..3):
+#   * P0-1: Ignore synthetic `[budget]`/`[harness]`/`[seq-options]`/`<conversation-checkpoint>`
+#     user messages in `findLastRealUserMessage()` so `budget-guard` pushes never
+#     corrupt Turn-1 arming or prematurely retire active MCQs.
+#   * P0-2: Sync conversation MCQ calls/startMs with cumulative session budget AND
+#     force immediate `budget-sync` reveal whenever `ev.tools` is empty or
+#     `budget-guard` injects FINALIZE/HARD LOCK (impossible to lock with hidden options).
+#   * P0-3: Track turn identity by real OpenCode message `id`/content key instead of
+#     monotonic `userCount` so real OpenCode 2.4.3 `<conversation-checkpoint>` compaction
+#     cleanly retires completed MCQs and arms subsequent post-compaction MCQs.
+#   * P1-1: Persist pre-`allShown` post-compaction active option state into tool history
+#     (never vanishes on Call 2+).
+#   * P1-2/3: Apply `NON_MCQ_TASK_CUE` to both structured and natural layouts; exclude
+#     translation/proofreading/teaching-analysis/negated superlatives; support CN no-space
+#     & bold options; fix `parseOptions(block, true)` fake-E split; refine `findOptionTailEnd`
+#     for single-newline notes, indented sub-bullets, and stray `A.` paragraphs.
+#   * P1-4/5 & P2: Concurrent-session verdict ownership guard, clean archive removal on
+#     retirement, `MULTI_SELECT_NOTE` on follow-up turns, `ev.system` subagent check,
+#     `convVerifyMaxCalls=49` & `convVerifyMinRemMs=600s` aligned with `budget-guard`,
+#     and `test_plugins.mjs` mode `0600`.
+#
+# Build from repository root:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio24 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio24 \
+#     .
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21
+ARG BIO_TAG=v2.4.3-bio24
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+COPY --chown=root:root --chmod=0644 resource/bio-harness/plugins/seq-options/index.js /opt/innoscale/bio-harness/plugins/seq-options/index.js
+COPY --chown=root:root --chmod=0644 resource/bio-harness/harness-config.json /opt/innoscale/bio-harness/harness-config.json
+COPY --chown=root:root --chmod=0600 resource/bio-harness/tests/test_plugins.mjs /opt/innoscale/bio-harness/tests/test_plugins.mjs
+
+# Re-verify every bio21 invariant plus bio24's conversationSeqOptions hardening invariants.
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    grep -q "extractConversationMCQ" "$seq"; \
+    grep -q "NATURAL_MCQ_CUE" "$seq"; \
+    grep -q "NON_MCQ_TASK_CUE" "$seq"; \
+    grep -q "SYNTHETIC_USER_RE" "$seq"; \
+    grep -q "hasBudgetFinalizeOrLock" "$seq"; \
+    grep -q "renderPostCompactionState" "$seq"; \
+    grep -q "BIOAGENT_CONV_SEQ_OPTIONS" "$seq"; \
+    [ "$(stat -c '%a' /opt/innoscale/bio-harness/tests/test_plugins.mjs)" = "600" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.conversationSeqOptions' /opt/innoscale/bio-harness/harness-config.json)" = "true" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF,conversation-seq-options,conv-seq-hardened,budget-compaction-sync"

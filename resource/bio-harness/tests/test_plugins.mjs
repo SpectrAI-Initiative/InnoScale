@@ -652,13 +652,21 @@ async function testConversationSeqOptions() {
   const natCn = "根据下方实验结果图，以下关于蛋白 X 功能的说法，正确的是：\nA. 处理组升高\nB. 定位在线粒体\nC. 敲除后凋亡减少\nD. 对照组不变\n\n请先给出分析再回答。"
   const natEn = "Which of the following statements about Figure 2 are correct?\n(A) Expression increases after knockout\n(B) Protein localizes to mitochondria\n(C) Apoptosis decreases in mutant\n(D) Control stays unchanged"
   const natCnParen = "下列关于细胞凋亡的叙述错误的是？\n（A）Caspase-3 活化\n（B）膜电位升高\n（C）核染色质固缩\n（D）DNA 梯状降解"
+  const natCnNoSpace = "选择下列正确的选项：\nA.处理组升高\nB.定位在线粒体\nC.敲除后凋亡减少\nD.对照组不变"
+  const natBold = "Identify all true statements about Figure 2:\n**A.** Expression rises\n**B.** Localized in nucleus\n**C.** Control drops\n**D.** Error bars show SD\nE: 50 mM Tris-HCl buffer"
   assert.equal(seq.extractConversationMCQ(natCn)?.layout, "natural"); checks++
   assert.equal(seq.extractConversationMCQ(natEn)?.layout, "natural"); checks++
   assert.equal(seq.extractConversationMCQ(natCnParen)?.layout, "natural"); checks++
+  assert.equal(seq.extractConversationMCQ(natCnNoSpace)?.layout, "natural"); checks++
+  const boldMcq = seq.extractConversationMCQ(natBold)
+  assert.ok(boldMcq && boldMcq.layout === "natural" && boldMcq.letters.join("") === "ABCD",
+    "Bold natural MCQ with E: buffer line MUST stay 4 options (ABCD), never split into fake E"); checks++
 
   const nonMcqAdversarial = [
     "Please analyze this matrix and output:\nA. Volcano plot\nB. Boxplot\nC. CSV table",
     "以下哪项是对该图最合理的解释？\nA. 甲\nB. 乙\nC. 丙\nD. 丁",
+    "以下哪项说法最不正确？\nA. 甲\nB. 乙\nC. 丙\nD. 丁",
+    "下列哪项推论最不合理？\nA. 甲\nB. 乙\nC. 丙\nD. 丁",
     "请帮我核查以下实验结论是否准确，并逐条给出修改建议：\nA: 处理组升高\nB: 定位在线粒体\nC: 敲除后凋亡减少",
     "下面这段论文解读中存在一处表述不准确，请结合图1的三个子图帮我润色成英文：\nA: 细胞增殖曲线\nB: 流式凋亡散点图\nC: Western blot 条带",
     "请逐一检查下面三个实验组的分析是否合理，并给出改进方案：\nA. 野生型对照组\nB. 基因敲除组\nC. 过表达挽救组",
@@ -669,23 +677,36 @@ async function testConversationSeqOptions() {
     "请帮我检查命令行选项的参数校验是否正确，覆盖下面三种边界输入并补单测：\nA. 空字符串\nB. 负数\nC. 超长输入",
     "请简述下列三个结论成立的分子机制：\nA. 结论一\nB. 结论二\nC. 结论三",
     "Verify our conclusion is valid for all three datasets:\nA, TCGA-BRCA\nB, TCGA-LUAD\nC, GTEx-Normal",
+    // Round-2 P1-2 adversarial prompts (structured polish/rewrite, translation, proofreading, teaching analysis)
+    "请润色以下文本，确保每条说法准确流畅：\n[Options]:\nA. 说法1\nB. 说法2\nC. 说法3",
+    "Please rewrite and polish this question so every statement is clear:\n[Question text]:\nWhich of the following statements is correct?\n[Options]:\nA. One\nB. Two\nC. Three\nD. Four",
+    "请把下面这道题翻译成英文：\n下列关于细胞凋亡的说法正确的是：\nA. 一\nB. 二\nC. 三\nD. 四",
+    "Translate the following MCQ into Chinese:\nWhich of the following statements is true?\nA. One\nB. Two\nC. Three\nD. Four",
+    "请帮我判断以下三条论文草稿陈述是否准确，如有错误请指出并修改：\nA. 一\nB. 二\nC. 三",
+    "Please proofread the following statements and fix any factual errors:\nWhich statements are accurate?\nA. One\nB. Two\nC. Three",
+    "请帮我为以下这道生物题撰写教学解析，并指出每个干扰项的命题陷阱：\n下列关于图2的说法正确的是：\nA. 一\nB. 二\nC. 三\nD. 四",
   ]
   for (const [idx, prompt] of nonMcqAdversarial.entries()) {
     assert.equal(seq.extractConversationMCQ(prompt), null, `adversarial non-MCQ #${idx} MUST NOT trigger`); checks++
   }
 
-  // 3. P1 #1: Trailing notes / workspace file paths after Option D MUST NOT be swallowed into Option D
+  // 3. P1 #1 + Round-2 P1-3: Trailing notes / paths / single-newline / repeated A. / indented sub-bullets
   const trailCases = [
     ["[Question text]:\n根据图2，判断下列说法中正确的是：\n\n[Options]:\nA. 甲成立\nB. 乙成立\nC. 丙成立\nD. 丁成立\n\nNote: the figure is at /workspace/fig2.png and paper at /workspace/paper.pdf.", "/workspace/fig2.png"],
     ["根据图3，判断下列关于该实验的说法正确的是：\nA. 甲成立\nB. 乙成立\nC. 丙成立\nD. 丁成立\n\n附图在 /workspace/images/fig3.png，请用英文作答。", "/workspace/images/fig3.png"],
+    ["根据图3，判断下列关于该实验的说法正确的是：\nA. 甲成立\nB. 乙成立\nC. 丙成立\nD. 丁成立\n附图在 /workspace/images/fig3.png，请先分析再给出最终答案。", "/workspace/images/fig3.png"],
     ["Which of the following statements are supported?\nA. Claim 1\nB. Claim 2\nC. Claim 3\nD. Claim 4\n\nPlease explain your reasoning and cite exact panels.", "cite exact panels"],
     ["[Question text]:\n根据表1，判断下列说法正确的是：\n\n[Options]:\nA. 1\nB. 2\nC. 3\nD. 4\n\nAdditional context: use /workspace/table1.xlsx for exact values.", "/workspace/table1.xlsx"],
+    ["根据图4，判断下列关于该实验的说法正确的是：\nA. 甲成立\nB. 乙成立\nC. 丙成立\nD. 丁成立\n\nA. 附图1路径：/workspace/fig1.png", "/workspace/fig1.png"],
   ]
   for (const [prompt, mustKeep] of trailCases) {
     const parsed = seq.extractConversationMCQ(prompt)
-    assert.ok(parsed && parsed.letters.length === 4, "trailing-note MCQ MUST parse"); checks++
+    assert.ok(parsed && parsed.letters.length === 4, "trailing-note MCQ MUST parse cleanly"); checks++
     assert.ok(!parsed.block.includes(mustKeep), `trailing note '${mustKeep}' MUST NOT be swallowed into option block`); checks++
   }
+  const subBulletMcq = seq.extractConversationMCQ("根据图5，判断下列说法正确的是：\nA. 甲\nB. 乙\nC. 丙\nD. 丁成立，具体包括：\n\n  - 子条件1：荧光增强\n  - 子条件2：核定位")
+  assert.ok(subBulletMcq && subBulletMcq.options[3].includes("子条件2"),
+    "Indented sub-bullets inside Option D MUST stay inside Option D"); checks++
 
   // 4. Full 5-step conversation lifecycle + P1 #2 (Turn-2 MCQ) + P1 #3 (session/verifier isolation)
   //    + P1 #4 (compaction before & after allShown) + P1 #5 (eval fallback) + P2 #1/#3
@@ -738,11 +759,16 @@ async function testConversationSeqOptions() {
     ctx.hooks.session.compaction(compactPre)
     assert.ok(!compactPre.messages[1].content.includes("B. 定位在线粒体") && !compactPre.messages[1].content.includes("C. 敲除后凋亡减少"),
       "Pre-reveal compaction MUST mask unrevealed options B-D before summarizer"); checks++
-    const postCompactCtx = { sessionID: "S_T2", messages: [{ role: "user", content: "[Compacted summary of earlier turns]" }] }
+    // P1-1: Pre-reveal compaction persists active Option B across Call 1 -> non-verdict shell -> Call 2!
+    const postCompactCtx = { sessionID: "S_T2", messages: [{ role: "user", content: "<conversation-checkpoint>\nSummary of earlier turns\n</conversation-checkpoint>" }] }
     ctx.hooks.session.context(postCompactCtx)
     const postCompactTxt = JSON.stringify(postCompactCtx.messages)
     assert.ok(postCompactTxt.includes("B. 定位在线粒体") && !postCompactTxt.includes("C. 敲除后凋亡减少"),
-      "Post-compaction context MUST re-inject current option B without leaking C/D"); checks++
+      "Post-compaction Call 1 MUST re-inject current option B without leaking C/D"); checks++
+    const nonVerdictTool = { sessionID: "S_T2", tool: "shell", result: { content: "fig1.png" } }
+    ctx.hooks.tool["execute.after"](nonVerdictTool)
+    assert.ok(getResultText(nonVerdictTool).includes("B. 定位在线粒体") && !getResultText(nonVerdictTool).includes("C. 敲除后凋亡减少"),
+      "Non-verdict tool after compaction MUST persist active Option B into tool history"); checks++
 
     // Complete verdicts B, C, D -> full reveal uses FORMAT_REMINDER_NATURAL (P2 #3) and archives verdicts
     writeFileSync(join(dir, "option_verdicts.md"), "A: true | 图1A显示处理组蛋白X升高2.3倍\nB: false | 免疫荧光显示核定位\nC: true | 敲除后凋亡率降低\nD: true | 对照组无变化\n")
@@ -756,19 +782,31 @@ async function testConversationSeqOptions() {
       "Natural conversation MCQ without [Output format] MUST use FORMAT_REMINDER_NATURAL"); checks++
     assert.ok(!existsSync(join(dir, "option_verdicts.md")) && existsSync(join(dir, ".tmp", ".seq-options-verdicts.md"))); checks++
 
-    // P1 #3a: Verifier blocked even after subagent finishes and even if a later hook omits ev.agent
+    // Round-2 P0-1: budget-guard synthetic `[budget]` user push after allShown MUST NOT retire MCQ or drop isolation!
+    ctx.hooks.session.compaction({ sessionID: "S_T2", messages: [] })
+    const evBudgetPush = {
+      sessionID: "S_T2",
+      messages: [
+        { role: "user", content: "<conversation-checkpoint>\nsummary\n</conversation-checkpoint>" },
+        { role: "user", content: [{ type: "text", text: "[budget] FINALIZE NOW (calls left: 9): synthesize final answer." }] },
+      ],
+    }
+    ctx.hooks.session.context(evBudgetPush)
+    assert.ok(JSON.stringify(evBudgetPush.messages).includes("All 4 options are shown"),
+      "P0-1: synthetic [budget] user message after compaction MUST NOT retire MCQ or suppress renderReveal()"); checks++
+
+    // P1 #3a: Verifier blocked even after budget-guard synthetic push and even if later hook omits ev.agent
     ctx.hooks.tool["execute.before"]({ sessionID: "S_T2", tool: "subagent" })
     const evVer = { sessionID: "S_V1", agent: "verifier", messages: [{ role: "user", content: natCn }] }
     ctx.hooks.session.context(evVer)
     assert.equal(evVer.messages[0].content, natCn, "verifier prompt MUST stay unblinded"); checks++
     assert.throws(() => ctx.hooks.tool["execute.before"]({ sessionID: "S_V1", agent: "verifier", tool: "shell", command: "cat .tmp/.seq-options-verdicts.md" })); checks++
 
-    // P1 #3b: Concurrent primary session S_CONC arriving while S_T2 subagent is in flight MUST NOT be misclassified as child
+    // P1 #3b + P1-4: Concurrent primary session S_CONC arms cleanly AND is not auto-advanced by another session's verdict file
     const evConc = { sessionID: "S_CONC", messages: [{ role: "user", content: natEn }] }
     ctx.hooks.session.context(evConc)
     assert.ok(evConc.messages[0].content.includes("Options shown so far (1 of 4)"),
       "Concurrent primary user session MUST arm its own sequential review, not be misclassified as child"); checks++
-    // And S_CONC is NOT blocked on `ls *.md`!
     assert.doesNotThrow(() => ctx.hooks.tool["execute.before"]({ sessionID: "S_CONC", tool: "shell", command: "ls *.md" })); checks++
 
     // Finish S_T2 subagent; late S_V1 tool call omitting ev.agent is STILL blocked (childSids remembered)
@@ -784,37 +822,82 @@ async function testConversationSeqOptions() {
       "Non-MCQ session's verifier MUST NOT suffer cross-session wildcard blocking"); checks++
     ctx.hooks.tool["execute.after"]({ sessionID: "S_NONMCQ", tool: "subagent", result: { content: "ok" } })
 
-    // P1 #4 (after allShown): Follow-up turn retires MCQ so later compaction does NOT re-inject reveal/verify-ready
-    const evFollow = {
+    // P0-3 + P1-5: Post-compaction Turn-3 MCQ2 retires MCQ1 (no old reveal leak!) AND arms MCQ2 freshly!
+    const natMcq2 = "根据图 9，以下关于蛋白 Y 功能的说法，正确的是：\nA. Y1 升高\nB. Y2 核转位\nC. Y3 抑制凋亡\nD. Y4 不变"
+    const evCompactT3 = {
       sessionID: "S_T2",
       messages: [
-        { role: "user", content: "先帮我看看工作区里的图1是什么实验。" },
-        { role: "assistant", content: "图1展示了蛋白X。" },
-        { role: "user", content: natCn },
-        { role: "assistant", content: "最终答案：ACD" },
-        { role: "user", content: "那我们现在讨论一下图4的实验设计吧。" },
+        { role: "user", content: "<conversation-checkpoint>\nEarlier turns including MCQ1.\n</conversation-checkpoint>" },
+        { id: "msg_t3_mcq2", role: "user", content: natMcq2 },
       ],
     }
-    ctx.hooks.session.context(evFollow)
-    ctx.hooks.session.compaction({ sessionID: "S_T2", messages: evFollow.messages })
-    const evFollowPost = { sessionID: "S_T2", messages: [{ role: "user", content: "请继续给图4的实验对照组建议。" }] }
-    ctx.hooks.session.context(evFollowPost)
-    const followTxt = JSON.stringify(evFollowPost.messages)
-    assert.ok(!followTxt.includes("All 4 options are shown") && !followTxt.includes(VERIFY_READY_TAG),
-      "Retired MCQ follow-up after compaction MUST NOT re-inject old reveal or [verify-ready]"); checks++
+    ctx.hooks.session.context(evCompactT3)
+    const t3Txt = evCompactT3.messages[1].content
+    assert.ok(t3Txt.includes("Options shown so far (1 of 4)") && t3Txt.includes("A. Y1 升高") && !t3Txt.includes("B. Y2 核转位"),
+      "P0-3: Post-compaction Turn-3 MCQ2 MUST retire MCQ1 and mask MCQ2 B-D"); checks++
+    assert.ok(!JSON.stringify(evCompactT3.messages).includes("处理组升高"),
+      "P0-3: Old MCQ1 reveal MUST NOT leak into Turn-3 after compaction"); checks++
 
-    // P2 #1: Conversation-mode verifyReadyMaxCalls capped at 50 (aligned with non-sequential budget-guard subagent deny@51)
-    const ctx51 = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, conversationSeqOptions: true, revealAllAt: 0.99 }, dir)
-    await seqOptions.setup(ctx51)
-    for (let i = 0; i < 51; i++) {
-      ctx51.hooks.session.context({ sessionID: "S_51", messages: [{ role: "user", content: natEn }] })
+    // P1-5: Retiring an MCQ allows Turn-next multi-select prompt without options to receive MULTI_SELECT_NOTE
+    writeFileSync(join(dir, "option_verdicts.md"), "A: true | concrete evidence 1\nB: false | concrete evidence 2\nC: false | concrete evidence 3\nD: false | concrete evidence 4\n")
+    for (let i = 0; i < 4; i++) ctx.hooks.tool["execute.after"]({ sessionID: "S_T2", tool: "write", result: { content: "ok" } })
+    const evFollowMulti = {
+      sessionID: "S_T2",
+      messages: [
+        { role: "user", content: "<conversation-checkpoint>\nEarlier MCQ2.\n</conversation-checkpoint>" },
+        { id: "msg_t4_multi", role: "user", content: "Looking at Figure 4, which statements about the mutant are correct?" },
+      ],
+    }
+    ctx.hooks.session.context(evFollowMulti)
+    assert.ok(JSON.stringify(evFollowMulti.messages).includes("every statement that holds"),
+      "P1-5: Follow-up multi-select turn after retired MCQ MUST still receive MULTI_SELECT_NOTE"); checks++
+    assert.ok(!JSON.stringify(evFollowMulti.messages).includes("All 4 options are shown") && !JSON.stringify(evFollowMulti.messages).includes(VERIFY_READY_TAG),
+      "P1 #4: Retired MCQ follow-up MUST NOT re-inject old reveal or [verify-ready]"); checks++
+
+    // P0-2: budget-guard stripping tools (`tools: {}`) BEFORE verdicts complete forces immediate reveal (never blind lock!)
+    const evLock = { sessionID: "S_LOCK", tools: {}, messages: [{ id: "msg_lock", role: "user", content: natEn }, { role: "user", content: "[budget] HARD LOCK: Tools are now removed. Output ONLY the final answer." }] }
+    ctx.hooks.session.context(evLock)
+    const lockTxt = JSON.stringify(evLock.messages)
+    assert.ok(lockTxt.includes("All options:") && lockTxt.includes("Protein localizes to mitochondria") && lockTxt.includes("selection instruction is now shown"),
+      "P0-2: Empty tools / budget HARD LOCK MUST immediately reveal all options & selection polarity"); checks++
+
+    // P0-1 Turn-1 with tight budget-guard synthetic `[budget]` push still arms & masks MCQ
+    const evT1Budget = {
+      sessionID: "S_T1B",
+      messages: [
+        { id: "msg_t1b", role: "user", content: natCn },
+        { role: "user", content: "[budget] Notice: time pressure elevated." },
+      ],
+    }
+    ctx.hooks.session.context(evT1Budget)
+    assert.ok(evT1Budget.messages[0].content.includes("Options shown so far (1 of 4)") && !evT1Budget.messages[0].content.includes("B. 定位在线粒体"),
+      "P0-1: Turn-1 MCQ with trailing synthetic [budget] user message MUST still arm & mask B-D"); checks++
+
+    // P1-4: Concurrent S_C1 and S_C2 — S_C1 writing verdict A does NOT auto-advance S_C2 on unrelated `ls`
+    const evC1 = { sessionID: "S_C1", messages: [{ id: "m_c1", role: "user", content: natCn }] }
+    const evC2 = { sessionID: "S_C2", messages: [{ id: "m_c2", role: "user", content: natEn }] }
+    ctx.hooks.session.context(evC1)
+    ctx.hooks.session.context(evC2)
+    ctx.hooks.tool["execute.before"]({ sessionID: "S_C2", tool: "shell", command: "ls" })
+    writeFileSync(join(dir, "option_verdicts.md"), "A: true | from S_C1 only\n")
+    ctx.hooks.tool["execute.before"]({ sessionID: "S_C2", tool: "shell", command: "ls" })
+    const rC2Ls = { sessionID: "S_C2", tool: "shell", command: "ls", result: { content: "fig1.png" } }
+    ctx.hooks.tool["execute.after"](rC2Ls)
+    assert.ok(!getResultText(rC2Ls).includes("Next option (B"),
+      "P1-4: Concurrent S_C2 running `ls` MUST NOT auto-advance from S_C1's option_verdicts.md"); checks++
+
+    // P2 #1: Conversation-mode verifyReadyMaxCalls capped at 49 (aligned with budget-guard +1 title call -> deny@51)
+    const ctx50 = makeMockCtx({ inactiveRemindAtCall: 0, multiSelectNote: true, conversationSeqOptions: true, revealAllAt: 0.99 }, dir)
+    await seqOptions.setup(ctx50)
+    for (let i = 0; i < 50; i++) {
+      ctx50.hooks.session.context({ sessionID: "S_50", messages: [{ id: "m_50", role: "user", content: natEn }] })
     }
     writeFileSync(join(dir, "option_verdicts.md"), "A: true | ok evidence 1\nB: false | ok evidence 2\nC: false | ok evidence 3\nD: false | ok evidence 4\n")
-    for (let i = 0; i < 3; i++) ctx51.hooks.tool["execute.after"]({ sessionID: "S_51", tool: "write", result: { content: "ok" } })
-    const r51 = { sessionID: "S_51", tool: "write", result: { content: "ok" } }
-    ctx51.hooks.tool["execute.after"](r51)
-    assert.ok(getResultText(r51).includes("All 4 options are shown") && !getResultText(r51).includes(VERIFY_READY_TAG),
-      "Conversation-mode reveal at call 51 MUST NOT emit [verify-ready] (budget-guard denies subagent at 51)"); checks++
+    for (let i = 0; i < 3; i++) ctx50.hooks.tool["execute.after"]({ sessionID: "S_50", tool: "write", result: { content: "ok" } })
+    const r50 = { sessionID: "S_50", tool: "write", result: { content: "ok" } }
+    ctx50.hooks.tool["execute.after"](r50)
+    assert.ok(getResultText(r50).includes("All 4 options are shown") && !getResultText(r50).includes(VERIFY_READY_TAG),
+      "Conversation-mode reveal at call 50 MUST NOT emit [verify-ready] (+1 title call hits budget-guard deny@51)"); checks++
 
     // P1 #5: Eval mode (BIOAGENT_SEQ_OPTIONS=1) with missing solver-prompt.txt stays silent (bio21 parity)
     process.env.BIOAGENT_SEQ_OPTIONS = "1"
@@ -856,7 +939,7 @@ const suites = [
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
   ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
-  ["Suite 9: bio22 native conversation-mode sequential review (conversationSeqOptions)", testConversationSeqOptions],
+  ["Suite 9: bio24 native conversation-mode sequential review (conversationSeqOptions + P0/P1/P2)", testConversationSeqOptions],
 ]
 
 let failed = 0
