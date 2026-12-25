@@ -54,7 +54,7 @@ RUN set -eu; \
     find /opt/innoscale/skills -type f -exec chmod 0644 {} +; \
     python3 /tmp/bio16-update-skills.py /opt/innoscale/skills; \
     rm -f /tmp/bio16-update-skills.py; \
-    ! grep -rl "sk-a0033dde" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report; \
+    ! grep -rlE "sk-[0-9a-f]{8}" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report; \
     su -s /bin/sh opencode -c /tmp/bio16-check-skills.sh; \
     rm -f /tmp/bio16-check-skills.sh
 
