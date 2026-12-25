@@ -173,7 +173,7 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
                       </span>
                     </div>
                     <div className="host-row-acts">
-                      {host.state !== "starting" && (
+                      {host.state !== "starting" && host.state !== "pausing" && host.state !== "releasing" && (
                         <button type="button" className="danger" disabled={busy} onClick={() => void act(host)} data-testid={`host-release-${host.productSessionId}`}>
                           <Power aria-hidden="true" />{zh ? "释放" : "Release"}
                         </button>

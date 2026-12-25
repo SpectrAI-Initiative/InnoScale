@@ -1185,4 +1185,53 @@ describe("SandboxBroker.hasUsableSandbox & reportUnreachable", () => {
     expect((await store.get(s1.sandboxId))!).toMatchObject({ status: "busy" });
     expect((await store.get(s2.sandboxId))!).toMatchObject({ status: "busy" });
   });
+
+  it("marks statusDetail=releasing and reports hasUsableSandbox=false while provider.destroy is in flight", async () => {
+    const provider = new FakeSandboxProvider();
+    let seenDetail: string | null = null;
+    let seenUsable: boolean | null = null;
+    const origDestroy = provider.destroy.bind(provider);
+    const changes: Array<{ userId: string | null; reason: string }> = [];
+    const { broker, store } = setup(
+      {},
+      { onStateChange: (userId, reason) => changes.push({ userId, reason }) },
+      provider,
+    );
+    const sbx = await broker.ensure(req("u1", "s-rel"));
+
+    provider.destroy = async (ref) => {
+      const row = await store.get(sbx.sandboxId);
+      seenDetail = row?.statusDetail ?? null;
+      seenUsable = await broker.hasUsableSandbox("s-rel");
+      await origDestroy(ref);
+    };
+
+    await broker.release({ sessionId: "s-rel", reason: "user", force: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seenDetail).toBe("releasing");
+    expect(seenUsable).toBe(false);
+    expect((await store.get(sbx.sandboxId))!).toMatchObject({ status: "terminated", statusDetail: null });
+    expect(changes.map((c) => c.reason)).toEqual(expect.arrayContaining(["creating", "created", "releasing", "released"]));
+  });
+
+  it("skips destroying freshly created unmatched containers within reconcile's 15s grace window", async () => {
+    const provider = new FakeSandboxProvider();
+    const { broker, advance } = setup({}, {}, provider);
+    const createdAt = "2026-12-01T00:00:00.000Z";
+    const baseList = provider.list.bind(provider);
+    provider.list = async () => [
+      ...(await baseList()),
+      { providerRef: "fresh-orphan", sandboxId: "sbx_other_replica", running: true, createdAt },
+    ];
+
+    // 5 seconds old -> protected by grace window.
+    advance(5_000);
+    const first = await broker.reconcile();
+    expect(first.orphansDestroyed).toEqual([]);
+
+    // 20 seconds old -> destroyed as orphan.
+    advance(15_000);
+    const second = await broker.reconcile();
+    expect(second.orphansDestroyed).toEqual(["fresh-orphan"]);
+  });
 });

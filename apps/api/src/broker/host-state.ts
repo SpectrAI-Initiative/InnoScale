@@ -2,22 +2,30 @@ import { ACTIVE_STATUSES, type SandboxRecord, type SandboxStatus } from "./types
 
 /**
  * What a user sees for a session's sandbox ("主机"). The Broker keeps six
- * machine states; the product only ever shows these four plus `none`:
+ * machine states plus DB-backed transitional `statusDetail` markers (`pausing`
+ * / `releasing`) so the UI never displays stale slot-holding dots while a host
+ * is shutting down or yielding:
  *
- * | Broker     | Host       | 中文     | Holds a quota slot | Can be yielded |
- * |------------|------------|----------|--------------------|----------------|
- * | creating   | starting   | 启动中   | yes                | no             |
- * | busy       | running    | 运行中   | yes                | no             |
- * | bound      | idle       | 待命中   | yes                | yes            |
- * | paused     | sleeping   | 已休眠   | no                 | —              |
- * | (none)     | none       | 已归档   | no                 | —              |
- *
- * `bound` = 开着机等你说下一句（0 秒响应，但占名额）；
- * `paused` = 合盖休眠（不占名额，回来时 2–5 秒唤醒）。
+ * | Broker                   | Host       | 中文     | Holds a quota slot | Can be yielded |
+ * |--------------------------|------------|----------|--------------------|----------------|
+ * | creating                 | starting   | 启动中   | yes                | no             |
+ * | busy                     | running    | 运行中   | yes                | no             |
+ * | bound                    | idle       | 待命中   | yes                | yes            |
+ * | bound/busy (pausing)     | pausing    | 休眠中   | no                 | —              |
+ * | live (releasing)         | releasing  | 释放中   | no                 | —              |
+ * | paused                   | sleeping   | 已休眠   | no                 | —              |
+ * | (none)                   | none       | 已归档   | no                 | —              |
  */
-export type HostState = "starting" | "running" | "idle" | "sleeping" | "none";
+export type HostState = "starting" | "running" | "idle" | "pausing" | "releasing" | "sleeping" | "none";
 
-export function hostStateOf(status: SandboxStatus | null | undefined): HostState {
+export function hostStateOf(
+  status: SandboxStatus | null | undefined,
+  statusDetail?: string | null,
+): HostState {
+  if (status === "creating" || status === "bound" || status === "busy") {
+    if (statusDetail === "pausing") return "pausing";
+    if (statusDetail === "releasing") return "releasing";
+  }
   switch (status) {
     case "creating":
       return "starting";
@@ -32,8 +40,9 @@ export function hostStateOf(status: SandboxStatus | null | undefined): HostState
   }
 }
 
-/** Whether a host in this state counts against the per-user active quota. */
-export function holdsQuotaSlot(status: SandboxStatus): boolean {
+/** Whether a host in this state counts against the per-user active quota in the UI. */
+export function holdsQuotaSlot(status: SandboxStatus, statusDetail?: string | null): boolean {
+  if (statusDetail === "pausing" || statusDetail === "releasing") return false;
   return ACTIVE_STATUSES.includes(status);
 }
 
@@ -55,10 +64,10 @@ export function presentHost(record: SandboxRecord, name?: string): HostView {
   return {
     productSessionId: record.sessionId,
     workspaceId: record.workspaceId,
-    state: hostStateOf(record.status),
+    state: hostStateOf(record.status, record.statusDetail),
     lastActiveAt: record.lastActiveAt,
     readyAt: record.readyAt,
-    holdsSlot: holdsQuotaSlot(record.status),
+    holdsSlot: holdsQuotaSlot(record.status, record.statusDetail),
     ...(name ? { name } : {}),
   };
 }
@@ -83,15 +92,25 @@ export interface HostOverview {
   limit: number;
   /** Hosts currently holding a slot. */
   activeCount: number;
-  /** Every live host of the user (active + sleeping), newest activity first. */
+  /** Every live host of the user (active + transitional + sleeping), newest activity first. */
   hosts: HostView[];
   /** Platform-wide active count and cap (aggregate numbers only). */
   platform?: { limit: number; activeCount: number; idleCount?: number };
   /** Current user's backend-queued/dispatching sessions, FIFO ordered. */
   queue?: QueuedHostView[];
+  /** Monotonic server version emitted with SSE pushes and overview polls. */
+  version?: number;
 }
 
-const ORDER: Record<HostState, number> = { running: 0, starting: 1, idle: 2, sleeping: 3, none: 4 };
+const ORDER: Record<HostState, number> = {
+  running: 0,
+  starting: 1,
+  idle: 2,
+  pausing: 3,
+  releasing: 4,
+  sleeping: 5,
+  none: 6,
+};
 
 export function presentOverview(
   records: SandboxRecord[],
@@ -99,6 +118,7 @@ export function presentOverview(
   names: Map<string, string> = new Map(),
   platform?: { limit: number; activeCount: number; idleCount?: number },
   queue?: QueuedHostView[],
+  version?: number,
 ): HostOverview {
   const hosts = records
     .map((record) => presentHost(record, names.get(record.sessionId)))
@@ -109,5 +129,6 @@ export function presentOverview(
     hosts,
     ...(platform ? { platform } : {}),
     ...(queue ? { queue } : {}),
+    ...(version !== undefined ? { version } : {}),
   };
 }

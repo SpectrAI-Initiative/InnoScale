@@ -112,6 +112,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         sessionNames: deps.sessionNames,
         queueStore: deps.sandboxQueueStore,
         queueDispatcher: deps.sandboxQueueDispatcher,
+        eventHub: deps.sandboxEventHub,
         resolveWorkspace: deps.resolveWorkspace,
         productSessionExists: deps.productSessionExists,
         checkEligibility: deps.checkEligibility,

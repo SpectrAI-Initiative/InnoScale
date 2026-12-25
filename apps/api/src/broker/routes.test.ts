@@ -6,6 +6,7 @@ import { loadConfig } from "../config";
 import { cookieFor, createMemoryDeps } from "../testing/memory-deps";
 import type { SandboxBroker } from "./broker";
 import { SandboxCheckpointError, SandboxError, SandboxNotFoundError } from "./errors";
+import { SandboxEventHub } from "./event-hub";
 import type { SandboxQueueDispatcher } from "./queue-dispatcher";
 import { MemorySandboxQueueStore } from "./queue-store";
 
@@ -465,6 +466,159 @@ describe("sandbox HTTP routes without a broker", () => {
       });
       expect(response.statusCode).toBe(404);
     } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("sandbox SSE stream & transitional host states", () => {
+  afterEach(() => {
+    if (originalAuthMode === undefined) delete process.env.AUTH_MODE;
+    else process.env.AUTH_MODE = originalAuthMode;
+  });
+
+  it("maps pausing and releasing statusDetail to non-slot-holding transitional states", async () => {
+    process.env.AUTH_MODE = "local";
+    const alice = user("alice");
+    const memory = createMemoryDeps({
+      users: [alice],
+      workspaces: [],
+      runtime: { baseUrl: "http://127.0.0.1:4096", password: "pw", sandboxId: "s", pin: "2.4.3", forceDeny: [] },
+    });
+    const eventHub = new SandboxEventHub();
+    eventHub.publishUser("alice", "init");
+    memory.deps.sandboxEventHub = eventHub;
+    memory.deps.sandboxBroker = {
+      listForUser: vi.fn(async () => [
+        { id: "sb-1", sessionId: "ses_1", workspaceId: "ws-1", status: "busy", statusDetail: null, lastActiveAt: "2026-12-06T00:00:05.000Z", readyAt: "2026-12-06T00:00:01.000Z" },
+        { id: "sb-2", sessionId: "ses_2", workspaceId: "ws-1", status: "bound", statusDetail: "pausing", lastActiveAt: "2026-12-06T00:00:04.000Z", readyAt: "2026-12-06T00:00:01.000Z" },
+        { id: "sb-3", sessionId: "ses_3", workspaceId: "ws-1", status: "bound", statusDetail: "releasing", lastActiveAt: "2026-12-06T00:00:03.000Z", readyAt: "2026-12-06T00:00:01.000Z" },
+      ]),
+      release: vi.fn(),
+      pause: vi.fn(),
+      hostOf: vi.fn(),
+      quotaLimit: 2,
+    } as unknown as SandboxBroker;
+
+    const server = await buildApp({
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    });
+    try {
+      const response = await server.inject({
+        method: "GET",
+        url: "/api/sandbox/overview",
+        headers: { cookie: cookieFor(alice) },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        limit: 2,
+        activeCount: 1,
+        version: 1,
+        hosts: [
+          { productSessionId: "ses_1", state: "running", holdsSlot: true },
+          { productSessionId: "ses_2", state: "pausing", holdsSlot: false },
+          { productSessionId: "ses_3", state: "releasing", holdsSlot: false },
+        ],
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("streams initial and pushed overview events over GET /api/sandbox/events and isolates users", async () => {
+    process.env.AUTH_MODE = "local";
+    const alice = user("alice");
+    const bob = user("bob");
+    const memory = createMemoryDeps({
+      users: [alice, bob],
+      workspaces: [],
+      runtime: { baseUrl: "http://127.0.0.1:4096", password: "pw", sandboxId: "s", pin: "2.4.3", forceDeny: [] },
+    });
+    const eventHub = new SandboxEventHub();
+    let aliceState: "bound" | "paused" = "bound";
+    memory.deps.sandboxEventHub = eventHub;
+    memory.deps.sandboxBroker = {
+      listForUser: vi.fn(async (uid: string) =>
+        uid === "alice"
+          ? [{ id: "sb-1", sessionId: "ses_a", workspaceId: "ws-1", status: aliceState, statusDetail: null, lastActiveAt: "2026-12-06T00:00:05.000Z", readyAt: "2026-12-06T00:00:01.000Z" }]
+          : [],
+      ),
+      release: vi.fn(),
+      pause: vi.fn(),
+      hostOf: vi.fn(),
+      quotaLimit: 2,
+    } as unknown as SandboxBroker;
+
+    const server = await buildApp({
+      config: loadConfig({
+        OPENCODE_PASSWORD: "runtime-password",
+        RELAY_KEY: "relay-key",
+        DEEPSEEK_API_KEY: "sk-test",
+      }),
+      logger: false,
+      deps: memory.deps,
+    });
+    await server.listen({ host: "127.0.0.1", port: 0 });
+    const address = server.server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const controller = new AbortController();
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/sandbox/events`, {
+        headers: { cookie: cookieFor(alice) },
+        signal: controller.signal,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/event-stream");
+
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const events: Array<{ version?: number; activeCount: number; hosts: Array<{ state: string }> }> = [];
+
+      const readNextEvent = async () => {
+        while (true) {
+          const sep = buffer.indexOf("\n\n");
+          if (sep >= 0) {
+            const chunk = buffer.slice(0, sep);
+            buffer = buffer.slice(sep + 2);
+            const dataLine = chunk.split("\n").find((l) => l.startsWith("data: "));
+            if (dataLine) {
+              const parsed = JSON.parse(dataLine.slice(6));
+              events.push(parsed);
+              return parsed;
+            }
+            continue;
+          }
+          const { value, done } = await reader.read();
+          if (done) throw new Error("SSE stream closed prematurely");
+          buffer += decoder.decode(value, { stream: true });
+        }
+      };
+
+      const first = await readNextEvent();
+      expect(first.activeCount).toBe(1);
+      expect(first.hosts[0].state).toBe("idle");
+
+      // Publishing to Bob does not emit to Alice; publishing to Alice pushes updated state.
+      eventHub.publishUser("bob", "bob_only");
+      aliceState = "paused";
+      eventHub.publishUser("alice", "paused");
+
+      const second = await readNextEvent();
+      expect(second.activeCount).toBe(0);
+      expect(second.hosts[0].state).toBe("sleeping");
+      expect(second.version).toBeGreaterThan(first.version ?? 0);
+
+      controller.abort();
+      await reader.cancel().catch(() => undefined);
+    } finally {
+      controller.abort();
       await server.close();
     }
   });

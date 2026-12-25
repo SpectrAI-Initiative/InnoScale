@@ -229,15 +229,21 @@ export class DockerSandboxProvider implements SandboxProvider {
       "ps", "--all",
       "--filter", `label=${LABEL}=1`,
       "--filter", `label=${LABEL}.network=${this.config.network}`,
-      "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}`,
+      "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}\t{{.CreatedAt}}`,
     ]);
     return out
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
-        const [providerRef, state, sandboxId] = line.split("\t");
-        return { providerRef, running: state === "running", sandboxId: sandboxId || null };
+        const [providerRef, state, sandboxId, rawCreatedAt] = line.split("\t");
+        const createdAt = parseDockerCreatedAt(rawCreatedAt);
+        return {
+          providerRef,
+          running: state === "running",
+          sandboxId: sandboxId || null,
+          ...(createdAt ? { createdAt } : {}),
+        };
       });
   }
 
@@ -454,4 +460,15 @@ export function passwordFromContainerEnv(text: string): string | null {
     if (key === "OPENCODE_SERVER_PASSWORD") legacy = value;
   }
   return legacy;
+}
+
+/** Parse Docker's `{{.CreatedAt}}` (e.g. `2026-12-25 04:30:12 +0000 UTC`) into ISO 8601. */
+export function parseDockerCreatedAt(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  // Normalize trailing timezone abbreviation like " UTC" or " CST" after numeric offset.
+  const normalized = trimmed.replace(/\s+[A-Z]{2,5}$/, "");
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
 }

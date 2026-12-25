@@ -515,25 +515,57 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   }, [hosts.lastRelease, mounted, sessionId, check]);
 
   // Also trigger an immediate check whenever overview refreshes show a previously live host
-  // was yielded/paused by the backend so OpencodeChat unmounts right away.
+  // was yielded/paused by the backend (unmounting OpencodeChat right away) OR when a cold
+  // session acquires a live host in another tab / server queue (upgrading to OpencodeChat).
   const hostStateNow = hosts.stateOf(sessionId);
   const hostWasLiveRef = useRef(false);
+  const prevObservedHostStateRef = useRef<{ sessionId: string; state: typeof hostStateNow }>({
+    sessionId,
+    state: hostStateNow,
+  });
   useEffect(() => {
-    if (!mounted || !hosts.supported || !hosts.overview) {
+    const prev = prevObservedHostStateRef.current;
+    const prevState = prev.sessionId === sessionId ? prev.state : hostStateNow;
+    prevObservedHostStateRef.current = { sessionId, state: hostStateNow };
+
+    if (!hosts.supported || !hosts.overview) {
       hostWasLiveRef.current = false;
       return;
     }
     if (hostStateNow === "starting" || hostStateNow === "running" || hostStateNow === "idle") {
-      hostWasLiveRef.current = true;
+      if (
+        !mounted &&
+        stateRef.current.status === "cold" &&
+        (hostStateNow === "running" || hostStateNow === "idle") &&
+        prevState !== hostStateNow
+      ) {
+        void check();
+      }
+      hostWasLiveRef.current = mounted;
       return;
     }
-    if (hostWasLiveRef.current && (hostStateNow === "sleeping" || hostStateNow === "none")) {
+    if (
+      mounted &&
+      hostWasLiveRef.current &&
+      (hostStateNow === "pausing" || hostStateNow === "releasing" || hostStateNow === "sleeping" || hostStateNow === "none")
+    ) {
       hostWasLiveRef.current = false;
       checkController.current?.abort();
       checkController.current = null;
+      if (stateRef.current.info) {
+        dispatch({
+          type: "runtime_changed",
+          info: {
+            ...stateRef.current.info,
+            state: "cold",
+            opencodeSessionId: null,
+            host: undefined,
+          },
+        });
+      }
       void check();
     }
-  }, [mounted, hosts.supported, hosts.overview, hostStateNow, check]);
+  }, [sessionId, mounted, hosts.supported, hosts.overview, hostStateNow, check]);
 
   const prevQueueRef = useRef<{ key: string; hadItem: boolean }>({ key: `${workspaceId}:${sessionId}`, hadItem: Boolean(queuedItem) });
   useEffect(() => {

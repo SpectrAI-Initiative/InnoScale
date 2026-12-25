@@ -321,4 +321,122 @@ describe("HostCapsule", () => {
     expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/opencode/"))).toHaveLength(0);
     vi.unstubAllGlobals();
   });
+
+  it("syncs cross-tab release via SSE overview push, ignores stale versions, and unmounts OpencodeChat immediately", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    class MockEventSource {
+      static instances: MockEventSource[] = [];
+      onopen: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+      closed = false;
+      constructor(public url: string, public init?: EventSourceInit) {
+        MockEventSource.instances.push(this);
+      }
+      addEventListener(type: string, fn: EventListener) {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(fn as (ev: MessageEvent) => void);
+      }
+      removeEventListener(type: string, fn: EventListener) {
+        this.listeners.get(type)?.delete(fn as (ev: MessageEvent) => void);
+      }
+      emit(type: string, payload: unknown) {
+        const event = { data: JSON.stringify(payload) } as MessageEvent;
+        for (const fn of this.listeners.get(type) ?? []) fn(event);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("EventSource", MockEventSource);
+
+    let alive = true;
+    const api: AgentRuntimeApi = {
+      get: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: alive ? "oc_run" : null,
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: alive ? "ready" : "cold",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      open: vi.fn(async () => ({
+        productSessionId: "ses-run",
+        opencodeSessionId: "oc_run",
+        runtimePin: "2.4.3",
+        gatewayBaseUrl: "/api/opencode",
+        state: "ready",
+        progress: null,
+        error: null,
+        billing: null,
+      })),
+      continue: vi.fn(),
+    };
+    const config: AgentRuntimeConfig = {
+      agentRuntime: "opencode",
+      opencodeGatewayBaseUrl: "/api/opencode",
+      opencodeAppBaseUrl: "/opencode-app",
+      activePin: "2.4.3",
+      source: "build",
+      warning: null,
+    };
+    const fetchOverview = vi.fn().mockResolvedValue({ ...OVERVIEW, version: 5 });
+
+    render(
+      <MemoryRouter>
+        <LocaleProvider>
+          <HostOverviewProvider fetchOverview={fetchOverview} poll={true}>
+            <AgentRuntimeProvider config={config} runtimeApi={api} appLoader={vi.fn()}>
+              <HostCapsule
+                sessionNames={new Map([["ses-run", "Running study"], ["ses-idle", "Idle study"]])}
+                currentSessionId="ses-run"
+                onOpenSession={vi.fn()}
+              />
+              <AgentRuntimeView workspaceId="ws-1" sessionId="ses-run" />
+            </AgentRuntimeProvider>
+          </HostOverviewProvider>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    expect(await screen.findByTestId("host-capsule-count")).toHaveTextContent("2/2");
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(MockEventSource.instances[0].url).toBe("/api/sandbox/events");
+
+    // Stale lower-version SSE frame is ignored.
+    await act(async () => {
+      MockEventSource.instances[0].emit("overview", { limit: 2, activeCount: 0, hosts: [], version: 2 });
+    });
+    expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("2/2");
+
+    // Newer SSE frame moves ses-run to transitional `releasing` (holdsSlot: false).
+    alive = false;
+    await act(async () => {
+      MockEventSource.instances[0].emit("overview", {
+        limit: 2,
+        activeCount: 1,
+        version: 6,
+        hosts: [
+          { productSessionId: "ses-run", workspaceId: "ws-1", state: "releasing", lastActiveAt: new Date().toISOString(), readyAt: null, holdsSlot: false },
+          { productSessionId: "ses-idle", workspaceId: "ws-1", state: "idle", lastActiveAt: new Date().toISOString(), readyAt: null, holdsSlot: true },
+        ],
+      });
+    });
+
+    expect(await screen.findByTestId("cold-history")).toBeInTheDocument();
+    expect(screen.queryByTestId("opencode-chat")).toBeNull();
+    expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("1/2");
+    vi.unstubAllGlobals();
+  });
 });

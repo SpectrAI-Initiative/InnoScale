@@ -65,6 +65,8 @@ export interface SandboxQueueDispatcherDeps {
     productSessionId: string;
     name: string;
   }) => Promise<void>;
+  /** Called whenever queue rows change so SSE clients update immediately. */
+  onQueueChange?: (userId: string | null, reason: string) => void;
 }
 
 interface UserSlotLedger {
@@ -217,11 +219,15 @@ export class SandboxQueueDispatcher {
           nowIso,
         );
       }
+      this.deps.onQueueChange?.(stale.userId, "queue_stale_recovered");
     }
 
     // 2. Expire abandoned queued entries.
     const expiredBeforeIso = new Date(nowMs - this.queueMaxAgeMs).toISOString();
-    await this.deps.queueStore.expireOldQueued(expiredBeforeIso, nowIso);
+    const expired = await this.deps.queueStore.expireOldQueued(expiredBeforeIso, nowIso);
+    if (expired > 0) {
+      this.deps.onQueueChange?.(null, "queue_expired");
+    }
 
     // 3. Build capacity snapshot across active sandboxes + in-flight dispatching rows.
     const activeSandboxes = await this.deps.sandboxStore.list(ACTIVE_STATUSES);
@@ -317,6 +323,7 @@ export class SandboxQueueDispatcher {
       if (!next) continue;
       dispatchingUsers.add(item.userId);
       claimed.push(next);
+      this.deps.onQueueChange?.(item.userId, "queue_claimed");
     }
 
     for (const next of claimed) {
@@ -350,6 +357,7 @@ export class SandboxQueueDispatcher {
             typeof refusal.body.error === "string" ? refusal.body.error : "Billing rejected",
             nowIso(),
           );
+          this.deps.onQueueChange?.(item.userId, "queue_billing_rejected");
           this.kick();
           return;
         }
@@ -363,6 +371,7 @@ export class SandboxQueueDispatcher {
       });
       if (!exists) {
         await this.deps.queueStore.cancelBySession(item.sessionId, nowIso());
+        this.deps.onQueueChange?.(item.userId, "queue_session_missing");
         this.kick();
         return;
       }
@@ -386,11 +395,13 @@ export class SandboxQueueDispatcher {
         ) {
           // Concurrent demand changed slot counts; preserve seq and retry on next wake.
           await this.deps.queueStore.requeue(item.id, nowIso());
+          this.deps.onQueueChange?.(item.userId, "queue_requeued");
           return;
         }
         if (error instanceof SandboxNotFoundError) {
           // Cancelled / session closed mid-create.
           await this.deps.queueStore.cancelBySession(item.sessionId, nowIso());
+          this.deps.onQueueChange?.(item.userId, "queue_cancelled");
           this.kick();
           return;
         }
@@ -448,11 +459,13 @@ export class SandboxQueueDispatcher {
       }
 
       await this.deps.queueStore.markDone(item.id, nowIso());
+      this.deps.onQueueChange?.(item.userId, "queue_done");
       this.kick();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log.error({ err: error, queueId: item.id, sessionId: item.sessionId }, "queued item execution failed");
       await this.deps.queueStore.markFailed(item.id, "dispatch_failed", message.slice(0, 500), nowIso());
+      this.deps.onQueueChange?.(item.userId, "queue_failed");
       this.kick();
     }
   }

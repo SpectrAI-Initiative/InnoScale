@@ -218,6 +218,8 @@ export interface LiveProviderInstance {
   providerRef: string;
   sandboxId: string | null;
   running: boolean;
+  /** Optional ISO creation timestamp used by reconcile to guard freshly spawning containers. */
+  createdAt?: string;
 }
 
 export interface SandboxProvider {

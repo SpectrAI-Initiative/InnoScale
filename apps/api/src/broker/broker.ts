@@ -82,6 +82,8 @@ export interface BrokerDeps {
   credentials?: SandboxCredentials;
   /** Called asynchronously whenever a slot transitions out of active (`idle`, `paused`, `terminated`, `failed`). */
   onSlotAvailable?: () => void;
+  /** Called asynchronously on every host state transition so SSE listeners update immediately. */
+  onStateChange?: (userId: string | null, reason: string) => void;
   /** Anti-line-jumping check for direct non-queued `ensure` / `wake` calls. */
   checkQueueAhead?: (ctx: QueueAheadContext) => Promise<"user_quota" | "platform_capacity" | null>;
   now?: () => Date;
@@ -113,6 +115,7 @@ export interface Watermark {
 
 const POLL_INTERVAL_MS = 500;
 const MAX_QUOTA_YIELD_RETRIES = 4;
+const ORPHAN_GRACE_MS = 15_000;
 
 class QuotaYieldAbortedError extends Error {
   constructor() {
@@ -143,6 +146,7 @@ export class SandboxBroker {
   private readonly log: BrokerLogger;
   private readonly breaker: CircuitBreaker;
   private onSlotAvailable?: () => void;
+  private onStateChange?: (userId: string | null, reason: string) => void;
   private checkQueueAhead?: BrokerDeps["checkQueueAhead"];
   /** In-process de-duplication of concurrent ensures for one session. */
   private readonly inflight = new Map<string, { userId: string; promise: Promise<EnsureResult> }>();
@@ -162,6 +166,7 @@ export class SandboxBroker {
     this.onIdle = deps.onIdle;
     this.credentials = deps.credentials;
     this.onSlotAvailable = deps.onSlotAvailable;
+    this.onStateChange = deps.onStateChange;
     this.checkQueueAhead = deps.checkQueueAhead;
     this.now = deps.now ?? (() => new Date());
     this.newId = deps.newId ?? defaultId;
@@ -178,9 +183,27 @@ export class SandboxBroker {
     this.checkQueueAhead = hooks.checkQueueAhead;
   }
 
+  /** Attach or replace state-change notification callback for live SSE pushes. */
+  setStateChangeHook(hook?: (userId: string | null, reason: string) => void): void {
+    this.onStateChange = hook;
+  }
+
   private notifySlotAvailable(): void {
     const hook = this.onSlotAvailable;
     if (hook) queueMicrotask(hook);
+  }
+
+  private notifyStateChange(userId: string | null, reason: string): void {
+    const hook = this.onStateChange;
+    if (hook) {
+      queueMicrotask(() => {
+        try {
+          hook(userId, reason);
+        } catch {
+          // Notification observers must never interfere with broker mutations.
+        }
+      });
+    }
   }
 
   /** Whether a sandbox is currently mid-pause or mid-destroy. */
@@ -366,6 +389,7 @@ export class SandboxBroker {
       }
       return this.wakeOnce(live, yieldAttempts + 1);
     }
+    this.notifyStateChange(decision.record.userId, "resuming");
     return this.resume(decision.record);
   }
 
@@ -517,8 +541,10 @@ export class SandboxBroker {
       case "wait":
         return this.waitForCreate(decision.record, input, allowRetry);
       case "resume":
+        this.notifyStateChange(decision.record.userId, "resuming");
         return this.resume(decision.record, input, allowRetry);
       case "create":
+        this.notifyStateChange(decision.record.userId, "creating");
         return this.create(decision.record, input, tier, env);
       case "retire":
         await this.retire(decision.record, this.credentialsStale(decision.record) ?? "credentials expired");
@@ -545,7 +571,14 @@ export class SandboxBroker {
   ): SandboxRecord[] | null {
     if (needed <= 0) return [];
     const candidates = active
-      .filter((record) => record.status === "bound" && record.sessionId !== sessionId && !this.reclaiming.has(record.id))
+      .filter(
+        (record) =>
+          record.status === "bound" &&
+          record.statusDetail !== "pausing" &&
+          record.statusDetail !== "releasing" &&
+          record.sessionId !== sessionId &&
+          !this.reclaiming.has(record.id),
+      )
       .sort((a, b) => Date.parse(a.lastActiveAt) - Date.parse(b.lastActiveAt));
     if (candidates.length < needed) return null;
     return candidates.slice(0, needed);
@@ -563,7 +596,13 @@ export class SandboxBroker {
     if (needed <= 0) return [];
     const bound = await this.store.list(["bound"]);
     const candidates = bound
-      .filter((record) => record.sessionId !== sessionId && !this.reclaiming.has(record.id))
+      .filter(
+        (record) =>
+          record.statusDetail !== "pausing" &&
+          record.statusDetail !== "releasing" &&
+          record.sessionId !== sessionId &&
+          !this.reclaiming.has(record.id),
+      )
       .sort((a, b) => Date.parse(a.lastActiveAt) - Date.parse(b.lastActiveAt));
     if (candidates.length < needed) return null;
     return candidates.slice(0, needed);
@@ -788,6 +827,7 @@ export class SandboxBroker {
         durationMs: this.now().getTime() - started,
         providerRef: instance.providerRef,
       });
+      this.notifyStateChange(record.userId, "created");
       return this.finishRestore(ready, loaded);
     } catch (error) {
       clearTimeout(timer);
@@ -814,6 +854,7 @@ export class SandboxBroker {
       }
       // Providers clean up after a failed create; sweep anything they left.
       await this.destroyQuietly(record.id);
+      this.notifyStateChange(record.userId, "create_failed");
       this.notifySlotAvailable();
       if (error instanceof SandboxError) throw error;
       if (cancelledByClose) throw new SandboxNotFoundError("Sandbox was released while starting");
@@ -849,6 +890,7 @@ export class SandboxBroker {
         throw new SandboxNotFoundError("Sandbox was released while resuming");
       }
       await this.event("resumed", record.id, record.userId, record.sessionId, null);
+      this.notifyStateChange(record.userId, "resumed");
       return this.result(ready, false, "resumed");
     } catch (error) {
       if (error instanceof SandboxNotFoundError) throw error;
@@ -997,7 +1039,15 @@ export class SandboxBroker {
     options: { verifyAlive?: boolean } = {},
   ): Promise<boolean> {
     const record = await this.store.findLiveBySession(sessionId);
-    if (!record || !ACTIVE_STATUSES.includes(record.status)) return false;
+    if (
+      !record ||
+      !ACTIVE_STATUSES.includes(record.status) ||
+      this.stopping.has(record.id) ||
+      record.statusDetail === "pausing" ||
+      record.statusDetail === "releasing"
+    ) {
+      return false;
+    }
     if (
       options.verifyAlive &&
       (record.status === "bound" || record.status === "busy") &&
@@ -1022,7 +1072,7 @@ export class SandboxBroker {
       const updated = await this.store.withGlobalLock("slot_alloc", async () => {
         const current = await this.store.findLiveBySession(sessionId);
         if (!current || (current.status !== "bound" && current.status !== "busy")) return { kind: "none" as const };
-        if (this.stopping.has(current.id) || current.statusDetail === "pausing") return { kind: "none" as const };
+        if (this.stopping.has(current.id) || current.statusDetail === "pausing" || current.statusDetail === "releasing") return { kind: "none" as const };
         const nowIso = this.now().toISOString();
         if (current.status === "busy") {
           await this.store.updateIfStatus(current.id, ["busy"], { lastActiveAt: nowIso });
@@ -1037,6 +1087,7 @@ export class SandboxBroker {
       });
       if (updated.kind === "flipped") {
         await this.event("busy", updated.record.id, updated.record.userId, updated.record.sessionId, null);
+        this.notifyStateChange(updated.record.userId, "busy");
       }
       return;
     }
@@ -1060,6 +1111,7 @@ export class SandboxBroker {
     );
     if (!updated) return;
     await this.event("idle", updated.id, updated.userId, updated.sessionId, null);
+    this.notifyStateChange(updated.userId, "idle");
     this.notifySlotAvailable();
   }
 
@@ -1077,21 +1129,44 @@ export class SandboxBroker {
   private async releaseInternal(input: ReleaseInput, skipCheckpoint: boolean): Promise<ReleaseResult> {
     let record = await this.findForRelease(input);
     const skipSave = skipCheckpoint || input.reason === "session_closed";
-    const checkpointId = skipSave
-      ? null
-      : await this.checkpointGate(record, input.reason, input.force === true);
-    if (input.reason !== "session_closed") {
-      await this.runBeforeRelease(record, input.reason);
-    }
+    const committedUpfront = skipSave || input.force === true || !this.checkpoints;
+    let markedReleasing = false;
 
-    this.stopping.set(record.id, "terminated");
+    const markReleasing = async () => {
+      if (markedReleasing) return;
+      markedReleasing = true;
+      this.stopping.set(record.id, "terminated");
+      await this.store.withGlobalLock("slot_alloc", async () => {
+        await this.store.updateIfStatus(record.id, LIVE_STATUSES, {
+          statusDetail: "releasing",
+          updatedAt: this.now().toISOString(),
+        });
+      });
+      this.notifyStateChange(record.userId, "releasing");
+    };
+
     let nowIso: string;
+    let checkpointId: string | null = null;
     try {
+      if (committedUpfront) {
+        await markReleasing();
+      }
+      checkpointId = skipSave
+        ? null
+        : await this.checkpointGate(record, input.reason, input.force === true);
+      if (!committedUpfront) {
+        await markReleasing();
+      }
+      if (input.reason !== "session_closed") {
+        await this.runBeforeRelease(record, input.reason);
+      }
+
       if (record.status === "creating") {
         this.creatingControllers.get(record.id)?.abort();
         nowIso = this.now().toISOString();
         const terminatedCreate = await this.store.updateIfStatus(record.id, ["creating"], {
           status: "terminated",
+          statusDetail: null,
           releasedAt: nowIso,
           releaseReason: input.reason,
           lastCheckpointId: checkpointId ?? record.lastCheckpointId,
@@ -1102,6 +1177,7 @@ export class SandboxBroker {
           if (record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
           await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
           await this.forgetCheckpoints(record, input.reason);
+          this.notifyStateChange(record.userId, "released");
           this.notifySlotAvailable();
           return { sandboxId: record.id, status: "terminated", checkpointId };
         }
@@ -1121,6 +1197,10 @@ export class SandboxBroker {
             reason: input.reason,
             error: message.slice(0, 500),
           });
+          await this.store
+            .updateIfStatus(record.id, LIVE_STATUSES, { statusDetail: null, updatedAt: this.now().toISOString() })
+            .catch(() => undefined);
+          this.notifyStateChange(record.userId, "release_failed");
           throw new SandboxProviderError(`Could not release the sandbox: ${message}`, error);
         }
       }
@@ -1135,11 +1215,20 @@ export class SandboxBroker {
         lastCheckpointAt: checkpointId ? nowIso : record.lastCheckpointAt,
         updatedAt: nowIso,
       });
+    } catch (error) {
+      if (markedReleasing && !(error instanceof SandboxProviderError)) {
+        await this.store
+          .updateIfStatus(record.id, LIVE_STATUSES, { statusDetail: null, updatedAt: this.now().toISOString() })
+          .catch(() => undefined);
+        this.notifyStateChange(record.userId, "release_failed");
+      }
+      throw error;
     } finally {
       if (this.stopping.get(record.id) === "terminated") this.stopping.delete(record.id);
     }
     await this.event("released", record.id, record.userId, record.sessionId, { reason: input.reason, force: !!input.force }, this.coreSeconds(record, nowIso));
     await this.forgetCheckpoints(record, input.reason);
+    this.notifyStateChange(record.userId, "released");
     this.notifySlotAvailable();
     return { sandboxId: record.id, status: "terminated", checkpointId };
   }
@@ -1236,6 +1325,7 @@ export class SandboxBroker {
       return { sandboxId: record.id, status: "paused", checkpointId };
     }
 
+    this.notifyStateChange(record.userId, "pausing");
     let nowIso: string;
     try {
       await this.provider.pause(gate.record.providerRef ?? record.providerRef);
@@ -1252,11 +1342,13 @@ export class SandboxBroker {
       await this.store
         .updateIfStatus(record.id, allowedForPause, { statusDetail: null, updatedAt: this.now().toISOString() })
         .catch(() => undefined);
+      this.notifyStateChange(record.userId, "pause_failed");
       throw error;
     } finally {
       if (this.stopping.get(record.id) === "paused") this.stopping.delete(record.id);
     }
     await this.event("paused", record.id, record.userId, record.sessionId, { reason: input.reason }, this.coreSeconds(record, nowIso));
+    this.notifyStateChange(record.userId, "paused");
     this.notifySlotAvailable();
     return { sandboxId: record.id, status: "paused", checkpointId };
   }
@@ -1544,35 +1636,45 @@ export class SandboxBroker {
    * failed so their quota slot is freed (Sandbox 需求 §9.2 P8).
    */
   async reconcile(): Promise<ReconcileSummary> {
-    const summary: ReconcileSummary = { orphansDestroyed: [], markedFailed: [] };
-    const liveInstances = await this.provider.list();
-    const records = await this.store.list(LIVE_STATUSES);
-    const byId = new Map(records.map((r) => [r.id, r]));
-    const liveRefs = new Set(liveInstances.map((i) => i.providerRef));
+    const locked = await this.store.tryGlobalLock("reconcile", async () => {
+      const summary: ReconcileSummary = { orphansDestroyed: [], markedFailed: [] };
+      const liveInstances = await this.provider.list();
+      const records = await this.store.list(LIVE_STATUSES);
+      const byId = new Map(records.map((r) => [r.id, r]));
+      const liveRefs = new Set(liveInstances.map((i) => i.providerRef));
+      const nowMs = this.now().getTime();
 
-    for (const instance of liveInstances) {
-      const record = instance.sandboxId ? byId.get(instance.sandboxId) : undefined;
-      if (record) continue;
-      try {
-        await this.provider.destroy(instance.providerRef);
-        summary.orphansDestroyed.push(instance.providerRef);
-        await this.event("orphan_destroyed", instance.sandboxId, null, null, { providerRef: instance.providerRef });
-      } catch (error) {
-        this.log.warn("could not destroy orphan sandbox", {
-          providerRef: instance.providerRef,
-          message: error instanceof Error ? error.message : String(error),
-        });
+      for (const instance of liveInstances) {
+        const record = instance.sandboxId ? byId.get(instance.sandboxId) : undefined;
+        if (record) continue;
+        if (instance.createdAt) {
+          const createdMs = Date.parse(instance.createdAt);
+          if (Number.isFinite(createdMs) && nowMs - createdMs < ORPHAN_GRACE_MS) {
+            continue;
+          }
+        }
+        try {
+          await this.provider.destroy(instance.providerRef);
+          summary.orphansDestroyed.push(instance.providerRef);
+          await this.event("orphan_destroyed", instance.sandboxId, null, null, { providerRef: instance.providerRef });
+        } catch (error) {
+          this.log.warn("could not destroy orphan sandbox", {
+            providerRef: instance.providerRef,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
-    }
 
-    for (const record of records) {
-      if (record.status === "creating" || !record.providerRef) continue;
-      if (!liveRefs.has(record.providerRef)) {
-        await this.markFailed(record, "instance disappeared");
-        summary.markedFailed.push(record.id);
+      for (const record of records) {
+        if (record.status === "creating" || !record.providerRef) continue;
+        if (!liveRefs.has(record.providerRef)) {
+          await this.markFailed(record, "instance disappeared");
+          summary.markedFailed.push(record.id);
+        }
       }
-    }
-    return summary;
+      return summary;
+    });
+    return locked.ran ? locked.value : { orphansDestroyed: [], markedFailed: [] };
   }
 
   /**
@@ -1694,6 +1796,7 @@ export class SandboxBroker {
         updatedAt: nowIso,
       });
       await this.event("released", record.id, record.userId, record.sessionId, { reason, why });
+      this.notifyStateChange(record.userId, "released");
       return;
     }
     const input: ReleaseInput = { sandboxId: record.id, userId: record.userId, reason };
@@ -1720,6 +1823,7 @@ export class SandboxBroker {
     if (!updated) return;
     await this.event("marked_failed", record.id, record.userId, record.sessionId, { why }, this.coreSeconds(record, nowIso));
     if (record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
+    this.notifyStateChange(record.userId, "marked_failed");
     this.notifySlotAvailable();
   }
 

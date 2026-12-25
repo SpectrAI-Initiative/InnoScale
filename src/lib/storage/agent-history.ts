@@ -1,8 +1,8 @@
 import { nanoid } from "nanoid";
 import type { UIMessage } from "ai";
 import { mergeMessageLists, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
-import { MAX_STORED_AGENT_SESSION_NAME } from "@/lib/agent/session-title";
 import { stripFilePartsForStorage } from "@/lib/ai/message-attachments";
+import { getPool } from "@/lib/db";
 import {
   CosPreconditionError,
   deleteObject,
@@ -11,54 +11,51 @@ import {
   type CosObject,
 } from "./cos-client";
 import { requireCosConfig, type CosConfig } from "./cos-config";
+import {
+  AgentHistoryRequestError,
+  assertHistoryId,
+  HISTORY_ID_RE,
+  historyOwnerId,
+  indexIsMigratable,
+  isAgentHistoryRequestError,
+  nextAgentName,
+  parseOpenCodeSnapshot,
+  trimAgentSessionName,
+  type AgentHistoryIndex,
+  type AgentHistoryStore,
+  type AgentSessionMeta,
+  type AgentSessionRecord,
+  type CosSessionBodyStore,
+  type OpenCodeTranscriptSnapshot,
+} from "./agent-history-types";
+import {
+  createMysqlAgentHistoryStore,
+  getMysqlAgentSessionDirectory,
+} from "./mysql-agent-sessions";
 
-export const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+export {
+  AgentHistoryRequestError,
+  assertHistoryId,
+  HISTORY_ID_RE,
+  historyOwnerId,
+  indexIsMigratable,
+  isAgentHistoryRequestError,
+  nextAgentName,
+  parseOpenCodeSnapshot,
+  type AgentHistoryIndex,
+  type AgentHistoryStore,
+  type AgentSessionMeta,
+  type AgentSessionRecord,
+  type OpenCodeTranscriptSnapshot,
+};
+
 const INDEX_RETRIES = 8;
-const ANONYMOUS_OWNER = "anonymous";
-
-export type AgentSessionMeta = {
-  id: string;
-  name: string;
-  createdAt: string;
-  updatedAt: string;
-  messageCount: number;
-};
-
-export type AgentHistoryIndex = {
-  version: 1;
-  sessions: AgentSessionMeta[];
-  activeSessionId: string;
-};
-
-/**
- * OpenCode message list copied into COS before the sandbox disappears.
- * `messages` are the runtime's own objects (each tagged with `opencodeSessionId`
- * when the payload is an object). Old UIMessage history stays on `messages`
- * of the session record and is not rewritten into this shape.
- */
-export type OpenCodeTranscriptSnapshot = {
-  version: 1;
-  format: "opencode";
-  syncedAt: string;
-  messages: unknown[];
-  /** Set when a later page or runtime session was not fetched. */
-  truncated?: boolean;
-};
-
-export type AgentSessionRecord = {
-  version: 1;
-  session: AgentSessionMeta;
-  messages: UIMessage[];
-  opencode?: OpenCodeTranscriptSnapshot;
-};
 
 export type CosOps = {
   getObject: typeof getObject;
   putObject: typeof putObject;
   deleteObject: typeof deleteObject;
 };
-
-export type AgentHistoryStore = ReturnType<typeof createAgentHistoryStore>;
 
 const defaultCos: CosOps = { getObject, putObject, deleteObject };
 // Tencent Cloud COS ignores conditional PUT headers (If-None-Match / If-Match),
@@ -67,57 +64,7 @@ const defaultCos: CosOps = { getObject, putObject, deleteObject };
 // overwrite index.json with a stale list.
 const workspaceIndexLocks = new Map<string, Promise<unknown>>();
 
-export function historyOwnerId(workspace: { ownerUserId: string | null }): string {
-  const owner = workspace.ownerUserId?.trim() ?? "";
-  return owner || ANONYMOUS_OWNER;
-}
-
-export function assertHistoryId(value: string, label: string): string {
-  if (!HISTORY_ID_RE.test(value)) {
-    throw new AgentHistoryRequestError(`Invalid ${label}`);
-  }
-  return value;
-}
-
-export class AgentHistoryRequestError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AgentHistoryRequestError";
-  }
-}
-
-export function nextAgentName(sessions: AgentSessionMeta[]): string {
-  // 2026-12-17：用户期望「从 1 开始按顺序排」，不再延续历史最大编号。
-  // 旧算法取 max(新对话N)+1，历史里有过「新对话11」时新建会从 12/13 起，
-  // 看起来像跳号。改为收集已占用编号，从 1 起找第一个空位。
-  // 兼容历史：无编号的「新对话」占用 1 号位；「任务N」也计入占用以免重名。
-  const used = new Set<number>();
-  let hasBase = false;
-  for (const session of sessions) {
-    const trimmed = session.name.trim();
-    if (trimmed === "新对话") { hasBase = true; continue; }
-    const match = trimmed.match(/^新对话(\d+)$/);
-    if (match) used.add(Number.parseInt(match[1], 10));
-    const legacy = trimmed.match(/^任务(\d+)$/);
-    if (legacy) used.add(Number.parseInt(legacy[1], 10));
-  }
-  let n = 1;
-  while (used.has(n)) n += 1;
-  // 列表里完全没有默认名会话时，用无编号的「新对话」作为第一个。
-  if (!hasBase && used.size === 0) return "新对话";
-  return `新对话${n}`;
-}
-
-export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
-  if (!index || index.sessions.length === 0) return true;
-  return index.sessions.every((session) => (session.messageCount ?? 0) === 0);
-}
-
-function trimName(name: string | undefined, fallback: string): string {
-  const trimmed = name?.trim() ?? "";
-  if (!trimmed) return fallback;
-  return trimmed.slice(0, MAX_STORED_AGENT_SESSION_NAME);
-}
+const trimName = trimAgentSessionName;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -152,22 +99,6 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
   } catch {
     return null;
   }
-}
-
-export function parseOpenCodeSnapshot(value: unknown): OpenCodeTranscriptSnapshot | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const snapshot = value as Partial<OpenCodeTranscriptSnapshot>;
-  if (snapshot.version !== 1 || snapshot.format !== "opencode" || !Array.isArray(snapshot.messages)) {
-    return undefined;
-  }
-  if (typeof snapshot.syncedAt !== "string" || snapshot.syncedAt.length === 0) return undefined;
-  return {
-    version: 1,
-    format: "opencode",
-    syncedAt: snapshot.syncedAt,
-    messages: snapshot.messages,
-    ...(snapshot.truncated === true ? { truncated: true } : {}),
-  };
 }
 
 function parseRecord(body: string | null): AgentSessionRecord | null {
@@ -430,6 +361,96 @@ export function createAgentHistoryStore(options: {
   return {
     indexKey,
     sessionKey,
+    async readLegacyIndex(ownerUserId: string, workspaceId: string): Promise<AgentHistoryIndex | null> {
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      return index;
+    },
+    readSessionBody: readSessionRecord,
+    async writeSessionMessagesDirect(
+      ownerUserId: string,
+      workspaceId: string,
+      meta: AgentSessionMeta,
+      messages: UIMessage[],
+      putOptions?: { etag?: string | null; replace?: boolean },
+    ) {
+      const id = assertHistoryId(meta.id, "session");
+      const sanitized = stripFilePartsForStorage(sanitizeStoredMessages(messages));
+      const { record: current, etag: currentEtag } = await readSessionRecord(ownerUserId, workspaceId, id);
+      return writeSessionRecord(
+        ownerUserId,
+        workspaceId,
+        {
+          version: 1,
+          session: current?.session ?? meta,
+          messages: sanitized,
+          ...(current?.opencode ? { opencode: current.opencode } : {}),
+        },
+        putOptions?.etag ?? currentEtag,
+        { replace: putOptions?.replace },
+      );
+    },
+    async writeOpenCodeSnapshotDirect(
+      ownerUserId: string,
+      workspaceId: string,
+      meta: AgentSessionMeta,
+      snapshot: OpenCodeTranscriptSnapshot,
+    ) {
+      const id = assertHistoryId(meta.id, "session");
+      const parsed = parseOpenCodeSnapshot(snapshot);
+      if (!parsed) throw new AgentHistoryRequestError("Invalid OpenCode snapshot");
+      const key = sessionKey(ownerUserId, workspaceId, id);
+      let written = false;
+      let mergedSnapshot: OpenCodeTranscriptSnapshot = parsed;
+      let messageCount = parsed.messages.length;
+      for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
+        const current = await readObject(key);
+        let messages: unknown[] = [];
+        let sessionMeta: AgentSessionMeta = meta;
+        let existingOpencode: OpenCodeTranscriptSnapshot | undefined;
+        if (current) {
+          try {
+            const existing = JSON.parse(current.body) as Partial<AgentSessionRecord>;
+            if (Array.isArray(existing.messages)) messages = existing.messages;
+            if (existing.session && existing.session.id === id) {
+              sessionMeta = { ...meta, ...existing.session, id };
+            }
+            existingOpencode = parseOpenCodeSnapshot(existing.opencode);
+          } catch {
+            messages = [];
+          }
+        }
+        mergedSnapshot = {
+          ...parsed,
+          messages: mergeOpenCodeMessages(existingOpencode?.messages ?? [], parsed.messages),
+        };
+        messageCount = Math.max(messages.length, mergedSnapshot.messages.length);
+        const body = JSON.stringify({
+          version: 1,
+          session: {
+            ...sessionMeta,
+            messageCount,
+            updatedAt: mergedSnapshot.syncedAt,
+          },
+          messages,
+          opencode: mergedSnapshot,
+        });
+        try {
+          if (current?.etag) await writeObject(key, body, { ifMatch: current.etag });
+          else await writeObject(key, body, { ifNoneMatch: "*" });
+          written = true;
+          break;
+        } catch (error) {
+          if (error instanceof CosPreconditionError) continue;
+          throw error;
+        }
+      }
+      if (!written) throw new Error("Failed to write OpenCode transcript snapshot");
+      return { mergedSnapshot, messageCount };
+    },
+    async deleteSessionBody(ownerUserId: string, workspaceId: string, sessionId: string) {
+      const id = assertHistoryId(sessionId, "session");
+      await cos.deleteObject(config, sessionKey(ownerUserId, workspaceId, id));
+    },
     async listSessions(ownerUserId: string, workspaceId: string) {
       const index = await ensureDefault(ownerUserId, workspaceId);
       return {
@@ -723,9 +744,14 @@ export function createAgentHistoryStore(options: {
 }
 
 export function getAgentHistoryStore(): AgentHistoryStore {
-  return createAgentHistoryStore({ config: requireCosConfig() });
-}
-
-export function isAgentHistoryRequestError(error: unknown): error is AgentHistoryRequestError {
-  return error instanceof AgentHistoryRequestError;
+  const cosStore: CosSessionBodyStore & AgentHistoryStore = createAgentHistoryStore({
+    config: requireCosConfig(),
+  });
+  if (process.env.AGENT_SESSIONS_MYSQL !== "0" && process.env.DATABASE_URL?.trim()) {
+    return createMysqlAgentHistoryStore({
+      directory: getMysqlAgentSessionDirectory(getPool()),
+      cosStore,
+    });
+  }
+  return cosStore;
 }

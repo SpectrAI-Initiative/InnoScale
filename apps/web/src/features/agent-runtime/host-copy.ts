@@ -40,6 +40,18 @@ export function hostCopy(state: DisplayHostState, zh: boolean): HostCopy {
         hint: zh ? "主机开着等你发下一句（0 秒响应），占用 1 个名额；新任务需要名额时会自动腾出" : "Warm and waiting for your next message; holds a slot and yields automatically when another task needs one",
         tone: "idle",
       };
+    case "pausing":
+      return {
+        label: zh ? "休眠中" : "Pausing",
+        hint: zh ? "正在保存现场并腾出名额，不占用活跃配额" : "Saving state and yielding its slot",
+        tone: "none",
+      };
+    case "releasing":
+      return {
+        label: zh ? "释放中" : "Releasing",
+        hint: zh ? "正在同步历史并释放主机，不占用活跃配额" : "Syncing history and releasing the host",
+        tone: "none",
+      };
     case "sleeping":
     default:
       return {

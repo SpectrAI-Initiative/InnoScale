@@ -8,10 +8,12 @@ import { apiRequest } from "./http";
  *   starting  启动中  creating            占名额
  *   running   运行中  busy (a turn runs)  占名额，不会被挤掉
  *   idle      待命中  bound (between turns) 占名额，开新任务时会被自动休眠
+ *   pausing   休眠中  bound/busy pausing  不占名额（过渡态）
+ *   releasing 释放中  live releasing      不占名额（过渡态）
  *   sleeping  已休眠  paused              不占名额，发消息即唤醒
  *   none      已归档  no live host        不占名额，发消息即重新启动
  */
-export type HostState = "starting" | "running" | "idle" | "sleeping" | "none";
+export type HostState = "starting" | "running" | "idle" | "pausing" | "releasing" | "sleeping" | "none";
 
 export interface HostView {
   productSessionId: string;
@@ -46,9 +48,11 @@ export interface HostOverview {
   platform?: { limit: number; activeCount: number; idleCount?: number };
   /** Server-authoritative FIFO queue items for the signed-in user. */
   queue?: QueuedHostView[];
+  /** Monotonic server snapshot version emitted with SSE pushes and polls. */
+  version?: number;
 }
 
-const HOST_STATES: readonly HostState[] = ["starting", "running", "idle", "sleeping", "none"];
+const HOST_STATES: readonly HostState[] = ["starting", "running", "idle", "pausing", "releasing", "sleeping", "none"];
 
 export function parseHostState(value: unknown): HostState | null {
   return HOST_STATES.find((state) => state === value) ?? null;
@@ -93,7 +97,10 @@ export function parseHostOverview(value: unknown): HostOverview {
       state,
       lastActiveAt: text(entry.lastActiveAt),
       readyAt: text(entry.readyAt),
-      holdsSlot: entry.holdsSlot === true || state === "starting" || state === "running" || state === "idle",
+      holdsSlot:
+        typeof entry.holdsSlot === "boolean"
+          ? entry.holdsSlot
+          : state === "starting" || state === "running" || state === "idle",
       ...(text(entry.name) ? { name: text(entry.name)! } : {}),
     }];
   });
@@ -111,12 +118,14 @@ export function parseHostOverview(value: unknown): HostOverview {
   const queue = Array.isArray(body.queue)
     ? body.queue.map(parseQueuedHostView).filter((item): item is QueuedHostView => item !== null)
     : undefined;
+  const version = typeof body.version === "number" && Number.isFinite(body.version) ? body.version : undefined;
   return {
     limit,
     activeCount,
     hosts: parsed,
     ...(platform ? { platform } : {}),
     ...(queue !== undefined ? { queue } : {}),
+    ...(version !== undefined ? { version } : {}),
   };
 }
 

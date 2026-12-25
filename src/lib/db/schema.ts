@@ -10,6 +10,7 @@ import {
   uniqueIndex,
   index,
   foreignKey,
+  primaryKey,
 } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 
@@ -776,6 +777,40 @@ export const sandboxQueue = mysqlTable("sandbox_queue", {
   index("sandbox_queue_plane_status_seq_idx").on(table.controlPlane, table.status, table.seq),
   index("sandbox_queue_user_plane_status_idx").on(table.userId, table.controlPlane, table.status),
   index("sandbox_queue_session_plane_idx").on(table.sessionId, table.controlPlane),
+]);
+
+/**
+ * Authoritative workspace-level directory state for Agent sessions. Replaces
+ * high-latency COS index.json reads/writes with MySQL while message bodies
+ * continue to live in COS (`sessions/<id>.json`).
+ */
+export const agentSessionWorkspaces = mysqlTable("agent_session_workspaces", {
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  activeSessionId: id("active_session_id").notNull().default(""),
+  cosImported: boolean("cos_imported").notNull().default(false),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "agent_session_workspaces_pk", columns: [table.ownerUserId, table.workspaceId] }),
+  index("agent_session_workspaces_ws_idx").on(table.workspaceId),
+]);
+
+export const agentSessions = mysqlTable("agent_sessions", {
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  id: id("id").notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  messageCount: int("message_count").notNull().default(0),
+  hasCosBody: boolean("has_cos_body").notNull().default(false),
+  sortOrder: int("sort_order").notNull().default(0),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "agent_sessions_pk", columns: [table.ownerUserId, table.workspaceId, table.id] }),
+  index("agent_sessions_owner_ws_order_idx").on(table.ownerUserId, table.workspaceId, table.sortOrder, table.createdAt),
+  index("agent_sessions_owner_id_idx").on(table.ownerUserId, table.id),
+  index("agent_sessions_ws_idx").on(table.workspaceId),
 ]);
 
 // Billing is isolated from provider credentials and cloud resource settings.

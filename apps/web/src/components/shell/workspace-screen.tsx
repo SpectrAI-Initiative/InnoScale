@@ -168,12 +168,26 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
 
   const railHostStateOf = useCallback(
     (sessionId: string): DisplayHostState => {
-      if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) return "starting";
-      if (launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId)) return "running";
+      const serverHost = hosts.hostOf(sessionId);
+      const serverState = serverHost?.state ?? "none";
+      if (serverState === "pausing" || serverState === "releasing") return serverState;
+      const slotsFull =
+        hosts.overview !== null &&
+        hosts.overview.activeCount >= hosts.overview.limit &&
+        !serverHost?.holdsSlot;
+
+      if (launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId)) {
+        return slotsFull ? "queued" : "starting";
+      }
+      if (launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId)) {
+        return slotsFull ? "queued" : "running";
+      }
       const q = hosts.queueOf?.(sessionId);
-      if (q) return q.status === "dispatching" ? "starting" : "queued";
+      if (q) {
+        return q.status === "dispatching" && !slotsFull ? "starting" : "queued";
+      }
       if (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId)) return "queued";
-      return hosts.stateOf(sessionId);
+      return serverState;
     },
     [hosts, launchEpoch],
   );

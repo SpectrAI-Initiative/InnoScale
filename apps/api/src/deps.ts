@@ -5,6 +5,7 @@ import type { AuthContext } from "@/types/auth";
 import type { AgentSessionRecord } from "@/lib/storage/agent-history";
 import type { SessionLauncher } from "./binding/session-launcher";
 import type { SandboxBroker } from "./broker/broker";
+import type { SandboxEventHub } from "./broker/event-hub";
 import type { EnsureResult } from "./broker/types";
 import type { HostState } from "./broker/host-state";
 import type { SandboxQueueDispatcher } from "./broker/queue-dispatcher";
@@ -132,6 +133,8 @@ export interface AppDeps {
   sandboxQueueStore?: SandboxQueueStore;
   /** Shared FIFO queue dispatcher when SANDBOX_MODE=remote. */
   sandboxQueueDispatcher?: SandboxQueueDispatcher;
+  /** User-level SSE event hub for GET /api/sandbox/events when SANDBOX_MODE=remote. */
+  sandboxEventHub?: SandboxEventHub;
   /** Shared runtime session launcher (interactive + queued). */
   sessionLauncher?: SessionLauncher;
   /** Shared Gateway turn/settlement runner (interactive + queued). */
@@ -187,15 +190,17 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let sandboxBroker: SandboxBroker | undefined;
   let sandboxStoreForQueue: import("./broker/store").SandboxStore | undefined;
   let sandboxQueueStore: SandboxQueueStore | undefined;
+  let sandboxEventHub: SandboxEventHub | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
-    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { MysqlSandboxQueueStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { MysqlSandboxQueueStore }, { SandboxEventHub }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
       await Promise.all([
         import("./broker"),
         import("./broker/mysql-store"),
         import("./broker/mysql-queue-store"),
+        import("./broker/event-hub"),
         import("@/lib/db"),
         import("./broker/providers/docker"),
         import("./broker/errors"),
@@ -205,6 +210,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     const store = new MysqlSandboxStore(pool, controlPlane);
     sandboxStoreForQueue = store;
     sandboxQueueStore = new MysqlSandboxQueueStore(pool, controlPlane);
+    sandboxEventHub = new SandboxEventHub();
     const credentialsModule = await import("./broker/credentials");
     const { LIVE_STATUSES } = await import("./broker/types");
     const credentials = credentialsModule.createSandboxCredentials({
@@ -322,7 +328,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
                       ...(record
                         ? {
                             workspaceId: record.workspaceId,
-                            state: hostStateOf(record.status),
+                            state: hostStateOf(record.status, record.statusDetail),
                             lastActiveAt: record.lastActiveAt,
                             readyAt: record.readyAt,
                           }
@@ -370,13 +376,13 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       // history with "已休眠", and only `continue` (sending a message / 唤醒)
       // brings it back. Silent wakes here used to steal another conversation's
       // slot whenever a stale tab polled (the wake-on-open ping-pong).
-      if (!record || record.status === "terminated" || record.status === "failed") {
+      if (!record || record.status === "terminated" || record.status === "failed" || record.statusDetail === "releasing") {
         throw new SandboxStoppedError();
       }
       if (record.status === "creating") {
         throw new SandboxError("This conversation's host is still starting", "sandbox_starting", 409);
       }
-      if (record.status === "paused" || !record.endpoint) {
+      if (record.status === "paused" || record.statusDetail === "pausing" || !record.endpoint) {
         throw new SandboxPausedError();
       }
       await sandboxBroker!.touch(binding.productSessionId);
@@ -445,12 +451,44 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     onTurnEnd,
   });
 
+  if (sandboxBroker && sandboxEventHub) {
+    const hub = sandboxEventHub;
+    const queueStoreRef = sandboxQueueStore;
+    const broadcastStateChange = (userId: string | null, reason: string) => {
+      if (!userId) {
+        hub.publishAll(reason);
+        return;
+      }
+      if (!queueStoreRef) {
+        hub.publishUser(userId, reason);
+        return;
+      }
+      void queueStoreRef
+        .listActiveAll()
+        .then(
+          (active) => {
+            if (active.length === 0) {
+              hub.publishUser(userId, reason);
+              return;
+            }
+            const users = new Set<string>([userId]);
+            for (const item of active) users.add(item.userId);
+            hub.publishUsers(users, reason);
+          },
+          () => hub.publishUser(userId, reason),
+        );
+    };
+    sandboxBroker.setStateChangeHook(broadcastStateChange);
+  }
+
   let sandboxQueueDispatcher: SandboxQueueDispatcher | undefined;
   if (sandboxBroker && sandboxStoreForQueue && sandboxQueueStore) {
     const [{ SandboxQueueDispatcher }, { DOCKER_CONTAINER_WORKDIR }] = await Promise.all([
       import("./broker/queue-dispatcher"),
       import("./broker/providers/docker"),
     ]);
+    const hub = sandboxEventHub;
+    const queueStoreRef = sandboxQueueStore;
     sandboxQueueDispatcher = new SandboxQueueDispatcher({
       broker: sandboxBroker,
       sandboxStore: sandboxStoreForQueue,
@@ -462,6 +500,24 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       sandboxDirectory: sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR),
       runtimeEnv: sandboxRuntimeEnv(config),
       createTimeoutSec: brokerConfig.createTimeoutSec,
+      onQueueChange: hub
+        ? (userId, reason) => {
+            if (!userId) {
+              hub.publishAll(reason);
+              return;
+            }
+            void queueStoreRef
+              .listActiveAll()
+              .then(
+                (active) => {
+                  const users = new Set<string>([userId]);
+                  for (const item of active) users.add(item.userId);
+                  hub.publishUsers(users, reason);
+                },
+                () => hub.publishUser(userId, reason),
+              );
+          }
+        : undefined,
       checkEligibility: async ({ userId, workspaceId, productSessionId }) =>
         billing.checkBillingEligibility({
           auth: {
@@ -523,7 +579,9 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ? async (productSessionId) => {
           const { hostStateOf } = await import("./broker/host-state");
           const record = await sandboxBroker!.hostOf(productSessionId);
-          return record ? { state: hostStateOf(record.status), lastActiveAt: record.lastActiveAt } : null;
+          return record
+            ? { state: hostStateOf(record.status, record.statusDetail), lastActiveAt: record.lastActiveAt }
+            : null;
         }
       : undefined,
     sessionNames: sandboxBroker
@@ -544,6 +602,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     sandboxBroker,
     sandboxQueueStore,
     sandboxQueueDispatcher,
+    sandboxEventHub,
     sessionLauncher,
     turnRunner,
     loadHistoryRecord,

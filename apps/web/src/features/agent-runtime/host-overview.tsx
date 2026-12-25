@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ApiError } from "@/api/http";
 import {
   fetchHostOverview,
+  parseHostOverview,
   releaseHost,
   sleepHost,
   slotAvailableFor,
@@ -18,13 +19,17 @@ import { HostOverviewContext, type HostOverviewValue, type HostReleaseEvent } fr
 /**
  * Provides the shared host overview (see host-overview-context.ts).
  *
- * Polls while the page is visible: fast while a host is starting or running
- * (the states change on their own), slow otherwise, and at once on focus or
- * after any action. A control plane without a broker answers 404: the store
- * then reports `supported=false` and every host surface hides itself.
+ * Subscribes to a single per-user SSE stream (`GET /api/sandbox/events`) so
+ * host state changes and cross-tab releases arrive within ~50–200ms without
+ * high-frequency polling. Falls back to low-frequency reconciliation polling
+ * (30s while SSE is connected, or 3s/12s if SSE drops). A control plane without
+ * a broker answers 404: the store then reports `supported=false` and hides
+ * every host surface.
  */
 const FAST_POLL_MS = 3_000;
 const SLOW_POLL_MS = 12_000;
+const SSE_RECONCILE_POLL_MS = 30_000;
+const SSE_EVENTS_URL = "/api/sandbox/events";
 
 interface HostOverviewProviderProps {
   children: ReactNode;
@@ -32,7 +37,7 @@ interface HostOverviewProviderProps {
   fetchOverview?: (signal?: AbortSignal) => Promise<HostOverview>;
   sleepImpl?: (productSessionId: string) => Promise<void>;
   releaseImpl?: (productSessionId: string) => Promise<void>;
-  /** Disable the timer (tests drive refresh by hand). */
+  /** Disable the timer and SSE stream (tests drive refresh by hand). */
   poll?: boolean;
 }
 
@@ -46,12 +51,42 @@ export function HostOverviewProvider({
   const [overview, setOverview] = useState<HostOverview | null>(null);
   const [version, setVersion] = useState(0);
   const [supported, setSupported] = useState(true);
+  const [sseConnected, setSseConnected] = useState(false);
   const [lastRelease, setLastRelease] = useState<HostReleaseEvent | null>(null);
   const [stoppingSessionIds, setStoppingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const inflight = useRef<Promise<HostOverview | null> | null>(null);
   const queuedRefresh = useRef<Promise<HostOverview | null> | null>(null);
   const supportedRef = useRef(true);
+  const sseConnectedRef = useRef(false);
+  const latestServerVersionRef = useRef<number | null>(null);
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+
+  const applyOverview = useCallback((next: HostOverview, fetchedAt: number, fromSse = false): boolean => {
+    if (typeof next.version === "number") {
+      if (latestServerVersionRef.current !== null && next.version < latestServerVersionRef.current) {
+        return false;
+      }
+      latestServerVersionRef.current = next.version;
+    }
+
+    const nextActiveIds = new Set(
+      next.hosts.filter((host) => host.holdsSlot).map((host) => host.productSessionId),
+    );
+    if (fromSse && prevActiveIdsRef.current.size > 0) {
+      for (const prevId of prevActiveIdsRef.current) {
+        if (!nextActiveIds.has(prevId)) {
+          setLastRelease((prev) => ({ sessionId: prevId, seq: (prev?.seq ?? 0) + 1 }));
+        }
+      }
+    }
+    prevActiveIdsRef.current = nextActiveIds;
+
+    setOverview(next);
+    setVersion((value) => value + 1);
+    advanceQueuedLaunches(next, fetchedAt, { skipLocalQueueDispatch: next.queue !== undefined });
+    return true;
+  }, []);
 
   const runRefresh = useCallback(async (): Promise<HostOverview | null> => {
     if (!supportedRef.current) return null;
@@ -60,9 +95,7 @@ export function HostOverviewProvider({
     run = (async () => {
       try {
         const next = await fetchOverview();
-        setOverview(next);
-        setVersion((value) => value + 1);
-        advanceQueuedLaunches(next, startedAt, { skipLocalQueueDispatch: next.queue !== undefined });
+        applyOverview(next, startedAt, false);
         return next;
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -76,7 +109,7 @@ export function HostOverviewProvider({
     })();
     inflight.current = run;
     return run;
-  }, [fetchOverview]);
+  }, [fetchOverview, applyOverview]);
 
   const refresh = useCallback(async (): Promise<HostOverview | null> => {
     if (!supportedRef.current) return null;
@@ -91,7 +124,9 @@ export function HostOverviewProvider({
   }, [runRefresh]);
 
   const lively =
-    (overview?.hosts.some((host) => host.state === "starting" || host.state === "running") ?? false) ||
+    (overview?.hosts.some(
+      (host) => host.state === "starting" || host.state === "running" || host.state === "pausing" || host.state === "releasing",
+    ) ?? false) ||
     ((overview?.queue?.length ?? 0) > 0) ||
     (launchEpoch >= 0 && hasActiveBackgroundLaunches());
 
@@ -100,19 +135,74 @@ export function HostOverviewProvider({
   }, [refresh]);
 
   useEffect(() => {
+    if (!poll || !supported || typeof EventSource === "undefined") {
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+      return;
+    }
+    let closed = false;
+    const source = new EventSource(SSE_EVENTS_URL, { withCredentials: true });
+
+    const markConnected = () => {
+      if (closed) return;
+      if (!sseConnectedRef.current) {
+        sseConnectedRef.current = true;
+        setSseConnected(true);
+      }
+    };
+
+    source.onopen = markConnected;
+
+    const onOverviewEvent = (event: MessageEvent) => {
+      if (closed) return;
+      markConnected();
+      try {
+        const parsed = parseHostOverview(JSON.parse(String(event.data)));
+        applyOverview(parsed, Date.now(), true);
+      } catch {
+        // Malformed SSE frame: ignore and let next frame or reconcile recover.
+      }
+    };
+
+    source.addEventListener("overview", onOverviewEvent as EventListener);
+    source.onerror = () => {
+      if (closed) return;
+      if (sseConnectedRef.current) {
+        sseConnectedRef.current = false;
+        setSseConnected(false);
+      }
+      // Verify broker support on disconnect so 404/501 closes EventSource cleanly.
+      void refresh();
+    };
+
+    return () => {
+      closed = true;
+      sseConnectedRef.current = false;
+      setSseConnected(false);
+      source.removeEventListener("overview", onOverviewEvent as EventListener);
+      source.close();
+    };
+  }, [poll, supported, applyOverview, refresh]);
+
+  useEffect(() => {
     if (!poll || !supported) return;
     const tick = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") void refresh();
     };
-    const timer = window.setInterval(tick, lively ? FAST_POLL_MS : SLOW_POLL_MS);
-    window.addEventListener("focus", tick);
-    document.addEventListener("visibilitychange", tick);
+    const onFocusOrVisible = () => {
+      if (sseConnectedRef.current) return;
+      tick();
+    };
+    const intervalMs = sseConnected ? SSE_RECONCILE_POLL_MS : lively ? FAST_POLL_MS : SLOW_POLL_MS;
+    const timer = window.setInterval(tick, intervalMs);
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("focus", tick);
-      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
-  }, [poll, supported, lively, refresh]);
+  }, [poll, supported, sseConnected, lively, refresh]);
 
   const runStoppingAction = useCallback(
     async (id: string, action: (sessionId: string) => Promise<void>) => {
