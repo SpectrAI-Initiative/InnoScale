@@ -182,17 +182,25 @@ describe("DockerSandboxProvider", () => {
   });
 
   it("lists labelled containers scoped to this network for reconciliation", async () => {
-    const docker = fakeDocker({ ps: () => "innoscale-sbx_a\trunning\tsbx_a\ninnoscale-sbx_b\texited\t\n" });
+    const docker = fakeDocker({
+      ps: () =>
+        "innoscale-sbx_a\trunning\tsbx_a\t2026-12-25 04:00:00 +0000 UTC\ninnoscale-sbx_b\texited\t\t\n",
+    });
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
     await expect(provider.list()).resolves.toEqual([
-      { providerRef: "innoscale-sbx_a", running: true, sandboxId: "sbx_a" },
+      {
+        providerRef: "innoscale-sbx_a",
+        running: true,
+        sandboxId: "sbx_a",
+        createdAt: "2026-12-25T04:00:00.000Z",
+      },
       { providerRef: "innoscale-sbx_b", running: false, sandboxId: null },
     ]);
     expect(docker.calls).toContainEqual([
       "ps", "--all",
       "--filter", "label=innoscale.sandbox=1",
       "--filter", "label=innoscale.sandbox.network=innoscale-sandbox",
-      "--format", '{{.Names}}\t{{.State}}\t{{.Label "innoscale.sandbox.id"}}',
+      "--format", '{{.Names}}\t{{.State}}\t{{.Label "innoscale.sandbox.id"}}\t{{.CreatedAt}}',
     ]);
   });
 

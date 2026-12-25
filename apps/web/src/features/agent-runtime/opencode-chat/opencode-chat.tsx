@@ -534,6 +534,44 @@ function appendLocal(previous: ChatMessage[], local: ChatMessage): ChatMessage[]
   return [...previous, local];
 }
 
+/**
+ * Finalize COS-loaded L1 messages for display.
+ *
+ * Legacy UIMessage records lack `opencodeSessionId`/`finish` and default to
+ * `finish: "stop"`. OpenCode transcripts captured incrementally mid-turn before
+ * a container crash or kill lack a terminal finish (`stop`/`length`) or retain
+ * `running`/`pending` tool steps: mark them `interrupted: true` (and stop stuck
+ * tool spinners) instead of falsely synthesizing `finish: "stop"` ("结论").
+ */
+export function finalizeStoredTranscript(raw: unknown[], activeOpencodeSessionId?: string): ChatMessage[] {
+  const normalized = asArray(raw)
+    .map(normalizeMessage)
+    .filter((m): m is ChatMessage => m !== null);
+  return mergeTurns(toDisplayOrder(normalized)).map((m) => {
+    if (m.role !== "assistant") return m;
+    if (m.opencodeSessionId) {
+      if (activeOpencodeSessionId && m.opencodeSessionId === activeOpencodeSessionId) {
+        return m;
+      }
+      const hasUnfinishedTool = m.blocks.some(
+        (b) => b.type === "tool" && (b.state === "running" || b.state === "pending"),
+      );
+      if (m.interrupted || hasUnfinishedTool || !isTerminalFinish(m.finish)) {
+        const blocks = hasUnfinishedTool
+          ? m.blocks.map((b) =>
+              b.type === "tool" && (b.state === "running" || b.state === "pending")
+                ? { ...b, state: "error" }
+                : b,
+            )
+          : m.blocks;
+        return { ...m, blocks, interrupted: true };
+      }
+      return m;
+    }
+    return !m.finish && !m.interrupted ? { ...m, finish: "stop" } : m;
+  });
+}
+
 function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
   if (a.length !== b.length) return false;
   return a.every((message, i) => {
@@ -1662,14 +1700,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // L1 export is order=asc; legacy bodies are chronological. Direction is
       // normalized later by toDisplayOrder (reverse once if newest-first).
       const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
-      return asArray(raw)
-        .map(normalizeMessage)
-        .filter((m): m is ChatMessage => m !== null)
-        .map((m) => (m.role === "assistant" && !m.finish && !m.interrupted ? { ...m, finish: "stop" } : m));
+      return finalizeStoredTranscript(asArray(raw), sessionId);
     } catch {
       return null;
     }
-  }, [workspaceId, productSessionId]);
+  }, [workspaceId, productSessionId, sessionId]);
 
   const refresh = useCallback(async () => {
     // Capture the session generation now. A newer open (or a poll that
@@ -1778,6 +1813,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (turnActiveRef.current && turnStart > 0 && pollTerminal) {
         if (Date.now() - lastContentAtRef.current >= QUIET_MS) {
           settledTurnRef.current = turnStart;
+          lastSentRef.current = 0;
           turnActiveRef.current = false;
           setTurnActive(false);
           try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
@@ -2061,8 +2097,19 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // take many minutes; only `session.idle` for this session may reveal the
   // action bar / compute, so an unfinished answer can never look completed.
 
-  // A recent send still counts as a steer window (WorkBuddy behaviour).
-  const recentSend = Date.now() - lastSentRef.current < 12 * 1000;
+  const turnAlreadySettled =
+    settledTurnRef.current > 0 && settledTurnRef.current >= turnStartRef.current;
+  const lastAssistantTerminal =
+    !!lastMessage &&
+    lastMessage.role === "assistant" &&
+    (isTerminalFinish(lastMessage.finish) || Boolean(lastMessage.interrupted));
+  // A recent send only counts as a steer window while the turn has not settled.
+  // Once the assistant finishes (e.g. a fast 2–5s reply), immediately allow the
+  // next turn without falsely showing the "当前任务还在进行中" Steer banner.
+  const recentSend =
+    !turnAlreadySettled &&
+    !lastAssistantTerminal &&
+    Date.now() - lastSentRef.current < 12 * 1000;
   // 用户已点停止的这一轮不再算进行中：否则 assistantInFlight / recentSend 会
   // 让停止按钮和「思考中」在停止后继续残留，看起来「停不下来」。
   const stoppedThisTurn = interruptedTurn > 0 && interruptedTurn >= turnStartRef.current;
@@ -2075,8 +2122,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     !stoppedThisTurn &&
     (!lastMessage ||
       lastMessage.role === "user" ||
-      (!lastMessage.interrupted && (!lastMessage.completed || lastMessage.finish !== "stop")));
+      (!lastMessage.interrupted && (!lastMessage.completed || !isTerminalFinish(lastMessage.finish))));
   const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend || effectiveHostRunning);
+
+  useEffect(() => {
+    if (!streaming) setSteerConfirm(false);
+  }, [streaming]);
 
   useEffect(() => {
     onExecutingChange?.(streaming);
@@ -2197,6 +2248,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         const errText = await response.text().catch(() => "");
         setNotice(promptRefusalText(response.status, errText, zh));
         setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+        lastSentRef.current = 0;
         turnActiveRef.current = false;
         setTurnActive(false);
         restoreComposer();
@@ -2275,6 +2327,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     liveRef.current = null;
     setLive(null);
     settledTurnRef.current = turn;
+    lastSentRef.current = 0;
     turnActiveRef.current = false;
     setTurnActive(false);
     setBusy(false);
@@ -2846,11 +2899,7 @@ export function ColdHistoryView({
       .then((detail) => {
         if (cancelled) return;
         const raw = detail.opencode?.messages?.length ? detail.opencode.messages : detail.messages;
-        const normalized = asArray(raw)
-          .map(normalizeMessage)
-          .filter((m): m is ChatMessage => m !== null)
-          .map((m) => (m.role === "assistant" && !m.finish && !m.interrupted ? { ...m, finish: "stop" } : m));
-        setLoaded({ key: loadKey, messages: mergeTurns(toDisplayOrder(normalized)) });
+        setLoaded({ key: loadKey, messages: finalizeStoredTranscript(asArray(raw)) });
       })
       .catch(() => {
         if (!cancelled) setLoaded({ key: loadKey, messages: [], error: true });

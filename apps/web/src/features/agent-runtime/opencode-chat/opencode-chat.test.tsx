@@ -395,6 +395,87 @@ describe("OpencodeChat COS history preservation", () => {
     expect(document.querySelector(".oc-chat-usage")).toBeNull();
   });
 
+  it("marks mid-turn crashed L1 snapshots (no terminal finish / running tool) as interrupted instead of 结论 (P2-2 / T19)", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-crash")) {
+        return jsonResponse({
+          id: "prod-crash",
+          name: "T19-KillRecover",
+          createdAt: "2026-12-25T05:00:00.000Z",
+          messages: [],
+          opencode: {
+            version: 1,
+            format: "opencode",
+            syncedAt: "2026-12-25T05:01:00.000Z",
+            messages: [
+              { id: "u1", role: "user", opencodeSessionId: "ses_dead", time: { created: 1000 }, parts: [{ type: "text", text: "两步任务" }] },
+              {
+                id: "a1_step1",
+                role: "assistant",
+                opencodeSessionId: "ses_dead",
+                finish: "tool-calls",
+                time: { created: 2000, completed: 2500 },
+                parts: [
+                  {
+                    type: "tool",
+                    name: "bash",
+                    state: {
+                      status: "completed",
+                      input: { command: "echo STEP1_SAVED_991" },
+                      content: [{ text: "STEP1_SAVED_991" }],
+                    },
+                  },
+                  { type: "text", text: "第一步结果已获得：STEP1_SAVED_991" },
+                ],
+              },
+              {
+                id: "a1_step2",
+                role: "assistant",
+                opencodeSessionId: "ses_dead",
+                time: { created: 3000 },
+                parts: [
+                  {
+                    type: "tool",
+                    name: "bash",
+                    state: {
+                      status: "running",
+                      input: { command: "sleep 45 && echo STEP2_END" },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes("/api/billing/session-usage")) return jsonResponse({ turns: [] });
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-crash"
+          sessionName="T19-KillRecover"
+          locale="zh"
+          hostState="none"
+          onSend={vi.fn()}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
+    });
+    expect(document.body.textContent).toContain("STEP1_SAVED_991");
+    expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
+    expect(document.querySelector(".oc-chat-step-tool.is-running")).toBeNull();
+  });
+
   it("shows history error with retry instead of welcome hero when history fetch fails (P0-3 / BUG-02)", async () => {
     let failHistory = true;
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
@@ -481,4 +562,95 @@ describe("OpencodeChat COS history preservation", () => {
     expect(onSend).toHaveBeenCalledWith("未发送草稿A75");
     expect(box2.value).toBe("");
   });
+
+  it("allows an immediate consecutive turn after a fast (<12s) reply settles without falsely triggering Steer", async () => {
+    const promptCalls: string[] = [];
+    let messagesPayload: unknown[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/prompt")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        promptCalls.push(body.text ?? "");
+        const now = Date.now();
+        if (promptCalls.length === 1) {
+          messagesPayload = [
+            { id: "u1", role: "user", time: { created: now }, parts: [{ type: "text", text: "第一轮" }] },
+            {
+              id: "a1",
+              role: "assistant",
+              finish: "stop",
+              time: { created: now + 5, completed: now + 10 },
+              parts: [{ type: "text", text: "已记住 OMEGA-204" }],
+            },
+          ];
+        } else {
+          messagesPayload = [
+            ...messagesPayload,
+            { id: "u2", role: "user", time: { created: now }, parts: [{ type: "text", text: "第二轮" }] },
+            {
+              id: "a2",
+              role: "assistant",
+              finish: "stop",
+              time: { created: now + 5, completed: now + 10 },
+              parts: [{ type: "text", text: "R2_OK" }],
+            },
+          ];
+        }
+        return jsonResponse({ id: `msg_${promptCalls.length}` });
+      }
+      if (url.includes("/api/opencode/api/event")) {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.includes("/api/opencode/api/session/oc_fast/message")) {
+        return jsonResponse({ data: messagesPayload });
+      }
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-fast")) {
+        return jsonResponse({ id: "prod-fast", name: "Fast", createdAt: "2026-12-25T05:00:00Z", messages: [] });
+      }
+      if (url.includes("/api/billing/session-usage")) return jsonResponse({ turns: [] });
+      if (url.includes("/api/skills")) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <OpencodeChat
+          serverUrl="/api/opencode"
+          sessionId="oc_fast"
+          productSessionId="prod-fast"
+          workspaceId="ws-1"
+          locale="zh"
+          hostRunning={true}
+          onGatewaySignal={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    const textarea = await screen.findByLabelText("输入消息");
+    fireEvent.change(textarea, { target: { value: "第一轮" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    // Wait for Round 1 to settle (QUIET_MS=3500 + poll=2000 -> ~6s, strictly < 12s recentSend window)
+    await waitFor(
+      () => {
+        expect(screen.getByText("已记住 OMEGA-204")).toBeTruthy();
+        expect(document.querySelector(".oc-chat-actionbar")).toBeTruthy();
+        expect(document.querySelector(".oc-chat-conclusion-mark")?.textContent).toBe("结论");
+      },
+      { timeout: 10000 },
+    );
+
+    // Immediately send Round 2 (still well within 12s of Round 1)
+    fireEvent.change(textarea, { target: { value: "第二轮" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(screen.queryByTestId("oc-steer-confirm")).toBeNull();
+    await waitFor(() => {
+      expect(promptCalls).toEqual(["第一轮", "第二轮"]);
+    });
+  }, 15000);
 });

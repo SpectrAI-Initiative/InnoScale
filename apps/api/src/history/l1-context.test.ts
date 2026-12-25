@@ -74,7 +74,7 @@ describe("formatCosHistoryForContext", () => {
     expect(formatted).not.toContain("legacy text should not win");
   });
 
-  it("falls back to legacy messages when opencode.messages is empty and truncates oldest turns first", () => {
+  it("falls back to legacy messages when opencode.messages is empty and truncates oldest turns when preserveHeadTurns=0", () => {
     const turns = Array.from({ length: 12 }, (_, idx) => ({
       role: idx % 2 === 0 ? "user" : "assistant",
       text: `turn-${idx + 1} ${"x".repeat(80)}`,
@@ -82,7 +82,7 @@ describe("formatCosHistoryForContext", () => {
 
     const formatted = formatCosHistoryForContext(
       makeRecord({ messages: turns }),
-      { maxTurns: 6, maxChars: 650, maxTurnChars: 120 },
+      { maxTurns: 6, maxChars: 650, maxTurnChars: 120, preserveHeadTurns: 0 },
     );
 
     expect(formatted).not.toBeNull();
@@ -90,6 +90,31 @@ describe("formatCosHistoryForContext", () => {
     expect(formatted).toContain("turn-12");
     expect(formatted).not.toContain("User: turn-1 ");
     expect(formatted!.length).toBeLessThanOrEqual(650);
+  });
+
+  it("preserves both Round 1 anchor and latest turns across 12+ round conversations without exceeding maxChars", () => {
+    const opencodeMessages: unknown[] = [];
+    for (let round = 1; round <= 12; round += 1) {
+      opencodeMessages.push({
+        info: { role: "user" },
+        parts: [{ type: "text", text: round === 1 ? "Remember research code OMEGA-204." : `Follow-up question round ${round} ${"y".repeat(250)}` }],
+      });
+      opencodeMessages.push({
+        info: { role: "assistant" },
+        parts: [{ type: "text", text: round === 1 ? "Recorded OMEGA-204." : `Detailed answer for round ${round} ${"z".repeat(250)}` }],
+      });
+    }
+
+    const formatted = formatCosHistoryForContext(
+      makeRecord({ opencodeMessages }),
+      { maxTurns: 12, maxChars: 2400, maxTurnChars: 400 },
+    );
+
+    expect(formatted).not.toBeNull();
+    expect(formatted).toContain("OMEGA-204");
+    expect(formatted).toContain("Detailed answer for round 12");
+    expect(formatted).toContain("[... Earlier conversation turns omitted ...]");
+    expect(formatted!.length).toBeLessThanOrEqual(2400);
   });
 });
 

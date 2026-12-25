@@ -6,6 +6,44 @@ export interface SyncSandboxTranscriptLogger {
   warn(message: string, detail?: Record<string, unknown>): void;
 }
 
+export interface L1SyncCursorStore {
+  get(sandboxId: string, opencodeSessionId: string): string | null;
+  set(sandboxId: string, opencodeSessionId: string, cursor: string | null): void;
+  clear(sandboxId: string): void;
+}
+
+/**
+ * In-process cursor cache remembering the starting cursor of the latest page
+ * synced for `(sandboxId, opencodeSessionId)`. Avoids re-fetching settled
+ * earlier pages on repeated mid-turn/idle L1 syncs while still re-reading the
+ * active tail page so updated assistant parts are always captured.
+ */
+export function createL1SyncCursorCache(maxEntries = 500): L1SyncCursorStore {
+  const map = new Map<string, string | null>();
+  const keyOf = (sandboxId: string, opencodeSessionId: string) => `${sandboxId}\0${opencodeSessionId}`;
+  return {
+    get(sandboxId, opencodeSessionId) {
+      return map.get(keyOf(sandboxId, opencodeSessionId)) ?? null;
+    },
+    set(sandboxId, opencodeSessionId, cursor) {
+      const key = keyOf(sandboxId, opencodeSessionId);
+      map.delete(key);
+      map.set(key, cursor);
+      while (map.size > maxEntries) {
+        const oldest = map.keys().next().value;
+        if (!oldest) break;
+        map.delete(oldest);
+      }
+    },
+    clear(sandboxId) {
+      const prefix = `${sandboxId}\0`;
+      for (const key of [...map.keys()]) {
+        if (key.startsWith(prefix)) map.delete(key);
+      }
+    },
+  };
+}
+
 export interface SyncSandboxTranscriptInput {
   record: {
     id: string;
@@ -19,6 +57,8 @@ export interface SyncSandboxTranscriptInput {
   extraHeaders?: Record<string, string>;
   /** Optional auth-header refresher invoked once when upstream returns 401/403. */
   refreshHeaders?: () => Promise<Record<string, string>>;
+  /** Optional incremental cursor cache to avoid full page-1 rescanning on long sessions. */
+  cursorStore?: L1SyncCursorStore;
   log?: SyncSandboxTranscriptLogger;
   fetchImpl?: typeof fetch;
   now?: () => Date;
@@ -90,8 +130,11 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
   let failedCount = 0;
 
   for (const opencodeSessionId of binding.opencodeSessionIds) {
-    let cursor: string | null = null;
+    let cursor: string | null = input.cursorStore?.get(input.record.id, opencodeSessionId) ?? null;
+    let usedCachedCursor = cursor !== null;
+    let lastPageStartCursor: string | null = cursor;
     const seenCursors = new Set<string>();
+    if (cursor) seenCursors.add(cursor);
     let fetchedFirstPage = false;
 
     for (let page = 0; page < maxPagesPerSession; page += 1) {
@@ -161,6 +204,16 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
       }
 
       if (pageError || !parsedPage) {
+        // If a cached incremental cursor became invalid, fall back to a full page-1 scan once.
+        if (usedCachedCursor && !fetchedFirstPage) {
+          usedCachedCursor = false;
+          cursor = null;
+          lastPageStartCursor = null;
+          seenCursors.clear();
+          input.cursorStore?.set(input.record.id, opencodeSessionId, null);
+          page -= 1;
+          continue;
+        }
         input.log?.warn("failed to fetch opencode session messages", {
           productSessionId: binding.productSessionId,
           opencodeSessionId,
@@ -176,11 +229,13 @@ export async function syncSandboxTranscript(input: SyncSandboxTranscriptInput): 
       }
 
       fetchedFirstPage = true;
+      lastPageStartCursor = cursor;
       for (const item of parsedPage.messages) {
         messages.push(tagMessage(item, opencodeSessionId));
       }
 
       if (!parsedPage.nextCursor) {
+        input.cursorStore?.set(input.record.id, opencodeSessionId, lastPageStartCursor);
         break;
       }
       if (page + 1 >= maxPagesPerSession || seenCursors.has(parsedPage.nextCursor)) {

@@ -191,6 +191,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   let sandboxStoreForQueue: import("./broker/store").SandboxStore | undefined;
   let sandboxQueueStore: SandboxQueueStore | undefined;
   let sandboxEventHub: SandboxEventHub | undefined;
+  let onTurnProgress: ((binding: { productSessionId: string }) => Promise<void>) | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
@@ -238,13 +239,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         );
       };
     }
-    const { syncSandboxTranscript } = await import("./history/l1-sync");
+    const { createL1SyncCursorCache, syncSandboxTranscript } = await import("./history/l1-sync");
+    const l1CursorCache = createL1SyncCursorCache();
+    const l1SyncQueues = new Map<string, Promise<void>>();
     const l1Log = {
       warn(message: string, detail?: Record<string, unknown>) {
         console.warn(`[l1-sync] ${message}`, detail ?? "");
       },
     };
-    const exportTranscript = async (record: {
+    const exportTranscriptOnce = async (record: {
       id: string;
       sessionId: string;
       endpoint: string | null;
@@ -267,6 +270,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         store: historyStore,
         password,
         extraHeaders,
+        cursorStore: l1CursorCache,
         refreshHeaders: sandboxBroker
           ? () => sandboxBroker!.endpointHeaders(record.sessionId, undefined, { forceRefresh: true })
           : undefined,
@@ -274,8 +278,41 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...l1SyncLimits(process.env),
       });
     };
+    const exportTranscript = async (
+      record: {
+        id: string;
+        sessionId: string;
+        endpoint: string | null;
+        providerRef?: string | null;
+        credentialKeyId?: string | null;
+      },
+      options?: { clearCursorAfter?: boolean },
+    ) => {
+      const prev = l1SyncQueues.get(record.sessionId) ?? Promise.resolve();
+      const run = prev.then(
+        () => exportTranscriptOnce(record),
+        () => exportTranscriptOnce(record),
+      );
+      const settled = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      l1SyncQueues.set(record.sessionId, settled);
+      try {
+        await run;
+      } finally {
+        if (options?.clearCursorAfter) l1CursorCache.clear(record.id);
+        if (l1SyncQueues.get(record.sessionId) === settled) l1SyncQueues.delete(record.sessionId);
+      }
+    };
+    onTurnProgress = async ({ productSessionId }) => {
+      if (!sandboxBroker) return;
+      const record = await sandboxBroker.hostOf(productSessionId);
+      if (!record || record.status !== "busy" || !record.endpoint) return;
+      await exportTranscript(record);
+    };
     sandboxBroker = createBrokerFromEnv(pool, {
-      onBeforeRelease: (record) => exportTranscript(record),
+      onBeforeRelease: (record) => exportTranscript(record, { clearCursorAfter: true }),
       onIdle: (record) => exportTranscript(record),
       credentials,
     });
@@ -449,6 +486,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     onRuntimeUnreachable,
     onTurnStart,
     onTurnEnd,
+    onTurnProgress,
   });
 
   if (sandboxBroker && sandboxEventHub) {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenCodeTranscriptSnapshot } from "@/lib/storage/agent-history";
 import type { RuntimeSession } from "../runtime-sessions";
-import { syncSandboxTranscript } from "./l1-sync";
+import { createL1SyncCursorCache, syncSandboxTranscript } from "./l1-sync";
 
 function makeBinding(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
   return {
@@ -261,5 +261,73 @@ describe("syncSandboxTranscript (L1 sync)", () => {
     expect(refreshHeaders).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(putOpenCodeSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("L5: resumes from the last tail-page cursor on incremental syncs and falls back on stale cursor", async () => {
+    const cursorStore = createL1SyncCursorCache();
+    const putOpenCodeSnapshot = vi.fn(async () => undefined);
+    const urls: string[] = [];
+    let failCur2 = false;
+
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      urls.push(s);
+      if (s.includes("cursor=cur_2")) {
+        if (failCur2) return new Response("bad cursor", { status: 400 });
+        return new Response(
+          JSON.stringify({ data: [{ id: "m2" }, { id: "m3" }], cursor: {} }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: "m1" }], cursor: { next: "cur_2" } }),
+        { status: 200 },
+      );
+    });
+
+    // First sync walks page 1 -> cur_2 and caches `cur_2` as the tail page cursor.
+    await syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      cursorStore,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      pageLimit: 1,
+    });
+    expect(urls).toHaveLength(2);
+    expect(cursorStore.get("sbx_1", "ses_oc_1")).toBe("cur_2");
+
+    // Second sync jumps directly to `cursor=cur_2` (1 HTTP call instead of 2!).
+    urls.length = 0;
+    await syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      cursorStore,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      pageLimit: 1,
+    });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain("cursor=cur_2");
+
+    // If cached cursor becomes invalid (400), automatically resets and scans from page 1.
+    urls.length = 0;
+    failCur2 = true;
+    fetchMock.mockImplementationOnce(async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response("invalid cursor", { status: 400 });
+    });
+    failCur2 = false;
+    await syncSandboxTranscript({
+      record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://127.0.0.1:4096" },
+      sessions: { findByProductSessionId: async () => makeBinding() },
+      store: { putOpenCodeSnapshot },
+      cursorStore,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      pageLimit: 1,
+    });
+    expect(urls[0]).toContain("cursor=cur_2");
+    expect(urls[1]).toContain("order=asc");
+    expect(urls[2]).toContain("cursor=cur_2");
   });
 });

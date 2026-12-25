@@ -39,6 +39,7 @@ const SETTLE_POLL_TIMEOUT_MS = 10_000;
 const SETTLE_MAX_UNREACHABLE_POLLS = 15;
 /** Periodic runtime/token refresh during multi-minute turns (under AGS 5m refresh window). */
 const SETTLE_TARGET_REFRESH_MS = 4 * 60 * 1_000;
+const PROGRESS_SYNC_MIN_INTERVAL_MS = 3_000;
 const PROMPT_RETRY_DELAY_MS = 600;
 
 export interface TurnLogger {
@@ -62,6 +63,10 @@ export interface GatewayTurnRunnerOptions {
   onRuntimeUnreachable?: AppDeps["onRuntimeUnreachable"];
   onTurnStart?: AppDeps["onTurnStart"];
   onTurnEnd?: AppDeps["onTurnEnd"];
+  /** Best-effort incremental L1 transcript sync while a multi-step turn is still running. */
+  onTurnProgress?: (binding: { productSessionId: string }) => Promise<void>;
+  /** Minimum interval between mid-turn L1 progress syncs (defaults to 3s). */
+  progressSyncMinIntervalMs?: number;
   settlePollMs?: number;
   settleMaxUnreachablePolls?: number;
 }
@@ -116,6 +121,7 @@ export interface GatewayTurnRunner {
 export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): GatewayTurnRunner {
   const settlePollMs = options.settlePollMs ?? SETTLE_POLL_MS;
   const maxUnreachablePolls = options.settleMaxUnreachablePolls ?? SETTLE_MAX_UNREACHABLE_POLLS;
+  const progressSyncMinIntervalMs = options.progressSyncMinIntervalMs ?? PROGRESS_SYNC_MIN_INTERVAL_MS;
   const activeTurns = new Map<string, number>();
   const lastSettledTotal = new Map<string, number>();
 
@@ -295,6 +301,29 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     let observedRunning = false;
     let intentionallyStopped = false;
     let lastOutcome: string | undefined;
+    let lastProgressSyncAt = 0;
+    let lastSyncedTotal = beforeTotal;
+    let progressSyncInFlight = false;
+
+    const triggerProgressSync = (observedTotal: number, forcePeriodic: boolean) => {
+      if (!options.onTurnProgress || progressSyncInFlight) return;
+      const nowMs = Date.now();
+      const elapsed = nowMs - lastProgressSyncAt;
+      const tokenAdvanced = observedTotal > lastSyncedTotal;
+      if (!tokenAdvanced && (!forcePeriodic || elapsed < progressSyncMinIntervalMs * 2)) return;
+      if (elapsed < progressSyncMinIntervalMs) return;
+      progressSyncInFlight = true;
+      lastProgressSyncAt = nowMs;
+      lastSyncedTotal = Math.max(lastSyncedTotal, observedTotal);
+      void options
+        .onTurnProgress({ productSessionId: binding.productSessionId })
+        .catch((error) => {
+          log.warn({ err: error, productSessionId: binding.productSessionId }, "mid-turn L1 progress sync failed");
+        })
+        .finally(() => {
+          progressSyncInFlight = false;
+        });
+    };
 
     async function refreshTarget(): Promise<"ok" | "stopped" | "starting" | "error"> {
       if (!options.runtimeFor) return "ok";
@@ -402,6 +431,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       if (usage.kind === "not_ready") {
         if (active === "running" || active === "unreachable") {
           stable = 0;
+          if (active === "running") triggerProgressSync(finalTotal, true);
         } else if (observedRunning && active === "inactive") {
           stable += 1;
           if (stable >= SETTLE_STABLE_TICKS) break;
@@ -416,6 +446,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
 
       if (active === "running" || active === "unreachable") {
         if (total > finalTotal) finalTotal = total;
+        if (active === "running") triggerProgressSync(finalTotal, true);
         stable = 0;
         await new Promise((resolve) => setTimeout(resolve, settlePollMs));
         continue;

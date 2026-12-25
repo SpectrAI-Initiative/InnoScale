@@ -4,9 +4,10 @@ import type { AppDeps, RuntimeTarget } from "../deps";
 import { ask, isSuccess, ownHeaders, READ_LIMIT, readBody, targetFor } from "../gateway/upstream";
 import type { SessionLauncherLogger } from "../binding/session-launcher";
 
-const DEFAULT_MAX_TURNS = 20;
-const DEFAULT_MAX_CHARS = 16_000;
+const DEFAULT_MAX_TURNS = 30;
+const DEFAULT_MAX_CHARS = 24_000;
 const DEFAULT_MAX_TURN_CHARS = 2_000;
+const DEFAULT_PRESERVE_HEAD_TURNS = 2;
 const DEFAULT_RESTORE_NOTE_TTL_MS = 30 * 60 * 1_000;
 
 export interface RuntimeRestoreNote {
@@ -130,11 +131,12 @@ function extractMessageBody(raw: Record<string, unknown>): string {
  */
 export function formatCosHistoryForContext(
   record: Pick<AgentSessionRecord, "session" | "messages" | "opencode">,
-  options?: { maxChars?: number; maxTurns?: number; maxTurnChars?: number },
+  options?: { maxChars?: number; maxTurns?: number; maxTurnChars?: number; preserveHeadTurns?: number },
 ): string | null {
   const maxTurns = options?.maxTurns ?? DEFAULT_MAX_TURNS;
   const maxChars = options?.maxChars ?? DEFAULT_MAX_CHARS;
   const maxTurnChars = options?.maxTurnChars ?? DEFAULT_MAX_TURN_CHARS;
+  const preserveHeadTurns = options?.preserveHeadTurns ?? DEFAULT_PRESERVE_HEAD_TURNS;
 
   const rawList =
     Array.isArray(record.opencode?.messages) && record.opencode.messages.length > 0
@@ -161,37 +163,64 @@ export function formatCosHistoryForContext(
     "[Restored Conversation History (L1 Cloud Archive)]\n" +
     "The previous sandbox for this session was rebuilt. Continue seamlessly from this prior transcript (note: unsaved local temporary files in the old sandbox may no longer exist):";
   const omissionMarker = "[... Earlier conversation turns omitted ...]";
+  const allLines = allTurns.map((turn) => `${turn.label}: ${turn.text}`);
 
-  let droppedOlder = false;
-  let candidate = allTurns;
-  if (candidate.length > maxTurns) {
-    candidate = candidate.slice(candidate.length - maxTurns);
-    droppedOlder = true;
+  // Fast path: everything fits cleanly within both maxTurns and maxChars.
+  if (allLines.length <= maxTurns) {
+    const full = `${header}\n\n${allLines.join("\n\n")}`;
+    if (full.length <= maxChars) return full;
   }
 
-  const lines = candidate.map((turn) => `${turn.label}: ${turn.text}`);
-  const selectedReversed: string[] = [];
-  let usedChars = header.length + 2 + omissionMarker.length + 2;
+  // Head + Tail preservation: keep the earliest anchor turns (e.g. Round 1
+  // research constraints / codenames) up to 25% of the remaining budget, and
+  // fill the rest from the most recent turns backwards so neither initial
+  // task definitions nor recent reasoning are dropped on long 10+ round threads.
+  const baseCost = header.length + 2 + omissionMarker.length + 2;
+  const availableBudget = Math.max(200, maxChars - baseCost);
+  const headBudget = Math.floor(availableBudget * 0.25);
+  const maxHeadCount = Math.min(
+    Math.max(0, preserveHeadTurns),
+    Math.max(0, maxTurns - 2),
+    Math.max(0, allLines.length - 1),
+  );
 
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!;
+  const headSelected: string[] = [];
+  let headUsed = 0;
+  for (let i = 0; i < maxHeadCount; i += 1) {
+    const line = allLines[i]!;
     const cost = line.length + 2;
-    if (selectedReversed.length > 0 && usedChars + cost > maxChars) {
-      droppedOlder = true;
+    if (headUsed + cost > headBudget) break;
+    headSelected.push(line);
+    headUsed += cost;
+  }
+
+  const tailLimit = Math.max(1, maxTurns - headSelected.length);
+  const tailBudget = availableBudget - headUsed;
+  const tailReversed: string[] = [];
+  let tailUsed = 0;
+  const tailStartMin = headSelected.length;
+
+  for (let i = allLines.length - 1; i >= tailStartMin && tailReversed.length < tailLimit; i -= 1) {
+    const line = allLines[i]!;
+    const cost = line.length + 2;
+    if (tailReversed.length > 0 && tailUsed + cost > tailBudget) {
       break;
     }
-    selectedReversed.push(
-      selectedReversed.length === 0 && usedChars + cost > maxChars
-        ? truncateText(line, Math.max(200, maxChars - usedChars))
-        : line,
-    );
-    usedChars += cost;
+    const piece =
+      tailReversed.length === 0 && tailUsed + cost > tailBudget
+        ? truncateText(line, Math.max(160, tailBudget - 2))
+        : line;
+    tailReversed.push(piece);
+    tailUsed += piece.length + 2;
   }
 
-  const bodyLines = selectedReversed.reverse();
-  if (droppedOlder) {
-    bodyLines.unshift(omissionMarker);
-  }
+  const tailSelected = tailReversed.reverse();
+  const droppedCount = allLines.length - headSelected.length - tailSelected.length;
+  const bodyLines =
+    droppedCount > 0
+      ? [...headSelected, omissionMarker, ...tailSelected]
+      : [...headSelected, ...tailSelected];
+
   return `${header}\n\n${bodyLines.join("\n\n")}`;
 }
 
