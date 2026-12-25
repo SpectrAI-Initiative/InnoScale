@@ -26,7 +26,7 @@ export interface BackgroundLaunch {
   waitPaused: boolean;
   progressInfo: AgentRuntimeInfo | null;
   error: unknown;
-  onHostChanged?: () => void;
+  onHostChanged?: () => void | Promise<HostOverview | null>;
   onFirstPrompt?: (text: string, productSessionId: string) => void;
 }
 
@@ -52,6 +52,7 @@ const bootedPrompts = new Map<string, { text: string; time: number }>();
 const FAILED_PROMPT_TTL_MS = 5 * 60_000;
 const PROMPT_RETRY_DELAY_MS = 600;
 const failedPrompts = new Map<string, FailedPromptRecord>();
+export const QUEUE_UPDATE_UNCONFIRMED = "queue_update_unconfirmed";
 const HANDOFF_GRACE_MS = 5_000;
 const handingOff = new Map<string, number>();
 const handingOffTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -437,7 +438,7 @@ interface StartLaunchInput {
   runtimeApi: AgentRuntimeApi;
   serverQueueEnabled?: boolean;
   getOverview?: () => HostOverview | null;
-  onHostChanged?: () => void | Promise<unknown>;
+  onHostChanged?: () => void | Promise<HostOverview | null>;
   onFirstPrompt?: (text: string, productSessionId: string) => void;
 }
 
@@ -734,8 +735,25 @@ export function startBackgroundLaunch({
                     }
                     const current = entry.prompt?.trim() ?? "";
                     if (current && current !== synced) {
+                      const updated = await updateSandboxQueuePrompt(sessionId, current, "replace").catch(() => null);
+                      if (updated?.prompt !== current) {
+                        // A response can be lost after the server committed the PATCH.
+                        // Read back before restoring text, and never replay a possibly dispatched turn.
+                        const overview = await Promise.resolve(entry.onHostChanged?.()).catch(() => null);
+                        if (entry.waitPaused || launches.get(key) !== entry) continue;
+                        const confirmed = overview?.queue?.find((q) => q.productSessionId === sessionId)?.prompt;
+                        if (confirmed !== current) {
+                          const latest = entry.prompt?.trim() ?? current;
+                          const prompt = synced && latest.startsWith(synced + "\n")
+                            ? latest.slice(synced.length + 1)
+                            : latest;
+                          const failure = { prompt, status: null, message: QUEUE_UPDATE_UNCONFIRMED };
+                          failedPrompts.set(key, { ...failure, time: Date.now() });
+                          notifySession(key, { type: "prompt_failed", ...failure });
+                          return;
+                        }
+                      }
                       synced = current;
-                      await updateSandboxQueuePrompt(sessionId, current, "replace").catch(() => undefined);
                       refreshedOnce = false;
                       continue;
                     }

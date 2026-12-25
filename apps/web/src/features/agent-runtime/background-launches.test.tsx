@@ -91,6 +91,7 @@ describe("background cold-launch across session switching", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     window.sessionStorage.clear();
+    window.localStorage.clear();
     document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
   });
 
@@ -861,7 +862,7 @@ describe("background cold-launch across session switching", () => {
     expect(queueItems).toEqual([]);
   });
 
-  it("syncs follow-up prompts typed while POST /api/sandbox/queue is still in flight via PATCH mode=replace", async () => {
+  it.each(["success", "unavailable", "lost-response", "switched-away", "editing"])("preserves follow-ups during server queue handoff (%s)", async (scenario) => {
     vi.useFakeTimers();
     const enqueueGate = deferred<Response>();
     let queueItems: HostOverview["queue"] = [];
@@ -890,9 +891,13 @@ describe("background cold-launch across session switching", () => {
       if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body ?? "{}")) as { prompt: string; mode?: string };
         patchCalls.push(body);
+        if (scenario === "unavailable" || scenario === "switched-away" || scenario === "editing") {
+          return new Response("Service unavailable", { status: 503 });
+        }
         if (queueItems[0]) {
           queueItems = [{ ...queueItems[0], prompt: body.prompt }];
         }
+        if (scenario === "lost-response") throw new TypeError("Failed to fetch");
         return new Response(JSON.stringify({ item: queueItems[0] ?? null }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -917,7 +922,7 @@ describe("background cold-launch across session switching", () => {
       continue: vi.fn<AgentRuntimeApi["continue"]>().mockRejectedValueOnce(quotaRefusal()),
     };
 
-    renderApp({ sessionId: "ses-b", api, fetchOverview });
+    const view = renderApp({ sessionId: "ses-b", api, fetchOverview });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
@@ -941,6 +946,8 @@ describe("background cold-launch across session switching", () => {
 
     expect(fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith("/api/sandbox/queue") && i?.method === "POST")).toHaveLength(1);
 
+    if (scenario === "switched-away") view.switchTo("ses-c");
+    if (scenario === "editing") fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "PART3" } });
     await act(async () => {
       enqueueGate.resolve(
         new Response(
@@ -961,12 +968,22 @@ describe("background cold-launch across session switching", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
       );
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(50);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.waitFor(() => expect(hasPendingServerEnqueue("ses-b")).toBe(false));
     });
 
     expect(patchCalls).toEqual([{ prompt: "PART1\nPART2", mode: "replace" }]);
+    if (scenario === "switched-away") {
+      expect(screen.getByTestId("cold-composer-input")).toHaveValue("");
+      view.switchTo("ses-b");
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    }
+    if (scenario === "unavailable" || scenario === "switched-away" || scenario === "editing") {
+      expect(queueItems[0]?.prompt).toBe("PART1");
+      expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("PART1");
+      expect(screen.getByTestId("cold-composer-input")).toHaveValue(scenario === "editing" ? "PART2\nPART3" : "PART2");
+      return;
+    }
+    expect(screen.getByTestId("cold-composer-input")).toHaveValue("");
     expect(queueItems[0]?.prompt).toBe("PART1\nPART2");
     expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("PART1 PART2");
   });
@@ -1064,9 +1081,7 @@ describe("background cold-launch across session switching", () => {
         hosts: hostsList,
         queue: queueItems,
       });
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(50);
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await vi.waitFor(() => expect(hasPendingServerEnqueue("ses-b")).toBe(false));
     });
 
     expect(patchCalls).toEqual([{ prompt: "PART1\nPART2", mode: "replace" }]);

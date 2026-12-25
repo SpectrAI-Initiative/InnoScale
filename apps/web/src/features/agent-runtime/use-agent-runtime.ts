@@ -409,6 +409,18 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   const sendFromCold = useCallback((text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    // While the 429 handoff is active, even a visible queue row may still
+    // contain only the first prompt. Keep a single writer for follow-ups.
+    if (hasPendingServerEnqueue(sessionId)) {
+      const entry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
+      if (entry?.status === "queued" && !entry.waitPaused) {
+        const next = entry.prompt ? `${entry.prompt}\n${trimmed}` : trimmed;
+        setColdDraft(null);
+        setPendingPrompt(next);
+        updateBackgroundLaunchPrompt(workspaceId, sessionId, next);
+        return;
+      }
+    }
     if (serverQueueModeRef.current && queuedItemRef.current) {
       const currentQueue = queuedItemRef.current;
       if (currentQueue.status === "dispatching") {

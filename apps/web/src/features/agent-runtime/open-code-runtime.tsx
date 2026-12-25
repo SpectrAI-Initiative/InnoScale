@@ -7,6 +7,7 @@ import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
 import { useAgentRuntimeContext } from "./agent-runtime-context";
+import { QUEUE_UPDATE_UNCONFIRMED } from "./background-launches";
 import { BillingCard } from "./billing-card";
 import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bridge";
 import { ConnectionBanner } from "./connection-banner";
@@ -73,6 +74,12 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
     const draft = runtime.restoredDraft;
     if (!draft || draft.id === lastToastedDraftId.current) return;
     lastToastedDraftId.current = draft.id;
+    if (draft.message === QUEUE_UPDATE_UNCONFIRMED) {
+      toast.error(locale === "zh"
+        ? "未能确认追加消息已排队，已退回输入框。请核对队列后再发送。"
+        : "Queue update unconfirmed. Check the queue before resending the restored text.");
+      return;
+    }
     toast.error(
       locale === "zh"
         ? "消息发送失败，已退回输入框，请重试"

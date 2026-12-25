@@ -44,7 +44,7 @@ import {
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
 import { isDefaultSessionName } from "@/lib/agent/session-title";
-import { getBootedPrompt } from "../background-launches";
+import { getBootedPrompt, QUEUE_UPDATE_UNCONFIRMED } from "../background-launches";
 import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../session-drafts";
 import { useHostOverview } from "../host-overview-context";
 import type { DisplayHostState } from "../host-copy";
@@ -1539,6 +1539,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   useEffect(() => {
     if (!restoredDraft || restoredDraft.id === lastRestoredDraftId.current) return;
     lastRestoredDraftId.current = restoredDraft.id;
+    if (restoredDraft.message === QUEUE_UPDATE_UNCONFIRMED) {
+      // The original turn may already be running. Recover only the follow-up.
+      setInput((current) => recoverDraft(restoredDraft.text, current));
+      return;
+    }
     setMessages((current) => current.filter((m) => !m.id.startsWith("local-")));
     turnActiveRef.current = false;
     setTurnActive(false);
@@ -2765,6 +2770,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   );
 }
 
+function recoverDraft(returned: string | null | undefined, editing: string): string {
+  if (!returned || editing === returned || editing.startsWith(returned + "\n")) return editing;
+  return editing ? `${returned}\n${editing}` : returned;
+}
+
 interface ColdHistoryViewProps {
   workspaceId: string;
   sessionId: string;
@@ -2818,7 +2828,7 @@ export function ColdHistoryView({
   const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[]; error?: boolean } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
-  const [text, setText] = useState(() => draft || readSessionDraft(scope, workspaceId, sessionId));
+  const [text, setText] = useState(() => recoverDraft(draft, readSessionDraft(scope, workspaceId, sessionId)));
   const hydratedDraftScopeRef = useRef<string | null>(scope);
   useEffect(() => {
     if (!scope || hydratedDraftScopeRef.current === scope) return;
@@ -2835,7 +2845,7 @@ export function ColdHistoryView({
   const [seenDraft, setSeenDraft] = useState(draft ?? null);
   if ((draft ?? null) !== seenDraft) {
     setSeenDraft(draft ?? null);
-    if (draft && !text) setText(draft);
+    if (draft) setText(recoverDraft(draft, text));
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
