@@ -10,6 +10,7 @@ import {
 } from "@/api/sandbox-hosts";
 import {
   advanceQueuedLaunches,
+  cancelBackgroundPromptDispatch,
   getBackgroundLaunchEpoch,
   hasActiveBackgroundLaunches,
   subscribeBackgroundLaunches,
@@ -76,6 +77,7 @@ export function HostOverviewProvider({
     if (fromSse && prevActiveIdsRef.current.size > 0) {
       for (const prevId of prevActiveIdsRef.current) {
         if (!nextActiveIds.has(prevId)) {
+          cancelBackgroundPromptDispatch(prevId);
           setLastRelease((prev) => ({ sessionId: prevId, seq: (prev?.seq ?? 0) + 1 }));
         }
       }
@@ -206,6 +208,7 @@ export function HostOverviewProvider({
 
   const runStoppingAction = useCallback(
     async (id: string, action: (sessionId: string) => Promise<void>) => {
+      cancelBackgroundPromptDispatch(id);
       setStoppingSessionIds((prev) => {
         const next = new Set(prev);
         next.add(id);

@@ -1166,4 +1166,53 @@ describe("background cold-launch across session switching", () => {
     expect(hasPendingServerEnqueue("ses-b")).toBe(false);
     expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/ses-b") && i?.method === "DELETE")).toHaveLength(0);
   });
+
+  it("aborts in-flight cold-boot /prompt on intentional release and never resurrects a zombie sandbox", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const promptDeferred = deferred<Response>();
+    const fetchMock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes("/prompt")) {
+        capturedSignal = init?.signal ?? undefined;
+        init?.signal?.addEventListener("abort", () => {
+          promptDeferred.reject(new DOMException("Aborted", "AbortError"));
+        });
+        return promptDeferred.promise;
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockResolvedValue(readyInfo("ses-busy", "oc_busy"));
+    const api: AgentRuntimeApi = {
+      get: vi.fn().mockResolvedValue(coldInfo("ses-busy")),
+      open: vi.fn().mockResolvedValue(coldInfo("ses-busy")),
+      continue: continueFn,
+    };
+
+    const { cancelBackgroundPromptDispatch } = await import("./background-launches");
+    const fetchOverview = vi.fn(async (): Promise<HostOverview> => ({ limit: 2, activeCount: 0, hosts: [] }));
+    renderApp({ sessionId: "ses-busy", api, fetchOverview });
+    await screen.findByTestId("cold-composer-input");
+
+    fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "sleep 30" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+
+    await waitFor(() => {
+      expect(continueFn).toHaveBeenCalledTimes(1);
+      expect(capturedSignal).toBeDefined();
+    });
+
+    // User clicks "中断并释放" while /prompt is still open -> cancels prompt dispatch before release hits backend.
+    act(() => {
+      cancelBackgroundPromptDispatch("ses-busy");
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(capturedSignal?.aborted).toBe(true);
+    // Must NOT call runtimeApi.continue a second time to resurrect the released sandbox!
+    expect(continueFn).toHaveBeenCalledTimes(1);
+  });
 });

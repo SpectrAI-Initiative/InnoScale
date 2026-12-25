@@ -55,6 +55,7 @@ const failedPrompts = new Map<string, FailedPromptRecord>();
 const HANDOFF_GRACE_MS = 5_000;
 const handingOff = new Map<string, number>();
 const handingOffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const activePromptDispatches = new Map<string, { controller: AbortController; opencodeSessionId: string }>();
 
 function clearHandingOff(productSessionId: string): boolean {
   const timer = handingOffTimers.get(productSessionId);
@@ -412,14 +413,42 @@ export function advanceQueuedLaunches(
   });
 }
 
+export function cancelBackgroundPromptDispatch(productSessionId: string): void {
+  let changed = false;
+  const active = activePromptDispatches.get(productSessionId);
+  if (active) {
+    activePromptDispatches.delete(productSessionId);
+    active.controller.abort();
+    bootedPrompts.delete(active.opencodeSessionId);
+    try {
+      window.sessionStorage.removeItem(activeTurnKey(active.opencodeSessionId));
+    } catch {
+      /* ignore */
+    }
+    changed = true;
+  }
+  if (clearHandingOff(productSessionId)) changed = true;
+  for (const [key, entry] of launches) {
+    if (entry.sessionId === productSessionId && entry.status === "starting") {
+      launches.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) notifyStore();
+}
+
 export function clearBackgroundLaunch(workspaceId: string, sessionId: string): void {
-  const clearedHandoff = clearHandingOff(sessionId);
+  cancelBackgroundPromptDispatch(sessionId);
   const key = launchKey(workspaceId, sessionId);
   const clearedFailed = failedPrompts.delete(key);
-  if (launches.delete(key) || clearedHandoff || clearedFailed) notifyStore();
+  if (launches.delete(key) || clearedFailed) notifyStore();
 }
 
 export function clearAllBackgroundLaunches(): void {
+  for (const active of activePromptDispatches.values()) {
+    active.controller.abort();
+  }
+  activePromptDispatches.clear();
   bootedPrompts.clear();
   failedPrompts.clear();
   clearAllHandingOff();
@@ -474,6 +503,14 @@ function dispatchPromptAfterBoot(
   const initialOpencodeSessionId = info.opencodeSessionId;
   if (!initialOpencodeSessionId) return;
   const key = launchKey(workspaceId, productSessionId);
+  const prior = activePromptDispatches.get(productSessionId);
+  if (prior) {
+    prior.controller.abort();
+    activePromptDispatches.delete(productSessionId);
+  }
+  const controller = new AbortController();
+  const dispatchState = { controller, opencodeSessionId: initialOpencodeSessionId };
+  activePromptDispatches.set(productSessionId, dispatchState);
 
   const markBootTracking = (ocSessionId: string) => {
     const stamp = String(Date.now());
@@ -501,7 +538,7 @@ function dispatchPromptAfterBoot(
     targetGatewayBaseUrl: string,
     targetOpencodeSessionId: string,
   ): Promise<
-    { ok: true } | { ok: false; transient: boolean; status: number | null; message: string }
+    { ok: true } | { ok: false; aborted?: boolean; transient: boolean; status: number | null; message: string }
   > => {
     const gatewayBase = `${targetGatewayBaseUrl.replace(/\/+$/, "")}/api`;
     try {
@@ -513,6 +550,7 @@ function dispatchPromptAfterBoot(
           "x-innoscale-session": productSessionId,
         },
         credentials: "same-origin",
+        signal: controller.signal,
         body: JSON.stringify({ text: prompt }),
       });
       if (response.ok) return { ok: true };
@@ -524,6 +562,9 @@ function dispatchPromptAfterBoot(
         message: extractPromptFailureMessage(response.status, rawBody),
       };
     } catch (error) {
+      if (controller.signal.aborted) {
+        return { ok: false, aborted: true, transient: false, status: null, message: "Aborted" };
+      }
       return {
         ok: false,
         transient: true,
@@ -540,58 +581,93 @@ function dispatchPromptAfterBoot(
   const handoffTimer =
     typeof window !== "undefined"
       ? window.setTimeout(() => {
-          void callbacks.onHostChanged?.();
+          if (!controller.signal.aborted) void callbacks.onHostChanged?.();
         }, 350)
       : null;
   void (async () => {
     let activeOpencodeSessionId = initialOpencodeSessionId;
-    let outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
-    if (handoffTimer !== null) window.clearTimeout(handoffTimer);
-    if (!outcome.ok && outcome.transient) {
-      await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
-      outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
-    }
-    if (!outcome.ok && (outcome.status === 410 || outcome.status === 502 || outcome.status === null)) {
-      try {
-        const recovered = await runtimeApi.continue(workspaceId, productSessionId);
-        if (recovered?.state === "ready" && recovered.opencodeSessionId) {
+    try {
+      let outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
+      if (handoffTimer !== null) window.clearTimeout(handoffTimer);
+      if (controller.signal.aborted || (!outcome.ok && outcome.aborted)) {
+        clearBootTracking(activeOpencodeSessionId);
+        clearHandingOff(productSessionId);
+        return;
+      }
+      if (!outcome.ok && outcome.transient) {
+        await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
+        if (controller.signal.aborted) {
           clearBootTracking(activeOpencodeSessionId);
-          activeOpencodeSessionId = recovered.opencodeSessionId;
-          markBootTracking(activeOpencodeSessionId);
-          notifyStore();
-          notifySession(key, { type: "settled", info: recovered });
-          outcome = await postPrompt(recovered.gatewayBaseUrl, activeOpencodeSessionId);
+          clearHandingOff(productSessionId);
+          return;
         }
-      } catch {
-        // Keep the original prompt failure and fall through to draft recovery.
+        outcome = await postPrompt(info.gatewayBaseUrl, initialOpencodeSessionId);
+      }
+      if (controller.signal.aborted || (!outcome.ok && outcome.aborted)) {
+        clearBootTracking(activeOpencodeSessionId);
+        clearHandingOff(productSessionId);
+        return;
+      }
+      if (!outcome.ok && (outcome.status === 410 || outcome.status === 502 || outcome.status === null)) {
+        try {
+          const recovered = await runtimeApi.continue(workspaceId, productSessionId);
+          if (controller.signal.aborted) {
+            clearBootTracking(activeOpencodeSessionId);
+            clearHandingOff(productSessionId);
+            return;
+          }
+          if (recovered?.state === "ready" && recovered.opencodeSessionId) {
+            clearBootTracking(activeOpencodeSessionId);
+            activeOpencodeSessionId = recovered.opencodeSessionId;
+            dispatchState.opencodeSessionId = activeOpencodeSessionId;
+            markBootTracking(activeOpencodeSessionId);
+            notifyStore();
+            notifySession(key, { type: "settled", info: recovered });
+            outcome = await postPrompt(recovered.gatewayBaseUrl, activeOpencodeSessionId);
+          }
+        } catch {
+          // Keep the original prompt failure and fall through to draft recovery.
+        }
+      }
+      if (controller.signal.aborted || (!outcome.ok && outcome.aborted)) {
+        clearBootTracking(activeOpencodeSessionId);
+        clearHandingOff(productSessionId);
+        return;
+      }
+      if (outcome.ok) {
+        callbacks.onFirstPrompt?.(prompt, productSessionId);
+        callbacks.onHostChanged?.();
+        return;
+      }
+      clearBootTracking(activeOpencodeSessionId);
+      clearHandingOff(productSessionId);
+      failedPrompts.set(key, {
+        prompt,
+        status: outcome.status,
+        message: outcome.message,
+        time: Date.now(),
+      });
+      notifyStore();
+      notifySession(key, {
+        type: "prompt_failed",
+        prompt,
+        status: outcome.status,
+        message: outcome.message,
+      });
+      callbacks.onHostChanged?.();
+    } finally {
+      if (handoffTimer !== null) window.clearTimeout(handoffTimer);
+      if (activePromptDispatches.get(productSessionId) === dispatchState) {
+        activePromptDispatches.delete(productSessionId);
       }
     }
-    if (outcome.ok) {
-      callbacks.onFirstPrompt?.(prompt, productSessionId);
-      callbacks.onHostChanged?.();
-      return;
-    }
-    clearBootTracking(activeOpencodeSessionId);
-    clearHandingOff(productSessionId);
-    failedPrompts.set(key, {
-      prompt,
-      status: outcome.status,
-      message: outcome.message,
-      time: Date.now(),
-    });
-    notifyStore();
-    notifySession(key, {
-      type: "prompt_failed",
-      prompt,
-      status: outcome.status,
-      message: outcome.message,
-    });
-    callbacks.onHostChanged?.();
   })();
   // Gateway's markBusy runs right before forwarding; refresh overview shortly
   // after so the rail flips smoothly from starting (amber) to running (blue).
   if (typeof window !== "undefined") {
-    window.setTimeout(() => callbacks.onHostChanged?.(), 600);
+    window.setTimeout(() => {
+      if (!controller.signal.aborted) callbacks.onHostChanged?.();
+    }, 600);
   }
 }
 
