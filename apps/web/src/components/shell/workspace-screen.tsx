@@ -22,6 +22,7 @@ import {
   hasStartingBackgroundLaunch,
   subscribeBackgroundLaunches,
 } from "@/features/agent-runtime/background-launches";
+import { readSessionDraft } from "@/features/agent-runtime/session-drafts";
 import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
@@ -186,13 +187,43 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
   const autoRenamedRef = useRef<Set<string>>(new Set());
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
+  const [creatingSession, setCreatingSession] = useState(false);
+  const creatingSessionRef = useRef(false);
+  const manualEmptySessionsRef = useRef<Set<string>>(new Set());
   const newSession = async () => {
-    if (!hydrated) return;
+    if (!hydrated || creatingSessionRef.current) return;
+    // Prevent spamming empty default-named sessions when the user already
+    // created an unused blank conversation and clicks "+" repeatedly.
+    const currentActive = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
+    if (
+      currentActive
+      && manualEmptySessionsRef.current.has(currentActive.id)
+      && isDefaultSessionName(currentActive.name)
+      && !hosts.hostOf(currentActive.id)
+      && !hosts.queueOf?.(currentActive.id)
+      && !hasStartingBackgroundLaunch(currentActive.id)
+      && !hasQueuedBackgroundLaunch(currentActive.id)
+      && !readSessionDraft(scope, workspace.id, currentActive.id).trim()
+    ) {
+      go({ ...surface, view: "agent", previewPath: null });
+      toast.info("当前已是空白新对话，可直接提问");
+      window.setTimeout(() => {
+        const box = document.querySelector<HTMLTextAreaElement>("[data-testid='cold-composer-input'], .oc-chat-form textarea");
+        box?.focus();
+      }, 0);
+      return;
+    }
+    creatingSessionRef.current = true;
+    setCreatingSession(true);
     try {
-      await createSession();
+      const created = await createSession();
+      if (created?.id) manualEmptySessionsRef.current.add(created.id);
     } catch {
       toast.error(t("sessionCreateFailed"));
       return;
+    } finally {
+      creatingSessionRef.current = false;
+      setCreatingSession(false);
     }
     go({ ...surface, view: "agent", previewPath: null });
     toast.success(t("sessionCreated"));
@@ -341,6 +372,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
         current={workspace}
         sessions={sessions}
         sessionsHydrated={hydrated}
+        creatingSession={creatingSession}
         hostStateOf={hosts.supported ? railHostStateOf : undefined}
         activeSessionId={activeSession?.id ?? ""}
         researchSessions={researchSessions}
@@ -533,6 +565,8 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
+              sessionName={activeSession.name}
+              storageScope={scope}
               onSelectSession={(sessionId) => selectAgentSession(sessionId)}
               onOpenElsewhere={openElsewhere}
               onOpenPreview={(path) => go(openPreview(surface, path))}
@@ -543,6 +577,7 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
                 // and a captured render snapshot can still hold the pre-rename name.
                 const latest = sessionsRef.current;
                 const id = targetSessionId || activeSessionIdRef.current || latest[0]?.id;
+                if (id) manualEmptySessionsRef.current.delete(id);
                 const current = targetSessionId
                   ? latest.find((s) => s.id === targetSessionId)
                   : (latest.find((s) => s.id === id) ?? activeSession);

@@ -32,6 +32,10 @@ const USE_NATIVE_CHAT = true;
 interface OpenCodeRuntimeProps {
   workspaceId: string;
   sessionId: string;
+  /** Product conversation title, used to distinguish first-time welcome from titled empty sessions. */
+  sessionName?: string;
+  /** Per-user storage scope for persisting unsent composer drafts. */
+  storageScope?: string | null;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
   /** Opens a session that lives in another workspace. */
@@ -52,7 +56,7 @@ interface OpenCodeRuntimeProps {
  * While the App is mounted the shell keeps watching the runtime, so a sandbox
  * that is recycled, suspended or lost is shown here and not left to the App.
  */
-export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
+export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageScope, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat = USE_NATIVE_CHAT }: OpenCodeRuntimeProps) {
   const t = useTranslations("agentRuntime");
   const { config, runtimeApi, appLoader } = useAgentRuntimeContext();
   const runtime = useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader, loadApp: !useNativeChat, onFirstPrompt });
@@ -146,6 +150,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
         key={`${workspaceId}:${sessionId}`}
         workspaceId={workspaceId}
         sessionId={sessionId}
+        sessionName={sessionName}
+        storageScope={storageScope}
         locale={locale}
         hostState={serverQueued.status === "dispatching" ? "starting" : "queued"}
         queuedPrompt={serverQueued.prompt}
@@ -187,6 +193,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             key={`${workspaceId}:${sessionId}`}
             workspaceId={workspaceId}
             sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
             locale={locale}
             hostState="starting"
             queuedPrompt={runtime.pendingPrompt}
@@ -212,6 +220,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             key={`${workspaceId}:${sessionId}`}
             workspaceId={workspaceId}
             sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
             locale={locale}
             hostState="starting"
             queuedPrompt={runtime.pendingPrompt}
@@ -259,6 +269,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             onInitialPromptConsumed={runtime.consumePendingPrompt}
             restoredDraft={runtime.restoredDraft}
             contextBridged={runtime.info?.contextBridged === true}
+            sessionName={sessionName}
+            storageScope={storageScope}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
@@ -284,6 +296,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             key={`${workspaceId}:${sessionId}`}
             workspaceId={workspaceId}
             sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
             locale={locale}
             hostState={coldHost}
             draft={runtime.coldDraft}
@@ -299,6 +313,8 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             key={`${workspaceId}:${sessionId}`}
             workspaceId={workspaceId}
             sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
             locale={locale}
             hostState={runtime.waitingForSlot ? "queued" : coldHost}
             queuedPrompt={runtime.pendingPrompt}

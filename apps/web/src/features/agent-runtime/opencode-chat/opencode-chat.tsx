@@ -26,6 +26,7 @@ import {
   Pencil,
   Plus,
   Presentation,
+  RotateCcw,
   Search,
   Share2,
   SlidersHorizontal,
@@ -42,7 +43,9 @@ import {
 } from "lucide-react";
 import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
+import { isDefaultSessionName } from "@/lib/agent/session-title";
 import { getBootedPrompt } from "../background-launches";
+import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../session-drafts";
 import { useHostOverview } from "../host-overview-context";
 import type { DisplayHostState } from "../host-copy";
 import { useSkills } from "@/lib/hooks/use-skills";
@@ -97,6 +100,10 @@ interface ChatMessage {
   role: Role;
   blocks: ChatBlock[];
   error: string | null;
+  /** True when the turn was stopped/aborted by the user rather than completed normally. */
+  interrupted?: boolean;
+  /** OpenCode session id that produced this message (preserved in L1 COS snapshots). */
+  opencodeSessionId?: string;
   time: number;
   /** assistant: completion timestamp; absent while the answer is still streaming */
   completed?: number;
@@ -165,6 +172,10 @@ interface OpencodeChatProps {
   restoredDraft?: { id: number; text: string; message?: string } | null;
   /** True when L1 cloud history was injected into a newly rebuilt OpenCode session. */
   contextBridged?: boolean;
+  /** Product conversation title, used to avoid showing first-time onboarding on titled empty sessions. */
+  sessionName?: string;
+  /** Per-user storage scope for persisting unsent composer drafts. */
+  storageScope?: string | null;
 }
 
 /** What the user reads when the Gateway refuses a prompt. */
@@ -349,11 +360,19 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
   } else if (typeof errorValue === "string" && errorValue) {
     error = errorValue;
   }
-  // A user-requested stop surfaces from OpenCode as a "Step interrupted"
-  // error. That is a deliberate end, not a model failure: clear it so the
-  // partial answer renders like a finished one (action bar + usage) instead of
-  // a red error card.
-  if (error && /step interrupted/i.test(error)) error = null;
+  // A user-requested stop surfaces from OpenCode as a "Step interrupted" /
+  // "aborted" / "MessageAbortedError" marker. Preserve `interrupted: true` so
+  // reloads & L1 snapshots never disguise a partial aborted reply as "结论",
+  // while clearing `error` so it does not render a red model-failure card.
+  const errorType = text(errorObj.type) || text(errorObj.name);
+  const rawFinish = text(item.finish) || text(info.finish);
+  const interrupted =
+    item.interrupted === true
+    || info.interrupted === true
+    || /^(aborted|interrupted|cancelled|canceled|messageabortederror)$/i.test(errorType)
+    || Boolean(error && /step interrupted|message aborted|stopped by user/i.test(error))
+    || /^(aborted|interrupted|cancelled|canceled)$/i.test(rawFinish);
+  if (interrupted) error = null;
   if (error && error.length > MAX_ERROR_CHARS) error = `${error.slice(0, MAX_ERROR_CHARS)}…`;
 
   // Newer builds put the timestamp on `info.time`, older ones on the message.
@@ -369,8 +388,14 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
   const sortTime = typeof created === "number" ? created : Date.parse(text(created));
   const completedRaw = time.completed ?? infoTime.completed ?? info.timeCompleted;
   const completed = typeof completedRaw === "number" ? completedRaw : undefined;
-  const finish = text(item.finish) || text(info.finish) || undefined;
+  const finish = rawFinish || undefined;
   const model = text(record(item.model).id) || text(record(info.model).id) || undefined;
+  const opencodeSessionId =
+    text(item.opencodeSessionId)
+    || text(item.sessionID)
+    || text(info.sessionID)
+    || text(info.opencodeSessionId)
+    || undefined;
   const usage = role === "assistant" ? readReplyUsage(item, info) : undefined;
 
   // User messages that carried images come back as `files[].data` (raw base64).
@@ -394,6 +419,8 @@ function normalizeMessage(raw: unknown, index: number): ChatMessage | null {
     role,
     blocks,
     error,
+    interrupted: interrupted || undefined,
+    opencodeSessionId,
     time: Number.isFinite(sortTime) ? sortTime : 0,
     completed,
     finish,
@@ -481,6 +508,8 @@ function mergeTurns(ordered: ChatMessage[]): ChatMessage[] {
         time: steps[0].time,
         completed: last.completed,
         finish: last.finish,
+        interrupted: steps.some((step) => Boolean(step.interrupted)) || undefined,
+        opencodeSessionId: last.opencodeSessionId ?? steps.find((step) => step.opencodeSessionId)?.opencodeSessionId,
         blocks,
         usage: tokens > 0 ? { tokens, credits } : undefined,
       });
@@ -512,6 +541,8 @@ function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
     return (
       message.id === other.id &&
       message.error === other.error &&
+      Boolean(message.interrupted) === Boolean(other.interrupted) &&
+      message.opencodeSessionId === other.opencodeSessionId &&
       message.model === other.model &&
       message.finish === other.finish &&
       message.usage?.tokens === other.usage?.tokens &&
@@ -1169,6 +1200,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
     (group) => group.kind === "text" && group.blocks.some((b) => b.text.trim()),
   );
   const hasSteps = groups.some((group) => group.kind === "reasoning" || group.kind === "tools");
+  const isInterrupted = Boolean(message.interrupted || forceSettled);
   // ONLY a terminal finish (or an explicit user stop / restored history with a
   // visible conclusion while not streaming) may reveal the action bar + usage.
   // `message.completed` is NOT terminal: every intermediate tool step carries a
@@ -1176,7 +1208,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
   // answer existed.
   const settled =
     isTerminalFinish(message.finish)
-    || !!forceSettled
+    || isInterrupted
     || (!streaming && hasConclusion);
   const finished = settled && !streaming;
   // While the turn is live, show the thinking indicator throughout — even if a
@@ -1184,7 +1216,8 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
   const thinking = streaming && !finished;
   // Split the process (reasoning + tools) from the prose (text). The process is
   // folded away; every step's prose accumulates at full width. It is labelled
-  // "思考记录" while the turn is live and "结论" once the answer has settled.
+  // "思考记录" while the turn is live and "结论" once the answer has settled —
+  // never "结论" when the user interrupted the turn mid-stream.
   const processGroups = groups.filter((g) => g.kind !== "text");
   const textGroups = groups.filter((g) => g.kind === "text");
   const bodyLabel = finished ? (zh ? "结论" : "Conclusion") : (zh ? "思考记录" : "Notes");
@@ -1196,7 +1229,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
       </div>
       <div className="oc-chat-answer">
         <div className="oc-chat-answer-meta">
-          {finished && hasConclusion && <ThinkingDuration message={message} zh={zh} />}
+          {finished && hasConclusion && !isInterrupted && <ThinkingDuration message={message} zh={zh} />}
           {thinking && (
             <span className="oc-chat-answer-live">
               {/* WorkBuddy-style phase feedback: reflect what the agent is
@@ -1213,12 +1246,33 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
         {hasSteps && <ProcessTimeline groups={processGroups} live={thinking} zh={zh} />}
         {hasConclusion && (
           <>
-            <div className="oc-chat-conclusion-mark">{bodyLabel}</div>
+            {isInterrupted && !streaming ? (
+              <div className="oc-chat-interrupted-label">{zh ? "未完成回答" : "Incomplete reply"}</div>
+            ) : (
+              <div className="oc-chat-conclusion-mark">{bodyLabel}</div>
+            )}
             <RevealedMarkdown
               text={textGroups.map((g) => g.blocks.map((b) => b.text).join("\n\n")).join("\n\n")}
               streaming={thinking}
             />
           </>
+        )}
+        {isInterrupted && !streaming && (
+          <div className="oc-chat-interrupted-mark" role="status" data-testid="oc-chat-interrupted-mark">
+            <Square className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="oc-chat-interrupted-text">
+              {zh ? "已停止生成 · 以上内容尚未完成，请谨慎参考" : "Generation stopped · This reply is incomplete; review with caution."}
+            </span>
+            {onPrompt && (
+              <button
+                type="button"
+                className="oc-chat-interrupted-continue"
+                onClick={() => onPrompt(zh ? "请继续完成刚才未完成的回答。" : "Please continue and complete the interrupted reply.")}
+              >
+                {zh ? "继续生成" : "Continue"}
+              </button>
+            )}
+          </div>
         )}
         {!isUser && onOpenPreview && (
           <ArtifactCards artifacts={artifacts} zh={zh} onOpen={onOpenPreview} />
@@ -1242,7 +1296,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
         {!message.error && finished && hasConclusion && (
           <AnswerActionBar
             text={textGroups.map((g) => g.blocks.map((b) => b.text).join("\n\n")).join("\n\n")}
-            usage={message.usage}
+            usage={isInterrupted ? undefined : message.usage}
             zh={zh}
             t={t}
             onPrompt={onPrompt}
@@ -1338,6 +1392,98 @@ function SkillParamDialog({
   );
 }
 
+function collectOpencodeSessionIds(messages: ChatMessage[], currentSessionId?: string): string[] {
+  const ids = new Set<string>();
+  for (const m of messages) {
+    if (m.opencodeSessionId) ids.add(m.opencodeSessionId);
+  }
+  if (currentSessionId) ids.add(currentSessionId);
+  return [...ids];
+}
+
+function parseSettledUsageBySession(
+  data: {
+    turns?: Array<{ credits?: number; sessionId?: string }>;
+    bySession?: Record<string, Array<{ credits?: number }>>;
+  },
+  fallbackSessionId?: string,
+): Record<string, number[]> {
+  const result: Record<string, number[]> = {};
+  if (data.bySession && typeof data.bySession === "object") {
+    for (const [sid, list] of Object.entries(data.bySession)) {
+      if (!sid || !Array.isArray(list)) continue;
+      const credits = list
+        .map((turn) => (typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0))
+        .filter((value) => value > 0);
+      if (credits.length > 0) result[sid] = credits;
+    }
+    if (Object.keys(result).length > 0) return result;
+  }
+  const turns = Array.isArray(data.turns) ? data.turns : [];
+  for (const turn of turns) {
+    const credit = typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0;
+    if (credit <= 0) continue;
+    const sid = (typeof turn.sessionId === "string" && turn.sessionId.trim()) || fallbackSessionId || "";
+    if (!sid) continue;
+    if (!result[sid]) result[sid] = [];
+    result[sid].push(credit);
+  }
+  return result;
+}
+
+/**
+ * Overlay authoritative, ledger-settled credits onto completed non-interrupted
+ * assistant replies, strictly scoped by `opencodeSessionId` and aligned in
+ * chronological order (oldest-to-oldest) inside each OpenCode session.
+ *
+ * This guarantees that rebuilding a sandbox (which creates a fresh
+ * `opencodeSessionId`) can never overwrite historical turns from an earlier
+ * sandbox, and an unsettled newest turn keeps its local estimate until its
+ * own ledger row arrives.
+ */
+export function applySettledCreditsBySession(
+  viewMessages: ChatMessage[],
+  settledBySession: Record<string, number[]>,
+  fallbackSessionId?: string,
+): ChatMessage[] {
+  if (Object.keys(settledBySession).length === 0) return viewMessages;
+  const knownSessionIds = new Set(
+    viewMessages.map((m) => m.opencodeSessionId).filter((sid): sid is string => Boolean(sid)),
+  );
+  const canUseFallback =
+    Boolean(fallbackSessionId)
+    && (knownSessionIds.size === 0 || (knownSessionIds.size === 1 && knownSessionIds.has(fallbackSessionId!)));
+
+  const groups = new Map<string, number[]>();
+  viewMessages.forEach((message, index) => {
+    if (message.role !== "assistant" || message.interrupted || !message.usage) return;
+    const sid = message.opencodeSessionId || (canUseFallback ? fallbackSessionId : undefined);
+    if (!sid) return;
+    let bucket = groups.get(sid);
+    if (!bucket) {
+      bucket = [];
+      groups.set(sid, bucket);
+    }
+    bucket.push(index);
+  });
+  if (groups.size === 0) return viewMessages;
+
+  let next: ChatMessage[] | null = null;
+  for (const [sid, indexes] of groups.entries()) {
+    const newestFirst = settledBySession[sid];
+    if (!newestFirst || newestFirst.length === 0) continue;
+    const chronological = [...newestFirst].reverse();
+    for (let i = 0; i < indexes.length && i < chronological.length; i += 1) {
+      const idx = indexes[i];
+      const msg = (next ?? viewMessages)[idx];
+      if (!msg.usage || msg.usage.credits === chronological[i]) continue;
+      if (!next) next = [...viewMessages];
+      next[idx] = { ...msg, usage: { ...msg.usage, credits: chronological[i] } };
+    }
+  }
+  return next ?? viewMessages;
+}
+
 function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   if (!ocSessionId) return [];
   const booted = getBootedPrompt(ocSessionId);
@@ -1351,8 +1497,9 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   }];
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
   const hosts = useHostOverview();
+  const scope = storageScope ?? "anonymous";
   const hostRunning = hosts.stateOf(productSessionId) === "running";
   const [contextNoticeDismissed, setContextNoticeDismissed] = useState(false);
   const t = useTranslations("agentRuntime");
@@ -1372,10 +1519,21 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // immediately and never disappears during a long tool-running turn.
   const [turnActive, setTurnActive] = useState(() => Boolean(getBootedPrompt(sessionId)));
   // Non-zero when the user pressed Stop: records the interrupted turn's start
-  // stamp so that turn's last assistant message is shown as a finished answer
+  // stamp so that turn's last assistant message is shown as an interrupted reply
   // even though OpenCode never emitted a terminal `finish:"stop"`.
   const [interruptedTurn, setInterruptedTurn] = useState(0);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(() => readSessionDraft(scope, workspaceId, productSessionId));
+  const hydratedDraftScopeRef = useRef<string | null>(scope);
+  useEffect(() => {
+    if (!scope || hydratedDraftScopeRef.current === scope) return;
+    hydratedDraftScopeRef.current = scope;
+    const saved = readSessionDraft(scope, workspaceId, productSessionId);
+    if (saved) setInput((current) => current || saved);
+  }, [scope, workspaceId, productSessionId]);
+  useEffect(() => {
+    if (!scope && !input) return;
+    writeSessionDraft(scope, workspaceId, productSessionId, input);
+  }, [scope, workspaceId, productSessionId, input]);
   // Keep local draft synced if a background cold-boot prompt failed while mounted.
   const lastRestoredDraftId = useRef<number | null>(null);
   useEffect(() => {
@@ -1405,10 +1563,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  // Authoritative compute settled by the gateway ledger, newest turn first.
-  // The local token estimate on a reply is replaced by these values so the
-  // number shown on a message matches the settings usage detail exactly.
-  const [settledCredits, setSettledCredits] = useState<number[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  // Authoritative compute settled by the gateway ledger, keyed by
+  // opencodeSessionId (newest turn first per session), so rebuilding a sandbox
+  // never overwrites historical turns from earlier sandboxes.
+  const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   // Display choices. The local relay posts with a fixed model; these mirror the
@@ -1506,7 +1665,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       return asArray(raw)
         .map(normalizeMessage)
         .filter((m): m is ChatMessage => m !== null)
-        .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
+        .map((m) => (m.role === "assistant" && !m.finish && !m.interrupted ? { ...m, finish: "stop" } : m));
     } catch {
       return null;
     }
@@ -1531,7 +1690,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       let list: ChatMessage[] = [];
       if (response.ok) {
         const payload: unknown = await response.json();
-        list = asArray(payload).map(normalizeMessage).filter((m): m is ChatMessage => m !== null);
+        list = asArray(payload)
+          .map(normalizeMessage)
+          .filter((m): m is ChatMessage => m !== null)
+          .map((m) => (m.opencodeSessionId ? m : { ...m, opencodeSessionId: sessionId }));
       }
       if (token !== loadGen.current) return;
 
@@ -1540,6 +1702,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // from cold/queued boots do NOT count as persisted history.
       if (list.length === 0 && hasPersisted && cosSeededForRef.current === sessionKey) {
         if (token !== loadGen.current) return;
+        setHistoryError(false);
         setLoaded(true);
         return;
       }
@@ -1547,6 +1710,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       // On first load for this session (including queued/cold boots with a
       // local-* seed or a brand-new opencodeSessionId that already received the
       // new prompt), merge COS L1 history so prior answers are never dropped.
+      let cosFailed = false;
       if (cosSeededForRef.current !== sessionKey || (list.length === 0 && !hasPersisted)) {
         const cosMessages = await seedFromCos();
         if (token !== loadGen.current) return;
@@ -1555,10 +1719,17 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           if (cosMessages.length > 0) {
             list = mergeApiMessages(toDisplayOrder(cosMessages), list);
           }
+        } else {
+          cosFailed = true;
         }
       }
 
       const next = orderFromApi(list, messagesRef.current);
+      if (next.length > 0 || !cosFailed) {
+        setHistoryError(false);
+      } else if (cosFailed && !hasPersisted) {
+        setHistoryError(true);
+      }
       if (sessionId && next.length > 0) {
         const cache = transcriptCacheRef.current;
         cache.delete(sessionId);
@@ -1601,7 +1772,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         !!lastAssistant &&
         turnStart > 0 &&
         lastAssistant.time >= turnStart - 2000 &&
-        isTerminalFinish(lastAssistant.finish);
+        (isTerminalFinish(lastAssistant.finish) || Boolean(lastAssistant.interrupted));
       // 必须看到最终 finish=stop/length 才 settle。session.idle 只作为
       // 「立刻再取一次」的提示（见 SSE 处理器），它本身可能早于最后正文到达。
       if (turnActiveRef.current && turnStart > 0 && pollTerminal) {
@@ -1621,7 +1792,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (!hasPersisted) {
         const seeded = await seedFromCos();
         if (token !== loadGen.current) return;
-        if (seeded !== null) cosSeededForRef.current = sessionKey;
+        if (seeded !== null) {
+          cosSeededForRef.current = sessionKey;
+          setHistoryError(false);
+        } else {
+          setHistoryError(true);
+        }
         if (seeded && seeded.length > 0) {
           const next = orderFromApi(seeded, messagesRef.current);
           messagesRef.current = next;
@@ -1645,6 +1821,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setMessages(initial);
     messagesRef.current = initial;
     setLoaded(false);
+    setHistoryError(false);
     setNotice(null);
     // 进行中的轮次跨页面切换保留：去设置页再回来时「思考中」不得消失。
     // 只认最近 30 分钟内的轮次，避免历史残留把已完成回答标成进行中。
@@ -1679,30 +1856,45 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     };
   }, [serverUrl, sessionId, refresh]);
 
+  useEffect(() => {
+    setSettledCreditsBySession({});
+  }, [productSessionId]);
+
   // Replace the local token estimate with the authoritative ledger value once
-  // a turn settles. The gateway settles in the background, so poll briefly
-  // after the answer freezes until the ledger row lands; never fall back to a
-  // fabricated number (an unsettled turn simply shows no usage yet).
+  // a turn settles. Query every OpenCode session present in the transcript
+  // (including earlier sandboxes restored from COS L1) and key by session id
+  // so a newly rebuilt sandbox can never overwrite earlier rounds' credits.
+  const billingSessionKey = useMemo(
+    () => collectOpencodeSessionIds(messages, sessionId).join(","),
+    [messages, sessionId],
+  );
   useEffect(() => {
     let cancelled = false;
     if (!sessionId || messages.length === 0) return;
-    const hasAssistant = messages.some((message) => message.role === "assistant");
+    const hasAssistant = messages.some((message) => message.role === "assistant" && !message.interrupted);
     if (!hasAssistant) return;
+    const ids = billingSessionKey ? billingSessionKey.split(",").filter(Boolean) : [sessionId];
+    const query = ids.length > 1
+      ? `sessions=${encodeURIComponent(ids.join(","))}`
+      : `session=${encodeURIComponent(ids[0] ?? sessionId)}`;
 
     const load = async (): Promise<boolean> => {
       try {
-        const response = await fetch(`/api/billing/session-usage?session=${encodeURIComponent(sessionId)}`, {
+        const response = await fetch(`/api/billing/session-usage?${query}`, {
           credentials: "same-origin",
           headers: { Accept: "application/json" },
         });
         if (!response.ok) return false;
-        const data = await response.json() as { turns?: Array<{ credits?: number }> };
-        const credits = (data.turns ?? [])
-          .map((turn) => (typeof turn.credits === "number" ? Math.round(turn.credits * 10) / 10 : 0))
-          .filter((value) => value > 0);
+        const data = await response.json() as {
+          turns?: Array<{ credits?: number; sessionId?: string }>;
+          bySession?: Record<string, Array<{ credits?: number }>>;
+        };
+        const parsed = parseSettledUsageBySession(data, ids[0] ?? sessionId);
         if (cancelled) return true;
-        if (credits.length > 0) setSettledCredits(credits);
-        return credits.length > 0;
+        if (Object.keys(parsed).length > 0) {
+          setSettledCreditsBySession((prev) => ({ ...prev, ...parsed }));
+        }
+        return Object.keys(parsed).length > 0;
       } catch {
         return false;
       }
@@ -1716,7 +1908,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       return () => { cancelled = true; window.clearInterval(retry); };
     }
     return () => { cancelled = true; };
-  }, [sessionId, messages, turnActive]);
+  }, [sessionId, billingSessionKey, messages, turnActive]);
 
   // Keep the gateway-failure detection that used to live in the iframe slot.
   // Wrapping this window's fetch covers every request this component makes;
@@ -1862,6 +2054,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastMessage.role === "assistant" &&
     !lastMessage.completed &&
     !lastMessage.error &&
+    !lastMessage.interrupted &&
     lastMessage.time > 0 &&
     Date.now() - lastMessage.time < 5 * 60 * 1000;
   // A turn is never force-settled by a timer. Long research runs legitimately
@@ -1882,8 +2075,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     !stoppedThisTurn &&
     (!lastMessage ||
       lastMessage.role === "user" ||
-      !lastMessage.completed ||
-      lastMessage.finish !== "stop");
+      (!lastMessage.interrupted && (!lastMessage.completed || lastMessage.finish !== "stop")));
   const streaming = !stoppedThisTurn && (turnActive || busy || assistantInFlight || recentSend || effectiveHostRunning);
 
   useEffect(() => {
@@ -1927,31 +2119,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     }
     return [...messages, liveMsg];
   }, [messages, live, turnActive, effectiveHostRunning]);
-  // Overlay authoritative, ledger-settled credits onto completed assistant
-  // replies. Turns are newest-first from the API; assistant replies are
-  // oldest-first, so pair them from the end. Only rows that already carry a
-  // local usage estimate get overwritten, and an unsettled turn keeps its
-  // estimate hidden until the ledger value arrives (never a fabricated 0.0).
-  const finalMessages = useMemo(() => {
-    if (settledCredits.length === 0) return viewMessages;
-    const assistantIndexes = viewMessages
-      .map((message, index) => ({ message, index }))
-      .filter(({ message }) => message.role === "assistant" && !!message.usage)
-      .map(({ index }) => index);
-    if (assistantIndexes.length === 0) return viewMessages;
-    const next = [...viewMessages];
-    assistantIndexes.forEach((index, replyIndexFromEnd) => {
-      const turnIndex = settledCredits.length - 1 - replyIndexFromEnd;
-      if (turnIndex < 0) return;
-      const credits = settledCredits[turnIndex];
-      const message = next[index];
-      next[index] = {
-        ...message,
-        usage: message.usage ? { ...message.usage, credits } : message.usage,
-      };
-    });
-    return next;
-  }, [viewMessages, settledCredits]);
+  const finalMessages = useMemo(
+    () => applySettledCreditsBySession(viewMessages, settledCreditsBySession, sessionId),
+    [viewMessages, settledCreditsBySession, sessionId],
+  );
   const viewLast = finalMessages[finalMessages.length - 1];
 
   const send = useCallback(async (opts?: { confirmedSteer?: boolean; overrideText?: string }) => {
@@ -1970,8 +2141,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setQueueHeld(false);
     if (fromComposer) {
       setInput("");
+      clearSessionDraft(scope, workspaceId, productSessionId);
       setAttachments([]);
     }
+    setHistoryError(false);
     setNotice(null);
     // A refused post gives the text back instead of losing it.
     const restoreComposer = () => {
@@ -2194,9 +2367,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
 
 
   // 历史还没回来时不要先画主入口。等这一轮加载结束：有消息就直接出对话，
-  // 确认是空会话才出欢迎页。
+  // 拉取失败展示错误重试态，确认是全新空会话才出欢迎页。
   const awaitingHistory = !loaded && empty;
-  const isEmptyHero = loaded && empty;
+  const isHistoryError = loaded && empty && historyError;
+  const isTitledEmpty = Boolean(sessionName && !isDefaultSessionName(sessionName));
+  const isEmptyHero = loaded && empty && !historyError && !isTitledEmpty;
 
   return (
     <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
@@ -2206,6 +2381,24 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
               <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
+          ) : isHistoryError ? (
+            <div className="oc-chat-history-error" role="alert" data-testid="chat-history-error">
+              <AlertCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <p>{zh ? "历史记录加载失败，请重试" : "Failed to load conversation history."}</p>
+              <button
+                type="button"
+                className="oc-chat-history-retry"
+                data-testid="chat-history-retry"
+                onClick={() => {
+                  setHistoryError(false);
+                  setLoaded(false);
+                  void refresh();
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "重试" : "Retry"}</span>
+              </button>
+            </div>
           ) : isEmptyHero ? (
             <div className="oc-chat-empty">
               <div className="oc-chat-empty-heading">
@@ -2213,6 +2406,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                 <h2>{zh ? "今天想推进哪项研究？" : "What research would you like to advance today?"}</h2>
               </div>
               <p>{zh ? "从第一个问题开始，推进你的科研工作。" : "Start with your first question and advance your research."}</p>
+            </div>
+          ) : empty ? (
+            <div className="oc-chat-titled-empty" data-testid="chat-titled-empty">
+              <p>{zh ? "暂无历史消息，输入内容即可继续对话。" : "No messages yet. Type below to continue this conversation."}</p>
             </div>
           ) : (
             <div className="oc-chat-thread">
@@ -2587,6 +2784,10 @@ interface ColdHistoryViewProps {
   onOpenPreview?: (path: string) => void;
   /** Optional compact status strip rendered beneath the composer (e.g. quota queue note). */
   footer?: ReactNode;
+  /** Product conversation title, used to avoid showing first-time onboarding on titled empty sessions. */
+  sessionName?: string;
+  /** Per-user storage scope for persisting unsent composer drafts. */
+  storageScope?: string | null;
 }
 
 /**
@@ -2607,12 +2808,28 @@ export function ColdHistoryView({
   onWake,
   onOpenPreview,
   footer,
+  sessionName,
+  storageScope,
 }: ColdHistoryViewProps) {
   const activeLocale = useLocale();
+  const scope = storageScope ?? "anonymous";
   const zh = (activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale) === "zh";
   const loadKey = `${workspaceId}:${sessionId}`;
-  const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[] } | null>(null);
-  const [text, setText] = useState(draft ?? "");
+  const [loaded, setLoaded] = useState<{ key: string; messages: ChatMessage[]; error?: boolean } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [settledCreditsBySession, setSettledCreditsBySession] = useState<Record<string, number[]>>({});
+  const [text, setText] = useState(() => draft || readSessionDraft(scope, workspaceId, sessionId));
+  const hydratedDraftScopeRef = useRef<string | null>(scope);
+  useEffect(() => {
+    if (!scope || hydratedDraftScopeRef.current === scope) return;
+    hydratedDraftScopeRef.current = scope;
+    const saved = readSessionDraft(scope, workspaceId, sessionId);
+    if (saved) setText((current) => current || saved);
+  }, [scope, workspaceId, sessionId]);
+  useEffect(() => {
+    if (!scope && !text) return;
+    writeSessionDraft(scope, workspaceId, sessionId, text);
+  }, [scope, workspaceId, sessionId, text]);
   // A message that could not be sent comes back into the box (adjusting state
   // while rendering, the React-recommended alternative to an effect).
   const [seenDraft, setSeenDraft] = useState(draft ?? null);
@@ -2632,16 +2849,60 @@ export function ColdHistoryView({
         const normalized = asArray(raw)
           .map(normalizeMessage)
           .filter((m): m is ChatMessage => m !== null)
-          .map((m) => (m.role === "assistant" && !m.finish ? { ...m, finish: "stop" } : m));
+          .map((m) => (m.role === "assistant" && !m.finish && !m.interrupted ? { ...m, finish: "stop" } : m));
         setLoaded({ key: loadKey, messages: mergeTurns(toDisplayOrder(normalized)) });
       })
       .catch(() => {
-        if (!cancelled) setLoaded({ key: loadKey, messages: [] });
+        if (!cancelled) setLoaded({ key: loadKey, messages: [], error: true });
       });
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, sessionId, loadKey]);
+  }, [workspaceId, sessionId, loadKey, retryNonce]);
+
+  const rawMessages = useMemo(
+    () => (loaded?.key === loadKey ? loaded.messages : []),
+    [loaded, loadKey],
+  );
+  const coldBillingKey = useMemo(
+    () => collectOpencodeSessionIds(rawMessages).join(","),
+    [rawMessages],
+  );
+  useEffect(() => {
+    setSettledCreditsBySession({});
+  }, [loadKey]);
+  useEffect(() => {
+    let cancelled = false;
+    if (!coldBillingKey) return;
+    const ids = coldBillingKey.split(",").filter(Boolean);
+    const query = ids.length > 1
+      ? `sessions=${encodeURIComponent(ids.join(","))}`
+      : `session=${encodeURIComponent(ids[0])}`;
+    void fetch(`/api/billing/session-usage?${query}`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const data = await response.json() as {
+          turns?: Array<{ credits?: number; sessionId?: string }>;
+          bySession?: Record<string, Array<{ credits?: number }>>;
+        };
+        const parsed = parseSettledUsageBySession(data, ids[0]);
+        if (!cancelled && Object.keys(parsed).length > 0) {
+          setSettledCreditsBySession(parsed);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [coldBillingKey]);
+
+  const messages = useMemo(
+    () => applySettledCreditsBySession(rawMessages, settledCreditsBySession),
+    [rawMessages, settledCreditsBySession],
+  );
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -2655,36 +2916,62 @@ export function ColdHistoryView({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [text]);
 
-  const messages = loaded?.key === loadKey ? loaded.messages : [];
   const resolved = loaded?.key === loadKey;
+  const historyError = resolved && Boolean(loaded?.error);
   const starting = hostState === "starting";
   const queued = hostState === "queued";
   const hasVisibleThread = messages.length > 0 || Boolean(queuedPrompt);
   const waitingInitialLoad = !resolved && !queuedPrompt;
+  const isTitledEmpty = Boolean(sessionName && !isDefaultSessionName(sessionName));
+  const showEmptyHero = !waitingInitialLoad && !hasVisibleThread && !historyError && !isTitledEmpty;
   const hideComposer = waitingInitialLoad && !footer;
   const submit = () => {
     const value = text.trim();
     if (!value) return;
     setText("");
+    clearSessionDraft(scope, workspaceId, sessionId);
     onSend(value);
   };
 
   return (
-    <div className={`oc-chat${!waitingInitialLoad && !hasVisibleThread ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
+    <div className={`oc-chat${showEmptyHero ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
           {waitingInitialLoad ? (
             <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
               <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
-          ) : !hasVisibleThread ? (
-            <div className="oc-chat-empty">
-              <div className="oc-chat-empty-heading">
-                <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
-                <h2>{zh ? "今天想推进哪项研究？" : "What research would you like to advance today?"}</h2>
-              </div>
-              <p>{zh ? "发送第一个问题时会自动为这段对话启动主机。" : "A host starts for this conversation when you send the first question."}</p>
+          ) : historyError && !hasVisibleThread ? (
+            <div className="oc-chat-history-error" role="alert" data-testid="chat-history-error">
+              <AlertCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <p>{zh ? "历史记录加载失败，请重试" : "Failed to load conversation history."}</p>
+              <button
+                type="button"
+                className="oc-chat-history-retry"
+                data-testid="chat-history-retry"
+                onClick={() => {
+                  setLoaded(null);
+                  setRetryNonce((n) => n + 1);
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{zh ? "重试" : "Retry"}</span>
+              </button>
             </div>
+          ) : !hasVisibleThread ? (
+            isTitledEmpty ? (
+              <div className="oc-chat-titled-empty" data-testid="chat-titled-empty">
+                <p>{zh ? "暂无历史消息，发送消息即可启动主机并继续对话。" : "No messages yet. Send a message to start a host and continue."}</p>
+              </div>
+            ) : (
+              <div className="oc-chat-empty">
+                <div className="oc-chat-empty-heading">
+                  <span className="oc-chat-empty-icon"><Sparkles className="h-6 w-6" /></span>
+                  <h2>{zh ? "今天想推进哪项研究？" : "What research would you like to advance today?"}</h2>
+                </div>
+                <p>{zh ? "发送第一个问题时会自动为这段对话启动主机。" : "A host starts for this conversation when you send the first question."}</p>
+              </div>
+            )
           ) : (
             <div className="oc-chat-thread">
               {messages.map((message) => (

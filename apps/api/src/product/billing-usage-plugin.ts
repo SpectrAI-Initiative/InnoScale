@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { billingPeriodId } from "@/lib/billing/credits";
 import { billingDb } from "@/lib/billing/database";
-import { ensurePeriodFreeGrant, getSessionSettledUsage } from "@/lib/billing/ledger";
+import { ensurePeriodFreeGrant, getSessionSettledUsage, getSessionsSettledUsage } from "@/lib/billing/ledger";
 import { subscriptionView, usageView, type TrendRange } from "@/lib/billing/presentation";
 import { userAccessKeys } from "@/lib/db/schema";
 import { exceptionStatus, requireUser, type ProductRouteOptions } from "./http";
@@ -45,11 +45,18 @@ export const billingUsagePlugin: FastifyPluginAsync<ProductRouteOptions> = async
   app.get("/api/billing/session-usage", async (request, reply) => {
     const auth = await requireUser(options, request, reply);
     if (!auth) return;
-    const query = request.query as { session?: string } | undefined;
+    const query = request.query as { session?: string; sessions?: string } | undefined;
+    const sessionsParam = query?.sessions?.trim();
     const session = query?.session?.trim();
-    if (!session) return reply.code(400).send({ error: "Missing session id" });
+    if (!sessionsParam && !session) return reply.code(400).send({ error: "Missing session id" });
     try {
-      const usage = await getSessionSettledUsage(auth.user.id, session);
+      if (sessionsParam) {
+        const ids = sessionsParam.split(",").map((part) => part.trim()).filter(Boolean);
+        if (ids.length === 0) return reply.code(400).send({ error: "Missing session id" });
+        const usage = await getSessionsSettledUsage(auth.user.id, ids);
+        return reply.header("Cache-Control", "no-store").send(usage);
+      }
+      const usage = await getSessionSettledUsage(auth.user.id, session!);
       return reply.header("Cache-Control", "no-store").send(usage);
     } catch (error) {
       const status = exceptionStatus(error, "Billing unavailable");

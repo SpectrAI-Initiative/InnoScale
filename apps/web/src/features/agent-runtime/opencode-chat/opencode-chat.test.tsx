@@ -4,7 +4,7 @@ import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
 import { LOCALE_COOKIE } from "@/i18n";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { clearAllBackgroundLaunches, startBackgroundLaunch } from "../background-launches";
-import { OpencodeChat } from "./opencode-chat";
+import { ColdHistoryView, OpencodeChat, applySettledCreditsBySession } from "./opencode-chat";
 
 function readyInfo(productSessionId: string, ocId: string): AgentRuntimeInfo {
   return {
@@ -32,6 +32,7 @@ describe("OpencodeChat COS history preservation", () => {
     cleanup();
     clearAllBackgroundLaunches();
     window.sessionStorage.clear();
+    window.localStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
@@ -222,5 +223,262 @@ describe("OpencodeChat COS history preservation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(screen.queryByTestId("context-bridged-notice")).toBeNull();
+  });
+
+  it("never overwrites earlier sandbox round credits when a rebuilt sandbox settles round 3 (P0-1 / BUG-06)", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/opencode/api/event")) {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.includes("/api/opencode/api/session/oc_rebuilt/message")) {
+        return jsonResponse({
+          data: [
+            { id: "msg_u3", role: "user", time: { created: 5000 }, parts: [{ type: "text", text: "第三轮" }] },
+            {
+              id: "msg_a3",
+              role: "assistant",
+              finish: "stop",
+              sessionID: "oc_rebuilt",
+              time: { created: 6000, completed: 6100 },
+              tokens: { input: 1000, output: 200 },
+              parts: [{ type: "text", text: "松石483：46" }],
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-billing")) {
+        return jsonResponse({
+          id: "prod-billing",
+          name: "75A",
+          createdAt: "2026-12-24T09:00:00.000Z",
+          messages: [],
+          opencode: {
+            version: 1,
+            format: "opencode",
+            exportedAt: "2026-12-24T09:30:00.000Z",
+            messages: [
+              { id: "msg_u1", role: "user", opencodeSessionId: "oc_old", time: { created: 1000 }, parts: [{ type: "text", text: "第一轮" }] },
+              {
+                id: "msg_a1",
+                role: "assistant",
+                opencodeSessionId: "oc_old",
+                finish: "stop",
+                time: { created: 2000, completed: 2100 },
+                tokens: { input: 3500, output: 500 },
+                parts: [{ type: "text", text: "A1收到" }],
+              },
+              { id: "msg_u2", role: "user", opencodeSessionId: "oc_old", time: { created: 3000 }, parts: [{ type: "text", text: "第二轮" }] },
+              {
+                id: "msg_a2",
+                role: "assistant",
+                opencodeSessionId: "oc_old",
+                finish: "stop",
+                time: { created: 4000, completed: 4100 },
+                tokens: { input: 900, output: 100 },
+                parts: [{ type: "text", text: "松石483：23" }],
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes("/api/billing/session-usage")) {
+        // Even if the ledger response carries both sessions (or only oc_rebuilt),
+        // oc_old's round 1 (0.2) must stay 0.2 and never be overwritten by oc_rebuilt's 0.1.
+        return jsonResponse({
+          turns: [{ sessionId: "oc_rebuilt", tokens: 1200, credits: 0.1, at: "2026-12-24T10:01:00Z" }],
+          bySession: {
+            oc_old: [
+              { tokens: 1000, credits: 0.1, at: "2026-12-24T09:20:00Z" },
+              { tokens: 4000, credits: 0.2, at: "2026-12-24T09:10:00Z" },
+            ],
+            oc_rebuilt: [
+              { tokens: 1200, credits: 0.1, at: "2026-12-24T10:01:00Z" },
+            ],
+          },
+        });
+      }
+      if (url.includes("/api/skills")) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <OpencodeChat
+          serverUrl="/api/opencode"
+          sessionId="oc_rebuilt"
+          productSessionId="prod-billing"
+          workspaceId="ws-1"
+          locale="zh"
+          onGatewaySignal={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("松石483：46")).toBeTruthy();
+      expect(document.querySelectorAll(".oc-chat-usage").length).toBe(3);
+    });
+    const labels = Array.from(document.querySelectorAll(".oc-chat-usage")).map((el) => el.textContent?.trim());
+    expect(labels).toEqual(["已消耗 0.2 算力", "已消耗 0.1 算力", "已消耗 0.1 算力"]);
+
+    // Direct check: even when settledBySession only contains the new sandbox, old sandbox credits stay intact.
+    const overlaid = applySettledCreditsBySession(
+      [
+        { id: "a1", role: "assistant", blocks: [], error: null, time: 1, opencodeSessionId: "oc_old", usage: { tokens: 4000, credits: 0.2 } },
+        { id: "a2", role: "assistant", blocks: [], error: null, time: 2, opencodeSessionId: "oc_old", usage: { tokens: 1000, credits: 0.1 } },
+        { id: "a3", role: "assistant", blocks: [], error: null, time: 3, opencodeSessionId: "oc_new", usage: { tokens: 1000, credits: 0.3 } },
+      ],
+      { oc_new: [0.1] },
+      "oc_new",
+    );
+    expect(overlaid.map((m) => m.usage?.credits)).toEqual([0.2, 0.1, 0.1]);
+  });
+
+  it("persists interrupted terminal state instead of labeling aborted replies as 结论 (P0-2 / BUG-05)", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-stop")) {
+        return jsonResponse({
+          id: "prod-stop",
+          name: "75D",
+          createdAt: "2026-12-24T09:00:00.000Z",
+          messages: [],
+          opencode: {
+            version: 1,
+            format: "opencode",
+            exportedAt: "2026-12-24T09:30:00.000Z",
+            messages: [
+              { id: "u1", role: "user", time: { created: 1000 }, parts: [{ type: "text", text: "列出20个几何图形" }] },
+              {
+                id: "a1",
+                role: "assistant",
+                finish: "error",
+                error: { type: "aborted", message: "Step interrupted" },
+                time: { created: 2000, completed: 2500 },
+                tokens: { input: 500, output: 100 },
+                parts: [{ type: "text", text: "1. 圆形\n2. 三角形" }],
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes("/api/billing/session-usage")) return jsonResponse({ turns: [] });
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-stop"
+          sessionName="75D"
+          locale="zh"
+          hostState="none"
+          onSend={vi.fn()}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
+    });
+    expect(screen.getByTestId("oc-chat-interrupted-mark").textContent).toContain("已停止生成");
+    expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
+    expect(document.querySelector(".oc-chat-error")).toBeNull();
+    expect(document.querySelector(".oc-chat-usage")).toBeNull();
+  });
+
+  it("shows history error with retry instead of welcome hero when history fetch fails (P0-3 / BUG-02)", async () => {
+    let failHistory = true;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-err")) {
+        if (failHistory) return new Response("Internal error", { status: 500 });
+        return jsonResponse({
+          id: "prod-err",
+          name: "75B 独立测试",
+          createdAt: "2026-12-24T09:00:00.000Z",
+          messages: [{ id: "u1", role: "user", text: "原始提问内容" }],
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-err"
+          sessionName="75B 独立测试"
+          locale="zh"
+          hostState="none"
+          onSend={vi.fn()}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-history-error")).toBeTruthy();
+    });
+    expect(document.querySelector(".oc-chat-empty")).toBeNull();
+
+    failHistory = false;
+    fireEvent.click(screen.getByTestId("chat-history-retry"));
+    await waitFor(() => {
+      expect(screen.getByText("原始提问内容")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("chat-history-error")).toBeNull();
+  });
+
+  it("persists unsent composer draft across unmount/remount and clears on send (P1-1 / BUG-03)", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ id: "prod-draft", name: "新对话", messages: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onSend = vi.fn();
+
+    const first = render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-draft"
+          locale="zh"
+          hostState="none"
+          onSend={onSend}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    const box1 = await screen.findByTestId("cold-composer-input");
+    fireEvent.change(box1, { target: { value: "未发送草稿A75" } });
+    first.unmount();
+
+    render(
+      <LocaleProvider>
+        <ColdHistoryView
+          workspaceId="ws-1"
+          sessionId="prod-draft"
+          locale="zh"
+          hostState="none"
+          onSend={onSend}
+          onWake={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    const box2 = await screen.findByTestId("cold-composer-input") as HTMLTextAreaElement;
+    expect(box2.value).toBe("未发送草稿A75");
+
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    expect(onSend).toHaveBeenCalledWith("未发送草稿A75");
+    expect(box2.value).toBe("");
   });
 });

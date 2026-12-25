@@ -4,6 +4,10 @@ import { OpenCodeRuntime } from "./open-code-runtime";
 interface AgentRuntimeViewProps {
   workspaceId: string;
   sessionId: string;
+  /** Product conversation title, used to avoid showing first-time welcome on titled empty sessions. */
+  sessionName?: string;
+  /** Per-user storage scope for persisting unsent composer drafts. */
+  storageScope?: string | null;
   /** Switches the rail to another session; the quota card uses it to name the busy ones. */
   onSelectSession?: (sessionId: string) => void;
   /** Opens a session that lives in another workspace. */
@@ -23,7 +27,7 @@ interface AgentRuntimeViewProps {
  * the official App is mounted in `#opencode-slot`. Chat rendering itself is
  * never done here.
  */
-export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat }: AgentRuntimeViewProps) {
+export function AgentRuntimeView({ workspaceId, sessionId, sessionName, storageScope, onSelectSession, onOpenElsewhere, onFirstPrompt, onOpenPreview, onExecutingChange, onBindStop, useNativeChat }: AgentRuntimeViewProps) {
   const { config } = useAgentRuntimeContext();
 
   if (!config) {
@@ -35,5 +39,5 @@ export function AgentRuntimeView({ workspaceId, sessionId, onSelectSession, onOp
   }
 
   // One runtime state machine per session: switching sessions starts clean.
-  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} onSelectSession={onSelectSession} onOpenElsewhere={onOpenElsewhere} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onExecutingChange={onExecutingChange} onBindStop={onBindStop} useNativeChat={useNativeChat} />;
+  return <OpenCodeRuntime key={`${workspaceId}:${sessionId}`} workspaceId={workspaceId} sessionId={sessionId} sessionName={sessionName} storageScope={storageScope} onSelectSession={onSelectSession} onOpenElsewhere={onOpenElsewhere} onFirstPrompt={onFirstPrompt} onOpenPreview={onOpenPreview} onExecutingChange={onExecutingChange} onBindStop={onBindStop} useNativeChat={useNativeChat} />;
 }

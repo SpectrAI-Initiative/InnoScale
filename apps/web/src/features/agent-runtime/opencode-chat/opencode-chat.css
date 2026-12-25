@@ -1031,3 +1031,93 @@
   transition: background .15s, color .15s;
 }
 .oc-chat-artifact-dl:hover { background: color-mix(in oklch, var(--oc-accent) 12%, var(--oc-canvas)); color: var(--oc-accent); }
+
+/* Interrupted reply indicator (persisted across reloads so partial answers never appear as "结论") */
+.oc-chat-interrupted-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0.1em 0 0.35em;
+  color: #b45309;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.oc-chat-interrupted-label::before {
+  content: "";
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.oc-chat-interrupted-mark {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding: 8px 11px;
+  border: 1px solid color-mix(in oklch, #d97706 32%, var(--oc-line));
+  border-radius: 9px;
+  background: color-mix(in oklch, #f59e0b 8%, var(--oc-canvas));
+  color: #92400e;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+.dark .oc-chat-interrupted-label { color: #fbbf24; }
+.dark .oc-chat-interrupted-mark {
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.28);
+  background: rgba(245, 158, 11, 0.12);
+}
+.oc-chat-interrupted-text { flex: 1 1 auto; min-width: 0; }
+.oc-chat-interrupted-continue {
+  padding: 3px 10px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.oc-chat-interrupted-continue:hover { background: rgba(245, 158, 11, 0.14); }
+
+/* History load error & titled-empty fallback (distinct from first-time welcome hero) */
+.oc-chat-history-error,
+.oc-chat-titled-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 18vh auto 0;
+  padding: 20px 24px;
+  max-width: 420px;
+  text-align: center;
+  color: var(--oc-muted);
+  font-size: 0.86rem;
+}
+.oc-chat-history-error {
+  border: 1px solid color-mix(in oklch, var(--destructive, #d64545) 30%, var(--oc-line));
+  border-radius: 12px;
+  background: color-mix(in oklch, var(--destructive, #d64545) 5%, var(--oc-canvas));
+  color: var(--oc-ink);
+}
+.oc-chat-history-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--oc-line);
+  border-radius: 8px;
+  background: var(--oc-canvas);
+  color: var(--oc-ink);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.oc-chat-history-retry:hover {
+  border-color: var(--oc-accent);
+  color: var(--oc-accent);
+}
