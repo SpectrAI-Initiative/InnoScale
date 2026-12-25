@@ -1003,6 +1003,54 @@ describe("SandboxBroker maintenance", () => {
     expect((await broker.reapIdle()).released).toEqual([]);
   });
 
+  it("only reclaims old AGS orphans explicitly owned by this control plane", async () => {
+    const provider = new FakeSandboxProvider("ags");
+    const store = new MemorySandboxStore("pre3");
+    const { broker, advance } = setup({}, { store }, provider);
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    const ref = (await store.get(sandboxId))!.providerRef!;
+    const own = { controlPlane: "pre3", running: true, createdAt: "2026-12-01T00:00:00.000Z" };
+    provider.list = async () => [
+      { ...own, providerRef: "orphan", sandboxId: "sbx_orphan" },
+      { ...own, controlPlane: "prod", providerRef: "other", sandboxId: "sbx_other" },
+      { ...own, controlPlane: "pre", providerRef: "paused", sandboxId: "sbx_paused", running: false },
+      { ...own, createdAt: "invalid", providerRef: "invalid", sandboxId: "sbx_unknown" },
+      { ...own, providerRef: ref, sandboxId: "sbx_mismatched" },
+      { running: true, providerRef: "legacy", sandboxId: "sbx_legacy" },
+    ];
+    expect((await broker.reconcile()).orphansDestroyed).toEqual([]);
+    advance(20_000);
+    expect((await broker.reconcile()).orphansDestroyed).toEqual(["orphan"]);
+    expect(provider.destroyed).toEqual(["orphan"]);
+    expect((await store.get(sandboxId))?.status).toBe("bound");
+  });
+
+  it("rechecks a newly reserved row before destroying a seemingly unbound AGS host", async () => {
+    const provider = new FakeSandboxProvider("ags");
+    const { broker, store } = setup({}, {}, provider);
+    provider.list = async () => {
+      const host = await broker.ensure(req("u1", "s1"));
+      return [{ providerRef: (await store.get(host.sandboxId))!.providerRef!, sandboxId: host.sandboxId,
+        controlPlane: store.controlPlane, createdAt: "2026-11-30T23:59:00.000Z", running: true }];
+    };
+    expect((await broker.reconcile()).orphansDestroyed).toEqual([]);
+    expect(provider.destroyed).toEqual([]);
+  });
+
+  it("does not reap an AGS host bound during provider enumeration", async () => {
+    const provider = new FakeSandboxProvider("ags");
+    const { broker, store } = setup({}, {}, provider);
+    const list = provider.list.bind(provider);
+    provider.list = async () => {
+      const earlier = await list();
+      await broker.ensure(req("u1", "s1"));
+      return earlier;
+    };
+    expect((await broker.reconcile()).markedFailed).toEqual([]);
+    expect((await store.findLiveBySession("s1"))?.status).toBe("bound");
+    expect(provider.destroyed).toEqual([]);
+  });
+
   it("destroys orphan instances and frees slots whose instance vanished (P8)", async () => {
     const { broker, provider, store } = setup();
     const kept = await broker.ensure(req("u1", "s1"));

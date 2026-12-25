@@ -1,3 +1,4 @@
+import { readControlPlaneEnv } from "../../../../../src/lib/control-plane-env";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
 import type {
   LiveProviderInstance,
@@ -50,6 +51,7 @@ export interface AgsApi {
 
 export interface AgsProviderOptions {
   config: AgsProviderConfig;
+  controlPlane?: string;
   credentials: TencentCredentials;
   client?: AgsApi;
   probe?: (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<boolean>;
@@ -71,7 +73,12 @@ interface AgsInstance {
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
-const SANDBOX_ID_KEY = "innoscale-sandbox-id";
+// Older control planes destroy any unknown instance bearing the v1 key.
+// Never dual-write it, even during a rolling upgrade.
+const SANDBOX_ID_KEY = "innoscale-sandbox-v2";
+const LEGACY_ID_KEY = "innoscale-sandbox-id";
+const PLANE_KEY = "innoscale-control-plane";
+const CREATED_KEY = "innoscale-created-ms";
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -170,6 +177,7 @@ export class AgsSandboxProvider implements SandboxProvider {
   /** envd exec for checkpoints; restore uses an AGS snapshot captured at checkpoint time. */
   readonly supportsRestore = true;
   private readonly config: AgsProviderConfig;
+  private readonly controlPlane: string;
   private readonly client: AgsApi;
   private readonly probe: NonNullable<AgsProviderOptions["probe"]>;
   private readonly fetchImpl: typeof fetch;
@@ -183,6 +191,7 @@ export class AgsSandboxProvider implements SandboxProvider {
 
   constructor(options: AgsProviderOptions) {
     this.config = options.config;
+    this.controlPlane = options.controlPlane ?? readControlPlaneEnv();
     this.client =
       options.client ??
       new TencentApiClient({ credentials: options.credentials, service: "ags", version: "2025-09-20", region: options.config.region });
@@ -191,6 +200,17 @@ export class AgsSandboxProvider implements SandboxProvider {
     this.healthIntervalMs = options.healthIntervalMs ?? 1000;
     this.now = options.now ?? Date.now;
     this.prepareWorkspace = options.prepareWorkspace;
+  }
+
+  private metadata(input: ProviderCreateInput) {
+    return [
+      { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+      { Name: PLANE_KEY, Value: this.controlPlane },
+      { Name: CREATED_KEY, Value: String(this.now()) },
+      { Name: "innoscale-user", Value: input.userId },
+      { Name: "innoscale-session", Value: input.sessionId },
+      { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
+    ];
   }
 
   /** Writes `<bucketPath>/<subPath>/.keep` for a COS workspace mount; see prepareWorkspace. */
@@ -248,12 +268,7 @@ export class AgsSandboxProvider implements SandboxProvider {
         ...(this.config.workspaceStorage
           ? { MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }] }
           : {}),
-        Metadata: [
-          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
-          { Name: "innoscale-user", Value: input.userId },
-          { Name: "innoscale-session", Value: input.sessionId },
-          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
-        ],
+        Metadata: this.metadata(input),
         CustomConfiguration: {
           Env: [
             { Name: "INNOSCALE_SANDBOX_ID", Value: input.sandboxId },
@@ -312,12 +327,7 @@ export class AgsSandboxProvider implements SandboxProvider {
               MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }],
             }
           : {}),
-        Metadata: [
-          { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
-          { Name: "innoscale-user", Value: input.userId },
-          { Name: "innoscale-session", Value: input.sessionId },
-          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
-        ],
+        Metadata: this.metadata(input),
         CustomConfiguration: {
           Env: [
             { Name: "INNOSCALE_SANDBOX_ID", Value: input.sandboxId },
@@ -394,10 +404,22 @@ export class AgsSandboxProvider implements SandboxProvider {
       });
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
-        const sandboxId = instance.Metadata?.find((m) => m.Name === SANDBOX_ID_KEY)?.Value ?? null;
-        // Instances without our metadata belong to someone else on the account; never touch them.
+        const tag = (key: string) => instance.Metadata?.find((m) => m.Name === key)?.Value;
+        const id = tag(SANDBOX_ID_KEY);
+        const sandboxId = id || tag(LEGACY_ID_KEY);
         if (!sandboxId) continue;
-        out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
+        const live: LiveProviderInstance = {
+          providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING",
+        };
+        // Legacy hosts remain visible for liveness, but never prove ownership for cleanup.
+        if (id) {
+          const plane = tag(PLANE_KEY);
+          if (plane !== this.controlPlane) continue;
+          live.controlPlane = plane;
+          const ms = tag(CREATED_KEY);
+          if (ms && /^\d{13}$/.test(ms)) live.createdAt = new Date(Number(ms)).toISOString();
+        }
+        out.push(live);
       }
       nextToken = page.NextToken || undefined;
     } while (nextToken);

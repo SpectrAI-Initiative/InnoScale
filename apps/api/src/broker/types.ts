@@ -217,6 +217,8 @@ export interface ProviderInstance {
 }
 
 export interface LiveProviderInstance {
+  /** Explicit ownership, absent on legacy AGS instances and local providers. */
+  controlPlane?: string;
   providerRef: string;
   sandboxId: string | null;
   running: boolean;

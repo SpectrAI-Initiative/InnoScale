@@ -1683,15 +1683,22 @@ export class SandboxBroker {
   async reconcile(): Promise<ReconcileSummary> {
     const locked = await this.store.tryGlobalLock("reconcile", async () => {
       const summary: ReconcileSummary = { orphansDestroyed: [], markedFailed: [] };
-      const liveInstances = await this.provider.list();
+      // Rows are reserved before provider creation. Reading them first prevents
+      // a concurrent bind from looking like a disappeared instance.
       const records = await this.store.list(LIVE_STATUSES);
+      const liveInstances = await this.provider.list();
       const byId = new Map(records.map((r) => [r.id, r]));
+      const boundRefs = new Set(records.map((r) => r.providerRef));
       const liveRefs = new Set(liveInstances.map((i) => i.providerRef));
       const nowMs = this.now().getTime();
 
       for (const instance of liveInstances) {
         const record = instance.sandboxId ? byId.get(instance.sandboxId) : undefined;
-        if (record) continue;
+        if (record || boundRefs.has(instance.providerRef)) continue;
+        if (this.provider.name === "ags") {
+          if (!instance.sandboxId || instance.controlPlane !== this.store.controlPlane ||
+              !instance.createdAt || !Number.isFinite(Date.parse(instance.createdAt))) continue;
+        }
         if (instance.createdAt) {
           const createdMs = Date.parse(instance.createdAt);
           if (Number.isFinite(createdMs) && nowMs - createdMs < ORPHAN_GRACE_MS) {
@@ -1699,6 +1706,12 @@ export class SandboxBroker {
           }
         }
         try {
+          // Creation may have raced the two scans, even beyond the grace period.
+          if (instance.sandboxId) {
+            const latest = await this.store.get(instance.sandboxId);
+            if (latest && (LIVE_STATUSES.includes(latest.status) ||
+                (latest.providerRef && latest.providerRef !== instance.providerRef))) continue;
+          }
           await this.provider.destroy(instance.providerRef);
           summary.orphansDestroyed.push(instance.providerRef);
           await this.event("orphan_destroyed", instance.sandboxId, null, null, { providerRef: instance.providerRef });
@@ -1719,7 +1732,7 @@ export class SandboxBroker {
         }
         if (record.status === "creating" || !record.providerRef) continue;
         if (!liveRefs.has(record.providerRef)) {
-          await this.markFailed(record, "instance disappeared");
+          await this.markFailed(record, "instance disappeared", false);
           summary.markedFailed.push(record.id);
         }
       }
@@ -1862,7 +1875,7 @@ export class SandboxBroker {
     }
   }
 
-  private async markFailed(record: SandboxRecord, why: string): Promise<void> {
+  private async markFailed(record: SandboxRecord, why: string, destroy = true): Promise<void> {
     const nowIso = this.now().toISOString();
     const updated = await this.store.updateIfStatus(record.id, [record.status], {
       status: "failed",
@@ -1873,7 +1886,7 @@ export class SandboxBroker {
     });
     if (!updated) return;
     await this.event("marked_failed", record.id, record.userId, record.sessionId, { why }, this.coreSeconds(record, nowIso));
-    if (record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
+    if (destroy && record.providerRef) await this.destroyQuietly(record.id, record.providerRef);
     this.notifyStateChange(record.userId, "marked_failed");
     this.notifySlotAvailable();
   }
@@ -1884,7 +1897,8 @@ export class SandboxBroker {
         await this.provider.destroy(providerRef);
         return;
       }
-      const leftovers = (await this.provider.list()).filter((i) => i.sandboxId === sandboxId);
+      const leftovers = (await this.provider.list()).filter((i) =>
+        i.sandboxId === sandboxId && (this.provider.name !== "ags" || i.controlPlane === this.store.controlPlane));
       for (const instance of leftovers) await this.provider.destroy(instance.providerRef);
     } catch (error) {
       this.log.warn("cleanup after failure did not complete; reconcile will retry", {

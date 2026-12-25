@@ -72,7 +72,9 @@ describe("AgsSandboxProvider", () => {
       MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
     });
-    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-created-ms", Value: String(Date.parse("2026-12-01T00:00:00Z")) });
     expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
     // Health checked with the instance Token, only after the instance was RUNNING.
     // TrafficToken is refused on a VPC tool's runtime port (401 AUTHENTICATION_FAILED).
@@ -148,6 +150,9 @@ describe("AgsSandboxProvider", () => {
       StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
     });
     expect(start).not.toHaveProperty("ToolName");
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual(expect.objectContaining({ Name: "innoscale-control-plane" }));
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
     expect(start.CustomConfiguration).toMatchObject({
       Env: [
         { Name: "INNOSCALE_SANDBOX_ID", Value: "sbx_abc" },
@@ -211,6 +216,29 @@ describe("AgsSandboxProvider", () => {
     await expect(provider.create(input({ workspacePath: "/etc" }))).rejects.toBeInstanceOf(SandboxConfigError);
     await expect(provider.create(input({ initialState: Buffer.from("x") }))).rejects.toThrow(/not supported on AGS yet/);
     expect(() => provider.subPathFor("/research/../etc")).toThrow(SandboxConfigError);
+  });
+
+  it("isolates scoped instances while still reporting legacy IDs for liveness only", async () => {
+    const at = "2026-12-01T00:00:00.000Z";
+    const scoped = (plane: string) => ({
+      InstanceId: "ins-" + plane, Status: "RUNNING", Metadata: [
+        { Name: "innoscale-sandbox-v2", Value: "sbx_" + plane },
+        { Name: "innoscale-control-plane", Value: plane },
+        { Name: "innoscale-created-ms", Value: String(Date.parse(at)) },
+      ],
+    });
+    const client = fakeAgs({ instances: [
+      ...["pre", "pre2", "pre3", "prod"].map(scoped),
+      { InstanceId: "ins-old", Status: "PAUSED", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_old" }] },
+      { InstanceId: "ins-unscoped", Status: "RUNNING", Metadata: [{ Name: "innoscale-sandbox-v2", Value: "sbx_unowned" }] },
+    ] });
+    const provider = new AgsSandboxProvider({
+      controlPlane: "pre3", config, credentials: { secretId: "i", secretKey: "k" }, client,
+    });
+    expect(await provider.list()).toEqual([
+      { providerRef: "ins-pre3", sandboxId: "sbx_pre3", controlPlane: "pre3", running: true, createdAt: at },
+      { providerRef: "ins-old", sandboxId: "sbx_old", running: false },
+    ]);
   });
 
   it("lists only instances it created and skips stopped ones", async () => {
