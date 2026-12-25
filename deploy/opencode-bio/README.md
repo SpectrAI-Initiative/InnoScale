@@ -190,7 +190,7 @@ python3 deploy/opencode-bio/scripts/verify-image.py \
 | 4 | `bio-cases` 隔离 | 恰好 10 个 `T01..T10` 目录、严格仅 `input/`、`input/prompt.txt` 非空、零答案/评测文件 |
 | 5 | Harness 语法完整性 | 入口 `bash -n`、`bio_tools.py`/`tencent_search_mcp.py` `py_compile`、8 个插件 `node --check`、`harness-config.json` `jq` 校验 |
 | 6 | 零密钥与零泄漏扫描 | `/opt/innoscale` 与入口零硬编码密钥、ADMET 技能无遗留失效 Key、无 world-readable 答案文件名线索 |
-| 7 | `uid 1000` (`opencode`) 运行态 | venv 18 个核心包导入 + `.pyc >= 700`、`innoscale-admet` 推理冒烟、`bio_tools.py --help`、229 skills 全量可读、CJK 字体、29 个生信与通用 CLI 全在 PATH 且 `docker` 不存在 |
+| 7 | `uid 1000` (`opencode`) 运行态 | venv 18 个核心包导入 + `.pyc >= 700`、`innoscale-admet` 推理冒烟、`bio_tools.py --help`、182 个干净 skills 全量可读（`bio17` 基线为 229）、CJK 字体、29 个生信与通用 CLI 全在 PATH 且 `docker` 不存在 |
 | 8 | 层结构概览（`--check-layers`） | 输出本地层数与最大未压缩层（真实压缩大小在推送时由 `push-ccr.py` 对远端 OCI manifest 强制校核） |
 
 > 如需在 Linux/macOS 上针对插件行为（`budget-guard`、`config-tamper`、`verifier` 等）做离线 Mock Relay 回归，参见 [test/README.md](test/README.md)。
@@ -268,9 +268,9 @@ bash deploy/opencode-bio/scripts/push.sh \
 2. **更新控制面配置**
    - `SANDBOX_AGS_TOOL_NAME`：指向新建的 AGS 工具模板名（灰度验证通过后再切流量）。
    - `SANDBOX_RUNTIME_IMAGE`：同步更新为对应镜像 tag 或 `@sha256:...`（用于控制面解析 pin 与端口）。
-   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用 229 个科研 skills（不传时镜像内默认为评测态 `bioeval`）。
+   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用 `bio21`/`bio26` 的 182 个干净科研 skills（不传时镜像内默认为评测态 `bioeval`）。
 3. **核对必需环境变量与密钥隔离**
    - 模型中继：`SANDBOX_RELAY_BASE_URL` / `INNOSCALE_RELAY_BASE_URL`（须含 `/v1`）、短效 `INNOSCALE_RELAY_API_KEY`、`INNOSCALE_RELAY_MODEL`（默认输出上限已为 `32768`）。
-   - 联网搜索（推荐方案 1）：注入控制面内网搜索代理 `INNOSCALE_SEARCH_URL` 与短效 `INNOSCALE_SEARCH_API_KEY`（严禁将永久 `TENCENTCLOUD_SECRET_*` 或静态上游 API Key 直接透传进沙箱）。
+   - 联网搜索（`bio21` / `bio26` 标准路径）：注入控制面内网搜索代理 `INNOSCALE_SEARCH_URL`，`tencent_search_mcp.py` 复用 **`INNOSCALE_RELAY_API_KEY`** 通过 Header 鉴权（控制面沙箱白名单已拒绝单独注入 `INNOSCALE_SEARCH_API_KEY`，且严禁将永久 `TENCENTCLOUD_SECRET_*` 直接透传进沙箱）。
    - 代理与直连：`HTTP_PROXY` / `HTTPS_PROXY` 指向预发机 Squid，`NO_PROXY` 必须包含 `127.0.0.1,localhost,::1,<控制面内网IP>`。
    - 全部控制面与沙箱变量清单、STS 过渡方案及 Squid 放行域名请查阅 [PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)。
