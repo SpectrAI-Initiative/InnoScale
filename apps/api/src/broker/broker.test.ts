@@ -659,6 +659,30 @@ describe("SandboxBroker.release and pause", () => {
     expect([...provider.instances.values()][0]?.running).toBe(false);
   });
 
+  it("keeps a new turn busy when it starts during the previous turn's history export", async () => {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const { broker, store } = setup({}, {
+      onIdle: async () => {
+        started.resolve();
+        await resume.promise;
+      },
+    });
+    const { sandboxId } = await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    const oldIdle = broker.markIdle("s1");
+    await started.promise;
+    await broker.markBusy("s1");
+    resume.resolve();
+    await oldIdle;
+    expect((await store.get(sandboxId))?.status).toBe("busy");
+    expect(eventTypes(store)).not.toContain("idle");
+
+    await broker.markIdle("s1");
+    expect((await store.get(sandboxId))?.status).toBe("bound");
+    expect(eventTypes(store).filter((type) => type === "idle")).toHaveLength(1);
+  });
+
   it("runs the idle hook before transitioning busy -> bound so quota_yield cannot preempt mid-export", async () => {
     const statusesDuringIdleHook: string[] = [];
     const onIdle = vi.fn(async (record) => {
@@ -677,6 +701,32 @@ describe("SandboxBroker.release and pause", () => {
 
     await broker.markIdle("s1");
     expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["release", "pause"] as const)("keeps AGS transcript access during %s without reopening the gateway", async (action) => {
+    const accessHeaders = vi.fn(async (_ref: string, options?: { forceRefresh?: boolean }) =>
+      ({ "X-Access-Token": options?.forceRefresh ? "fresh" : "cached" }));
+    const provider = Object.assign(new FakeSandboxProvider(), { accessHeaders });
+    const observed: unknown[] = [];
+    const { broker } = setup({}, {
+      onBeforeRelease: async (record) => {
+        // The hook is best effort: make assertions outside it so failures cannot be swallowed.
+        observed.push(await broker.endpointHeaders(record.sessionId, "u1").catch((e: Error) => e));
+        observed.push(await broker.transcriptHeaders(record));
+        observed.push(await broker.transcriptHeaders(record, { forceRefresh: true }));
+        observed.push(await broker.transcriptHeaders({ ...record, id: "stale" }).catch((e: Error) => e));
+      },
+    }, provider);
+    await broker.ensure(req("u1", "s1"));
+    if (action === "release") await broker.release({ sessionId: "s1", reason: "user" });
+    else await broker.pause({ sessionId: "s1", reason: "idle_ttl" });
+    expect(observed).toEqual([
+      // Pause exports before its state change. Release already owns the shutdown claim.
+      action === "release" ? expect.any(SandboxNotFoundError) : { "X-Access-Token": "cached" },
+      { "X-Access-Token": "cached" },
+      { "X-Access-Token": "fresh" }, expect.any(SandboxNotFoundError),
+    ]);
+    expect(accessHeaders).toHaveBeenCalledWith("fake-1", { forceRefresh: true });
   });
 
   it("forwards forceRefresh from endpointHeaders to provider.accessHeaders", async () => {

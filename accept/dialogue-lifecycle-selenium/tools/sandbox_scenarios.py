@@ -331,6 +331,70 @@ def network(d):
     return [json.loads(r["message"])["message"] for r in d.get_log("performance")]
 
 
+def t75f(d):
+    """Queue, cancel, resubmit, watch the yield, then verify cold history and Gateway reads."""
+    workspace(d, "T75F")
+    a, b, c = [rename(d, f"T75-{letter}", i > 0) for i, letter in enumerate("DEF")]
+    network(d)
+    d.execute_script("""
+        window.samples=[];
+        window.timer=setInterval(()=>{
+          const states=[...document.querySelectorAll(arguments[0])].map(el=>
+            [el.querySelector('.p21-tn').innerText.trim(),el.querySelector('[data-testid=host-dot]')?.dataset.hostState]);
+          const cap=document.querySelector('[data-testid=host-capsule-count]');
+          if(cap) samples.push({count:Number(cap.innerText.split('/')[0]),states:Object.fromEntries(states)});
+        },100)
+    """, RAIL)
+    try:
+        for name, expected in [(a, "D25"), (b, "E25")]:
+            select(d, name)
+            send(d, f'请使用 bash 工具执行 "sleep 25 && echo {expected}"，等待完成后只回复程序实际输出。')
+            wait(d, lambda: state(d, name) in ("starting", "running"), name, 45)
+        wait(d, lambda: all(state(d, title) == "running" for title in (a, b)), "two busy", 60)
+        select(d, c)
+        prompt = "不使用任何工具，只回复 F-OK"
+        send(d, prompt)
+        wait(d, lambda: state(d, c) == "queued", "queued")
+        click(d, "[data-testid=quota-footer] button", "取消排队")
+        wait(d, lambda: not state(d, c) and visible(d, COLD), "cancel")
+        assert el(d, COLD).get_property("value") == prompt
+        el(d, COLD).send_keys(Keys.ENTER)
+        wait(d, lambda: state(d, c) == "queued", "requeued")
+        select(d, a)
+        select(d, c)
+        assert state(d, c) == "queued"
+        # Keep the original owner visible as the broker yields the slot.
+        select(d, a)
+        wait(d, lambda: state(d, c) in ("starting", "running", "idle"), "promoted", 100)
+        for name, expected in [(c, "F-OK"), (a, "D25"), (b, "E25")]:
+            select(d, name)
+            finish(d, expected)
+        for name in (a, b, c):
+            if state(d, name) in ("idle", "running", "sleeping"):
+                wait(d, lambda: state(d, name) != "running", "settled")
+                release(d, name)
+                wait(d, lambda: not state(d, name), "released")
+        for name, expected in [(a, "D25"), (b, "E25"), (c, "F-OK")]:
+            select(d, name)
+            wait(d, lambda: visible(d, COLD), "cold")
+            finish(d, expected)
+    finally:
+        samples = d.execute_script("clearInterval(window.timer); return window.samples")
+        states = []
+        for sample in samples:
+            status = sample["states"].get(c)
+            if not states or status != states[-1]:
+                states.append(status)
+        bad = [s for s in samples if s["count"] > 2 or s["count"] != sum(
+            v in ("running", "idle", "starting") for v in s["states"].values())]
+        reads = [e["params"]["response"] for e in network(d) if e["method"] == "Network.responseReceived"
+                 and re.search(r"/api/opencode/api/session/[^/]+/message(?:\?|$)", e["params"]["response"]["url"])]
+        record(samples=len(samples), mismatches=len(bad), transitions=states,
+               reads=[int(r["status"]) for r in reads])
+    assert samples and not bad and reads and all(r["status"] in (200, 204) for r in reads)
+    assert "queued" in states and "running" in states and "idle" not in states[:states.index("running")]
+
+
 def t17(d):
     workspace(d, "T17")
     a, b, c = [rename(d, "T17-" + str(i), i > 1) for i in range(1, 4)]
@@ -380,7 +444,18 @@ def t17(d):
     select(mirror, c)
     wait(mirror, lambda: visible(mirror, LIVE), "mirror live")
     send(d, "请使用 bash 执行 sleep 30 然后只回复 T17_DONE")
-    wait(mirror, lambda: state(mirror, c) == "running" and els(mirror, STOP), "mirror running")
+    changes = []
+
+    def mirror_running():
+        current = [state(d, c), state(mirror, c), bool(els(mirror, STOP))]
+        if not changes or current != changes[-1]:
+            changes.append(current)
+        return current[1] == "running" and current[2]
+
+    try:
+        wait(mirror, mirror_running, "mirror running")
+    finally:
+        record(running_transitions=changes)
     when = release(d, c)
     wait(
         mirror,
@@ -570,6 +645,48 @@ def release_refresh(d, name):
 
 def t13(d):
     stop_and_resume(d, early=False)
+
+
+def t13stress(d):
+    """Stop with visible prose, refresh immediately, release, then check UI and stored history."""
+    ws = workspace(d, "T13-stress")
+    trials = []
+    for i in range(10):
+        name = rename(d, f"Stop-{i + 1}", i > 0)
+        marker = f"R{i + 1}OK"
+        send(d, f"先输出一段以 {marker} 开头的文字简短解释圆面积公式，然后调用 bash 执行 sleep 35，最后详细解释积分。")
+        wait(d, lambda: visible(d, STOP) and visible(d, ".oc-chat-row-assistant .oc-chat-prose", marker),
+             "streaming prose", 70)
+        start = time.monotonic()
+        click(d, STOP)
+        wait(d, lambda: replies(d) and replies(d)[0]["interrupted"], "stop acknowledged")
+        d.refresh()
+        ready(d)
+        click(d, CAP)
+        row = wait(d, lambda: visible(d, "[data-testid^=host-row-]", name), "own host")
+        sid = row.get_attribute("data-testid")[9:]
+        when = release(d, name)
+        wait(d, lambda: not state(d, name) and not containers(), "released", 60)
+        d.refresh()
+        ready(d)
+        wait(d, lambda: visible(d, COLD) and els(d, ".oc-chat-row-user"), "cold", 40)
+        snapshot = d.execute_async_script("""
+            const [ws,sid,marker,done]=arguments;
+            fetch('/api/workspaces/'+encodeURIComponent(ws)+'/agent-sessions/'+encodeURIComponent(sid),
+              {cache:'no-store'}).then(async r=>{
+                const rows=(await r.json()).opencode?.messages ?? [];
+                done({http:r.status,types:rows.map(m=>m.type),partial:rows.some(m=>
+                  m.type==='assistant' && JSON.stringify(m).includes(marker))});
+              }).catch(()=>done({http:0}));
+        """, ws, sid, marker)
+        rows = replies(d)
+        ui = bool(rows and rows[0]["interrupted"] and not rows[0]["conclusion"] and marker in rows[0]["text"])
+        trials.append({"trial": i + 1, "release_ms": round((when - start) * 1000), "ui": ui, **snapshot})
+        print(trials[-1], flush=True)
+        if not ui:
+            d.save_screenshot(str(OUT / f"t13stress-{i + 1}.png"))
+    record(trials=trials)
+    assert all(t["http"] == 200 and t["partial"] and t["ui"] for t in trials)
 
 
 def t13early(d):
@@ -991,7 +1108,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "tests",
         nargs="+",
-        choices=["t12", "t13", "t13early", "t14", "t15", "t16", "t17", "t18", "t19", "t20"],
+        choices=["t12", "t13", "t13early", "t13stress", "t14", "t15", "t16", "t17", "t18", "t19", "t20", "t75f"],
     )
     args = parser.parse_args()
     if not __debug__:

@@ -364,6 +364,18 @@ describe("sandbox queue HTTP routes & tenant isolation", () => {
 
       // Dispatching item cannot be patched or cancelled (409).
       await queueStore.claim([...queueStore.rows.values()].find((r) => r.sessionId === "a2")!.id);
+      const bound = { id: "sb-a2", sessionId: "a2", workspaceId: "ws-a", lastActiveAt: "2026-12-25T00:00:00Z" };
+      for (const [status, state] of [["bound", "starting"], ["busy", "running"]] as const) {
+        vi.mocked(memory.deps.sandboxBroker.listForUser).mockResolvedValueOnce([
+          { ...bound, status } as Awaited<ReturnType<SandboxBroker["listForUser"]>>[number],
+        ]);
+        const overview = await app.inject({
+          method: "GET", url: "/api/sandbox/overview", headers: { cookie: cookieFor(alice) },
+        });
+        expect(overview.json()).toMatchObject({
+          activeCount: 1, hosts: [{ productSessionId: "a2", state, holdsSlot: true }],
+        });
+      }
       const patchDispatching = await app.inject({
         method: "PATCH",
         url: "/api/sandbox/queue/a2",

@@ -157,6 +157,7 @@ interface OpencodeChatProps {
   workspaceId: string;
   locale: "zh" | "en";
   onGatewaySignal: (signal: GatewaySignal) => void;
+  onHistoryFallback?: () => void;
   /** Open an agent-produced artifact in the right-hand preview panel. */
   onOpenPreview?: (path: string) => void;
   /** First-question auto-title. Called once after the first prompt succeeds;
@@ -1600,7 +1601,7 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   }];
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onHistoryFallback, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
   const hosts = useHostOverview();
   const refreshHosts = hosts.refresh;
   const scope = storageScope ?? "anonymous";
@@ -1707,7 +1708,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // Fire the first-question auto-title at most once per session. Guarded by a
   // ref (not state) so a fast double-send cannot rename twice.
   const autoTitleRef = useRef(false);
-  const pollRef = useRef<number | null>(null);
+  const historyRead = useRef<AbortController | null>(null);
+  const retryAfter = useRef(0);
+  const retryDelay = useRef(POLL_MS);
+  const historyMounted = useRef(false);
+  const firstPollTimer = useRef<number | null>(null);
   const baseRef = useRef("");
   const liveAbortRef = useRef<AbortController | null>(null);
   const liveRef = useRef<{ messageID: string; blocks: Map<string, ChatBlock>; time: number } | null>(null);
@@ -1778,8 +1783,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   }, [workspaceId, productSessionId, sessionId]);
 
   const refresh = useCallback(async () => {
-    // Capture the session generation now. A newer open (or a poll that
-    // overlapped the COS read) must not mark this dialogue empty.
+    // Timer, SSE idle and prompt completion share one read. A late callback
+    // must never start polling a chat which has already been unmounted.
+    if (!historyMounted.current || historyRead.current) return;
+    const controller = new AbortController();
+    historyRead.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
     const token = loadGen.current;
     const sessionKey = `${productSessionId}:${sessionId}`;
     // Prefer asc so the list is already chronological; if a pin still returns
@@ -1796,19 +1805,23 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
           "x-innoscale-history-fallback": "l1",
         },
         credentials: "same-origin",
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || token !== loadGen.current) return;
       if (response.status === 204 && response.headers.get("x-innoscale-history-fallback") === "l1") {
         // The host exited during the read. Preserve the rendered transcript
         // until the host overview switches this session to ColdHistoryView.
-        if (token === loadGen.current) void refreshHosts();
+        retryAfter.current = Date.now() + 5 * POLL_MS;
+        void refreshHosts();
+        onHistoryFallback?.();
         return;
       }
-      let list: ChatMessage[] = [];
-      if (response.ok) {
-        const payload: unknown = await response.json();
-        list = normalizeRawMessages(asArray(payload), sessionId);
-      }
+      if (!response.ok) throw new Error(`History read failed (HTTP ${response.status})`);
+      const payload: unknown = await response.json();
+      let list = normalizeRawMessages(asArray(payload), sessionId);
       if (token !== loadGen.current) return;
+      retryDelay.current = POLL_MS;
+      retryAfter.current = 0;
 
       // Keep a prior COS seed when Gateway is still empty (fresh/degraded /
       // 404 on a kept-but-missing OpenCode id). Ephemeral `local-*` placeholders
@@ -1900,27 +1913,28 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       if (token !== loadGen.current) return;
       setLoaded(true);
     } catch {
-      // A transient poll failure is not worth a toast; still try COS once so
-      // switching onto a session whose sandbox is not ready yet can echo history.
       if (token !== loadGen.current) return;
+      // Keep visible history, slow down failed background reads, and let
+      // the user retry immediately if neither source has a transcript.
+      retryDelay.current = Math.min(retryDelay.current * 2, 30_000);
+      retryAfter.current = Date.now() + retryDelay.current;
       if (!hasPersisted) {
         const seeded = await seedFromCos();
         if (token !== loadGen.current) return;
-        if (seeded !== null) {
-          cosSeededForRef.current = sessionKey;
-          setHistoryError(false);
-        } else {
-          setHistoryError(true);
-        }
+        setHistoryError(!seeded?.length);
         if (seeded && seeded.length > 0) {
+          cosSeededForRef.current = sessionKey;
           const next = orderFromApi(seeded, messagesRef.current);
           messagesRef.current = next;
           setMessages(next);
         }
       }
       setLoaded(true);
+    } finally {
+      window.clearTimeout(timeout);
+      if (historyRead.current === controller) historyRead.current = null;
     }
-  }, [sessionId, productSessionId, seedFromCos, noteTurnActivity, refreshHosts]);
+  }, [sessionId, productSessionId, seedFromCos, noteTurnActivity, refreshHosts, onHistoryFallback]);
 
   useEffect(() => {
     // serverUrl is the Gateway's same-origin path (`/api/opencode`). Keep it
@@ -1961,12 +1975,20 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     lastContentAtRef.current = activeTurn > 0 ? Date.now() : 0;
     const element = scrollRef.current;
     if (element) element.scrollTop = 0;
+    historyMounted.current = true;
+    retryDelay.current = POLL_MS;
+    retryAfter.current = 0;
     void refresh();
-    pollRef.current = window.setInterval(() => void refresh(), POLL_MS);
+    const poll = window.setInterval(() => {
+      if (Date.now() >= retryAfter.current) void refresh();
+    }, POLL_MS);
     return () => {
       loadGen.current += 1;
-      if (pollRef.current !== null) window.clearInterval(pollRef.current);
-      pollRef.current = null;
+      historyMounted.current = false;
+      historyRead.current?.abort();
+      historyRead.current = null;
+      window.clearInterval(poll);
+      if (firstPollTimer.current !== null) window.clearTimeout(firstPollTimer.current);
     };
   }, [serverUrl, sessionId, refresh]);
 
@@ -2348,7 +2370,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         // Keep the optimistic user bubble on screen until the poll's real
         // message arrives — orderFromApi retires it by matching text. This
         // removes the ~1s gap where the just-sent question vanished.
-        window.setTimeout(() => void refresh(), FIRST_POLL_MS);
+        if (historyMounted.current) {
+          if (firstPollTimer.current !== null) window.clearTimeout(firstPollTimer.current);
+          firstPollTimer.current = window.setTimeout(() => void refresh(), FIRST_POLL_MS);
+        }
         // Auto-title on the first successful question. The parent owns the
         // default-name check; we only guarantee one fire per session.
         if (value && !autoTitleRef.current) {

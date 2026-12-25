@@ -78,6 +78,28 @@ const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 const CONNECT_COMPRESSED_FLAG = 0x01;
 const CONNECT_END_STREAM_FLAG = 0x02;
 
+export function agsSubPath(pathMap: AgsProviderConfig["pathMap"], workspacePath: string): string {
+  const normalized = workspacePath.replace(/\/+$/, "");
+  if (!normalized.startsWith("/") || normalized.split("/").includes("..")) {
+    throw new SandboxConfigError(`Workspace path "${workspacePath}" must be absolute`);
+  }
+  for (const { from, to } of pathMap) {
+    if (normalized === from || normalized.startsWith(`${from}/`)) {
+      const rest = normalized.slice(from.length);
+      // AGS MountOptions.SubPath is relative to the mount root; a leading / is rejected.
+      return `${to.replace(/\/+$/, "")}${rest}`.replace(/^\/+/, "") || ".";
+    }
+  }
+  throw new SandboxConfigError(`Workspace path "${workspacePath}" is outside SANDBOX_AGS_PATH_MAP; refusing to mount it`);
+}
+
+export function workspaceObjectKey(bucketPath: string, subPath: string, name: string): string {
+  return [bucketPath, subPath, name]
+    .map((part) => part.replace(/^\/+|\/+$/g, ""))
+    .filter((part) => part && part !== ".")
+    .join("/");
+}
+
 function storageSourceFor(storage: AgsStorage) {
   return "cos" in storage
     ? { Cos: { BucketName: storage.cos.bucketName, BucketPath: storage.cos.bucketPath, Endpoint: storage.cos.endpoint } }
@@ -180,10 +202,7 @@ export class AgsSandboxProvider implements SandboxProvider {
         "A COS workspace mount needs prepareWorkspace (COS credentials) so the session's directory exists before the sandbox mounts it",
       );
     }
-    const key = [storage.cos.bucketPath, subPath, ".keep"]
-      .map((part) => part.replace(/^\/+|\/+$/g, ""))
-      .filter(Boolean)
-      .join("/");
+    const key = workspaceObjectKey(storage.cos.bucketPath, subPath, ".keep");
     try {
       await this.prepareWorkspace(storage.cos.bucketName, key);
     } catch (error) {
@@ -200,18 +219,7 @@ export class AgsSandboxProvider implements SandboxProvider {
 
   /** Map the stored workspace path to the SubPath inside the tool's workspace mount. */
   subPathFor(workspacePath: string): string {
-    const normalized = workspacePath.replace(/\/+$/, "");
-    if (!normalized.startsWith("/") || normalized.split("/").includes("..")) {
-      throw new SandboxConfigError(`Workspace path "${workspacePath}" must be absolute`);
-    }
-    for (const { from, to } of this.config.pathMap) {
-      if (normalized === from || normalized.startsWith(`${from}/`)) {
-        const rest = normalized.slice(from.length);
-        // AGS MountOptions.SubPath is relative to the mount root; a leading / is rejected.
-        return `${to.replace(/\/+$/, "")}${rest}`.replace(/^\/+/, "") || ".";
-      }
-    }
-    throw new SandboxConfigError(`Workspace path "${workspacePath}" is outside SANDBOX_AGS_PATH_MAP; refusing to mount it`);
+    return agsSubPath(this.config.pathMap, workspacePath);
   }
 
   endpointFor(instanceId: string, port: number): string {

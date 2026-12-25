@@ -381,6 +381,28 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     }
 
     const status = response.statusCode ?? 502;
+    // AGS can return an HTTP error instead of resetting the socket when a
+    // lease ends mid-read. Only an authorized, explicitly opted-in transcript
+    // reader may switch to L1, and only after confirming this runtime is gone.
+    if (canReadArchive && options.runtimeFor && (status === 404 || status === 502)) {
+      let replaced = false;
+      try {
+        const latest = await options.runtimeSessions.findByProductSessionId(productSessionId);
+        if (latest && mayAccessBinding(auth, latest)) {
+          replaced = latest.sandboxId !== binding.sandboxId;
+          if (!replaced) {
+            const current = await runtimeOf(latest);
+            replaced = current.sandboxId !== runtime.sandboxId || current.baseUrl !== runtime.baseUrl;
+          }
+        }
+      } catch (error) {
+        replaced = error instanceof SandboxStoppedError || error instanceof SandboxPausedError;
+      }
+      if (replaced || reply.raw.destroyed) {
+        response.resume();
+        return reply.raw.destroyed ? reply : useArchive();
+      }
+    }
     const isEventStream = String(response.headers["content-type"] ?? "")
       .toLowerCase()
       .includes("text/event-stream");

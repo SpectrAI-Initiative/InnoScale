@@ -123,8 +123,16 @@ export function presentOverview(
   queue?: QueuedHostView[],
   version?: number,
 ): HostOverview {
+  // A new instance can be bound before its queued first prompt starts.
+  // Keep the slot visible as starting until dispatch marks it busy.
+  const dispatching = new Set(queue?.filter((item) => item.status === "dispatching" && item.prompt?.trim())
+    .map((item) => item.productSessionId));
   const hosts = records
-    .map((record) => presentHost(record, names.get(record.sessionId)))
+    .map((record) => {
+      const host = presentHost(record, names.get(record.sessionId));
+      if (host.state === "idle" && dispatching.has(record.sessionId)) host.state = "starting";
+      return host;
+    })
     .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.lastActiveAt.localeCompare(a.lastActiveAt));
   return {
     limit,

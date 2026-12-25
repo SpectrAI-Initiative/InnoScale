@@ -154,6 +154,8 @@ export class SandboxBroker {
   private readonly reclaiming = new Map<string, Promise<void>>();
   /** In-flight intentional stop/destroy operations so Gateway returns 409/410 instead of 502. */
   private readonly stopping = new Map<string, "paused" | "terminated">();
+  /** Only the latest idle export may free a busy slot. A new turn invalidates it. */
+  private readonly idleExports = new Map<string, symbol>();
   /** AbortControllers for in-flight creates so session_closed cancels container creation immediately. */
   private readonly creatingControllers = new Map<string, AbortController>();
 
@@ -987,6 +989,22 @@ export class SandboxBroker {
 
   /* ------------------------------------------------------- activity */
 
+  /** Internal L1 export can run after the shutdown claim. Only the exact instance
+   * being exported may supply a token, even if this session has been rebound. */
+  async transcriptHeaders(
+    source: Pick<SandboxRecord, "id" | "sessionId" | "endpoint" | "providerRef">,
+    options?: { forceRefresh?: boolean },
+  ): Promise<Record<string, string>> {
+    const record = await this.store.get(source.id);
+    if (!record || record.sessionId !== source.sessionId || record.endpoint !== source.endpoint ||
+        record.providerRef !== source.providerRef ||
+        !(ACTIVE_STATUSES.includes(record.status) || record.status === "pausing" || record.status === "releasing")) {
+      throw new SandboxNotFoundError();
+    }
+    if (!record.providerRef || !this.provider.accessHeaders) return {};
+    return this.provider.accessHeaders(record.providerRef, options);
+  }
+
   /**
    * Fresh auth headers for a session's runtime endpoint (AGS tokens expire).
    * The Gateway calls this when the runtime answers 401/403.
@@ -1018,12 +1036,19 @@ export class SandboxBroker {
 
   /** Gateway: a turn started. Busy sandboxes are never reaped as idle. */
   async markBusy(sessionId: string): Promise<void> {
+    this.idleExports.delete(sessionId);
     await this.setActivity(sessionId, "busy");
   }
 
   /** Gateway: the turn finished; the idle TTL starts now. */
   async markIdle(sessionId: string): Promise<void> {
-    await this.setActivity(sessionId, "bound");
+    const token = Symbol();
+    this.idleExports.set(sessionId, token);
+    try {
+      await this.setActivity(sessionId, "bound", token);
+    } finally {
+      if (this.idleExports.get(sessionId) === token) this.idleExports.delete(sessionId);
+    }
   }
 
   /** Gateway: traffic seen for the session; pushes the idle deadline out. */
@@ -1075,7 +1100,7 @@ export class SandboxBroker {
     return !(await this.hasUsableSandbox(sessionId, { verifyAlive: true }));
   }
 
-  private async setActivity(sessionId: string, status: "busy" | "bound"): Promise<void> {
+  private async setActivity(sessionId: string, status: "busy" | "bound", idleToken?: symbol): Promise<void> {
     if (status === "busy") {
       const updated = await this.store.withGlobalLock("slot_alloc", async () => {
         const current = await this.store.findLiveBySession(sessionId);
@@ -1110,13 +1135,15 @@ export class SandboxBroker {
     // `continue` cannot pick this sandbox for `quota_yield` pause mid-export.
     await this.runIdle(record);
     const nowIso = this.now().toISOString();
-    const updated = await this.store.withGlobalLock("slot_alloc", async () =>
-      this.store.updateIfStatus(record.id, ["busy"], {
+    const updated = await this.store.withGlobalLock("slot_alloc", async () => {
+      // The status can still be busy for a *different* turn after the L1 write.
+      if (!idleToken || this.idleExports.get(sessionId) !== idleToken) return null;
+      return this.store.updateIfStatus(record.id, ["busy"], {
         status: "bound",
         lastActiveAt: nowIso,
         updatedAt: nowIso,
-      }),
-    );
+      });
+    });
     if (!updated) return;
     await this.event("idle", updated.id, updated.userId, updated.sessionId, null);
     this.notifyStateChange(updated.userId, "idle");

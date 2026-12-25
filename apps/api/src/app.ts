@@ -80,6 +80,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       turnRunner: deps.turnRunner,
     });
     if (options.withProduct !== false) await app.register(productPlugin, {
+      uploadWorkspaceCsv: deps.uploadWorkspaceCsv,
       authenticate: deps.authenticate,
       closeProductSession: (input) =>
         closeProductSession({

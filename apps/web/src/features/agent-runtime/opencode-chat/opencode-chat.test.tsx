@@ -39,6 +39,72 @@ describe("OpencodeChat COS history preservation", () => {
     document.cookie = `${LOCALE_COOKIE}=zh; path=/`;
   });
 
+  function openHistory(onHistoryFallback = vi.fn()) {
+    return render(
+      <LocaleProvider>
+        <OpencodeChat serverUrl="/api/opencode" sessionId="oc_lease" productSessionId="prod-lease"
+          workspaceId="ws-1" locale="zh" onGatewaySignal={vi.fn()} onHistoryFallback={onHistoryFallback} />
+      </LocaleProvider>,
+    );
+  }
+
+  it("does not overlap slow transcript reads and aborts the active read on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!String(input).includes("/message?")) return jsonResponse({});
+        signals.push(init!.signal!);
+        return new Promise<Response>((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      }));
+      const view = openHistory();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+      expect(signals).toHaveLength(1);
+      view.unmount();
+      expect(signals[0].aborted).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+      expect(signals).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("requests a runtime check on archive handoff and stops polling the old lease every two seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        if (!String(input).includes("/message?")) return jsonResponse({});
+        reads++;
+        return new Response(null, { status: 204, headers: { "x-innoscale-history-fallback": "l1" } });
+      }));
+      const check = vi.fn();
+      openHistory(check);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6100); });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(reads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([404, 502])("keeps a genuine %i retryable when L1 is empty, without waiting for backoff", async (status) => {
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).includes("/message?")) return jsonResponse({ messages: [] });
+      if (++reads === 1) return jsonResponse({ error: "unavailable" }, status);
+      return jsonResponse({ data: [{ id: "m1", type: "user", text: "请求恢复" }] });
+    }));
+    openHistory();
+    const retry = await screen.findByTestId("chat-history-retry");
+    expect(document.querySelector(".oc-chat-empty")).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText("请求恢复")).toBeTruthy();
+    expect(reads).toBe(2);
+  });
+
   async function bootQueuedPrompt(productSessionId: string, ocId: string, prompt: string) {
     const runtimeApi = {
       continue: vi.fn().mockResolvedValue(readyInfo(productSessionId, ocId)),

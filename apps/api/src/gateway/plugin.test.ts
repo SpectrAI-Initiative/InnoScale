@@ -375,6 +375,56 @@ describe("gateway", () => {
       expect(cached.statusCode).toBe(304);
     });
 
+    it.each([404, 502])("rechecks a bound history read returning HTTP %i during host replacement", async (status) => {
+      let paused = false;
+      memory.deps.runtimeFor = async () => {
+        if (paused) throw new SandboxPausedError();
+        return memory.deps.runtime;
+      };
+      const headers = { "x-innoscale-history-fallback": "l1" };
+      const path = "/api/session/ses_live/message";
+      let yieldDuringRead = false;
+      fake.intercept = (req, res) => {
+        if (req.path !== path) return false;
+        paused = yieldDuringRead;
+        res.writeHead(status, { "content-type": "text/plain" });
+        res.end("upstream failure");
+        return true;
+      };
+
+      const live = await via("GET", path, { headers });
+      expect(live.statusCode).toBe(status);
+      expect(live.body).toBe("upstream failure");
+      yieldDuringRead = true;
+      const archived = await via("GET", path, { headers });
+      expect(archived.statusCode).toBe(204);
+      expect(archived.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect(archived.headers["cache-control"]).toBe("no-store");
+      paused = false;
+      expect((await via("GET", path)).statusCode).toBe(status);
+      expect((await via("GET", path, { headers, as: bob })).statusCode).toBe(404);
+    });
+
+    it("does not probe a replacement sandbox for an in-flight old transcript", async () => {
+      const runtimeFor = vi.fn(async () => memory.deps.runtime);
+      memory.deps.runtimeFor = runtimeFor;
+      const path = "/api/session/ses_live/message";
+      fake.intercept = (req, res) => {
+        if (req.path !== path) return false;
+        memory.runtimeSessions.rows.set(PRODUCT, {
+          ...binding(), sandboxId: "replacement", opencodeSessionIds: ["ses_new"],
+        });
+        res.writeHead(404);
+        res.end();
+        return true;
+      };
+      const result = await via("GET", path, { headers: { "x-innoscale-history-fallback": "l1" } });
+      expect(result.statusCode).toBe(204);
+      expect(result.headers["x-innoscale-history-fallback"]).toBe("l1");
+      expect(runtimeFor).toHaveBeenCalledTimes(1);
+      expect(fake.requests).toHaveLength(1);
+    });
+
     it("signals a cold read only to an opted-in reader after the broker confirms host loss", async () => {
       let stopped = false;
       memory.deps.runtimeFor = async () => {

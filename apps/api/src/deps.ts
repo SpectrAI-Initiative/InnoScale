@@ -1,5 +1,5 @@
 import { SandboxError } from "./broker/errors";
-import type { ProviderName } from "./broker/types";
+import type { ProviderName, SandboxRecord } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
 import type { AgentSessionRecord } from "@/lib/storage/agent-history";
@@ -73,6 +73,7 @@ export interface EligibilityRefusal {
  * run pass in-memory ones.
  */
 export interface AppDeps {
+  uploadWorkspaceCsv?: (folder: string, name: string, content: string) => Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthContext | null>;
   /**
    * Whether a per-sandbox relay token may call the Relay: signed with
@@ -187,6 +188,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   const brokerConfig = readBrokerConfig(process.env);
   const runtime = runtimeTargetFromConfig(config);
 
+  let uploadWorkspaceCsv: AppDeps["uploadWorkspaceCsv"];
   let sandboxBroker: SandboxBroker | undefined;
   let sandboxStoreForQueue: import("./broker/store").SandboxStore | undefined;
   let sandboxQueueStore: SandboxQueueStore | undefined;
@@ -247,21 +249,11 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         console.warn(`[l1-sync] ${message}`, detail ?? "");
       },
     };
-    const exportTranscriptOnce = async (record: {
-      id: string;
-      sessionId: string;
-      endpoint: string | null;
-      providerRef?: string | null;
-      credentialKeyId?: string | null;
-    }) => {
+    const exportTranscriptOnce = async (record: SandboxRecord) => {
       let extraHeaders: Record<string, string> = {};
       let password = ownPassword(record);
       if (sandboxBroker) {
-        try {
-          extraHeaders = await sandboxBroker.endpointHeaders(record.sessionId);
-        } catch {
-          extraHeaders = {};
-        }
+        extraHeaders = await sandboxBroker.transcriptHeaders(record);
         password = await passwordForSandbox(sandboxBroker, record.providerRef, password);
       }
       await syncSandboxTranscript({
@@ -272,20 +264,14 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         extraHeaders,
         cursorStore: l1CursorCache,
         refreshHeaders: sandboxBroker
-          ? () => sandboxBroker!.endpointHeaders(record.sessionId, undefined, { forceRefresh: true })
+          ? () => sandboxBroker!.transcriptHeaders(record, { forceRefresh: true })
           : undefined,
         log: l1Log,
         ...l1SyncLimits(process.env),
       });
     };
     const exportTranscript = async (
-      record: {
-        id: string;
-        sessionId: string;
-        endpoint: string | null;
-        providerRef?: string | null;
-        credentialKeyId?: string | null;
-      },
+      record: SandboxRecord,
       options?: { clearCursorAfter?: boolean },
     ) => {
       const prev = l1SyncQueues.get(record.sessionId) ?? Promise.resolve();
@@ -311,6 +297,10 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       if (!record || record.status !== "busy" || !record.endpoint) return;
       await exportTranscript(record);
     };
+    if (brokerConfig.provider === "ags") {
+      const { createAgsCsvWriter } = await import("./broker");
+      uploadWorkspaceCsv = createAgsCsvWriter(brokerConfig.ags);
+    }
     sandboxBroker = createBrokerFromEnv(pool, {
       onBeforeRelease: (record) => exportTranscript(record, { clearCursorAfter: true }),
       onIdle: (record) => exportTranscript(record),
@@ -641,6 +631,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     onTurnStart,
     onTurnEnd,
     onRuntimeUnreachable,
+    uploadWorkspaceCsv,
     sandboxBroker,
     sandboxQueueStore,
     sandboxQueueDispatcher,

@@ -269,6 +269,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
             workspaceId={workspaceId}
             locale={locale}
             onGatewaySignal={runtime.onGatewaySignal}
+            onHistoryFallback={runtime.checkNow}
             onFirstPrompt={onFirstPrompt}
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}

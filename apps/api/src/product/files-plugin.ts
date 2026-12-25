@@ -11,6 +11,7 @@ import {
   validatePath,
   writeFile,
 } from "@/lib/files/filesystem";
+import { CosPreconditionError } from "@/lib/storage/cos-client";
 import { pptxToPdf } from "./pptx-preview";
 import type { AuthContext } from "@/types/auth";
 import {
@@ -86,7 +87,16 @@ export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, 
         const target = validatePath(path.join(workspace.folderPath, name));
         const check = await checkWorkspacePathsAccess(auth, [target]);
         if (!check.ok) return sendError(reply, 403, "Path access denied");
-        await fs.writeFile(target, content, { flag: "wx" });
+        if (options.uploadWorkspaceCsv) {
+          try {
+            await options.uploadWorkspaceCsv(workspace.folderPath, name, content);
+          } catch (error) {
+            if (error instanceof CosPreconditionError) return sendError(reply, 409, "File already exists");
+            return sendError(reply, 503, "Workspace upload unavailable");
+          }
+        } else {
+          await fs.writeFile(target, content, { flag: "wx" });
+        }
         return reply.code(201).send({ name });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") return sendError(reply, 409, "File already exists");

@@ -36,6 +36,7 @@ function authorization(
   method: string,
   pathname: string,
   headers: SignedHeaders,
+  subresource?: "versioning",
 ): string {
   const start = Math.floor(Date.now() / 1000);
   const keyTime = `${start};${start + 600}`;
@@ -47,7 +48,8 @@ function authorization(
   const httpHeaders = headerList
     .map((key) => `${key}=${quoteCos(headerMap[key])}`)
     .join("&");
-  const httpString = `${method.toLowerCase()}\n${pathname}\n\n${httpHeaders}\n`;
+  const query = subresource ? `${subresource}=` : "";
+  const httpString = `${method.toLowerCase()}\n${pathname}\n${query}\n${httpHeaders}\n`;
   const sha1Http = createHash("sha1").update(httpString).digest("hex");
   const stringToSign = `sha1\n${keyTime}\n${sha1Http}\n`;
   const signature = createHmac("sha1", signKey).update(stringToSign).digest("hex");
@@ -57,7 +59,7 @@ function authorization(
     `q-sign-time=${keyTime}`,
     `q-key-time=${keyTime}`,
     `q-header-list=${headerList.join(";")}`,
-    "q-url-param-list=",
+    `q-url-param-list=${subresource ?? ""}`,
     `q-signature=${signature}`,
   ].join("&");
 }
@@ -220,15 +222,34 @@ export async function getObjectBytes(config: CosConfig, key: string): Promise<Bu
   return Buffer.from(await response.arrayBuffer());
 }
 
+// COS ignores x-cos-forbid-overwrite on versioned buckets. Reject uploads
+// unless the bucket confirms it has never enabled versioning.
+async function requireUnversionedBucket(config: CosConfig): Promise<void> {
+  const { host, href } = objectUrl(config, "");
+  const response = await cosFetchWithRetry(href + "?versioning", () => ({
+    method: "GET",
+    headers: { Authorization: authorization(config, "GET", "/", { host }, "versioning") },
+  }));
+  const xml = await response.text();
+  if (!response.ok || !/^\s*(?:<\?xml[^>]*>\s*)?<VersioningConfiguration(?:\s+xmlns="[^"]*")?\s*(?:\/>|>\s*<\/VersioningConfiguration>)\s*$/.test(xml)) {
+    throw new Error("Cannot guarantee create-only writes for this COS bucket");
+  }
+}
+
 /** Binary upload with an explicit content type. */
 export async function putObjectBytes(
   config: CosConfig,
   key: string,
   body: Uint8Array,
   contentType = "application/octet-stream",
+  options?: { createOnly?: boolean },
 ): Promise<string | null> {
   const { host, pathname, href } = objectUrl(config, key);
   const signed: SignedHeaders = { host, "content-type": contentType };
+  if (options?.createOnly) {
+    await requireUnversionedBucket(config);
+    signed["x-cos-forbid-overwrite"] = "true";
+  }
   // fetch() wants an ArrayBuffer-backed view; Buffers may sit on a shared pool.
   const bytes = new Uint8Array(body.byteLength);
   bytes.set(body);
@@ -236,10 +257,15 @@ export async function putObjectBytes(
     method: "PUT",
     headers: {
       "Content-Type": contentType,
+      ...(options?.createOnly ? { "x-cos-forbid-overwrite": "true" } : {}),
       Authorization: authorization(config, "PUT", pathname, signed),
     },
     body: bytes,
   }));
+  if (options?.createOnly && (response.status === 409 || response.status === 412)) {
+    await response.arrayBuffer().catch(() => undefined);
+    throw new CosPreconditionError();
+  }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new CosHttpError(response.status, detail.slice(0, 400) || `COS PUT ${response.status}`);

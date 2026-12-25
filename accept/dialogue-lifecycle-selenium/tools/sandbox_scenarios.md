@@ -4,6 +4,7 @@
 
 ```powershell
 python accept/dialogue-lifecycle-selenium/tools/sandbox_scenarios.py --build t13 t13early t12 t14 t15 t16 t17 t18 t19 t20
+python accept/dialogue-lifecycle-selenium/tools/sandbox_scenarios.py t13stress t75f
 python accept/dialogue-lifecycle-selenium/tools/sandbox_queue_selenium.py
 ```
 
@@ -11,6 +12,8 @@ python accept/dialogue-lifecycle-selenium/tools/sandbox_queue_selenium.py
 
 | 场景 | 检查方法 |
 | --- | --- |
+| t13stress | 10 轮独立会话。看到部分正文后停止，确认中断标记即刷新，随即释放再刷新。逐轮核对页面与历史接口都包含本轮的唯一标识，并确认未误标为结论。 |
+| t75f | 两个耗时任务同时运行，第三个排队、取消、重提。观察主机置换及三个会话的冷历史，每 100 ms 采样资源计数，通过 Chrome 性能日志记录消息读取状态码。 |
 | S1–S3 | 冷启动、启动中切换和后台发送、队列替换。 |
 | S4–S6 | 严格 FIFO、刷新后排队状态、取消恢复草稿、Stop 后放行。S4 先准备有名会话，保留默认标题的 Q1 最后创建，再按 Q1、Q2 顺序投递。 |
 | S7–S8 | 删除运行和排队会话、休眠与恢复、运行中释放。 |
