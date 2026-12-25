@@ -47,6 +47,8 @@ export const VERDICT_DENY_MSG =
 export const REDACTED_VERDICT_LINE = "[seq-options] Redacted primary session verdict scratch content."
 export const FORMAT_REMINDER =
   "Format check: emit the final answer strictly matching the exact option letter(s) and output template specified in [Output format] (no extra alternatives or malformed tags)."
+export const FORMAT_REMINDER_NATURAL =
+  "Format check: emit the final answer strictly matching the exact option letter(s) and requested format (no extra alternatives or contradictions)."
 
 const MARK_START = "[Options]:"
 const MARK_END = "Please first provide the analysis process"
@@ -55,7 +57,15 @@ const FILE_NOTE = "[Options]:\n(The answer options are shown one at a time in th
 const BLIND = "（本题的选择要求暂不显示：请先逐项判断每个选项陈述本身是否成立，全部判定后会显示选择要求。）"
 
 const OPTION_START = /(^|\n)[ \t]*["“']?(?:选项\s*)?[(（]?([A-J])[)）]?[ \t]*[\.．、，,:：。)）]/g
+// Stricter delimiter for natural-layout conversation prompts (no `[Options]:` header):
+// excludes `A:` / `A,` / `A。` which collide with figure legends, reagent/dataset lists, and prose.
+const NATURAL_OPTION_START = /(^|\n)[ \t]*["“']?(?:选项\s*)?(?:([A-J])(?:\.[ \t]+|\)[ \t]+|[．、）][ \t]*)|\(([A-J])\)[ \t]+|（([A-J])）[ \t]*)/g
 const INLINE_OPTION_START = /(^|[。！？!?;；\n\s])["“']?([A-J])\.\s+/g
+const NATURAL_MCQ_CUE =
+  /(?:以下|下列|上述)[^。！？!?\n]{0,28}?(?:正确|错误|不正确|不恰当|不符合|符合|成立|不成立|合理|不合理|有误|准确|不准确)[^。！？!?\n]{0,12}?的(?:是|有)|(?:哪(?:一?项|些|几个|个)|选出|请选择|判断(?:以下|下列|上述)|单选|多选|不定项)|\b(?:which\s+(?:of\s+the\s+following|these|statement|statements|option|options|conclusion|conclusions|one|ones)|select\s+(?:all|the\s+(?:correct|incorrect|true|false|valid|right|ones?))|choose\s+(?:all|the\s+(?:correct|incorrect|true|false|valid|right|ones?)))\b/i
+const NON_MCQ_TASK_CUE =
+  /(?:修改建议|改进方案|润色|改写|重写|补(?:写)?单测|单元测试|代码实现|重构|简述|阐述|说明理由|解释原因|说明原因|分子机制|如何设计|实验设计|核查[^\n。！？!?]{0,24}?是否[^\n。！？!?]{0,16}?并|检查[^\n。！？!?]{0,24}?并给出|\b(?:rewrite|polish|edit\s+accordingly|refactor|implement|write\s+(?:unit\s+)?tests?|suggest\s+improvements?|explain\s+(?:why|how|the\s+mechanism)|describe\s+how|propose\s+an?\s+experiment)\b)/i
+const SUBAGENT_SYS_RE = /\b(?:subagent\s+spawned\s+by\s+another\s+session|independent\s+scientific\s+reviewer\s+and\s+falsifier)\b/i
 
 const VERDICT_LINE = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}[ \t]*[:：][ \t]*(?:`|\*\*){0,2}(true|false|正确|错误|不正确|对|错|[tf](?![a-z]))(?:`|\*\*){0,2}(?:[ \t]*[|｜:：,，\-–—(（][ \t]*|[ \t]+|$)(.*)$/i
 const VERDICT_ATTEMPT = /^[ \t>#*-]*(?:\d+\.[ \t]+)?(?:`|\*\*){0,2}(?:(?:option|选项)[ \t]*)?([A-J])(?:`|\*\*){0,2}(?:[ \t]*[:：\-–—|｜]|[ \t]+(?:true|false|正确|错误|不正确|对|错|yes|no|supported|unsupported|valid|invalid|correct|incorrect|uncertain|maybe)\b)/i
@@ -86,6 +96,41 @@ export const MULTI_CUE = /多选|多项|（多选）|\(多选\)|有哪些|正确
 export const SINGLE_EXPLICIT = /单选|（单选）|\(单选\)|哪一项|最正确的一项|最准确的一项|which\s+one/i
 
 const TAIL_INSTRUCTION_RE = /\r?\n\s*\r?\n(?=\s*(?:Please\s+first\s+provide|Strictly\s+output|All\s+original\s+image|\[Output\s+format\]|请先给出|请给出|请严格|严格按照|注意[：:]|输出格式|返回格式|\{\s*"analysis"))/i
+// Blank-line paragraph break after the last option that does NOT start another option line.
+const BLANK_LINE_AFTER_OPT_RE = /\r?\n[ \t]*\r?\n(?=[ \t]*\S)(?![ \t]*["“']?(?:选项\s*)?[(（]?[A-J][)）]?[ \t]*[.．、)）])/
+
+function msgTextOf(m) {
+  if (!m || typeof m !== "object") return ""
+  if (typeof m.content === "string") return m.content
+  if (!Array.isArray(m.content)) return ""
+  return m.content
+    .filter((p) => p && p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n")
+}
+
+export function findLastUserMessage(messages) {
+  if (!Array.isArray(messages)) return { idx: -1, text: "", userCount: 0 }
+  let idx = -1
+  let userCount = 0
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]
+    if (m && typeof m === "object" && m.role === "user") {
+      idx = i
+      userCount += 1
+    }
+  }
+  return { idx, text: idx >= 0 ? msgTextOf(messages[idx]) : "", userCount }
+}
+
+function isSubagentSystemPrompt(messages) {
+  if (!Array.isArray(messages)) return false
+  for (const m of messages) {
+    if (!m || m.role !== "system") continue
+    if (SUBAGENT_SYS_RE.test(msgTextOf(m))) return true
+  }
+  return false
+}
 
 /**
  * The conversation's own text, for the modes that have no solver-prompt.txt.
@@ -156,9 +201,24 @@ export function countUndeclared(text) {
 }
 
 /**
+ * Find where an options block ends after the start of its final option line,
+ * stopping cleanly before any trailing blank-line paragraph (user notes, file paths,
+ * formatting instructions) so those notes are never swallowed into the last option.
+ */
+function findOptionTailEnd(text, lastOptStart) {
+  const afterLast = text.slice(lastOptStart)
+  const mTail = TAIL_INSTRUCTION_RE.exec(afterLast)
+  const mBlank = BLANK_LINE_AFTER_OPT_RE.exec(afterLast)
+  let cut = text.length
+  if (mTail) cut = Math.min(cut, lastOptStart + mTail.index)
+  if (mBlank) cut = Math.min(cut, lastOptStart + mBlank.index)
+  return cut
+}
+
+/**
  * Parse a proposition MCQ directly from a user conversation message, supporting both
  * structured `[Options]:` prompts and natural newline-separated `A. / B. / C.` lists.
- * Returns null for non-MCQ, open-ended, coding, sequence, or superlative prompts.
+ * Returns null for non-MCQ, open-ended, editing/review, coding, sequence, or superlative prompts.
  */
 export function extractConversationMCQ(text) {
   if (typeof text !== "string" || !text.trim()) return null
@@ -167,8 +227,27 @@ export function extractConversationMCQ(text) {
   if (start >= 0) {
     let end = text.indexOf(MARK_END, start)
     if (end < 0) {
-      const mTail = TAIL_INSTRUCTION_RE.exec(text.slice(start))
-      end = mTail ? start + mTail.index : text.length
+      const bodyStart = start + MARK_START.length
+      const bodySlice = text.slice(bodyStart)
+      const optMarks = [...bodySlice.matchAll(OPTION_START)]
+      let lastOptPos = start
+      if (optMarks.length >= 2) {
+        // Follow contiguous A, B, C... run from the first A marker
+        let runEndMark = null
+        for (let i = 0; i < optMarks.length; i++) {
+          if (optMarks[i][2] !== "A") continue
+          let cur = optMarks[i]
+          let count = 1
+          for (let j = i + 1; j < optMarks.length; j++) {
+            const expected = String.fromCharCode(65 + count)
+            if (optMarks[j][2] === expected) { cur = optMarks[j]; count += 1 }
+            else break
+          }
+          if (count >= 2) { runEndMark = cur; break }
+        }
+        if (runEndMark) lastOptPos = bodyStart + runEndMark.index + runEndMark[1].length
+      }
+      end = findOptionTailEnd(text, lastOptPos)
     }
     const block = text.slice(start, end)
     const body = block.slice(MARK_START.length)
@@ -196,15 +275,17 @@ export function extractConversationMCQ(text) {
     }
   }
 
-  const marks = [...text.matchAll(OPTION_START)]
+  // Natural-layout path (no `[Options]:` heading): strict delimiters + explicit MCQ cue + reject non-MCQ task verbs.
+  const marks = [...text.matchAll(NATURAL_OPTION_START)]
   if (marks.length < 3) return null
+  const letterOf = (m) => m[2] || m[3] || m[4]
   let bestRun = null
   for (let i = 0; i < marks.length; i++) {
-    if (marks[i][2] !== "A") continue
+    if (letterOf(marks[i]) !== "A") continue
     const run = [marks[i]]
     for (let j = i + 1; j < marks.length; j++) {
       const expected = String.fromCharCode(65 + run.length)
-      if (marks[j][2] === expected) run.push(marks[j])
+      if (letterOf(marks[j]) === expected) run.push(marks[j])
       else break
     }
     if (run.length >= 3) bestRun = run
@@ -214,14 +295,15 @@ export function extractConversationMCQ(text) {
   const firstMark = bestRun[0]
   const blockStart = firstMark.index + firstMark[1].length
   const lastMark = bestRun[bestRun.length - 1]
-  const afterLast = text.slice(lastMark.index + lastMark[1].length)
-  const tailMatch = TAIL_INSTRUCTION_RE.exec(afterLast)
-  const blockEnd = tailMatch ? (lastMark.index + lastMark[1].length + tailMatch.index) : text.length
+  const lastOptStart = lastMark.index + lastMark[1].length
+  const blockEnd = findOptionTailEnd(text, lastOptStart)
   const block = text.slice(blockStart, blockEnd)
   const parsed = parseOptions(block)
   if (!parsed || parsed.letters.length < 3) return null
 
   const region = text.slice(0, blockStart).trimEnd()
+  if (NON_MCQ_TASK_CUE.test(region)) return null
+  if (!NATURAL_MCQ_CUE.test(region)) return null
   const ask = extractAsk(region)
   if (!ask) return null
   const isMultiCue = MULTI_CUE.test(region)
@@ -547,6 +629,7 @@ function createSequentialEngine({
   ask,
   block,
   isSingleExplicit,
+  hasOutputFormat = true,
   revealAllAt,
   minEvidence,
   paceMinSpent,
@@ -567,6 +650,7 @@ function createSequentialEngine({
   let shown = 1
   let allShown = false
   let persistedReveal = false
+  let needsActiveOptionReinject = false
   let failed = false
   let calls = 0
   let why = ""
@@ -728,6 +812,16 @@ function createSequentialEngine({
 
   const initialRender = `${MARK_START}\nThis multiple-choice question has ${n} options (A–${letters[n - 1]}). The harness shows them one at a time, so that each option is judged on its own merits, with the same scrutiny as every other option.\n\nOptions shown so far (1 of ${n}):\n${optionLines(1)}\n\nHow to proceed:\n1. The question's selection instruction (whether the true or the false statements are to be selected) is withheld until every option has a verdict, so judge each statement only on whether it holds. Do not guess the instruction.\n2. Judge the newest option (${letters[0]}) by itself against the figures, source paper, and established knowledge — not relative to other options. Run a concise 5-dimension falsification check before recording \`${letters[0]}: true|false | <evidence>\`: (a) exact entity/panel/group/condition/time point, (b) value & direction (↑/↓/ns) and statistical significance, (c) whether scope words (only/all/always/proves/necessary/sufficient) or causal claims (causes/because/required for) are actually tested by the experiment. Mark \`true\` if every claim holds (including accurate summaries or reasonable hedged inferences consistent with the data); mark \`false\` if any claim contradicts the data, misstates a value/direction/group/condition/time point/panel, or overstates scope or causality beyond what was tested.\n3. APPEND one line to option_verdicts.md (never overwrite earlier lines): \`${letters[0]}: true | <decisive evidence>\` or \`${letters[0]}: false | <decisive evidence>\`. The harness then shows the next option in that tool result.\n4. ${CONTINUE} Give the final answer only after all ${n} options have a verdict line.\n\n`
 
+  const fmtReminder = hasOutputFormat ? FORMAT_REMINDER : FORMAT_REMINDER_NATURAL
+
+  const renderPostCompactionState = () => {
+    const { v } = readVerdicts()
+    const shownLetters = letters.slice(0, shown)
+    const vs = shownLetters.map((L) => (v[L] ? `${L}: ${v[L].verdict} | ${v[L].ev.slice(0, 180)}` : `${L}: (pending)`)).join("\n")
+    const curL = letters[shown - 1]
+    return `[harness] Sequential review state restored after context compaction (${shown} of ${n} options shown so far; selection instruction remains withheld until all ${n} options have verdicts):\n${optionLines(shown)}\n\nRecorded verdicts so far (option_verdicts.md):\n${vs}\n\nContinue judging option ${curL} (${shown} of ${n}) on its own merits and APPEND \`${curL}: true|false | <decisive evidence>\` to option_verdicts.md. ${CONTINUE}`
+  }
+
   const renderReveal = () => {
     const { v } = readVerdicts()
     const vs = letters.map((L) => (v[L] ? `${L}: ${v[L].verdict} | ${v[L].ev.slice(0, 220)}` : `${L}: (no verdict)`)).join("\n")
@@ -739,7 +833,7 @@ function createSequentialEngine({
       const fastVerifyHandoff = canFastVerify
         ? `\n\n${VERIFY_READY_TAG} Fast-verifier handoff: finish judging ONLY the remaining unjudged options concisely from your evidence, then STILL spawn the blind \`verifier\` subagent for a focused 2-turn audit. Before spawning, ${montagePart}, plus (a) the exact unblinded question and all ${n} options, and (b) local workspace paper/text paths alongside DOI/PMCID so verifier reads local files directly instead of web-searching — NEVER share option_verdicts.md or draft verdicts. Ask verifier for a compact per-option ledger (\`Option X | true/false | Panel/Axis/Group | Exact Pixel/Value Reading | Falsification Check\`). On any disagreement, forbid >=4-turn wandering spirals: run at most 2 surgical falsification checks (\`zoom --grid\`/\`measure\`/\`blot\` on the disputed panel + exact local caption/results grep) and weight the blind verifier's fresh visual reading equally to your prior verdict.`
         : ""
-      return `[harness] All options:\n${optionLines(n)}\n\n(All ${n} options are now shown early because the session budget/time is running low.)\nYour recorded verdicts so far (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\nJudge ONLY the remaining options without a verdict concisely on their own merits, make sure your final selection matches the selection instruction "${ask}" and your verdicts, then write the final answer in the requested format.\n${FORMAT_REMINDER}${fastVerifyHandoff}`
+      return `[harness] All options:\n${optionLines(n)}\n\n(All ${n} options are now shown early because the session budget/time is running low.)\nYour recorded verdicts so far (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\nJudge ONLY the remaining options without a verdict concisely on their own merits, make sure your final selection matches the selection instruction "${ask}" and your verdicts, then write the final answer in the requested format.\n${fmtReminder}${fastVerifyHandoff}`
     }
     const canVerify = remainingMs() >= verifyReadyMinRemMs && calls <= verifyReadyMaxCalls
     const verifyHandoff = canVerify
@@ -748,7 +842,7 @@ function createSequentialEngine({
     const selfCheck = isSingleExplicit
       ? `Self-check before answering: re-read what the question asks you to select and make sure your final answer follows from your own verdicts and that criterion. Because the stem explicitly asks for one option, if your verdicts yield zero or multiple matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
       : `Self-check before answering: re-read what the question asks you to select (polarity and scope) and make sure your final answer follows mechanically from your own verdicts and that criterion. A choice question may have one or multiple matching options—include every option whose verdict matches the selection criterion, and never drop a valid option to force a single letter. If your verdicts yield zero matching options, re-examine the options side by side to identify any overly strict or overly lenient verdict and update its line with evidence before answering. Otherwise, do not drop or add letters contrary to your verdicts.`
-    return `[harness] All options:\n${optionLines(n)}\n\nAll ${n} options are shown. Your own recorded verdicts (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\n${selfCheck} Then write the final answer in the requested format.\n${FORMAT_REMINDER}${verifyHandoff}`
+    return `[harness] All options:\n${optionLines(n)}\n\nAll ${n} options are shown. Your own recorded verdicts (option_verdicts.md):\n${vs}\n\nThe question's selection instruction is now shown: "${ask}"\n\n${selfCheck} Then write the final answer in the requested format.\n${fmtReminder}${verifyHandoff}`
   }
 
   return {
@@ -762,6 +856,8 @@ function createSequentialEngine({
     get allShown() { return allShown },
     get persistedReveal() { return persistedReveal },
     set persistedReveal(v) { persistedReveal = v },
+    get needsActiveOptionReinject() { return needsActiveOptionReinject },
+    set needsActiveOptionReinject(v) { needsActiveOptionReinject = v },
     get failed() { return failed },
     set failed(v) { failed = v },
     incCalls() { calls += 1; ctxAt = Date.now(); measured = false; return calls },
@@ -782,27 +878,43 @@ function createSequentialEngine({
     parseHint,
     paceNote,
     nextNotice,
+    renderPostCompactionState,
     renderReveal,
     archiveVerdictsForBlindIsolation,
     redactVerdictsFromResult,
   }
 }
 
+function swapSingleMessage(m, from, to, stemOnly = false, anchor = MARK_START) {
+  let k = 0
+  if (!m || m.role !== "user") return 0
+  if (typeof m.content === "string") {
+    const res = stemOnly ? replaceInStem(m.content, from, to, anchor) : replaceOnce(m.content, from, to)
+    if (res.changed) { m.content = res.text; k++ }
+  } else if (Array.isArray(m.content)) {
+    for (const p of m.content) {
+      if (p && p.type === "text" && typeof p.text === "string") {
+        const res = stemOnly ? replaceInStem(p.text, from, to, anchor) : replaceOnce(p.text, from, to)
+        if (res.changed) { p.text = res.text; k++ }
+      }
+    }
+  }
+  return k
+}
+
+function swapUserMessageAt(messages, idx, from, to, stemOnly = false, anchor = MARK_START) {
+  if (Array.isArray(messages) && idx >= 0 && idx < messages.length) {
+    const k = swapSingleMessage(messages[idx], from, to, stemOnly, anchor)
+    if (k > 0) return k
+  }
+  return swapUserMessages(messages, from, to, stemOnly, anchor, false)
+}
+
 function swapUserMessages(messages, from, to, stemOnly = false, anchor = MARK_START, firstOnly = false) {
   let k = 0
   for (const m of messages) {
     if (!m || m.role !== "user") continue
-    if (typeof m.content === "string") {
-      const res = stemOnly ? replaceInStem(m.content, from, to, anchor) : replaceOnce(m.content, from, to)
-      if (res.changed) { m.content = res.text; k++ }
-    } else if (Array.isArray(m.content)) {
-      for (const p of m.content) {
-        if (p && p.type === "text" && typeof p.text === "string") {
-          const res = stemOnly ? replaceInStem(p.text, from, to, anchor) : replaceOnce(p.text, from, to)
-          if (res.changed) { p.text = res.text; k++ }
-        }
-      }
-    }
+    k += swapSingleMessage(m, from, to, stemOnly, anchor)
     if (firstOnly) break
   }
   return k
@@ -869,35 +981,108 @@ export default {
 
       // ---------------------------------------------------------------------
       // Mode 1: Conversation mode (no BIOAGENT_SEQ_OPTIONS=1 / no solver-prompt.txt)
-      // When `conversationSeqOptions` is enabled, proposition MCQs automatically
-      // run the full 5-step sequential blind review per sessionID without touching
-      // `BIOAGENT_SEQ_OPTIONS` (budget-guard stays untouched) or stored user text.
+      // When `conversationSeqOptions` is enabled (and not an eval-mode fallback),
+      // proposition MCQs automatically run the full 5-step sequential blind review
+      // per sessionID without touching `BIOAGENT_SEQ_OPTIONS` (budget-guard stays
+      // untouched) or stored user text.
       // ---------------------------------------------------------------------
-      const registerConversationHooks = async (reason) => {
-        if (inactiveRemindAtCall <= 0 && !multiSelectNote && !convSeq) {
+      const registerConversationHooks = async (reason, allowConvSeq = convSeq) => {
+        const convActive = Boolean(allowConvSeq)
+        if (inactiveRemindAtCall <= 0 && !multiSelectNote && !convActive) {
           log(`${reason}; inactive mode registers nothing (remindAt=0, multiSelectNote off)`)
           return
         }
-        log(`${reason}; conversation mode armed (convSeq=${convSeq}, multiSelectNote=${multiSelectNote}, undeclaredCountNote=${undeclaredCountNote}, remindAt=${inactiveRemindAtCall})`)
+        log(`${reason}; conversation mode armed (convSeq=${convActive}, multiSelectNote=${multiSelectNote}, undeclaredCountNote=${undeclaredCountNote}, remindAt=${inactiveRemindAtCall})`)
 
         const sessions = new Map()
         const childSids = new Set()
+        const parentOfChild = new Map()
         const multiSelectLoggedSids = new Set()
-        let latestActiveEngine = null
-        let anySubagentInFlight = 0
+        const convVerifyMaxCalls = Math.min(verifyReadyMaxCalls, 50)
 
         const sidOf = (ev) => (ev && typeof ev.sessionID === "string" && ev.sessionID) ? ev.sessionID : "__default__"
+        const parentSidOf = (ev) => (ev && typeof (ev.parentID || ev.parentSessionID || ev.parent_session_id) === "string")
+          ? (ev.parentID || ev.parentSessionID || ev.parent_session_id)
+          : null
         const isVerifierEv = (ev) => Boolean(ev && ev.agent && String(ev.agent).toLowerCase() === "verifier")
-        const isNonPrimaryConv = (ev) => {
+        const isPrimaryAgentEv = (ev) => Boolean(ev && ev.agent && /^(?:bioresearch|bioeval)$/i.test(String(ev.agent)))
+
+        const findInFlightParent = () => {
+          let best = null
+          for (const rec of sessions.values()) {
+            if (rec.subagentInFlight > 0) {
+              if (!best || (rec.subagentStartedAt || 0) >= (best.subagentStartedAt || 0)) best = rec
+            }
+          }
+          return best
+        }
+
+        const isNonPrimaryConv = (ev, allowInFlightBind = false) => {
           if (!ev || typeof ev !== "object") return false
-          if (isVerifierEv(ev)) return true
           const sid = sidOf(ev)
-          if (childSids.has(sid)) return true
-          if (!sessions.has(sid) && anySubagentInFlight > 0) {
-            childSids.add(sid)
+          const pSid = parentSidOf(ev)
+          if (isVerifierEv(ev)) {
+            if (sid !== "__default__") childSids.add(sid)
+            if (pSid && pSid !== sid && sid !== "__default__") parentOfChild.set(sid, pSid)
+            else if (sid !== "__default__" && !parentOfChild.has(sid)) {
+              const p = findInFlightParent()
+              if (p) parentOfChild.set(sid, p.sid)
+            }
             return true
           }
+          if (pSid && pSid !== sid) {
+            if (sid !== "__default__") {
+              childSids.add(sid)
+              parentOfChild.set(sid, pSid)
+            }
+            return true
+          }
+          if (childSids.has(sid)) return true
+          if (Array.isArray(ev.messages) && isSubagentSystemPrompt(ev.messages)) {
+            if (sid !== "__default__") {
+              childSids.add(sid)
+              if (!parentOfChild.has(sid)) {
+                const p = findInFlightParent()
+                if (p) parentOfChild.set(sid, p.sid)
+              }
+            }
+            return true
+          }
+          if (allowInFlightBind && !sessions.has(sid) && !isPrimaryAgentEv(ev)) {
+            const p = findInFlightParent()
+            if (p) {
+              if (sid !== "__default__") {
+                childSids.add(sid)
+                parentOfChild.set(sid, p.sid)
+              }
+              return true
+            }
+          }
           return false
+        }
+
+        const getIsolatedEngineForChild = (ev) => {
+          const sid = sidOf(ev)
+          let pSid = parentSidOf(ev) || parentOfChild.get(sid) || null
+          if (!pSid) {
+            const p = findInFlightParent()
+            if (p) {
+              pSid = p.sid
+              if (sid !== "__default__") parentOfChild.set(sid, pSid)
+            }
+          }
+          if (pSid) {
+            const prec = sessions.get(pSid)
+            return (prec && prec.active && !prec.retired && prec.engine) ? prec.engine : null
+          }
+          // Unknown parent fallback (e.g., async verifier after timeout with no parentID):
+          // only isolate when an un-retired active MCQ session exists AND verdict files exist on disk.
+          if (!existsSync(verdictPath) && !existsSync(hiddenVerdictPath)) return null
+          let fallbackEng = null
+          for (const rec of sessions.values()) {
+            if (rec.active && !rec.retired && rec.engine) fallbackEng = rec.engine
+          }
+          return fallbackEng
         }
 
         let firstPrimarySid = null
@@ -907,9 +1092,22 @@ export default {
 
         try {
           await ctx.session.hook("compaction", (ev) => {
-            if (!ev || isNonPrimaryConv(ev)) return
+            if (!ev || isNonPrimaryConv(ev, false)) return
             const rec = sessions.get(sidOf(ev))
-            if (rec && rec.active && rec.engine) rec.engine.persistedReveal = false
+            if (!rec || !rec.active || !rec.engine || rec.retired) return
+            const eng = rec.engine
+            if (!eng.allShown) {
+              // Mask unrevealed options and unblinded ask before compaction summarizer reads history.
+              if (Array.isArray(ev.messages)) {
+                try {
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.block, eng.initialRender, false, MARK_START)
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.ask, BLIND, true, eng.initialRender)
+                } catch {}
+              }
+              eng.needsActiveOptionReinject = true
+            } else {
+              eng.persistedReveal = false
+            }
           })
         } catch (e) { log(`register conv compaction: ${e}`) }
 
@@ -917,9 +1115,10 @@ export default {
           await ctx.permission.hook("evaluate", (ev) => {
             if (!ev) return
             if (ev.action === "subagent") seenSubagent = true
-            if (isNonPrimaryConv(ev)) {
+            if (isNonPrimaryConv(ev, true)) {
               seenSubagent = true
-              if (latestActiveEngine && referencesVerdictsFile(ev)) {
+              const isoEng = getIsolatedEngineForChild(ev)
+              if (isoEng && referencesVerdictsFile(ev)) {
                 ev.effect = "deny"
                 ev.message = VERDICT_DENY_MSG
                 log(`denied non-primary permission (${ev.sessionID || ev.agent || "?"}) for option_verdicts`)
@@ -927,7 +1126,7 @@ export default {
               return
             }
             const rec = sessions.get(sidOf(ev))
-            if (rec && rec.active && rec.engine) rec.engine.markLatency()
+            if (rec && rec.active && !rec.retired && rec.engine) rec.engine.markLatency()
           })
         } catch {}
 
@@ -936,20 +1135,26 @@ export default {
             if (!ev) return
             const isSubTool = String(ev.tool || "").toLowerCase() === "subagent"
             if (isSubTool) seenSubagent = true
-            if (isNonPrimaryConv(ev)) {
+            if (isNonPrimaryConv(ev, true)) {
               seenSubagent = true
-              if (latestActiveEngine && referencesVerdictsFile(ev)) {
+              const isoEng = getIsolatedEngineForChild(ev)
+              if (isoEng && referencesVerdictsFile(ev)) {
                 log(`blocked non-primary tool (${ev.tool || "?"} / ${ev.sessionID || ev.agent || "?"}) for option_verdicts`)
                 throw new Error(VERDICT_DENY_MSG)
               }
               return
             }
-            const rec = sessions.get(sidOf(ev))
-            if (isSubTool) {
-              anySubagentInFlight += 1
-              if (rec && rec.active) rec.subagentInFlight += 1
+            const sid = sidOf(ev)
+            let rec = sessions.get(sid)
+            if (!rec) {
+              rec = { active: false, retired: false, sid, mcqMsgIdx: -1, mcqUserCount: 0, lastScannedUserCount: 0, engine: null, mcq: null, subagentInFlight: 0, subagentStartedAt: 0 }
+              sessions.set(sid, rec)
             }
-            if (rec && rec.active && rec.engine) {
+            if (isSubTool) {
+              rec.subagentInFlight += 1
+              rec.subagentStartedAt = Date.now()
+            }
+            if (rec.active && !rec.retired && rec.engine) {
               try { rec.engine.markLatency() } catch {}
             }
           })
@@ -958,18 +1163,39 @@ export default {
         try {
           await ctx.session.hook("context", (ev) => {
             if (!ev || !Array.isArray(ev.messages)) return
-            if (isNonPrimaryConv(ev)) { seenSubagent = true; return }
+            if (isNonPrimaryConv(ev, false)) { seenSubagent = true; return }
 
             const sid = sidOf(ev)
             let rec = sessions.get(sid)
             if (!rec) {
-              const firstTxt = firstUserTextOf(ev.messages)
-              const mcq = convSeq ? extractConversationMCQ(firstTxt) : null
+              rec = { active: false, retired: false, sid, mcqMsgIdx: -1, mcqUserCount: 0, lastScannedUserCount: 0, engine: null, mcq: null, subagentInFlight: 0, subagentStartedAt: 0 }
+              sessions.set(sid, rec)
+            }
+            // Primary session back in context => any prior synchronous subagent call has completed or aborted.
+            if (rec.subagentInFlight > 0) rec.subagentInFlight = 0
+
+            const { idx: lastUserIdx, text: lastUserTxt, userCount } = findLastUserMessage(ev.messages)
+
+            // If an active MCQ has already revealed all options and the user sent a new follow-up turn, retire it.
+            if (rec.active && rec.engine && rec.engine.allShown && userCount > rec.mcqUserCount) {
+              rec.active = false
+              rec.retired = true
+            }
+
+            // Scan any new user turn (Turn 1, Turn 2 after non-MCQ, or new MCQ after retired turn) for an MCQ.
+            if (!rec.active && convActive && userCount > rec.lastScannedUserCount) {
+              rec.lastScannedUserCount = userCount
+              const mcq = extractConversationMCQ(lastUserTxt)
               if (mcq) {
-                try {
-                  if (existsSync(verdictPath)) rmSync(verdictPath, { force: true })
-                  if (existsSync(hiddenVerdictPath)) rmSync(hiddenVerdictPath, { force: true })
-                } catch {}
+                const otherUnrevealed = [...sessions.values()].some(
+                  (other) => other.sid !== sid && other.active && !other.retired && other.engine && !other.engine.allShown
+                )
+                if (!otherUnrevealed) {
+                  try {
+                    if (existsSync(verdictPath)) rmSync(verdictPath, { force: true })
+                    if (existsSync(hiddenVerdictPath)) rmSync(hiddenVerdictPath, { force: true })
+                  } catch {}
+                }
                 const engine = createSequentialEngine({
                   dir,
                   verdictPath,
@@ -980,6 +1206,7 @@ export default {
                   ask: mcq.ask,
                   block: mcq.block,
                   isSingleExplicit: mcq.isSingleExplicit,
+                  hasOutputFormat: /\[Output\s+format\]/i.test(lastUserTxt),
                   revealAllAt,
                   minEvidence,
                   paceMinSpent,
@@ -989,55 +1216,58 @@ export default {
                   slowTurnMinCount,
                   verifyReadyMinRemMs,
                   fastVerifyMinRemMs,
-                  verifyReadyMaxCalls,
+                  verifyReadyMaxCalls: convVerifyMaxCalls,
                   maxRequests,
                   limitMs,
                   startMs: Date.now(),
                   onRevealAll: null,
                   log,
                 })
-                rec = { active: true, sid, mcq, engine, subagentInFlight: 0 }
-                sessions.set(sid, rec)
-                latestActiveEngine = engine
-              } else {
-                rec = { active: false, sid }
-                sessions.set(sid, rec)
+                rec.active = true
+                rec.retired = false
+                rec.mcq = mcq
+                rec.engine = engine
+                rec.mcqMsgIdx = lastUserIdx
+                rec.mcqUserCount = userCount
               }
             }
 
-            if (rec.active && rec.engine) {
+            if (rec.active && !rec.retired && rec.engine) {
               const eng = rec.engine
               try {
                 const c = eng.incCalls()
                 if (eng.failed) {
-                  swapUserMessages(ev.messages, eng.initialRender, eng.block, false, MARK_START, true)
-                  swapUserMessages(ev.messages, BLIND, eng.ask, true, eng.block, true)
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.initialRender, eng.block, false, MARK_START)
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, BLIND, eng.ask, true, eng.block)
                   return
                 }
-                const edits = swapUserMessages(ev.messages, eng.block, eng.initialRender, false, MARK_START, true)
-                swapUserMessages(ev.messages, eng.ask, BLIND, true, eng.initialRender, true)
+                const edits = swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.block, eng.initialRender, false, MARK_START)
+                swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.ask, BLIND, true, eng.initialRender)
                 if (c === 1) {
-                  log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; edits=${edits}`)
+                  log(`conversation-seq active: ${eng.n} options (${rec.mcq.layout}); sid=${sid}; turn=${rec.mcqUserCount}; revealAllAt=${revealAllAt}; paceMin=${paceMinSpent}; paceFactor=${paceFactor}; verifyMax=${convVerifyMaxCalls}; edits=${edits}`)
                 }
                 if (!eng.allShown && eng.shouldPressureReveal()) {
                   eng.forcePressureReveal()
                 }
-                if (eng.allShown && !eng.persistedReveal) {
+                if (!eng.allShown && eng.needsActiveOptionReinject) {
+                  eng.needsActiveOptionReinject = false
+                  injectTrailingText(ev.messages, eng.renderPostCompactionState())
+                } else if (eng.allShown && !eng.persistedReveal) {
                   injectTrailingText(ev.messages, eng.renderReveal())
                 }
               } catch (e) {
                 log(`conv context: ${(e && e.stack) || e}`)
                 eng.failed = true
                 try {
-                  swapUserMessages(ev.messages, eng.initialRender, eng.block, false, MARK_START, true)
-                  swapUserMessages(ev.messages, BLIND, eng.ask, true, eng.block, true)
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, eng.initialRender, eng.block, false, MARK_START)
+                  swapUserMessageAt(ev.messages, rec.mcqMsgIdx, BLIND, eng.ask, true, eng.block)
                 } catch {}
               }
               return
             }
 
-            // Non-active session: fallback note injection (multi-select or explicit BIOAGENT_UNDECLARED_COUNT=1)
-            if (multiSelectNote) {
+            // Non-active session (or follow-up turn after retired MCQ): fallback soft note on latest turn only if not retired.
+            if (multiSelectNote && !rec.retired) {
               const userText = userTextOf(ev.messages)
               const note = wantsEveryLetter(userText)
                 ? MULTI_SELECT_NOTE
@@ -1067,18 +1297,18 @@ export default {
             try {
               if (!ev) return
               const isSubTool = String(ev.tool || "").toLowerCase() === "subagent"
-              if (isNonPrimaryConv(ev)) {
+              if (isNonPrimaryConv(ev, true)) {
                 seenSubagent = true
-                if (latestActiveEngine && ev.result) latestActiveEngine.redactVerdictsFromResult(ev)
+                const isoEng = getIsolatedEngineForChild(ev)
+                if (isoEng && ev.result) isoEng.redactVerdictsFromResult(ev)
                 return
               }
               const rec = sessions.get(sidOf(ev))
               if (isSubTool) {
                 seenSubagent = true
-                anySubagentInFlight = Math.max(0, anySubagentInFlight - 1)
-                if (rec && rec.active) rec.subagentInFlight = Math.max(0, rec.subagentInFlight - 1)
+                if (rec) rec.subagentInFlight = Math.max(0, rec.subagentInFlight - 1)
               }
-              if (!rec || !rec.active || !rec.engine || !ev.result || rec.engine.failed) return
+              if (!rec || !rec.active || rec.retired || !rec.engine || !ev.result || rec.engine.failed) return
               const eng = rec.engine
               if (!isSubTool) eng.markLatency()
               let text = null
@@ -1113,21 +1343,22 @@ export default {
 
       // ---------------------------------------------------------------------
       // Mode 2: Eval mode (BIOAGENT_SEQ_OPTIONS=1 with staged solver-prompt.txt)
+      // Eval fallbacks pass allowConvSeq=false to preserve strict bio21 parity.
       // ---------------------------------------------------------------------
-      if (!seqMode) { await registerConversationHooks("BIOAGENT_SEQ_OPTIONS not set"); removeSelf(); return }
-      try { full = readFileSync(promptPath, "utf8") } catch { await registerConversationHooks("no solver-prompt.txt"); removeSelf(); return }
+      if (!seqMode) { await registerConversationHooks("BIOAGENT_SEQ_OPTIONS not set", convSeq); removeSelf(); return }
+      try { full = readFileSync(promptPath, "utf8") } catch { await registerConversationHooks("no solver-prompt.txt", false); removeSelf(); return }
       const start = full.indexOf(MARK_START)
       const end = start < 0 ? -1 : full.indexOf(MARK_END, start)
-      if (start < 0 || end < 0) { await registerConversationHooks("no options block"); removeSelf(); return }
+      if (start < 0 || end < 0) { await registerConversationHooks("no options block", false); removeSelf(); return }
       const block = full.slice(start, end)
       const body = block.slice(MARK_START.length)
       const parsed = parseOptions(body)
-      if (!parsed) { await registerConversationHooks("option letters not A.. in order"); removeSelf(); return }
+      if (!parsed) { await registerConversationHooks("option letters not A.. in order", false); removeSelf(); return }
       const { letters, options } = parsed
       const qi = full.lastIndexOf("[Question text]:", start)
       const region = full.slice(qi >= 0 ? qi : 0, start).trimEnd()
       const ask = extractAsk(region)
-      if (!ask) { await registerConversationHooks("no proposition selection clause (factual/comparative/open)"); removeSelf(); return }
+      if (!ask) { await registerConversationHooks("no proposition selection clause (factual/comparative/open)", false); removeSelf(); return }
       const isMultiCue = MULTI_CUE.test(region)
       const isSingleExplicit = SINGLE_EXPLICIT.test(region) && !isMultiCue
       try {
@@ -1135,7 +1366,7 @@ export default {
         const masked = stemReplaced + FILE_NOTE + full.slice(end)
         writeFileSync(promptPath, masked)
         fileMasked = true
-      } catch (e) { await registerConversationHooks(`cannot rewrite solver-prompt.txt (${e})`); removeSelf(); return }
+      } catch (e) { await registerConversationHooks(`cannot rewrite solver-prompt.txt (${e})`, false); removeSelf(); return }
 
       let primarySessionID = null
       const capturePrimary = (event) => {
