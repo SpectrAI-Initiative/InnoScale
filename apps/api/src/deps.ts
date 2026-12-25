@@ -11,6 +11,7 @@ import type { SandboxQueueDispatcher } from "./broker/queue-dispatcher";
 import type { SandboxQueueStore } from "./broker/queue-store";
 import type { Config } from "./config";
 import type { GatewayTurnRunner } from "./gateway/turn-runner";
+import type { RuntimeRestoreStore } from "./history/l1-context";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 
 /**
@@ -141,6 +142,8 @@ export interface AppDeps {
     workspaceId: string;
     productSessionId: string;
   }) => Promise<Pick<AgentSessionRecord, "session" | "messages" | "opencode"> | null>;
+  /** Shared L1->L2 restore metadata store across launcher and runtime routes. */
+  restoreNotes?: RuntimeRestoreStore;
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */
@@ -424,11 +427,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
 
   const { createSessionLauncher } = await import("./binding/session-launcher");
   const { createGatewayTurnRunner } = await import("./gateway/turn-runner");
+  const { createRuntimeRestoreStore, injectL1ContextToSession } = await import("./history/l1-context");
+  const restoreNotes = createRuntimeRestoreStore();
   const sessionLauncher = createSessionLauncher({
     runtime,
     runtimeFor,
     runtimeSessions,
     loadHistoryRecord,
+    injectContext: injectL1ContextToSession,
+    restoreNotes,
   });
   const turnRunner = createGatewayTurnRunner({
     runtime,
@@ -540,6 +547,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     sessionLauncher,
     turnRunner,
     loadHistoryRecord,
+    restoreNotes,
   };
 }
 

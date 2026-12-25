@@ -7,6 +7,8 @@ import { GATEWAY } from "../contract";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode } from "../testing/fake-opencode";
 import { cookieFor, createMemoryDeps, type MemoryWorkspace } from "../testing/memory-deps";
+import { createRuntimeRestoreStore, injectL1ContextToSession } from "../history/l1-context";
+import { createSessionLauncher } from "./session-launcher";
 
 /**
  * The answers of the runtime routes, as the frontend's own tests read them
@@ -479,6 +481,82 @@ describe("the runtime of a session, as the frontend asks for it", () => {
         opencodeSessionIds: ["ses_runtime_example"],
       });
       expect(sessionsCreated()).toHaveLength(1);
+    });
+
+    it("bridges COS L1 history on rebuilt sessions, sets contextBridged, and omits bridge fields on empty history", async () => {
+      const restoreNotes = createRuntimeRestoreStore();
+      let withHistory = true;
+      const runtimeTarget = { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: PIN, forceDeny: ["webfetch"] };
+      memory.deps.restoreNotes = restoreNotes;
+      memory.deps.sessionLauncher = createSessionLauncher({
+        runtime: runtimeTarget,
+        runtimeSessions: memory.runtimeSessions,
+        restoreNotes,
+        loadHistoryRecord: async () =>
+          withHistory
+            ? {
+                session: {
+                  id: "ses_example",
+                  name: "Rebuilt session",
+                  createdAt: "2026-12-24T00:00:00.000Z",
+                  updatedAt: "2026-12-24T00:05:00.000Z",
+                  messageCount: 2,
+                },
+                messages: [],
+                opencode: {
+                  version: 1,
+                  format: "opencode",
+                  syncedAt: "2026-12-24T00:05:00.000Z",
+                  messages: [
+                    { role: "user", parts: [{ type: "text", text: "Remember AURORA-7391." }] },
+                    { role: "assistant", parts: [{ type: "text", text: "Got it, AURORA-7391." }] },
+                  ],
+                },
+              }
+            : {
+                session: {
+                  id: "ses_chat1",
+                  name: "Fresh session",
+                  createdAt: "2026-12-24T00:00:00.000Z",
+                  updatedAt: "2026-12-24T00:00:00.000Z",
+                  messageCount: 0,
+                },
+                messages: [],
+              },
+        injectContext: injectL1ContextToSession,
+      });
+      await restart();
+
+      // Rebuilt session with prior L1 history receives l1_history injection and reports contextBridged.
+      const rebuiltPost = await post(app, { intent: "continue" });
+      expect(rebuiltPost.statusCode).toBe(200);
+      expect(rebuiltPost.json()).toMatchObject({
+        state: "ready",
+        opencodeSessionId: "ses_runtime_example",
+        runtimeStatus: "rebuilt",
+        contextBridged: true,
+        restoreNotes: ["l1_history_bridged"],
+      });
+      expect(fake.instructions.get("ses_runtime_example")?.l1_history).toContain("Remember AURORA-7391.");
+
+      const rebuiltGet = await get(app);
+      expect(rebuiltGet.statusCode).toBe(200);
+      expect(rebuiltGet.json()).toMatchObject({
+        contextBridged: true,
+        runtimeStatus: "rebuilt",
+      });
+
+      // Brand-new empty session must NOT receive injection and omits bridge fields.
+      withHistory = false;
+      const freshUrl = "/api/workspaces/ws-alice/agent-sessions/ses_chat1/runtime";
+      const freshPost = await post(app, { intent: "continue" }, alice, freshUrl);
+      expect(freshPost.statusCode).toBe(200);
+      const freshJson = freshPost.json() as Record<string, unknown>;
+      expect(freshJson.opencodeSessionId).toBe("ses_second");
+      expect(freshJson).not.toHaveProperty("contextBridged");
+      expect(freshJson).not.toHaveProperty("runtimeStatus");
+      expect(freshJson).not.toHaveProperty("restoreNotes");
+      expect(fake.instructions.get("ses_second")).toBeUndefined();
     });
   });
 });

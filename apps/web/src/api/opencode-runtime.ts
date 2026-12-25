@@ -92,6 +92,12 @@ export interface AgentRuntimeInfo {
   billing: AgentBillingInfo | null;
   /** Host state, when the control plane has a broker. A cold answer with `sleeping` means "send to wake". */
   host?: AgentRuntimeHost;
+  /** How this runtime was started when rebuilt/restored with L1 context bridging. */
+  runtimeStatus?: "restored" | "rebuilt";
+  /** True when L1 COS history was injected into the rebuilt OpenCode session. */
+  contextBridged?: boolean;
+  /** Machine-readable notes attached when restoring or rebuilding context. */
+  restoreNotes?: string[];
 }
 
 export type AgentRuntimeIntent = "open" | "continue";
@@ -232,6 +238,12 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     throw new AgentRuntimeError("failed", `Runtime response has a non-same-origin gateway URL (${path})`, 200, path);
   }
   const host = parseRuntimeHost(entry.host);
+  const runtimeStatus =
+    entry.runtimeStatus === "restored" || entry.runtimeStatus === "rebuilt" ? entry.runtimeStatus : undefined;
+  const contextBridged = entry.contextBridged === true ? true : undefined;
+  const restoreNotes = Array.isArray(entry.restoreNotes)
+    ? entry.restoreNotes.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : undefined;
   return {
     productSessionId: text(entry.productSessionId) ?? "",
     opencodeSessionId: text(entry.opencodeSessionId),
@@ -242,6 +254,9 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     error: text(entry.error),
     billing: parseAgentBillingInfo(entry.billing),
     ...(host ? { host } : {}),
+    ...(runtimeStatus ? { runtimeStatus } : {}),
+    ...(contextBridged ? { contextBridged } : {}),
+    ...(restoreNotes && restoreNotes.length > 0 ? { restoreNotes } : {}),
   };
 }
 

@@ -576,6 +576,22 @@
 .oc-chat-notice span { flex: 1; min-width: 0; word-break: break-word; }
 .oc-chat-notice button { color: inherit; cursor: pointer; font-size: 1rem; line-height: 1; }
 
+.oc-chat-context-bridged {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 900px;
+  margin: 0 auto 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--muted, #f4f4f5) 60%, transparent);
+  padding: 0.35rem 0.6rem;
+  color: var(--muted-foreground, #71717a);
+  font-size: 0.75rem;
+}
+.oc-chat-context-bridged span { flex: 1; min-width: 0; word-break: break-word; }
+.oc-chat-context-bridged button { color: inherit; cursor: pointer; font-size: 0.95rem; line-height: 1; }
+
 /* ---------------------------------------------------------------------------
    Slash skill menu — front-end only. The token `/slug key="value"` is written
    back into the composer; OpenCode decides how to execute it once the skills

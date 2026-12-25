@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import type { AgentSessionRecord } from "@/lib/storage/agent-history";
 import type { AppDeps, RuntimeTarget } from "../deps";
+import type { RuntimeRestoreStore } from "../history/l1-context";
 import { forcedDenyRules, withForcedRules } from "../gateway/policy";
 import {
   ask,
@@ -43,6 +44,7 @@ export interface SessionLauncherDeps {
     record: Pick<AgentSessionRecord, "session" | "messages" | "opencode">;
     log: FastifyBaseLogger | SessionLauncherLogger;
   }) => Promise<boolean>;
+  restoreNotes?: RuntimeRestoreStore;
 }
 
 /**
@@ -135,6 +137,15 @@ export function createSessionLauncher(deps: SessionLauncherDeps): SessionLaunche
           const updated = await deps.runtimeSessions.updateSessionIds(binding.id, (ids) =>
             ids.includes(sessionId) ? ids : [...ids, sessionId],
           );
+          if (contextBridged && deps.restoreNotes) {
+            deps.restoreNotes.set(binding.productSessionId, {
+              opencodeSessionId: sessionId,
+              runtimeStatus: "rebuilt",
+              contextBridged: true,
+              restoreNotes: ["l1_history_bridged"],
+              recordedAt: Date.now(),
+            });
+          }
           return { session: updated, createdNew: true, contextBridged };
         })().finally(() => starting.delete(binding.id));
         starting.set(binding.id, pending);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { AgentRuntimeApi, AgentRuntimeInfo } from "@/api/opencode-runtime";
 import { LOCALE_COOKIE } from "@/i18n";
 import { LocaleProvider } from "@/i18n/locale-provider";
@@ -173,5 +173,54 @@ describe("OpencodeChat COS history preservation", () => {
       expect(screen.getByText("排队后的新问题")).toBeTruthy();
       expect(screen.getByText("新沙箱的回复")).toBeTruthy();
     });
+  });
+
+  it("shows a subtle dismissible context-bridged notice when rebuilt from L1 history", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/opencode/api/event")) {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      if (url.includes("/api/opencode/api/session/oc_bridged/message")) {
+        return jsonResponse({ data: [] });
+      }
+      if (url.includes("/api/workspaces/ws-1/agent-sessions/prod-3")) {
+        return jsonResponse({
+          id: "prod-3",
+          name: "Bridged",
+          createdAt: "2026-12-24T09:00:00.000Z",
+          messages: [{ id: "m1", role: "user", text: "Hello" }],
+        });
+      }
+      if (url.includes("/api/billing/session-usage")) return jsonResponse({ turns: [] });
+      if (url.includes("/api/skills")) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <LocaleProvider>
+        <OpencodeChat
+          serverUrl="/api/opencode"
+          sessionId="oc_bridged"
+          productSessionId="prod-3"
+          workspaceId="ws-1"
+          locale="zh"
+          contextBridged={true}
+          onGatewaySignal={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("context-bridged-notice")).toBeTruthy();
+    });
+    expect(screen.getByTestId("context-bridged-notice").textContent).toContain("已从云端历史恢复对话上下文");
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByTestId("context-bridged-notice")).toBeNull();
   });
 });

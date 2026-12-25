@@ -43,6 +43,7 @@ export interface FakeOpenCode {
   url: string;
   readonly requests: FakeRequest[];
   readonly sessions: FakeSession[];
+  readonly instructions: Map<string, Record<string, string>>;
   /** Optional request hook for simulating errors/auth failures/dropped connections; cleared by reset(). */
   intercept?: (request: FakeRequest, response: http.ServerResponse) => boolean;
   /** Puts the sessions and the stock of new ids back to a given state. */
@@ -72,6 +73,7 @@ const FILE = Buffer.from(Array.from({ length: 1024 }, (_, index) => index % 251)
 export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<FakeOpenCode> {
   const requests: FakeRequest[] = [];
   const sessions: FakeSession[] = options.sessions ? options.sessions.map((s) => ({ ...s })) : [];
+  const instructions = new Map<string, Record<string, string>>();
   const pendingIds = [...(options.nextIds ?? [])];
   const streams = new Set<http.ServerResponse>();
   const expectedAuth = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
@@ -278,6 +280,32 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       json(response, 404, { _tag: "Session.NotFoundError" });
       return;
     }
+    const expInstructions = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries(?:\/([^/]+))?$/.exec(path);
+    if (expInstructions) {
+      const targetSession = sessions.find((item) => item.id === expInstructions[1]);
+      if (!targetSession) {
+        json(response, 404, { _tag: "Session.NotFoundError" });
+        return;
+      }
+      const entryKey = expInstructions[2];
+      if (method === "PUT" && entryKey) {
+        const body = bodyOf(request);
+        const value = typeof body.value === "string" ? body.value : "";
+        const map = instructions.get(targetSession.id) ?? {};
+        map[decodeURIComponent(entryKey)] = value;
+        instructions.set(targetSession.id, map);
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      if (method === "GET" && !entryKey) {
+        const map = instructions.get(targetSession.id) ?? {};
+        json(response, 200, {
+          data: Object.entries(map).map(([key, value]) => ({ key, value })),
+        });
+        return;
+      }
+    }
     if (method === "POST" && path === "/api/experimental/session/import") {
       const info = bodyOf(request).info as { id: string } | undefined;
       if (!info?.id) {
@@ -298,6 +326,7 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     url: `http://127.0.0.1:${port}`,
     requests,
     sessions,
+    instructions,
     get intercept() {
       return activeIntercept;
     },
@@ -306,6 +335,7 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     },
     reset(state) {
       activeIntercept = undefined;
+      instructions.clear();
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
     },

@@ -163,6 +163,8 @@ interface OpencodeChatProps {
   onInitialPromptConsumed?: () => void;
   /** Unsent prompt restored back into the composer when cold-boot dispatch fails. */
   restoredDraft?: { id: number; text: string; message?: string } | null;
+  /** True when L1 cloud history was injected into a newly rebuilt OpenCode session. */
+  contextBridged?: boolean;
 }
 
 /** What the user reads when the Gateway refuses a prompt. */
@@ -1349,9 +1351,10 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   }];
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged }: OpencodeChatProps) {
   const hosts = useHostOverview();
   const hostRunning = hosts.stateOf(productSessionId) === "running";
+  const [contextNoticeDismissed, setContextNoticeDismissed] = useState(false);
   const t = useTranslations("agentRuntime");
   const activeLocale = useLocale();
   const chatLocale = activeLocale === "zh" || activeLocale === "en" ? activeLocale : locale;
@@ -2271,6 +2274,23 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               onClick={() => void send({ confirmedSteer: true })}
             >
               {zh ? "修正" : "Steer"}
+            </button>
+          </div>
+        )}
+        {contextBridged && !contextNoticeDismissed && (
+          <div className="oc-chat-context-bridged" role="status" data-testid="context-bridged-notice">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {zh
+                ? "已从云端历史恢复对话上下文（原沙箱内未保存的临时文件不会保留）"
+                : "Conversation context restored from cloud history (unsaved sandbox temp files were not kept)"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setContextNoticeDismissed(true)}
+              aria-label={zh ? "关闭" : "Dismiss"}
+            >
+              ×
             </button>
           </div>
         )}

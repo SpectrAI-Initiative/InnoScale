@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AuthContext } from "@/types/auth";
 import { GATEWAY } from "../contract";
 import type { AppDeps, SandboxPlacement } from "../deps";
+import { createRuntimeRestoreStore, type RuntimeRestoreStore } from "../history/l1-context";
 import type { RuntimeSession } from "../runtime-sessions";
 import type { HostState } from "../broker/host-state";
 import { mayAccessBinding } from "./access";
@@ -29,6 +30,8 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   describeHost?: AppDeps["describeHost"];
   /** Shared launcher so interactive continue & queue dispatch serialize OpenCode session creation. */
   sessionLauncher?: SessionLauncher;
+  /** Shared L1->L2 restore metadata store across interactive and queue-dispatched boots. */
+  restoreNotes?: RuntimeRestoreStore;
 }
 
 /** The session's host as the user sees it. Absent without a broker. */
@@ -57,11 +60,21 @@ export interface RuntimeInfoView {
    * means "history is readable; sending a message wakes it".
    */
   host?: RuntimeHostView;
+  runtimeStatus?: "restored" | "rebuilt";
+  contextBridged?: boolean;
+  restoreNotes?: string[];
 }
 
 export function presentRuntimeInfo(
   session: RuntimeSession | null,
-  input: { productSessionId: string; runtimePin: string; host?: RuntimeHostView },
+  input: {
+    productSessionId: string;
+    runtimePin: string;
+    host?: RuntimeHostView;
+    runtimeStatus?: "restored" | "rebuilt";
+    contextBridged?: boolean;
+    restoreNotes?: string[];
+  },
 ): RuntimeInfoView {
   return {
     productSessionId: input.productSessionId,
@@ -73,6 +86,9 @@ export function presentRuntimeInfo(
     error: null,
     billing: null,
     ...(input.host ? { host: input.host } : {}),
+    ...(input.runtimeStatus ? { runtimeStatus: input.runtimeStatus } : {}),
+    ...(input.contextBridged ? { contextBridged: true } : {}),
+    ...(input.restoreNotes?.length ? { restoreNotes: input.restoreNotes } : {}),
   };
 }
 
@@ -119,13 +135,27 @@ const intentBody = z.object({ intent: z.enum(["open", "continue"]) });
  *   the user's explicit request, never a side effect of opening a session.
  */
 export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = async (app, options) => {
+  const restoreNotes = options.restoreNotes ?? createRuntimeRestoreStore();
   const launcher =
     options.sessionLauncher ??
     createSessionLauncher({
       runtime: options.runtime,
       runtimeFor: options.runtimeFor,
       runtimeSessions: options.runtimeSessions,
+      restoreNotes,
     });
+
+  function restoreFieldsFor(productSessionId: string, session: RuntimeSession | null) {
+    const opencodeId = session?.opencodeSessionIds[0];
+    if (!opencodeId) return {};
+    const note = restoreNotes.get(productSessionId, opencodeId);
+    if (!note) return {};
+    return {
+      runtimeStatus: note.runtimeStatus,
+      ...(note.contextBridged ? { contextBridged: true } : {}),
+      ...(note.restoreNotes.length > 0 ? { restoreNotes: note.restoreNotes } : {}),
+    };
+  }
 
   async function start(binding: RuntimeSession, log: FastifyRequest["log"]) {
     return launcher.ensureOpenCodeSession(binding, log);
@@ -167,7 +197,12 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
           return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId) });
         }
       }
-      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId) });
+      return presentRuntimeInfo(session, {
+        ...input,
+        runtimePin: options.runtime.pin,
+        host: await hostOf(input.productSessionId),
+        ...restoreFieldsFor(input.productSessionId, session),
+      });
     }
 
     // The frontend polls GET every few seconds (DB state check), while open
@@ -233,10 +268,25 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     }
 
     try {
-      const { session } = await start(bindingSession, request.log);
-      return reply
-        .code(200)
-        .send(presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin, host: await hostOf(productSessionId) }));
+      const { session, createdNew, contextBridged } = await start(bindingSession, request.log);
+      const opencodeId = session.opencodeSessionIds[0];
+      if (createdNew && contextBridged && opencodeId && !restoreNotes.get(productSessionId, opencodeId)) {
+        restoreNotes.set(productSessionId, {
+          opencodeSessionId: opencodeId,
+          runtimeStatus: "rebuilt",
+          contextBridged: true,
+          restoreNotes: ["l1_history_bridged"],
+          recordedAt: Date.now(),
+        });
+      }
+      return reply.code(200).send(
+        presentRuntimeInfo(session, {
+          ...input,
+          runtimePin: options.runtime.pin,
+          host: await hostOf(productSessionId),
+          ...restoreFieldsFor(productSessionId, session),
+        }),
+      );
     } catch (error) {
       request.log.error({ err: error, ...input }, "runtime session could not be started");
       return send(reply, RUNTIME_UNAVAILABLE);

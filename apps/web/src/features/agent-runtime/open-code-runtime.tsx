@@ -258,6 +258,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, onSelectSession, onOpe
             initialPrompt={runtime.pendingPrompt}
             onInitialPromptConsumed={runtime.consumePendingPrompt}
             restoredDraft={runtime.restoredDraft}
+            contextBridged={runtime.info?.contextBridged === true}
           />
         ) : runtime.app && runtime.info?.opencodeSessionId ? (
           <OpenCodeSlot
