@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { mayAccessBinding } from "../binding/access";
+import { waitForWebSearch } from "../binding/search-ready";
 import { promptAttachments, withAttachmentNote } from "./attachments";
 import { SandboxError, SandboxPausedError, SandboxStoppedError } from "../broker/errors";
 import { GATEWAY } from "../contract";
@@ -341,6 +342,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // finished the turn. The userId comes from the authenticated caller, never
     // from the browser-supplied body; opencode itself holds no user identity.
     const billableSessionId = isPrompt && "sessionId" in decision ? decision.sessionId : null;
+    if (isPrompt) await waitForWebSearch(runtime, binding.directory, request.log);
     // A command (`/compact`, a template) runs a model turn as well. It is not
     // billed here, but its sandbox is busy until the turn is over.
     const isTurn = isPrompt || (method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/command"));

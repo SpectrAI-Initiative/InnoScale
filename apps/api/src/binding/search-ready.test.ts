@@ -5,8 +5,9 @@ import { waitForWebSearch } from "./search-ready";
 it("waits for web in the bound directory and reports an unavailable server", async () => {
   const seen: string[] = [];
   const server = createServer((req, res) => {
-    seen.push(new URL(req.url!, "http://local").searchParams.get("location[directory]")!);
-    const status = seen.length === 2 ? "connected" : "failed";
+    const url = new URL(req.url!, "http://local");
+    seen.push(url.pathname + ":" + url.searchParams.get("location[directory]"));
+    const status = seen.length === 3 ? "pending" : seen.length === 4 ? "connected" : "failed";
     res.end(JSON.stringify({ data: seen.length === 1 ? [] : [{ name: "web", status: { status } }] }));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -20,7 +21,7 @@ it("waits for web in the bound directory and reports an unavailable server", asy
     const log = { warn: vi.fn(), error: vi.fn() };
     await waitForWebSearch({ ...runtime, expectWebSearch: false }, "/skip", log);
     await waitForWebSearch(runtime, "/workspace", log);
-    expect(seen).toEqual(["/workspace", "/workspace"]);
+    expect(seen).toEqual(["/api/mcp:/workspace", "/api/config:/workspace", "/api/mcp:/workspace", "/api/mcp:/workspace"]);
     expect(log.warn).not.toHaveBeenCalled();
     await waitForWebSearch(runtime, "/workspace", log);
     expect(log.warn).toHaveBeenCalledWith({ sandboxId: "sandbox", reason: "failed" }, expect.any(String));

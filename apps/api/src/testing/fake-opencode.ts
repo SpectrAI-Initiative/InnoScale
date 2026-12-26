@@ -144,6 +144,10 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       json(response, 200, { data: { id: "fake-opencode", version: "2.4.3" } });
       return;
     }
+    if (method === "GET" && path === "/api/mcp") {
+      json(response, 200, { data: [{ name: "web", status: { status: "connected" } }] });
+      return;
+    }
     if (method === "GET" && path === "/api/config") {
       json(response, 200, { data: { apiKey: "provider-key-in-clear-text" } });
       return;

@@ -241,6 +241,13 @@ describe("gateway", () => {
       expect(fake.requests).toHaveLength(0);
     });
 
+    it("checks web MCP before dispatching a prompt on an already bound session", async () => {
+      memory.deps.runtimeFor = async () => ({ ...memory.deps.runtime, expectWebSearch: true });
+      await via("POST", "/api/session/ses_live/prompt", { body: JSON.stringify({ text: "hi" }) });
+      expect(fake.requests.map(r => r.path).filter(p => p === "/api/mcp" || p.endsWith("/prompt")))
+        .toEqual(["/api/mcp", "/api/session/ses_live/prompt"]);
+    });
+
     it("marks the host running for a prompt turn and idle again once the turn settles", async () => {
       const events: string[] = [];
       memory.deps.onTurnStart = async ({ productSessionId }) => {

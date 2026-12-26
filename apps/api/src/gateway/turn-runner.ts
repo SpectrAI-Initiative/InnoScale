@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { FastifyBaseLogger } from "fastify";
 import { tokensToCredits } from "@/lib/billing/credits";
+import { waitForWebSearch } from "../binding/search-ready";
 import { settleCompletedUsage } from "@/lib/billing/ledger";
 import { SandboxError, SandboxPausedError, SandboxStoppedError } from "../broker/errors";
 import type { AppDeps, RuntimeTarget } from "../deps";
@@ -534,6 +535,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     const runtime = await runtimeOf(binding);
     const headers = ownHeaders(runtime, binding.directory);
     const promptHeaders: Headers = { ...headers, "content-type": "application/json" };
+    await waitForWebSearch(runtime, binding.directory, log);
     const beforeUsageResult = await usageBeforePrompt(opencodeSessionId, binding, headers, runtime);
     const beforeUsage = beforeUsageResult.kind === "ok" ? beforeUsageResult.usage : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
