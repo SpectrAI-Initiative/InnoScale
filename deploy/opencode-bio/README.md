@@ -268,9 +268,9 @@ bash deploy/opencode-bio/scripts/push.sh \
 2. **更新控制面配置**
    - `SANDBOX_AGS_TOOL_NAME`：指向新建的 AGS 工具模板名（灰度验证通过后再切流量）。
    - `SANDBOX_RUNTIME_IMAGE`：同步更新为对应镜像 tag 或 `@sha256:...`（用于控制面解析 pin 与端口）。
-   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用 `bio21`/`bio26` 的 182 个干净科研 skills（不传时镜像内默认为评测态 `bioeval`）。
+   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用 `bio21`/`bio27` 的 182 个干净科研 skills（不传时镜像内默认为评测态 `bioeval`）。
 3. **核对必需环境变量与密钥隔离**
    - 模型中继：`SANDBOX_RELAY_BASE_URL` / `INNOSCALE_RELAY_BASE_URL`（须含 `/v1`）、短效 `INNOSCALE_RELAY_API_KEY`、`INNOSCALE_RELAY_MODEL`（默认输出上限已为 `32768`）。
-   - 联网搜索（`bio21` / `bio26` 标准路径）：注入控制面内网搜索代理 `INNOSCALE_SEARCH_URL`，`tencent_search_mcp.py` 复用 **`INNOSCALE_RELAY_API_KEY`** 通过 Header 鉴权（控制面沙箱白名单已拒绝单独注入 `INNOSCALE_SEARCH_API_KEY`，且严禁将永久 `TENCENTCLOUD_SECRET_*` 直接透传进沙箱）。
+   - 联网搜索（`bio21` / `bio27` 标准路径）：注入控制面内网搜索代理 `INNOSCALE_SEARCH_URL`，`tencent_search_mcp.py` 复用 **`INNOSCALE_RELAY_API_KEY`** 通过 Header 鉴权（控制面沙箱白名单已拒绝单独注入 `INNOSCALE_SEARCH_API_KEY`，且严禁将永久 `TENCENTCLOUD_SECRET_*` 直接透传进沙箱）。
    - 代理与直连：`HTTP_PROXY` / `HTTPS_PROXY` 指向预发机 Squid，`NO_PROXY` 必须包含 `127.0.0.1,localhost,::1,<控制面内网IP>`。
    - 全部控制面与沙箱变量清单、STS 过渡方案及 Squid 放行域名请查阅 [PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)。
