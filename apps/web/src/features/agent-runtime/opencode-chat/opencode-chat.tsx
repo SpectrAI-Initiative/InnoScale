@@ -1040,14 +1040,14 @@ function AnswerActionBar({
   zh,
   t,
   onPrompt,
-  enabled,
+  showFollowups,
 }: {
   text: string;
   usage?: ReplyUsage;
   zh: boolean;
   t: (key: string) => string;
   onPrompt: (value: string) => void;
-  enabled: boolean;
+  showFollowups: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
@@ -1148,7 +1148,7 @@ function AnswerActionBar({
           </span>
         )}
       </div>
-      {enabled && (
+      {showFollowups && (
         <div className="oc-chat-followups">
           {followups.map((label) => (
             <button type="button" key={label} className="oc-chat-followup" onClick={() => onPrompt(label)}>
@@ -1409,7 +1409,7 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
             zh={zh}
             t={t}
             onPrompt={onPrompt}
-            enabled
+            showFollowups={!isInterrupted}
           />
         )}
       </div>

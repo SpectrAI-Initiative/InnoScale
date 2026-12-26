@@ -502,6 +502,8 @@ describe("OpencodeChat COS history preservation", () => {
     fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "下一条" } });
     rerender(view("none"));
     await screen.findByText("停止前的部分正文");
+    expect(screen.getByRole("button", { name: "继续生成" })).toBeTruthy();
+    expect(document.querySelector(".oc-chat-followups")).toBeNull();
     expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
     expect((screen.getByTestId("cold-composer-input") as HTMLTextAreaElement).value).toBe("下一条");
     expect(detail).toHaveBeenCalledTimes(2);
@@ -538,6 +540,7 @@ describe("OpencodeChat COS history preservation", () => {
     await act(async () => { await stop!(); });
     expect(screen.queryByTestId("oc-chat-interrupted-mark")).toBeNull();
     expect(screen.queryByText("已停止生成")).toBeNull();
+    expect(screen.getByRole("button", { name: "整理成表格" })).toBeTruthy();
   });
 
   it("persists interrupted terminal state instead of labeling aborted replies as 结论 (P0-2 / BUG-05)", async () => {
@@ -591,6 +594,8 @@ describe("OpencodeChat COS history preservation", () => {
       expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
     });
     expect(screen.getByTestId("oc-chat-interrupted-mark").textContent).toContain("已停止生成");
+    expect(document.querySelector(".oc-chat-followups")).toBeNull();
+    expect(screen.getByRole("button", { name: "继续生成" })).toBeTruthy();
     expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
     expect(document.querySelector(".oc-chat-error")).toBeNull();
     expect(document.querySelector(".oc-chat-usage")).toBeNull();
