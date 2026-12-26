@@ -1,3 +1,4 @@
+import { applyConversationScope } from "./conversation-scope";
 import { once } from "node:events";
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
@@ -143,6 +144,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
             error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
           });
         }
+        if (json && applyConversationScope(json)) body = JSON.stringify(json);
         request.log.info(searchCapabilities(json?.tools), "relay search capabilities");
         if (typeof json?.model === "string" && Object.hasOwn(modelMap, json.model)) {
           json.model = modelMap[json.model];

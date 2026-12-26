@@ -49,7 +49,9 @@ function presentQueueItem(
   return {
     productSessionId: item.sessionId,
     workspaceId: item.workspaceId,
-    status: item.status === "dispatching" ? "dispatching" : "queued",
+    queueId: item.id,
+    status: item.status === "queued" ? "queued" : "dispatching",
+    cancellable: item.status !== "submitting",
     reason: item.reason,
     prompt: item.prompt,
     userPosition: userIndex + 1,
@@ -391,7 +393,11 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
         const auth = await requireUser(options, request, reply);
         if (!auth) return;
         try {
-          const cancelled = await queueStore.cancel(auth.user.id, request.params.sessionId);
+          const { queueId } = request.query as { queueId?: unknown };
+          if (queueId !== undefined && (typeof queueId !== "string" || !queueId)) {
+            return reply.code(400).send({ error: "Invalid queue id", code: "invalid_queue_id" });
+          }
+          const cancelled = await queueStore.cancel(auth.user.id, request.params.sessionId, undefined, queueId);
           if (!cancelled) {
             return reply.code(404).send({ error: "Queued session not found", code: "queue_not_found" });
           }

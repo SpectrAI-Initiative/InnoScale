@@ -86,6 +86,7 @@ export interface SettleTurnArgs {
 }
 
 export interface DispatchInternalPromptArgs {
+  beforeSubmit?: () => Promise<boolean>;
   binding: RuntimeSession;
   opencodeSessionId: string;
   prompt: string;
@@ -531,6 +532,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     prompt,
     userId,
     log,
+    beforeSubmit,
   }: DispatchInternalPromptArgs): Promise<void> {
     const runtime = await runtimeOf(binding);
     const headers = ownHeaders(runtime, binding.directory);
@@ -548,6 +550,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     );
     const body = Buffer.from(JSON.stringify({ text: prompt }));
 
+    if (beforeSubmit && !await beforeSubmit()) return;
     // Flip host to busy BEFORE dispatching `/prompt` so UI/queue cannot preempt it.
     await startTurn(binding.productSessionId, log);
 

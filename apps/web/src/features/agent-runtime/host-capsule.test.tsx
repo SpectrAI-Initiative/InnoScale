@@ -23,6 +23,18 @@ const OVERVIEW: HostOverview = {
 };
 
 describe("HostCapsule", () => {
+  it("does not let a sleeping record hide the current host in the rail", async () => {
+    const fetchOverview = async () => ({
+      ...OVERVIEW, hosts: [...OVERVIEW.hosts, { ...OVERVIEW.hosts[2], productSessionId: "ses-idle" }],
+    });
+    const view = renderHook(() => useHostOverview(), {
+      wrapper: ({ children }) => (
+        <HostOverviewProvider fetchOverview={fetchOverview} poll={false}>{children}</HostOverviewProvider>
+      ),
+    });
+    await waitFor(() => expect(view.result.current.stateOf("ses-idle")).toBe("idle"));
+  });
+
   it("shows remote quota holders without local actions", async () => {
     const remoteHosts = [{ ...OVERVIEW.hosts[0], environment: "prod", name: "Remote task" }];
     render(
@@ -460,6 +472,16 @@ describe("HostCapsule", () => {
       MockEventSource.instances[0].emit("overview", { limit: 2, activeCount: 0, hosts: [], version: 2 });
     });
     expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("2/2");
+
+    // A restarted control plane starts its counter over. Accept its first
+    // snapshot instead of pinning the old host list until page reload.
+    await act(async () => {
+      MockEventSource.instances[0].onopen?.();
+      MockEventSource.instances[0].emit("overview", {
+        ...OVERVIEW, hosts: OVERVIEW.hosts.filter(h => h.productSessionId === "ses-run"), activeCount: 1, version: 1,
+      });
+    });
+    expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("1/2");
 
     // Newer SSE frame moves ses-run to transitional `releasing` (holdsSlot: false).
     alive = false;

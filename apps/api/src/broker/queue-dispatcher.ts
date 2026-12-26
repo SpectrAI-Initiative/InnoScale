@@ -209,7 +209,7 @@ export class SandboxQueueDispatcher {
       const usable = await this.deps.broker.hasUsableSandbox(stale.sessionId).catch(() => false);
       if (usable) {
         await this.deps.queueStore.markDone(stale.id, nowIso);
-      } else if (stale.attempts < this.maxAttempts) {
+      } else if (stale.status !== "submitting" && stale.attempts < this.maxAttempts) {
         await this.deps.queueStore.requeue(stale.id, nowIso);
       } else {
         await this.deps.queueStore.markFailed(
@@ -268,7 +268,7 @@ export class SandboxQueueDispatcher {
 
     let virtualPlatformActive = activeSandboxes.length;
     for (const item of activeQueue) {
-      if (item.status !== "dispatching") continue;
+      if (item.status === "queued") continue;
       dispatchingUsers.add(item.userId);
       if (!liveSessionSet.has(item.sessionId)) {
         // Reserve virtual capacity for a dispatching item that hasn't created its sandbox row yet.
@@ -341,11 +341,11 @@ export class SandboxQueueDispatcher {
   private async executeItem(item: SandboxQueueRecord): Promise<void> {
     const nowIso = () => this.now().toISOString();
     try {
-      // Check if cancelled concurrently before starting.
-      const current = await this.deps.queueStore.findActiveBySession(item.sessionId);
-      if (!current || current.id !== item.id || current.status !== "dispatching") {
-        return;
-      }
+      const stillClaimed = async () => {
+        const current = await this.deps.queueStore.findActiveBySession(item.sessionId);
+        return current?.id === item.id && current.status === "dispatching" && current.attempts === item.attempts;
+      };
+      if (!await stillClaimed()) return;
 
       // 1. Re-check Billing eligibility (402).
       if (this.deps.checkEligibility) {
@@ -374,13 +374,14 @@ export class SandboxQueueDispatcher {
         productSessionId: item.sessionId,
       });
       if (!exists) {
-        await this.deps.queueStore.cancelBySession(item.sessionId, nowIso());
+        await this.deps.queueStore.cancel(item.userId, item.sessionId, nowIso(), item.id);
         this.deps.onQueueChange?.(item.userId, "queue_session_missing");
         this.kick();
         return;
       }
 
       // 3. Acquire or resume sandbox (fromQueue bypasses anti-line-jumping check).
+      if (!await stillClaimed()) return;
       let ensured;
       try {
         ensured = await this.deps.broker.ensure({
@@ -404,7 +405,7 @@ export class SandboxQueueDispatcher {
         }
         if (error instanceof SandboxNotFoundError) {
           // Cancelled / session closed mid-create.
-          await this.deps.queueStore.cancelBySession(item.sessionId, nowIso());
+          await this.deps.queueStore.cancel(item.userId, item.sessionId, nowIso(), item.id);
           this.deps.onQueueChange?.(item.userId, "queue_cancelled");
           this.kick();
           return;
@@ -412,6 +413,7 @@ export class SandboxQueueDispatcher {
         throw error;
       }
 
+      if (!await stillClaimed()) return;
       const placement: SandboxPlacement = {
         sandboxId: ensured.sandboxId,
         runtimePin: ensured.runtimePin ?? this.deps.runtimePin,
@@ -452,13 +454,19 @@ export class SandboxQueueDispatcher {
       // 4. Dispatch initial prompt via shared Gateway turn runner (marks host busy BEFORE prompt & settles billing).
       const promptText = item.prompt?.trim();
       if (promptText && opencodeSessionId) {
+        let submitted = false;
         await this.deps.turnRunner.dispatchInternalPrompt({
+          beforeSubmit: async () => {
+            submitted = await this.deps.queueStore.beginSubmission(item.id, item.attempts, nowIso());
+            return submitted;
+          },
           binding,
           opencodeSessionId,
           prompt: promptText,
           userId: item.userId,
           log: this.log,
         });
+        if (!submitted) return;
         await this.autoTitleBestEffort(item, promptText);
       }
 

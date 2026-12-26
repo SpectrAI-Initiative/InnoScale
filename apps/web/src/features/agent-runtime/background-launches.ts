@@ -1,5 +1,5 @@
 import { AgentRuntimeError, classifyRuntimeError, type AgentRuntimeApi, type AgentRuntimeInfo } from "@/api/opencode-runtime";
-import { cancelSandboxQueue, enqueueSandboxQueue, queueReasonFor, slotAvailableFor, updateSandboxQueuePrompt, type HostOverview, type QueueReason } from "@/api/sandbox-hosts";
+import { enqueueSandboxQueue, queueReasonFor, slotAvailableFor, updateSandboxQueuePrompt, type HostOverview, type QueueReason } from "@/api/sandbox-hosts";
 
 /**
  * Cold-start & send-on-ready coordinator keyed by product session, outside
@@ -89,7 +89,20 @@ function setHandingOff(productSessionId: string): void {
   }
 }
 const storeListeners = new Set<StoreListener>();
-const pendingServerEnqueues = new Set<string>();
+const pendingServerEnqueues = new Map<string, ReturnType<typeof enqueueSandboxQueue>>();
+
+export function pendingServerEnqueue(sessionId: string) {
+  return pendingServerEnqueues.get(sessionId);
+}
+
+export const QUEUE_CANCELLED = "queue_cancelled";
+
+export function restoreCancelledPrompt(workspaceId: string, sessionId: string, prompt: string) {
+  const key = launchKey(workspaceId, sessionId);
+  const draft = { prompt, status: null, message: QUEUE_CANCELLED };
+  failedPrompts.set(key, { ...draft, time: Date.now() });
+  notifySession(key, { type: "prompt_failed", ...draft });
+}
 const sessionListeners = new Map<string, Set<SessionListener>>();
 let storeEpoch = 0;
 let nextQueueSeq = 0;
@@ -99,6 +112,11 @@ let nextQueueSeq = 0;
  * `OpencodeChat` can render it immediately on mount instead of flashing an
  * empty-hero / loading card while `/message` & `/prompt` settle.
  */
+export function acknowledgeBootedPrompt(opencodeSessionId: string, through: number) {
+  const seed = bootedPrompts.get(opencodeSessionId);
+  if (seed && seed.time <= through) bootedPrompts.delete(opencodeSessionId);
+}
+
 export function getBootedPrompt(opencodeSessionId: string): { text: string; time: number } | null {
   const entry = bootedPrompts.get(opencodeSessionId);
   if (!entry) return null;
@@ -763,28 +781,18 @@ export function startBackgroundLaunch({
           if (serverQueueEnabled) {
             const reason = quotaReasonFromError(error) ?? queueReasonFor(getOverview?.() ?? null, sessionId);
             const sentPrompt = entry.prompt?.trim() ?? "";
-            pendingServerEnqueues.add(sessionId);
-            void enqueueSandboxQueue({
+            const enqueue = enqueueSandboxQueue({
               workspaceId,
               productSessionId: sessionId,
               prompt: entry.prompt,
               reason,
-            }).then(
+            });
+            pendingServerEnqueues.set(sessionId, enqueue);
+            void enqueue.then(
               (item) => {
                 if (!item) {
                   pendingServerEnqueues.delete(sessionId);
                   void entry.onHostChanged?.();
-                  return;
-                }
-                if (entry.waitPaused) {
-                  pendingServerEnqueues.delete(sessionId);
-                  if (launches.get(key) === entry) {
-                    launches.delete(key);
-                    notifyStore();
-                  }
-                  void cancelSandboxQueue(sessionId)
-                    .catch(() => undefined)
-                    .finally(() => void entry.onHostChanged?.());
                   return;
                 }
                 if (launches.get(key) !== entry) {
@@ -795,16 +803,6 @@ export function startBackgroundLaunch({
                   let synced = sentPrompt;
                   let refreshedOnce = false;
                   while (true) {
-                    if (entry.waitPaused) {
-                      pendingServerEnqueues.delete(sessionId);
-                      if (launches.get(key) === entry) {
-                        launches.delete(key);
-                        notifyStore();
-                      }
-                      await cancelSandboxQueue(sessionId).catch(() => undefined);
-                      await Promise.resolve(entry.onHostChanged?.());
-                      return;
-                    }
                     if (launches.get(key) !== entry) {
                       pendingServerEnqueues.delete(sessionId);
                       return;

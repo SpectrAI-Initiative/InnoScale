@@ -76,6 +76,8 @@ export function presentHost(record: SandboxRecord, name?: string): HostView {
 }
 
 export interface QueuedHostView {
+  queueId?: string;
+  cancellable?: boolean;
   productSessionId: string;
   workspaceId: string;
   status: "queued" | "dispatching";

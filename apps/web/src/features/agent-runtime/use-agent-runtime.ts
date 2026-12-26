@@ -25,6 +25,8 @@ import {
   getBackgroundLaunchEpoch,
   getQueuePosition,
   hasPendingServerEnqueue,
+  pendingServerEnqueue,
+  restoreCancelledPrompt,
   registerQueuedBackgroundLaunch,
   setBackgroundLaunchWaitPaused,
   startBackgroundLaunch,
@@ -590,7 +592,6 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       prevQueueRef.current.hadItem = false;
       if (hostsHostOfRef.current(sessionId) !== null) {
         setPendingPrompt(null);
-        setColdDraft(null);
         void check();
       } else if (stateRef.current.status === "quota_exceeded") {
         dispatch({ type: "clear_quota" });
@@ -614,32 +615,36 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     setWaitPaused(false);
     setBackgroundLaunchWaitPaused(workspaceId, sessionId, false);
   }, [workspaceId, sessionId]);
-  const cancelWaitForSlot = useCallback(() => {
+  const cancelling = useRef(false);
+  const cancelWaitForSlot = useCallback(async () => {
     const serverQueuedItem = queuedItemRef.current;
     if (serverQueuedItem || serverQueueModeRef.current) {
-      const localEntry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
-      const restoredPrompt =
-        serverQueuedItem?.prompt ?? pendingPromptRef.current ?? localEntry?.prompt ?? null;
-      const deferToPendingEnqueue = hasPendingServerEnqueue(sessionId);
-      setWaitPaused(true);
-      setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);
-      clearBackgroundLaunch(workspaceId, sessionId);
+      if (cancelling.current) return;
+      cancelling.current = true;
+      const enqueue = pendingServerEnqueue(sessionId);
+      const localPrompt = getBackgroundLaunch(workspaceId, sessionId, runtimeApi)?.prompt;
+      // Detach the 429 handoff. This handler is the sole DELETE writer, even
+      // when the user changes conversations before POST acknowledges the row.
+      if (enqueue) clearBackgroundLaunch(workspaceId, sessionId);
       setPendingPrompt(null);
-      if (restoredPrompt) setColdDraft(restoredPrompt);
-      dispatch({ type: "clear_quota" });
-      if (serverQueuedItem && !deferToPendingEnqueue) {
-        void cancelSandboxQueue(sessionId).then(
-          async (res) => {
-            if (res.prompt) setColdDraft(res.prompt);
-            await hostsRefreshRef.current();
-            void check();
-          },
-          () => {
-            void hostsRefreshRef.current();
-          },
-        );
+      try {
+        const item = serverQueuedItem ?? (await enqueue);
+        if (!item) throw new Error("Queue entry unavailable");
+        const result = await cancelSandboxQueue(sessionId, item.queueId);
+        if (!result.cancelled) throw new Error("Queue cancellation unconfirmed");
+        const returned = result.prompt ?? item.prompt;
+        // Preserve additions made locally while the enqueue was in flight.
+        const draft = localPrompt && (!returned || localPrompt.startsWith(returned + "\n"))
+          ? localPrompt : returned;
+        if (draft) restoreCancelledPrompt(workspaceId, sessionId, draft);
+        setWaitPaused(true);
+        dispatch({ type: "clear_quota" });
+        return true;
+      } finally {
+        cancelling.current = false;
+        void hostsRefreshRef.current();
+        void check();
       }
-      return;
     }
     setWaitPaused(true);
     setBackgroundLaunchWaitPaused(workspaceId, sessionId, true);

@@ -140,6 +140,39 @@ describe("SandboxQueueDispatcher", () => {
     };
   }
 
+  it("cancels C during allocation after A releases a slot without dispatching or charging", async () => {
+    const h = setupHarness();
+    const input = { userId: "alice", workspaceId: "ws-a", workspacePath: "/w/a" };
+    for (const sessionId of ["a1", "a2"]) {
+      await h.broker.ensure({ ...input, sessionId });
+      await h.broker.markBusy(sessionId);
+    }
+    const { record } = await h.queueStore.enqueue({ ...input, ownerUserId: "alice", sessionId: "a3",
+      directory: "/w/a", prompt: "只回复 C26", reason: "user_quota" });
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.findActiveBySession("a3")).toMatchObject({ status: "queued" });
+    const boot = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const ensure = h.broker.ensure.bind(h.broker);
+    vi.spyOn(h.broker, "ensure").mockImplementationOnce(async (args) => {
+      const result = await ensure(args);
+      ready.resolve();
+      await boot.promise;
+      return result;
+    });
+    const busy = vi.spyOn(h.broker, "markBusy");
+    await h.broker.markIdle("a1");
+    h.dispatcher.kick();
+    await ready.promise;
+    const cancellation = await h.queueStore.cancel("alice", "a3").catch((error) => error.code);
+    boot.resolve();
+    await h.dispatcher.waitForIdle();
+    expect.soft(cancellation).toMatchObject({ id: record.id, status: "cancelled", prompt: "只回复 C26" });
+    expect.soft(busy).not.toHaveBeenCalledWith("a3");
+    expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+  });
+
   it("leaves a queued job waiting when another environment holds the last slot", async () => {
     const h = setupHarness({ plane: "pre3", maxPerUser: "1" });
     const input = { userId: "alice", workspaceId: "ws-a", sessionId: "a1" };

@@ -777,7 +777,7 @@ describe("background cold-launch across session switching", () => {
     });
   });
 
-  it("cancels an in-flight POST /api/sandbox/queue if the user clicks 取消排队 before enqueue settles", async () => {
+  it.each([200, 404, 409, 503])("restores text only on confirmed cancellation during enqueue (%i)", async (status) => {
     vi.useFakeTimers();
     const enqueueGate = deferred<Response>();
     let queueItems: HostOverview["queue"] = [];
@@ -787,6 +787,7 @@ describe("background cold-launch across session switching", () => {
         return enqueueGate.promise;
       }
       if (target.includes("/api/sandbox/queue/ses-b") && init?.method === "DELETE") {
+        if (status !== 200) return new Response(JSON.stringify({ code: "queue_submitting" }), { status });
         queueItems = [];
         return new Response(JSON.stringify({ cancelled: true, prompt: "取消中草稿" }), {
           status: 200,
@@ -828,7 +829,7 @@ describe("background cold-launch across session switching", () => {
     // POST /api/sandbox/queue is still pending while user clicks 取消排队.
     expect(screen.getByRole("button", { name: "取消排队" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
-    expect(screen.getByTestId("cold-composer-input")).toHaveValue("取消中草稿");
+    expect(screen.getByTestId("cold-composer-input")).toHaveValue("");
 
     // No premature 404 DELETE while POST is still in flight.
     expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/") && i?.method === "DELETE")).toHaveLength(0);
@@ -859,7 +860,8 @@ describe("background cold-launch across session switching", () => {
     });
 
     expect(fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/api/sandbox/queue/ses-b") && i?.method === "DELETE")).toHaveLength(1);
-    expect(queueItems).toEqual([]);
+    expect(queueItems).toHaveLength(status === 200 ? 0 : 1);
+    expect(screen.getByTestId("cold-composer-input")).toHaveValue(status === 200 ? "取消中草稿" : "");
   });
 
   it.each(["success", "unavailable", "lost-response", "switched-away", "editing"])("preserves follow-ups during server queue handoff (%s)", async (scenario) => {

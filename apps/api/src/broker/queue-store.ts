@@ -3,9 +3,9 @@ import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { SandboxError, SandboxOwnershipError } from "./errors";
 
 export type SandboxQueueReason = "user_quota" | "platform_capacity";
-export type SandboxQueueStatus = "queued" | "dispatching" | "done" | "cancelled" | "failed";
+export type SandboxQueueStatus = "queued" | "dispatching" | "submitting" | "done" | "cancelled" | "failed";
 
-export const ACTIVE_QUEUE_STATUSES: readonly SandboxQueueStatus[] = ["queued", "dispatching"];
+export const ACTIVE_QUEUE_STATUSES: readonly SandboxQueueStatus[] = ["queued", "dispatching", "submitting"];
 export const DEFAULT_MAX_QUEUE_PER_USER = 10;
 
 export interface SandboxQueueRecord {
@@ -77,9 +77,10 @@ export interface SandboxQueueStore {
     mode?: "append" | "replace",
     nowIso?: string,
   ): Promise<SandboxQueueRecord>;
-  cancel(userId: string, sessionId: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
+  cancel(userId: string, sessionId: string, nowIso?: string, queueId?: string): Promise<SandboxQueueRecord | null>;
   cancelBySession(sessionId: string, nowIso?: string): Promise<boolean>;
   cancelAllForUser(userId: string, nowIso?: string): Promise<number>;
+  beginSubmission(id: string, attempt: number, nowIso: string): Promise<boolean>;
   claim(id: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
   requeue(id: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
   markDone(id: string, nowIso?: string): Promise<void>;
@@ -204,13 +205,18 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
     userId: string,
     sessionId: string,
     nowIso = new Date().toISOString(),
+    queueId?: string,
   ): Promise<SandboxQueueRecord | null> {
     const existing = await this.findActiveBySession(sessionId);
     if (!existing || existing.userId !== userId) return null;
-    if (existing.status !== "queued") {
-      throw new SandboxError("Conversation is already starting", "queue_dispatching", 409);
+    if (queueId && queueId !== existing.id) return null;
+    if (existing.status === "submitting") {
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
     }
     const row = this.rows.get(existing.id)!;
+    if (row.status !== "queued" && row.status !== "dispatching") {
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
+    }
     row.status = "cancelled";
     row.activeSessionKey = null;
     row.finishedAt = nowIso;
@@ -241,6 +247,14 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
       }
     }
     return count;
+  }
+
+  async beginSubmission(id: string, attempt: number, nowIso: string): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || row.controlPlane !== this.controlPlane || row.status !== "dispatching" || row.attempts !== attempt) return false;
+    row.status = "submitting";
+    row.dispatchedAt = row.updatedAt = nowIso;
+    return true;
   }
 
   async claim(id: string, nowIso = new Date().toISOString()): Promise<SandboxQueueRecord | null> {
@@ -290,7 +304,7 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
     const cutoff = Date.parse(staleBeforeIso);
     const out: SandboxQueueRecord[] = [];
     for (const row of this.rows.values()) {
-      if (row.controlPlane !== this.controlPlane || row.status !== "dispatching") continue;
+      if (row.controlPlane !== this.controlPlane || !(row.status === "dispatching" || row.status === "submitting")) continue;
       const ts = Date.parse(row.dispatchedAt ?? row.updatedAt);
       if (Number.isFinite(ts) && ts < cutoff) out.push(row);
     }

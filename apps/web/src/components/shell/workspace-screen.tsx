@@ -170,6 +170,16 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
     (sessionId: string): DisplayHostState => {
       const serverHost = hosts.hostOf(sessionId);
       const serverState = serverHost?.state ?? "none";
+      // A server queue snapshot supersedes any local 429 placeholder. The
+      // drawer and rail must agree even after a background handoff or release.
+      if (hosts.overview?.queue !== undefined) {
+        if (serverHost?.holdsSlot) {
+          return (serverState === "starting" || serverState === "idle") &&
+            launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId) ? "running" : serverState;
+        }
+        const queued = hosts.queueOf?.(sessionId);
+        return queued ? queued.status === "dispatching" ? "starting" : "queued" : serverState;
+      }
       if (serverState === "pausing" || serverState === "releasing") return serverState;
       // Only the overview can grant a slot. During a yield the previous
       // host may already be pausing before a replacement has been admitted.
@@ -562,15 +572,15 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
         </header>
 
         <div className="viewbody">
-          {surface.view === "agent" && !hydrated && (
+          {surface.view === "agent" && (!hydrated || creatingSession) && (
             <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
               <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
           )}
-          {surface.view === "agent" && hydrated && !activeSession && (
+          {surface.view === "agent" && hydrated && !creatingSession && !activeSession && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
           )}
-          {surface.view === "agent" && hydrated && activeSession && (
+          {surface.view === "agent" && hydrated && !creatingSession && activeSession && (
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}

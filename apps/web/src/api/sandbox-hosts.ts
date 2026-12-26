@@ -28,6 +28,8 @@ export interface HostView {
 export type QueueReason = "user_quota" | "platform_capacity";
 
 export interface QueuedHostView {
+  queueId?: string;
+  cancellable?: boolean;
   productSessionId: string;
   workspaceId: string;
   status: "queued" | "dispatching";
@@ -71,6 +73,8 @@ export function parseQueuedHostView(value: unknown): QueuedHostView | null {
   if (!productSessionId || !status) return null;
   const reason: QueueReason = entry.reason === "platform_capacity" ? "platform_capacity" : "user_quota";
   return {
+    ...(text(entry.queueId) ? { queueId: text(entry.queueId)! } : {}),
+    ...(typeof entry.cancellable === "boolean" ? { cancellable: entry.cancellable } : {}),
     productSessionId,
     workspaceId: text(entry.workspaceId) ?? "",
     status,
@@ -179,8 +183,9 @@ export async function updateSandboxQueuePrompt(
 
 export async function cancelSandboxQueue(
   productSessionId: string,
+  queueId?: string,
 ): Promise<{ ok: boolean; cancelled?: boolean; prompt?: string | null }> {
-  const res = await apiRequest<unknown>(`/api/sandbox/queue/${encodeURIComponent(productSessionId)}`, {
+  const res = await apiRequest<unknown>(`/api/sandbox/queue/${encodeURIComponent(productSessionId)}${queueId ? "?queueId=" + encodeURIComponent(queueId) : ""}`, {
     method: "DELETE",
   });
   const obj = (typeof res === "object" && res !== null ? res : null) as Record<string, unknown> | null;

@@ -48,6 +48,31 @@ describe("OpencodeChat COS history preservation", () => {
     );
   }
 
+  it("renders v2 text fragments before polling, ignores another session and reconciles the full text", async () => {
+    let feed!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { feed = controller; } });
+    vi.stubGlobal("fetch", async (url: string) => url.endsWith("/event")
+      ? new Response(stream) : jsonResponse({ data: [], messages: [] }));
+    openHistory();
+    const write = async (type: string, payload: Record<string, unknown>) => act(async () => {
+      const data = { sessionID: "oc_lease", assistantMessageID: "a", ordinal: 0, ...payload };
+      const chunk = new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\r\n\r\n`);
+      feed.enqueue(chunk.slice(0, -1));
+      feed.enqueue(chunk.slice(-1));
+    });
+    await write("session.text.delta", { sessionID: "oc_elsewhere", delta: "wrong session" });
+    await write("session.reasoning.delta", { delta: "internal notes" });
+    await write("session.text.delta", { delta: "first" });
+    expect(screen.getByText("first")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "终止" })).toBeEnabled();
+    expect(screen.queryByText("wrong session")).toBeNull();
+    await write("session.text.delta", { delta: " second" });
+    expect(screen.getByText("first second")).toBeInTheDocument();
+    await write("session.text.ended", { text: "first second." });
+    expect(screen.getAllByText("first second.")).toHaveLength(1);
+    feed.close();
+  });
+
   it("does not overlap slow transcript reads and aborts the active read on unmount", async () => {
     vi.useFakeTimers();
     try {
@@ -484,6 +509,8 @@ describe("OpencodeChat COS history preservation", () => {
       </LocaleProvider>,
     );
     await screen.findByText("已完成的回答");
+    expect(screen.queryByText("正在生成回答…")).toBeNull();
+    expect(sessionStorage.getItem("innoscale:active-turn:ses_completed")).toBeNull();
     expect(document.querySelector(".oc-chat-stop")).toBeNull();
     expect(stop).toBeTypeOf("function");
     await act(async () => { await stop!(); });

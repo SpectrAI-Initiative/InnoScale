@@ -237,11 +237,13 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
     userId: string,
     sessionId: string,
     nowIso = new Date().toISOString(),
+    queueId?: string,
   ): Promise<SandboxQueueRecord | null> {
     const existing = await this.findActiveBySession(sessionId);
     if (!existing || existing.userId !== userId) return null;
-    if (existing.status !== "queued") {
-      throw new SandboxError("Conversation is already starting", "queue_dispatching", 409);
+    if (queueId && queueId !== existing.id) return null;
+    if (existing.status === "submitting") {
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
     }
     const [result] = await this.db
       .update(sandboxQueue)
@@ -255,11 +257,11 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
         and(
           eq(sandboxQueue.id, existing.id),
           eq(sandboxQueue.controlPlane, this.controlPlane),
-          eq(sandboxQueue.status, "queued"),
+          inArray(sandboxQueue.status, ["queued", "dispatching"]),
         ),
       );
     if (result.affectedRows === 0) {
-      throw new SandboxError("Conversation is already starting", "queue_dispatching", 409);
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
     }
     return (await this.getById(existing.id)) ?? { ...existing, status: "cancelled", activeSessionKey: null, finishedAt: nowIso, updatedAt: nowIso };
   }
@@ -301,6 +303,20 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
         ),
       );
     return Number(result.affectedRows ?? 0);
+  }
+
+  // The same row is the serialization point for DELETE and the gateway.
+  // An expired worker must not consume a new attempt of the same queue item.
+  async beginSubmission(id: string, attempt: number, nowIso: string): Promise<boolean> {
+    const [result] = await this.db.update(sandboxQueue)
+      .set({ status: "submitting", dispatchedAt: nowIso, updatedAt: nowIso })
+      .where(and(
+        eq(sandboxQueue.controlPlane, this.controlPlane),
+        eq(sandboxQueue.id, id),
+        eq(sandboxQueue.attempts, attempt),
+        eq(sandboxQueue.status, "dispatching"),
+      ));
+    return result.affectedRows === 1;
   }
 
   async claim(id: string, nowIso = new Date().toISOString()): Promise<SandboxQueueRecord | null> {
@@ -391,7 +407,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
       .where(
         and(
           eq(sandboxQueue.controlPlane, this.controlPlane),
-          eq(sandboxQueue.status, "dispatching"),
+          inArray(sandboxQueue.status, ["dispatching", "submitting"]),
           lt(sql`COALESCE(${sandboxQueue.dispatchedAt}, ${sandboxQueue.updatedAt})`, staleBeforeIso),
         ),
       )
