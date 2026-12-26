@@ -271,7 +271,7 @@ describe("sandbox queue HTTP routes & tenant isolation", () => {
         { id: "ws-a", folderPath: "/w/alice", ownerUserId: "alice" },
         { id: "ws-b", folderPath: "/w/bob", ownerUserId: "bob" },
       ],
-      productSessions: ["alice/ws-a/a1", "alice/ws-a/a2", "bob/ws-b/b1"],
+      productSessions: ["alice/ws-a/a1", "alice/ws-a/a2", "bob/ws-b/bob-private-session"],
       runtime: {
         baseUrl: "http://127.0.0.1:4096",
         password: "test",
@@ -307,12 +307,12 @@ describe("sandbox queue HTTP routes & tenant isolation", () => {
         method: "POST",
         url: "/api/sandbox/queue",
         headers: { cookie: cookieFor(alice), "content-type": "application/json" },
-        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "b1", prompt: "secret" }),
+        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "bob-private-session", prompt: "secret" }),
       });
       expect(forbidden.statusCode).toBe(403);
       expect(forbidden.json()).toMatchObject({ code: "forbidden" });
 
-      // Enqueue a1 (seq 1) for Alice, b1 (seq 2) for Bob, and a2 (seq 3) for Alice.
+      // Enqueue a1 (seq 1) for Alice, bob-private-session (seq 2) for Bob, and a2 (seq 3) for Alice.
       const r1 = await app.inject({
         method: "POST",
         url: "/api/sandbox/queue",
@@ -326,7 +326,7 @@ describe("sandbox queue HTTP routes & tenant isolation", () => {
         method: "POST",
         url: "/api/sandbox/queue",
         headers: { cookie: cookieFor(bob), "content-type": "application/json" },
-        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "b1", prompt: "Bob secret prompt", reason: "platform_capacity" }),
+        payload: JSON.stringify({ workspaceId: "ws-b", sessionId: "bob-private-session", prompt: "Bob secret prompt", reason: "platform_capacity" }),
       });
       expect(r2.statusCode).toBe(200);
 
@@ -349,8 +349,13 @@ describe("sandbox queue HTTP routes & tenant isolation", () => {
       expect(ovBody.queue.map((q) => q.productSessionId)).toEqual(["a1", "a2"]);
       expect(ovBody.queue[0]).toMatchObject({ userPosition: 1, userTotal: 2, aheadCount: 0, prompt: "A1 prompt" });
       expect(ovBody.queue[1]).toMatchObject({ userPosition: 2, userTotal: 2, aheadCount: 2, prompt: "A2 prompt" });
-      expect(JSON.stringify(ovBody)).not.toContain("b1");
-      expect(JSON.stringify(ovBody)).not.toContain("Bob secret prompt");
+      // A short hex substring such as "b1" can occur in Alice's random queue IDs.
+      const bobQueueId = r2.json().item.queueId;
+      expect(bobQueueId).toEqual(expect.any(String));
+      const serialized = JSON.stringify(ovBody);
+      for (const privateValue of ["bob-private-session", "ws-b", bobQueueId, "Bob secret prompt"]) {
+        expect(serialized).not.toContain(privateValue);
+      }
 
       // Patch appends follow-up prompt.
       const patched = await app.inject({
