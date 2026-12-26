@@ -12,7 +12,7 @@ import {
   SandboxNotFoundError,
   SandboxQuotaExceededError,
 } from "./errors";
-import type { SandboxQueueRecord, SandboxQueueStore } from "./queue-store";
+import type { QueueOutcome, SandboxQueueRecord, SandboxQueueStore } from "./queue-store";
 import type { SandboxStore } from "./store";
 import { ACTIVE_STATUSES, type SandboxRecord } from "./types";
 
@@ -202,24 +202,18 @@ export class SandboxQueueDispatcher {
     const nowMs = nowDate.getTime();
     const nowIso = nowDate.toISOString();
 
-    // 1. Recover stale `dispatching` rows (e.g. control-plane crash mid-boot).
+    // 1. Host allocation is not proof of prompt delivery. Retry only work that
+    // never acquired the submission right, preserving the original FIFO order.
     const staleBeforeIso = new Date(nowMs - (this.deps.createTimeoutSec + 30) * 1_000).toISOString();
     const staleItems = await this.deps.queueStore.listStaleDispatching(staleBeforeIso);
     for (const stale of staleItems) {
-      const usable = await this.deps.broker.hasUsableSandbox(stale.sessionId).catch(() => false);
-      if (usable) {
-        await this.deps.queueStore.markDone(stale.id, nowIso);
-      } else if (stale.status !== "submitting" && stale.attempts < this.maxAttempts) {
-        await this.deps.queueStore.requeue(stale.id, nowIso);
-      } else {
-        await this.deps.queueStore.markFailed(
-          stale.id,
-          "dispatch_timeout",
-          "Queue item stayed dispatching past timeout",
-          nowIso,
-        );
-      }
-      this.deps.onQueueChange?.(stale.userId, "queue_stale_recovered");
+      const retry = stale.status === "preparing" && stale.attempts < this.maxAttempts;
+      const changed = await this.deps.queueStore.resolveClaim(stale, retry ? { status: "queued" } : {
+        status: "failed",
+        failureCode: stale.status === "preparing" ? "dispatch_timeout" : "submission_unknown",
+        failureDetail: stale.status === "preparing" ? "Queue preparation timed out" : "Cannot confirm prompt delivery",
+      }, nowIso);
+      if (changed) this.deps.onQueueChange?.(stale.userId, "queue_stale_recovered");
     }
 
     // 2. Expire abandoned queued entries.
@@ -292,7 +286,15 @@ export class SandboxQueueDispatcher {
       const userLedger = ledgerFor(item.userId);
       let allocated = false;
 
-      if (userLedger.total >= maxPerUser) {
+      if (liveSessionSet.has(item.sessionId)) {
+        // A recovered job can reuse its own idle host without a second slot.
+        // Never dispatch over a running turn or take a host reserved above.
+        const existing = yieldablePool.findIndex(r => r.sessionId === item.sessionId && r.userId === item.userId);
+        if (existing < 0) continue;
+        yieldablePool.splice(existing, 1);
+        userLedger.yieldableBound -= 1;
+        allocated = true;
+      } else if (userLedger.total >= maxPerUser) {
         // Personal cap full: allowed only via own idle host self-yield (net 0 platform change).
         if (userLedger.total === maxPerUser && userLedger.yieldableBound > 0) {
           const ownIdx = yieldablePool.findIndex((r) => r.userId === item.userId && r.sessionId !== item.sessionId);
@@ -340,10 +342,16 @@ export class SandboxQueueDispatcher {
 
   private async executeItem(item: SandboxQueueRecord): Promise<void> {
     const nowIso = () => this.now().toISOString();
+    let claim = item;
+    const finish = async (outcome: QueueOutcome, reason: string) => {
+      if (await this.deps.queueStore.resolveClaim(claim, outcome, nowIso())) {
+        this.deps.onQueueChange?.(item.userId, reason);
+      }
+    };
     try {
       const stillClaimed = async () => {
         const current = await this.deps.queueStore.findActiveBySession(item.sessionId);
-        return current?.id === item.id && current.status === "dispatching" && current.attempts === item.attempts;
+        return current?.id === item.id && current.status === "preparing" && current.attempts === item.attempts;
       };
       if (!await stillClaimed()) return;
 
@@ -355,13 +363,10 @@ export class SandboxQueueDispatcher {
           productSessionId: item.sessionId,
         });
         if (refusal) {
-          await this.deps.queueStore.markFailed(
-            item.id,
-            "billing_rejected",
-            typeof refusal.body.error === "string" ? refusal.body.error : "Billing rejected",
-            nowIso(),
-          );
-          this.deps.onQueueChange?.(item.userId, "queue_billing_rejected");
+          await finish({
+            status: "failed", failureCode: "billing_rejected",
+            failureDetail: typeof refusal.body.error === "string" ? refusal.body.error : "Billing rejected",
+          }, "queue_billing_rejected");
           this.kick();
           return;
         }
@@ -374,8 +379,7 @@ export class SandboxQueueDispatcher {
         productSessionId: item.sessionId,
       });
       if (!exists) {
-        await this.deps.queueStore.cancel(item.userId, item.sessionId, nowIso(), item.id);
-        this.deps.onQueueChange?.(item.userId, "queue_session_missing");
+        await finish({ status: "cancelled" }, "queue_session_missing");
         this.kick();
         return;
       }
@@ -399,14 +403,12 @@ export class SandboxQueueDispatcher {
           error instanceof SandboxCircuitOpenError
         ) {
           // Concurrent demand changed slot counts; preserve seq and retry on next wake.
-          await this.deps.queueStore.requeue(item.id, nowIso());
-          this.deps.onQueueChange?.(item.userId, "queue_requeued");
+          await finish({ status: "queued" }, "queue_requeued");
           return;
         }
         if (error instanceof SandboxNotFoundError) {
           // Cancelled / session closed mid-create.
-          await this.deps.queueStore.cancel(item.userId, item.sessionId, nowIso(), item.id);
-          this.deps.onQueueChange?.(item.userId, "queue_cancelled");
+          await finish({ status: "cancelled" }, "queue_cancelled");
           this.kick();
           return;
         }
@@ -470,11 +472,13 @@ export class SandboxQueueDispatcher {
 
       // 4. Dispatch initial prompt via shared Gateway turn runner (marks host busy BEFORE prompt & settles billing).
       const promptText = item.prompt?.trim();
+      if (promptText && !opencodeSessionId) throw new Error("Missing OpenCode session for queued prompt");
       if (promptText && opencodeSessionId) {
         let submitted = false;
         await this.deps.turnRunner.dispatchInternalPrompt({
           beforeSubmit: async () => {
             submitted = await this.deps.queueStore.beginSubmission(item.id, item.attempts, nowIso());
+            if (submitted) claim = { ...item, status: "submitting" };
             return submitted;
           },
           binding,
@@ -487,14 +491,14 @@ export class SandboxQueueDispatcher {
         await this.autoTitleBestEffort(item, promptText);
       }
 
-      await this.deps.queueStore.markDone(item.id, nowIso());
-      this.deps.onQueueChange?.(item.userId, "queue_done");
+      await finish({ status: "done" }, "queue_done");
       this.kick();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log.error({ err: error, queueId: item.id, sessionId: item.sessionId }, "queued item execution failed");
-      await this.deps.queueStore.markFailed(item.id, "dispatch_failed", message.slice(0, 500), nowIso());
-      this.deps.onQueueChange?.(item.userId, "queue_failed");
+      await finish({
+        status: "failed", failureCode: "dispatch_failed", failureDetail: message.slice(0, 500),
+      }, "queue_failed");
       this.kick();
     }
   }

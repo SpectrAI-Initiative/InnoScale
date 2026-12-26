@@ -39,6 +39,7 @@ describe("SandboxQueueDispatcher", () => {
     maxPerUser?: string;
     maxInstances?: string;
     existingSessions?: string[];
+    onQueueChange?: (userId: string | null, reason: string) => void;
     checkEligibility?: SandboxQueueDispatcher["deps"]["checkEligibility"];
   } = {}) {
     let clock = Date.parse("2026-12-25T00:00:00.000Z");
@@ -114,6 +115,7 @@ describe("SandboxQueueDispatcher", () => {
       createTimeoutSec: config.createTimeoutSec,
       now: () => new Date(clock),
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      onQueueChange: options.onQueueChange,
       checkEligibility: options.checkEligibility,
       productSessionExists: memory.deps.productSessionExists,
       getSessionName: async ({ productSessionId }) => sessionNames.get(productSessionId) ?? null,
@@ -384,6 +386,90 @@ describe("SandboxQueueDispatcher", () => {
     expect(rows.find((r) => r.sessionId === "a3")).toMatchObject({ status: "failed", failureCode: "billing_rejected" });
     expect(rows.find((r) => r.sessionId === "a4")).toMatchObject({ status: "cancelled" });
     expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+  });
+
+  const queuedC = {
+    userId: "alice", ownerUserId: "alice", workspaceId: "ws-a", sessionId: "a3",
+    directory: "/w/a", prompt: "C26", reason: "user_quota" as const,
+    nowIso: "2026-12-25T00:00:00.000Z",
+  };
+
+  it("recovers an unsent prompt on its own idle host even at full capacity", async () => {
+    const h = setupHarness({ maxPerUser: "1", maxInstances: "1" });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    await h.broker.ensure({ ...queuedC, workspacePath: "/w/a", fromQueue: true });
+    // The first dispatcher died after allocating the last slot, before submission.
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 2 });
+  });
+
+  it("waits for an existing running turn before retrying a recovered prompt", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    await h.broker.ensure({ ...queuedC, workspacePath: "/w/a", fromQueue: true });
+    await h.broker.markBusy("a3");
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "queued", attempts: 1 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
+    await h.broker.markIdle("a3");
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+  });
+
+  it("ignores a timed-out worker's error while its replacement is preparing", async () => {
+    const blocked = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const onQueueChange = vi.fn();
+    const h = setupHarness({ onQueueChange, checkEligibility: async () => {
+      if (++calls === 1) {
+        first.resolve();
+        await blocked.promise;
+        throw new Error("old request failed");
+      }
+      second.resolve();
+      await release.promise;
+      return null;
+    } });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.dispatcher.tick();
+    await first.promise;
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await second.promise;
+    blocked.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect.soft(await h.queueStore.findActiveBySession("a3")).toMatchObject({ attempts: 2 });
+    expect.soft(onQueueChange).not.toHaveBeenCalledWith("alice", "queue_failed");
+    release.resolve();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 2 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+  });
+
+  it.each(["submitting", "dispatching"] as const)("never retries an ambiguous %s after a restart", async status => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    // Old releases used "dispatching" both before and after sending the request.
+    h.queueStore.rows.get(record.id)!.status = status;
+    const result = () => h.queueStore.cancel("alice", "a3", undefined, record.id);
+    await expect.soft(result()).rejects.toMatchObject({ code: "queue_submitting" });
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", attempts: 1 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
   });
 
   it("recovers stale dispatching rows while preserving original seq", async () => {

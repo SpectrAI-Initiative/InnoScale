@@ -51,7 +51,7 @@ function presentQueueItem(
     workspaceId: item.workspaceId,
     queueId: item.id,
     status: item.status === "queued" ? "queued" : "dispatching",
-    cancellable: item.status !== "submitting",
+    cancellable: item.status === "queued" || item.status === "preparing",
     reason: item.reason,
     prompt: item.prompt,
     userPosition: userIndex + 1,

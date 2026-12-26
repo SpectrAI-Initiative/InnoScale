@@ -7,6 +7,9 @@ import { sandboxQueue } from "../../../../src/lib/db/schema";
 import { SandboxError, SandboxOwnershipError } from "./errors";
 import {
   ACTIVE_QUEUE_STATUSES,
+  CLAIMED_QUEUE_STATUSES,
+  canResolveClaim,
+  type QueueOutcome,
   DEFAULT_MAX_QUEUE_PER_USER,
   activeQueueSessionKey,
   mergeQueuedPrompt,
@@ -242,7 +245,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
     const existing = await this.findActiveBySession(sessionId);
     if (!existing || existing.userId !== userId) return null;
     if (queueId && queueId !== existing.id) return null;
-    if (existing.status === "submitting") {
+    if (existing.status !== "queued" && existing.status !== "preparing") {
       throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
     }
     const [result] = await this.db
@@ -257,7 +260,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
         and(
           eq(sandboxQueue.id, existing.id),
           eq(sandboxQueue.controlPlane, this.controlPlane),
-          inArray(sandboxQueue.status, ["queued", "dispatching"]),
+          inArray(sandboxQueue.status, ["queued", "preparing"]),
         ),
       );
     if (result.affectedRows === 0) {
@@ -314,7 +317,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
         eq(sandboxQueue.controlPlane, this.controlPlane),
         eq(sandboxQueue.id, id),
         eq(sandboxQueue.attempts, attempt),
-        eq(sandboxQueue.status, "dispatching"),
+        eq(sandboxQueue.status, "preparing"),
       ));
     return result.affectedRows === 1;
   }
@@ -323,7 +326,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
     const [result] = await this.db
       .update(sandboxQueue)
       .set({
-        status: "dispatching",
+        status: "preparing",
         attempts: sql`${sandboxQueue.attempts} + 1`,
         dispatchedAt: nowIso,
         updatedAt: nowIso,
@@ -339,65 +342,22 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
     return this.getById(id);
   }
 
-  async requeue(id: string, nowIso = new Date().toISOString()): Promise<SandboxQueueRecord | null> {
-    const [result] = await this.db
-      .update(sandboxQueue)
+  // A late result from an expired lease must not close or requeue its successor.
+  async resolveClaim(claim: SandboxQueueRecord, outcome: QueueOutcome, nowIso: string): Promise<boolean> {
+    if (claim.controlPlane !== this.controlPlane || !canResolveClaim(claim, outcome)) return false;
+    const [result] = await this.db.update(sandboxQueue)
       .set({
-        status: "queued",
+        ...outcome,
+        ...(outcome.status === "queued" ? {} : { activeSessionKey: null, finishedAt: nowIso }),
         updatedAt: nowIso,
       })
-      .where(
-        and(
-          eq(sandboxQueue.id, id),
-          eq(sandboxQueue.controlPlane, this.controlPlane),
-          eq(sandboxQueue.status, "dispatching"),
-        ),
-      );
-    if (result.affectedRows === 0) return null;
-    return this.getById(id);
-  }
-
-  async markDone(id: string, nowIso = new Date().toISOString()): Promise<void> {
-    await this.db
-      .update(sandboxQueue)
-      .set({
-        status: "done",
-        activeSessionKey: null,
-        finishedAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .where(
-        and(
-          eq(sandboxQueue.id, id),
-          eq(sandboxQueue.controlPlane, this.controlPlane),
-          inArray(sandboxQueue.status, [...ACTIVE_QUEUE_STATUSES]),
-        ),
-      );
-  }
-
-  async markFailed(
-    id: string,
-    failureCode: string,
-    failureDetail: string | null = null,
-    nowIso = new Date().toISOString(),
-  ): Promise<void> {
-    await this.db
-      .update(sandboxQueue)
-      .set({
-        status: "failed",
-        failureCode,
-        failureDetail,
-        activeSessionKey: null,
-        finishedAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .where(
-        and(
-          eq(sandboxQueue.id, id),
-          eq(sandboxQueue.controlPlane, this.controlPlane),
-          inArray(sandboxQueue.status, [...ACTIVE_QUEUE_STATUSES]),
-        ),
-      );
+      .where(and(
+        eq(sandboxQueue.controlPlane, this.controlPlane),
+        eq(sandboxQueue.id, claim.id),
+        eq(sandboxQueue.status, claim.status),
+        eq(sandboxQueue.attempts, claim.attempts),
+      ));
+    return result.affectedRows === 1;
   }
 
   async listStaleDispatching(staleBeforeIso: string): Promise<SandboxQueueRecord[]> {
@@ -407,7 +367,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
       .where(
         and(
           eq(sandboxQueue.controlPlane, this.controlPlane),
-          inArray(sandboxQueue.status, ["dispatching", "submitting"]),
+          inArray(sandboxQueue.status, [...CLAIMED_QUEUE_STATUSES]),
           lt(sql`COALESCE(${sandboxQueue.dispatchedAt}, ${sandboxQueue.updatedAt})`, staleBeforeIso),
         ),
       )
