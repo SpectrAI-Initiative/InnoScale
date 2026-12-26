@@ -1,5 +1,7 @@
 # InnoScale
 
+**发布入口** · [CI 工作台](https://ci.innoscale.cn/) · [预发流程](./docs/开发说明.md#发布到预发) · [生产切流与回滚](./docs/开发说明.md#线上部署)。本地环境仅供开发与验证，发布使用 CI 制品。
+
 <p align="center">
   <img src="site/logos/20260316-112548.png" alt="InnoScale Logo" width="200" />
 </p>
