@@ -1,6 +1,6 @@
 # 说明（historical snapshot — bio17+ 起已直接参与 `deploy/opencode-bio/Dockerfile.bio*` 增量构建）
 
-> **更新（2026-12-25）**：自 `v2.4.3-bio17` / `bio21` / `bio26` 起，`deploy/opencode-bio/Dockerfile.bio26`（当前最新版本，直接基于 `v2.4.3-bio21` 增量构建）会从本目录显式窄路径拷贝 `plugins/seq-options/index.js`、`harness-config.json`、`tests/test_plugins.mjs`（权限 `0600`，绝不拷贝 `cases/` 答案目录）。`deploy/opencode/Dockerfile`（纯 upstream 封装）仍不拷贝本目录。下方为 2026-12-14 / 12-17 期间的历史记录。
+> **更新（2026-12-26）**：自 `v2.4.3-bio17` / `bio21` / `bio24-search` / `bio27` 起，`deploy/opencode-bio/Dockerfile.bio27`（当前最新统一版本，直接基于 `main` PR #145 的 `v2.4.3-bio24-search` 增量构建）会从本目录显式窄路径拷贝 `plugins/seq-options/index.js`、`tests/test_plugins.mjs`（权限 `0600`，保留 `bio24-search` 已清理的 `harness-config.json` 与 `search-note-tencent.md`，绝不拷贝 `cases/` 答案目录）。`deploy/opencode/Dockerfile`（纯 upstream 封装）仍不拷贝本目录。下方为 2026-12-14 / 12-17 期间的历史记录。
 
 `resource/bio-harness/` 原为科研 harness 在 `v65-oc-qw4` 的快照：
 

@@ -1,0 +1,72 @@
+# innoscale-opencode-runtime:v2.4.3-bio27
+#
+# Unified release built directly on top of `v2.4.3-bio24-search` (PR #145 on `main`,
+# immutable digest sha256:76f73f6e2008e71808b0fc3916b4ee4fce07c3886ff480fa08289c00b90726f1),
+# combining:
+#   1. All `v2.4.3-bio21` invariants: 182 clean skills, `probe_scp`, search relay-credential
+#      header auth (`INNOSCALE_RELAY_API_KEY`), and `undeclaredCountNote=false`.
+#   2. All `v2.4.3-bio24-search` (PR #145) fixes: updated `search-note-tencent.md`
+#      (`search-note-bio24.md`) for resumed-session web MCP guidance, removal of stale
+#      `deepseek_search_mcp.py` & `.mcp.servers.deepseek`, and scrubbed `AGENTS.md` /
+#      `harness-config.json` / `entrypoint`.
+#   3. All Round-3 & Round-4 (`bio25`/`bio26`) `seq-options` x `budget-guard` hardening:
+#      * Match real `budget-guard` `FINALIZE_NOTICE` & `LOCK_NOTICE` + honor `BIOAGENT_DEADLINE_UNIX`.
+#      * Strip single- & multi-newline trailing `[budget]`/`[harness]` lines in
+#        `findLastRealUserMessage()` & `mcqMaskedKey` (multimodal Turn-2 invariance), and
+#        check `hasBudgetFinalizeOrLock()` before `swapUserMessageAt` mutates `ev.messages`.
+#      * Charge child `verifier` & `compaction` calls to parent `sessionCalls` / engine.
+#      * Detect workspace figures inside `images/` subdirectory (`hasWorkspaceFiguresInDir`).
+#
+# Build from repository root:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio27 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio27 \
+#     .
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime@sha256:76f73f6e2008e71808b0fc3916b4ee4fce07c3886ff480fa08289c00b90726f1
+ARG BIO_TAG=v2.4.3-bio27
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+COPY --chown=root:root --chmod=0644 resource/bio-harness/plugins/seq-options/index.js /opt/innoscale/bio-harness/plugins/seq-options/index.js
+COPY --chown=root:root --chmod=0600 resource/bio-harness/tests/test_plugins.mjs /opt/innoscale/bio-harness/tests/test_plugins.mjs
+
+# Re-verify every v2.4.3 / bio21 / bio24-search / bio25-bio27 invariant.
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    test ! -e /opt/innoscale/bio-harness/deepseek_search_mcp.py; \
+    grep -q "本轮联网检索" /opt/innoscale/bio-harness/search-note-tencent.md; \
+    ! grep -Eq 'deepseek_search|need_content' /opt/innoscale/bio-harness/AGENTS.md /opt/innoscale/bio-harness/harness-config.json; \
+    ! grep -Eq '^case .*DSH_SEARCH|bio_search=deepseek|deepseek_search_mcp.py;' /usr/local/bin/innoscale-opencode-entrypoint; \
+    jq -e '(.mcp.servers | has("web")) and (.mcp.servers | has("deepseek") | not)' /opt/innoscale/bio-harness/harness-config.json >/dev/null; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    grep -q "extractConversationMCQ" "$seq"; \
+    grep -q "NATURAL_MCQ_CUE" "$seq"; \
+    grep -q "NON_MCQ_TASK_CUE" "$seq"; \
+    grep -q "SYNTHETIC_USER_RE" "$seq"; \
+    grep -q "TRAILING_SYNTHETIC_LINES_RE" "$seq"; \
+    grep -q 'join(dir, "images")' "$seq"; \
+    grep -q "Time or model-call budget is running low" "$seq"; \
+    grep -q "addExternalCall" "$seq"; \
+    grep -q "hasBudgetFinalizeOrLock" "$seq"; \
+    grep -q "renderPostCompactionState" "$seq"; \
+    grep -q "BIOAGENT_CONV_SEQ_OPTIONS" "$seq"; \
+    [ "$(stat -c '%a' /opt/innoscale/bio-harness/tests/test_plugins.mjs)" = "600" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.conversationSeqOptions' /opt/innoscale/bio-harness/harness-config.json)" = "true" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF,conversation-seq-options,conv-seq-hardened,budget-compaction-sync,bio24-search-resume,dual-plugin-sync,multimodal-budget-key-parity"

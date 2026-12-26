@@ -1,4 +1,4 @@
-// seq-options v10 (opencode 2.1.4 server plugin): sequential, one-at-a-time option judgement for proposition MCQs.
+// seq-options v10 (OpenCode 2.4.3 server plugin): sequential, one-at-a-time option judgement for proposition MCQs.
 //
 // Builds on v9 (bio21):
 //   - Preserves 100% of eval mode (BIOAGENT_SEQ_OPTIONS=1 on staged solver-prompt.txt), surgical

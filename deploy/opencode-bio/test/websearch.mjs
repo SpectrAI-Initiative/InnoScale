@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio21-clean";
+const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio27";
 const desktop = process.platform === "win32" || process.platform === "darwin";
 const DOCKER = (process.env.DOCKER ?? (desktop ? "docker" : "sudo -n docker")).split(" ");
 const PORT = 14099, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
@@ -139,7 +139,7 @@ const tencent = await probe({
   extraEnv: ["-e", "INNOSCALE_SEARCH_URL=http://127.0.0.1:19998/search/v1"],
 });
 show(tencent, "tencent 模式");
-if (IMAGE.endsWith("bio24-search")) {
+if (/bio24-search|bio27/.test(IMAGE)) {
   check("seeded bio_tools without obsolete search script", tencent.cleanWorkspace);
   check("no obsolete search instructions or tools sent to the model",
     tencent.bodyCount > 0 && !tencent.bodies.includes("deepseek_search"));

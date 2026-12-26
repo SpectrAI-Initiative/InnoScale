@@ -625,14 +625,14 @@ function testSearchCredentialPath() {
   return `${allowed.length} allowlisted, ${usable.length} can carry the credential, ${others.length} refused`
 }
 
-// Suite 9: bio22/bio23 native conversation-mode sequential review (conversationSeqOptions + P0/P1/P2 hardening)
+// Suite 9: bio27 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3/R4 hardening)
 async function testConversationSeqOptions() {
   let checks = 0
   const seq = await import("../plugins/seq-options/index.js")
   const cfg = JSON.parse(readFileSync(join(HARNESS_DIR, "harness-config.json"), "utf8"))
   const seqPlugin = cfg.plugins.find((pl) => JSON.stringify(pl).includes("seq-options"))
   assert.equal(seqPlugin.options.conversationSeqOptions, true,
-    "bio23 harness-config.json MUST enable conversationSeqOptions"); checks++
+    "bio27 harness-config.json MUST enable conversationSeqOptions"); checks++
 
   // 1. Measured on all 10 shipped prompts: 4/4 choice cases parsed, 0/6 non-choice cases parsed
   const casesDir = join(HARNESS_DIR, "cases")
@@ -1056,7 +1056,7 @@ const suites = [
   ["Suite 6: Hygiene, Portable opencode.json & variant.json Schema", testHygieneAndConfig],
   ["Suite 7: selection rule measured on the ten shipped prompts", testSelectionRuleOnRealCases],
   ["Suite 8: the one variable that can carry the search credential", testSearchCredentialPath],
-  ["Suite 9: bio26 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3/R4)", testConversationSeqOptions],
+  ["Suite 9: bio27 native conversation-mode sequential review (conversationSeqOptions + R1/R2/R3/R4)", testConversationSeqOptions],
 ]
 
 let failed = 0

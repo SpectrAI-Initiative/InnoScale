@@ -25,7 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio26";
+const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio27";
 const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
 const PORT = 14098, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
 // The question comes out of the image, which is what is shipped. T09 is the
@@ -67,46 +67,59 @@ async function run({ stageBefore, label, seqEnv = true, agent = "bioeval", ask =
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "seq-dt-"));
   fs.chmodSync(workspace, 0o777);
   fs.chmodSync(data, 0o777);
-  let stageQuestion = () => {};
+  const useBridge = process.platform !== "linux";
+  let questionText = null;
   if (stageBefore || !ask) {
     const question = docker(["run", "--rm", "--entrypoint", "cat", IMAGE, CASE_PROMPT]);
     if (question.status !== 0 || !question.stdout.includes("[Options]:")) {
-      throw new Error(`could not read ${CASE_PROMPT} out of the image: ${question.stderr.slice(0, 200)}`);
+      throw new Error(`could not read ${CASE_PROMPT} out of the image: ${(question.stderr || "").slice(0, 200)}`);
     }
-    stageQuestion = () => {
-      const staged = path.join(workspace, "solver-prompt.txt");
-      fs.writeFileSync(staged, question.stdout);
-      // The plugin rewrites this file in place, as uid 1000 inside the
-      // container. Whoever runs this test owns it on the host -- root, when the
-      // test is run under sudo to reach docker -- so the mode has to say that
-      // the container's user may write it, or the plugin cannot arm.
-      fs.chmodSync(staged, 0o666);
-    };
+    questionText = question.stdout;
   }
-  if (stageBefore) stageQuestion();
+  const stageQuestion = () => {
+    if (!questionText) return;
+    if (useBridge) {
+      const cp = spawnSync(DOCKER[0], [...DOCKER.slice(1), "exec", "-i", "-u", "0", name, "sh", "-c",
+        "mkdir -p /workspace && cat > /workspace/solver-prompt.txt && chmod 666 /workspace/solver-prompt.txt"],
+        { input: questionText, encoding: "utf8" });
+      if (cp.status !== 0) throw new Error(`docker exec stage failed: ${(cp.stderr || "").slice(0, 200)}`);
+      return;
+    }
+    const staged = path.join(workspace, "solver-prompt.txt");
+    fs.writeFileSync(staged, questionText);
+    // The plugin rewrites this file in place, as uid 1000 inside the
+    // container. Whoever runs this test owns it on the host -- root, when the
+    // test is run under sudo to reach docker -- so the mode has to say that
+    // the container's user may write it, or the plugin cannot arm.
+    fs.chmodSync(staged, 0o666);
+  };
+  if (stageBefore && !useBridge) stageQuestion();
 
   const relay = await startRelay({ apiKey: RELAY_KEY, model: MODEL });
-  const useBridge = process.platform !== "linux";
   const url = relay.url.replace("RELAY_HOST", useBridge ? "host.docker.internal" : "127.0.0.1");
   docker(["rm", "-f", name]);
-  docker(["run", "-d", "--name", name,
+  const started = docker(["run", "-d", "--name", name,
     ...(useBridge ? ["-p", `127.0.0.1:${PORT}:${PORT}`, "--add-host=host.docker.internal:host-gateway"] : ["--network", "host"]),
     "-e", `OPENCODE_SERVER_PASSWORD=${PASSWORD}`, "-e", `INNOSCALE_RELAY_BASE_URL=${url}`,
     "-e", `INNOSCALE_RELAY_API_KEY=${RELAY_KEY}`, "-e", `INNOSCALE_RELAY_MODEL=${MODEL}`,
     "-e", `PORT=${PORT}`, ...(seqEnv ? ["-e", "BIOAGENT_SEQ_OPTIONS=1"] : []), ...extraEnv,
-    "-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`,
+    ...(useBridge ? [] : ["-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`]),
     // SEQ_PLUGIN=<host path to index.js> runs that copy of the plugin in place
     // of the image's, for narrowing down why a hook did or did not fire.
     ...(process.env.SEQ_PLUGIN
       ? ["-v", `${process.env.SEQ_PLUGIN}:/opt/innoscale/bio-harness/plugins/seq-options/index.js:ro`]
       : []),
     IMAGE]);
+  if (started.status !== 0) {
+    throw new Error(`docker run failed: ${(started.stderr || "").slice(0, 300)}`);
+  }
   try {
     for (let i = 0; i < 90; i += 1) {
       const r = await call("GET", "/api/info").catch(() => ({ status: 0 }));
       if (r.status === 200) break;
       await sleep(1000);
     }
+    if (stageBefore && useBridge) stageQuestion();
     if (!stageBefore) {
       // A session first, which is when the plugins are set up: by the time the question is staged,
       // seq-options has already looked for it and found nothing.
