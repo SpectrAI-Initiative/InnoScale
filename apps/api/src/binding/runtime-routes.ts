@@ -25,6 +25,7 @@ import {
   type BindingRefusal,
 } from "./plugin";
 import { createSessionLauncher, type SessionLaunchResult, type SessionLauncher } from "./session-launcher";
+import { waitForWebSearch } from "./search-ready";
 
 /**
  * Put the previous OpenCode session, with its COS transcript, into a sandbox
@@ -358,6 +359,7 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     if (!(await importOpenCodeSession(runtime, binding, transcript.sessionId, transcript.messages, log))) {
       throw new SessionImportFailed(transcript.sessionId, transcript.messages.length);
     }
+    await waitForWebSearch(runtime, binding.directory, log);
     const session = await options.runtimeSessions.updateSessionIds(binding.id, (ids) =>
       ids.includes(transcript.sessionId) ? ids : [transcript.sessionId, ...ids],
     );

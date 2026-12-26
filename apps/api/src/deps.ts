@@ -48,6 +48,8 @@ export interface WorkspaceBinding {
 
 /** Where the runtime of a binding lives and what the Gateway enforces on it. */
 export interface RuntimeTarget {
+  /** This sandbox was provisioned with the Tencent search proxy. */
+  expectWebSearch?: boolean;
   baseUrl: string;
   password: string;
   /** Recorded in the mapping table; the Broker will decide it per session. */
@@ -515,6 +517,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...runtime,
         // The sandbox checks the password it was created with, not a later rotation.
         password: await passwordForSandbox(sandboxBroker!, record.providerRef, ownPassword(record)),
+        expectWebSearch: Boolean(config.WSA_SECRET_ID && config.WSA_SECRET_KEY && config.RELAY_KEY),
         baseUrl: record.endpoint,
         sandboxId: record.id,
         pin: record.runtimePin ?? runtime.pin,

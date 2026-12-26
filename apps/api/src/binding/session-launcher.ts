@@ -13,6 +13,7 @@ import {
   targetFor,
 } from "../gateway/upstream";
 import type { RuntimeSession, RuntimeSessionStore } from "../runtime-sessions";
+import { waitForWebSearch } from "./search-ready";
 
 /** The runtime answered, but not with the session that was asked for. */
 export class RuntimeSessionNotCreated extends Error {}
@@ -81,6 +82,7 @@ export async function createRuntimeSession(
     );
     throw new RuntimeSessionNotCreated();
   }
+  await waitForWebSearch(runtime, binding.directory, log);
   return sessionId;
 }
 

@@ -3,6 +3,19 @@ import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { isRelayToken } from "../broker/credentials";
 
+// Only report known capabilities. Never log prompts, arguments or arbitrary MCP names.
+export function searchCapabilities(tools: unknown) {
+  const names = new Set(
+    Array.isArray(tools) ? tools.map((tool) => tool?.function?.name) : [],
+  );
+  return {
+    webSearch: names.has("web_search"),
+    legacySearch: names.has("deepseek_search"),
+    builtinSearch: names.has("websearch"),
+    webFetch: names.has("webfetch"),
+  };
+}
+
 export interface RelayOptions {
   /** Key the OpenCode runtime presents; never the provider key itself. */
   relayKey: string;
@@ -121,7 +134,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
       else if (Buffer.isBuffer(raw)) buf = raw;
       else buf = Buffer.from(await new Response(raw).arrayBuffer());
       body = buf.toString("utf8");
-      if (Object.keys(modelMap).length > 0 && body) {
+      if (body) {
         let json: Record<string, unknown>;
         try {
           json = JSON.parse(body) as Record<string, unknown>;
@@ -130,8 +143,11 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
             error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
           });
         }
-        if (typeof json.model === "string" && modelMap[json.model]) json.model = modelMap[json.model];
-        body = JSON.stringify(json);
+        request.log.info(searchCapabilities(json?.tools), "relay search capabilities");
+        if (typeof json?.model === "string" && Object.hasOwn(modelMap, json.model)) {
+          json.model = modelMap[json.model];
+          body = JSON.stringify(json);
+        }
       }
     }
 
