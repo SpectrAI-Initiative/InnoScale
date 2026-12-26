@@ -2,7 +2,7 @@
 
 对外入口：`https://innoscale.cn`。TLS 在应用 CVM 的 Nginx 容器终结（**不是** CLB 证书），证书文件落在仓库外的 `deploy/tls/`（已 gitignore）。
 
-相关代码：`docker-compose.https.yml`、`deploy/nginx/innoscale.conf`、`scripts/docker-up-online.sh`、`src/lib/auth/oidc/`。背景见 [开发说明.md](./开发说明.md)「Innoscale 域名与 HTTPS」。
+当前发布目录与回滚入口见[线上部署](./开发说明.md#线上部署)。网关配置见 `docker-compose.https.yml` 和 `deploy/nginx/innoscale.conf`。
 
 **本地联调不要跟这份手册混用。** 本机用自签证书目录 `deploy/tls-local/` + `scripts/local-tls.sh` + `INNOSCALE_LOCAL_HTTPS=true`，入口是 `https://localhost:8443`；步骤见 [开发说明.md §6.1](./开发说明.md)。
 
@@ -14,7 +14,7 @@
 | CertificateId | `ce7xNZ8N` |
 | 主域名 / SAN | `innoscale.cn`；SAN 另含 `www.innoscale.cn`（Nginx 暂未启用 www） |
 | 有效期 | 2026-12-09 → 2027-06-26 |
-| 应用 CVM | `ins-9ouxzuzt`，公网 `122.51.68.243`，代码树 `/opt/InnoScale` |
+| 应用 CVM | `ins-9ouxzuzt`，公网 `122.51.68.243`，发布目录 `/opt/innoscale-c83dc3c3`，证书仍在原路径 |
 | prod Keycloak | `ins-ibk7n6bp`，上游 `:8280`，`KC_HOSTNAME=https://innoscale.cn/auth` |
 | 业务库身份 | `oidc_identities.issuer` 已迁到 `https://innoscale.cn/auth/realms/innoscale` |
 
@@ -45,12 +45,13 @@ API：`ssl.tencentcloudapi.com`，`DescribeCertificates`（SearchKey=`innoscale.
 校验：
 
 ```bash
+set -e
 test -s deploy/tls/fullchain.pem && test -s deploy/tls/privkey.pem
 grep -c 'BEGIN CERTIFICATE' deploy/tls/fullchain.pem   # 期望 >= 2
 head -n1 deploy/tls/privkey.pem                        # BEGIN ... PRIVATE KEY
 ```
 
-`docker-up-online.sh` 仅在这两个文件**非空**时挂 HTTPS overlay；否则继续 HTTP-only。
+当前 HTTPS 网关必须挂载有效的证书链和私钥。缺失时先恢复证书，再启动网关。
 
 ## 1. 前置检查
 
@@ -72,7 +73,7 @@ chmod 600 /opt/InnoScale/deploy/tls/privkey.pem
 
 ## 3. 切 OIDC / Cookie / Keycloak
 
-密封文件：`config/secrets/docker.online.env`（SSM `innoscale-docker-online`）。非密钥字段改密封文件后同步到线上 `config/secrets/docker.online.env` 与 `.env.docker.online`（publish 只处理 `ssm:` 密钥，**不会**自动推 ISSUER 文本）。
+当前生产配置来源见[线上部署](./开发说明.md#线上部署)。以下为核对项，续证无需重新生成业务环境文件。
 
 ```bash
 AUTH_OIDC_ISSUER=https://innoscale.cn/auth/realms/innoscale
@@ -94,24 +95,13 @@ AUTH_OIDC_ALLOW_HTTP=true
 3. `compose up -d --force-recreate`；**不要**在已入库环境带 `--import-realm`（`realm.json` 若 `600 root` 会 Permission denied 起不来）
 4. 确认 `http://127.0.0.1:8280/realms/innoscale/.well-known/openid-configuration` 的 `issuer` 为 https
 
-## 4. 启用 HTTPS gateway
+## 4. 核对 HTTPS 网关
 
 ```bash
-cd /opt/InnoScale
-
-docker compose --env-file .env.docker.online \
-  -f docker-compose.yml -f docker-compose.online.yml -f docker-compose.https.yml \
-  run --rm --no-deps https nginx -t
-
-docker compose --env-file .env.docker.online \
-  -f docker-compose.yml -f docker-compose.online.yml -f docker-compose.https.yml \
-  up -d --no-build --remove-orphans
+cd /opt/innoscale-c83dc3c3
+./dc ps
+./dc exec -T https nginx -t
 ```
-
-或证书 + env 就绪后：`./scripts/docker-up-online.sh`。
-
-期望：`TLS material found in deploy/tls: including the HTTPS overlay`。  
-若 `starting HTTP-only`：证书路径/空文件，不要当上线完成。
 
 Overlay 效果：
 
@@ -119,7 +109,7 @@ Overlay 效果：
 - `api`：注入 `AUTH_COOKIE_SECURE=true`；勿把业务容器的 80 映射到公网（会与 Nginx 抢端口）
 - 同域 `/auth` → Keycloak，转发 `Upgrade`；`/` → `web:80`，`/api` → `api:8787`
 
-## 5. 迁移 `oidc_identities`（必做）
+## 5. 首次从 HTTP 迁移身份（现网已完成）
 
 身份主键是 `digest(JSON.stringify([issuer, subject]))`。issuer 从 http 改 https 后，旧行对不上；再按邮箱建号会触发「Email already belongs… automatic linking is disabled」，表现成登录失败 + `/api/auth/me` 401。
 
@@ -138,7 +128,7 @@ Overlay 效果：
 ```bash
 curl -sI http://innoscale.cn/ | head     # 301 → https
 curl -sI https://innoscale.cn/ | head    # 200
-curl -sI https://innoscale.cn/api/auth/oidc/start | grep -i set-cookie
+curl -sS -o /dev/null -w "%{http_code}\n" https://innoscale.cn/api/auth/oidc/start  # 307，Cookie 属性在浏览器中查看
 # 期望：Secure; SameSite=none（首页登录在 iframe 内；Lax 会在回调丢绑定 Cookie）
 ```
 
@@ -152,33 +142,17 @@ curl -sI https://innoscale.cn/api/auth/oidc/start | grep -i set-cookie
 
 ## 7. 回滚
 
-```bash
-cd /opt/InnoScale
-docker compose --env-file .env.docker.online \
-  -f docker-compose.yml -f docker-compose.online.yml -f docker-compose.https.yml \
-  stop https
-
-mv deploy/tls deploy/tls.bak-$(date +%Y%m%d%H%M)
-# 密封 env：ISSUER/REDIRECT/AUTHORIZE 改回 http；AUTH_COOKIE_SECURE=false
-# Keycloak KC_HOSTNAME 改回 http://innoscale.cn/auth
-# 若曾迁过 oidc_identities，回滚 HTTP 时需把 issuer 迁回 http（对称操作）
-
-./scripts/docker-up-online.sh
-```
-
-回滚后清 Secure 会话 Cookie 再登。
+证书异常时恢复上一套匹配的证书链和私钥，按第 8 节检查并重载。应用回滚见[线上部署](./开发说明.md#线上部署)。两种回滚都保留 HTTPS、Secure Cookie 和当前 issuer。
 
 ## 8. 续期
 
 到期前 30 天复核。新证写入同一 `deploy/tls/` 路径后：
 
 ```bash
-docker compose --env-file .env.docker.online \
-  -f docker-compose.yml -f docker-compose.online.yml -f docker-compose.https.yml \
-  exec -T https nginx -t
-docker compose --env-file .env.docker.online \
-  -f docker-compose.yml -f docker-compose.online.yml -f docker-compose.https.yml \
-  exec -T https nginx -s reload
+cd /opt/innoscale-c83dc3c3
+set -e
+test -s deploy/tls/fullchain.pem && test -s deploy/tls/privkey.pem
+./dc exec -T https nginx -t && ./dc exec -T https nginx -s reload
 ```
 
 付款续费 ≠ 自动签发 ≠ 自动部署。建议监控剩余有效期（30/14/7 天）。
