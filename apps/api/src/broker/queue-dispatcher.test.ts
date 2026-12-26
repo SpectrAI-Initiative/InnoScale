@@ -37,6 +37,7 @@ describe("SandboxQueueDispatcher", () => {
 
   function setupHarness(options: {
     plane?: string;
+    promptAckTimeoutMs?: number;
     maxPerUser?: string;
     maxInstances?: string;
     existingSessions?: string[];
@@ -102,6 +103,7 @@ describe("SandboxQueueDispatcher", () => {
         await broker.markIdle(productSessionId);
       },
       settlePollMs: 5,
+      promptAckTimeoutMs: options.promptAckTimeoutMs,
     });
 
     const dispatcher = new SandboxQueueDispatcher({
@@ -259,7 +261,7 @@ describe("SandboxQueueDispatcher", () => {
     expect(h.sessionNames.get("b3")).toBe("Bob queued pro…");
     const promptReqs = fake.requests.filter((r) => r.method === "POST" && r.path.endsWith("/prompt"));
     expect(promptReqs).toHaveLength(1);
-    expect(JSON.parse(promptReqs[0].body.toString("utf8"))).toEqual({ text: "Bob queued prompt" });
+    expect(JSON.parse(promptReqs[0].body.toString("utf8"))).toEqual({ id: bobQueue!.id.replace(/^sbq_/, "msg_"), text: "Bob queued prompt" });
   });
 
   it("prevents line-jumping on both user quota and platform capacity and delivers offline prompt + auto-title", async () => {
@@ -399,6 +401,7 @@ describe("SandboxQueueDispatcher", () => {
     const h = setupHarness();
     const { record } = await h.queueStore.enqueue(queuedC);
     const delivered: string[] = [];
+    const id = record.id.replace(/^sbq_/, "msg_");
     let created = 0;
     fake.intercept = (req, res) => {
       if (req.method === "POST" && req.path === "/api/session/oc_1/prompt") {
@@ -409,8 +412,8 @@ describe("SandboxQueueDispatcher", () => {
         else res.writeHead(failure).end();
         return true;
       }
-      if (req.method === "GET" && req.path === "/api/session/oc_1/message") {
-        res.end(JSON.stringify({ data: [{ id: "msg_c", type: "user", text: delivered[0], time: { created } }] }));
+      if (req.method === "GET" && req.path === `/api/session/oc_1/message/${id}`) {
+        res.end(JSON.stringify({ data: { id, type: "user", text: delivered[0], time: { created: created - 60000 } } }));
         return true;
       }
       return false;
@@ -420,6 +423,73 @@ describe("SandboxQueueDispatcher", () => {
     expect.soft(delivered).toEqual(["C26"]);
     expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 1 });
     await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+  });
+
+  it("does not claim another simultaneous identical prompt when C never arrived", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        fake.sessions[0].tokens = { input: 11, output: 22 };
+        fake.sessions[0].idle = Date.now() + 2;
+        res.destroy();
+        return true;
+      }
+      if (req.path.includes("/message")) {
+        const other = { type: "user", id: "msg_other", text: "C26", time: { created: Date.now() } };
+        res.end(JSON.stringify({ data: req.path.endsWith("/message") ? [other] : other }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+      expect.soft(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", failureCode: "submission_unknown" });
+      expect(settle).not.toHaveBeenCalled();
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it("recovers a queued turn when the runtime saves it but never sends headers", async () => {
+    const h = setupHarness({ promptAckTimeoutMs: 150 });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    let created = 0;
+    let stalled = false;
+    let release: (() => void) | undefined;
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        created = Date.now();
+        fake.sessions[0].idle = created + 1;
+        release = () => res.destroy();
+        return true;
+      }
+      const id = record.id.replace(/^sbq_/, "msg_");
+      if (req.path.endsWith(`/message/${id}`)) {
+        res.writeHead(404).end();
+        return true;
+      }
+      if (req.path.endsWith("/inbox")) {
+        res.end(JSON.stringify({ data: [{ type: "user", sessionID: "oc_1", id, payload: { text: "C26" } }] }));
+        return true;
+      }
+      return false;
+    };
+    const watchdog = setTimeout(() => { stalled = true; release?.(); }, 2000);
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      expect(stalled).toBe(false);
+      expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+      expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done" });
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+    } finally {
+      clearTimeout(watchdog);
+      release?.();
+    }
   });
 
   it("settles exactly once when the accepted message becomes visible after a lost response", async () => {
@@ -436,11 +506,10 @@ describe("SandboxQueueDispatcher", () => {
         res.destroy();
         return true;
       }
-      if (req.path.endsWith("/message")) {
-        res.end(JSON.stringify({ data: ++reads === 1 ? [] : [
-          { id: "idle_c", type: "idle", time: { created: created + 1 } },
-          { id: "msg_c", type: "user", text: "C26", time: { created } },
-        ] }));
+      const id = record.id.replace(/^sbq_/, "msg_");
+      if (req.path.endsWith(`/message/${id}`)) {
+        if (++reads === 1) res.writeHead(404).end();
+        else res.end(JSON.stringify({ data: { id, type: "user", text: "C26", time: { created } } }));
         return true;
       }
       return false;
@@ -459,19 +528,23 @@ describe("SandboxQueueDispatcher", () => {
     }
   });
 
-  it("does not mistake an older identical message or a different turn for a lost receipt", async () => {
+  it("rejects mismatched text and an inbox entry from a different session", async () => {
     const h = setupHarness();
     const { record } = await h.queueStore.enqueue(queuedC);
+    const id = record.id.replace(/^sbq_/, "msg_");
+    let reads = 0;
     fake.intercept = (req, res) => {
       if (req.path.endsWith("/prompt")) {
         res.destroy();
         return true;
       }
-      if (req.path.endsWith("/message")) {
-        res.end(JSON.stringify({ data: [
-          { type: "user", text: "C26", time: { created: 100 } },
-          { type: "user", text: "unrelated", time: { created: Date.now() } },
-        ] }));
+      if (req.path.endsWith(`/message/${id}`)) {
+        if (++reads === 1) res.end(JSON.stringify({ data: { type: "user", id, text: "unrelated" } }));
+        else res.writeHead(404).end();
+        return true;
+      }
+      if (req.path.endsWith("/inbox")) {
+        res.end(JSON.stringify({ data: [{ type: "user", id, sessionID: "oc_2", payload: { text: "C26" } }] }));
         return true;
       }
       return false;

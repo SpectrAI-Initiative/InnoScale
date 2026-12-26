@@ -14,6 +14,7 @@ import {
   isSuccess,
   jsonObject,
   ownHeaders,
+  plainObject,
   readBody,
   READ_LIMIT,
   RuntimeUnreachable,
@@ -68,6 +69,8 @@ export interface GatewayTurnRunnerOptions {
   onTurnProgress?: (binding: { productSessionId: string }) => Promise<void>;
   /** Minimum interval between mid-turn L1 progress syncs (defaults to 3s). */
   progressSyncMinIntervalMs?: number;
+  /** Deadline for the queued prompt receipt, independent of model execution time. */
+  promptAckTimeoutMs?: number;
   settlePollMs?: number;
   settleMaxUnreachablePolls?: number;
 }
@@ -86,6 +89,7 @@ export interface SettleTurnArgs {
 }
 
 export interface DispatchInternalPromptArgs {
+  messageId: string;
   beforeSubmit?: () => Promise<boolean>;
   binding: RuntimeSession;
   opencodeSessionId: string;
@@ -529,6 +533,7 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
   async function dispatchInternalPrompt({
     binding,
     opencodeSessionId,
+    messageId,
     prompt,
     userId,
     log,
@@ -547,14 +552,26 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
       `/api/session/${encodeURIComponent(opencodeSessionId)}/prompt`,
       binding.directory,
     );
-    const body = Buffer.from(JSON.stringify({ text: prompt }));
+    const body = Buffer.from(JSON.stringify({ id: messageId, text: prompt }));
 
     if (beforeSubmit && !await beforeSubmit()) return;
     // Flip host to busy BEFORE dispatching `/prompt` so UI/queue cannot preempt it.
     await startTurn(binding.productSessionId, log);
 
     const turnStartedAt = Date.now();
-    const postOnce = () => arrived(send(targetUrl, "POST", promptHeaders, body));
+    // A runtime can persist the prompt and then leave its HTTP socket open
+    // without ever returning headers. Bound even the initial connection phase.
+    const postOnce = async () => {
+      const request = send(targetUrl, "POST", promptHeaders, body);
+      const deadline = setTimeout(() => {
+        request.destroy(new Error("Queued prompt acknowledgement timed out"));
+      }, options.promptAckTimeoutMs ?? SETTLE_POLL_TIMEOUT_MS);
+      try {
+        return await arrived(request);
+      } finally {
+        clearTimeout(deadline);
+      }
+    };
     try {
       let response: IncomingMessage | undefined;
       try {
@@ -574,29 +591,32 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
         if (status < 500 && status !== 408) {
           throw new Error(`Runtime refused internal prompt (${status})`);
         }
-        // OpenCode 2.4.3 returns newest messages first. Only a fresh matching
-        // user message in this bound session can stand in for a missing ACK.
-        // Poll the receipt, never replay a potentially billable POST.
-        const history = targetFor(runtime, `/api/session/${encodeURIComponent(opencodeSessionId)}/message`,
-          binding.directory, "?limit=20");
+        // 2.4.3 preserves the caller's ID from inbox acceptance to history.
+        // An identical concurrent turn (or a clock skew) must not decide billing.
+        const sessionPath = `/api/session/${encodeURIComponent(opencodeSessionId)}`;
+        const history = targetFor(runtime, `${sessionPath}/message/${encodeURIComponent(messageId)}`, binding.directory);
+        const inbox = targetFor(runtime, `${sessionPath}/inbox`, binding.directory);
         let delivered = false;
         for (let attempt = 0; attempt < 3; attempt++) {
           if (attempt) await new Promise(resolve => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
           const result = await pollRuntimeJson(history, headers, 2000);
-          if (result === "unreachable" || result.status !== 200) continue;
-          const data = result.json?.data;
-          const user = Array.isArray(data) && data.find(entry => entry?.type === "user");
-          const created = user?.time?.created;
-          if (user?.text === prompt && typeof created === "number" &&
-              created >= turnStartedAt && created > (beforeIdle ?? 0)) {
-            delivered = true;
-            break;
+          if (result === "unreachable") continue;
+          if (result.status === 200) {
+            const user = plainObject(result.json?.data);
+            delivered = user.type === "user" && user.id === messageId && user.text === prompt;
+          } else if (result.status === 404) {
+            // Accepted but waiting for the runtime to consume its inbox.
+            const pending = await pollRuntimeJson(inbox, headers, 2000);
+            const items = pending !== "unreachable" && pending.status === 200 && pending.json?.data;
+            delivered = Array.isArray(items) && items.some(item => item?.sessionID === opencodeSessionId &&
+              item.type === "user" && item.id === messageId && item.payload?.text === prompt);
           }
+          if (delivered) break;
         }
         if (!delivered) {
           throw new SandboxError("Cannot confirm queued prompt delivery", "submission_unknown", 502);
         }
-        log.warn({ sessionId: opencodeSessionId, status }, "confirmed queued prompt from runtime history");
+        log.warn({ sessionId: opencodeSessionId, status }, "confirmed queued prompt by runtime message ID");
       }
     } catch (error) {
       await endTurn(binding.productSessionId, log);

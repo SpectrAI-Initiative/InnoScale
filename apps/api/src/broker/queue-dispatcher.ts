@@ -484,6 +484,8 @@ export class SandboxQueueDispatcher {
           },
           binding,
           opencodeSessionId,
+          // Reuse the queue record's UUID for the lifetime of this delivery.
+          messageId: item.id.replace(/^sbq_/, "msg_"),
           prompt: promptText,
           userId: item.userId,
           log: this.log,
