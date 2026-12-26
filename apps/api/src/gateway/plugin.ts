@@ -403,7 +403,8 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       try {
         response = await arrived(activeUpstreamRequest);
       } catch (firstError) {
-        if (!activeUpstreamRequest.reusedSocket || reply.raw.destroyed || reply.raw.writableEnded) {
+        // A reused socket can reset after the runtime has started a turn.
+        if (isTurn || !activeUpstreamRequest.reusedSocket || reply.raw.destroyed || reply.raw.writableEnded) {
           throw firstError;
         }
         request.log.warn({ err: firstError, path }, "stale upstream socket detected; retrying request once");

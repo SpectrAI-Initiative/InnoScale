@@ -542,7 +542,6 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     const beforeUsage = beforeUsageResult.kind === "ok" ? beforeUsageResult.usage : null;
     const beforeTotal = beforeUsage ? totalTokens(beforeUsage.tokens) : 0;
     const beforeIdle = beforeUsage && beforeUsage.idle > 0 ? beforeUsage.idle : null;
-    const turnStartedAt = Date.now();
     const targetUrl = targetFor(
       runtime,
       `/api/session/${encodeURIComponent(opencodeSessionId)}/prompt`,
@@ -554,42 +553,55 @@ export function createGatewayTurnRunner(options: GatewayTurnRunnerOptions): Gate
     // Flip host to busy BEFORE dispatching `/prompt` so UI/queue cannot preempt it.
     await startTurn(binding.productSessionId, log);
 
-    const postOnce = async (): Promise<IncomingMessage> => {
-      const req = send(targetUrl, "POST", promptHeaders, body);
-      req.on("error", () => undefined);
-      return arrived(req);
-    };
-
-    let response: IncomingMessage;
+    const turnStartedAt = Date.now();
+    const postOnce = () => arrived(send(targetUrl, "POST", promptHeaders, body));
     try {
+      let response: IncomingMessage | undefined;
       try {
         response = await postOnce();
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
-        response = await postOnce();
+      } catch (error) {
+        // A failed connection before the HTTP exchange is safe to retry once.
+        // A reset after writing the POST is not proof that delivery failed.
+        if ((error as NodeJS.ErrnoException).code === "ECONNREFUSED") {
+          await new Promise(resolve => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
+          response = await postOnce().catch(() => undefined);
+        }
       }
-      if ((response.statusCode === 502 || response.statusCode === 503)) {
-        response.resume();
-        await new Promise((resolve) => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
-        response = await postOnce();
+      const status = response?.statusCode ?? 502;
+      response?.on("error", () => undefined);
+      response?.resume();
+      if (!isSuccess(status)) {
+        if (status < 500 && status !== 408) {
+          throw new Error(`Runtime refused internal prompt (${status})`);
+        }
+        // OpenCode 2.4.3 returns newest messages first. Only a fresh matching
+        // user message in this bound session can stand in for a missing ACK.
+        // Poll the receipt, never replay a potentially billable POST.
+        const history = targetFor(runtime, `/api/session/${encodeURIComponent(opencodeSessionId)}/message`,
+          binding.directory, "?limit=20");
+        let delivered = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt) await new Promise(resolve => setTimeout(resolve, PROMPT_RETRY_DELAY_MS));
+          const result = await pollRuntimeJson(history, headers, 2000);
+          if (result === "unreachable" || result.status !== 200) continue;
+          const data = result.json?.data;
+          const user = Array.isArray(data) && data.find(entry => entry?.type === "user");
+          const created = user?.time?.created;
+          if (user?.text === prompt && typeof created === "number" &&
+              created >= turnStartedAt && created > (beforeIdle ?? 0)) {
+            delivered = true;
+            break;
+          }
+        }
+        if (!delivered) {
+          throw new SandboxError("Cannot confirm queued prompt delivery", "submission_unknown", 502);
+        }
+        log.warn({ sessionId: opencodeSessionId, status }, "confirmed queued prompt from runtime history");
       }
     } catch (error) {
       await endTurn(binding.productSessionId, log);
       throw error;
     }
-
-    const status = response.statusCode ?? 502;
-    if (!isSuccess(status)) {
-      const errBody = await readBody(response, 2048);
-      await endTurn(binding.productSessionId, log);
-      throw new Error(
-        `Runtime refused internal prompt (${status}): ${errBody ? errBody.toString("utf8").slice(0, 300) : "empty"}`,
-      );
-    }
-
-    // Drain stream without holding browser open; background settleTurn handles billing & endTurn.
-    response.on("error", () => undefined);
-    response.resume();
 
     void settleTurn({
       sessionId: opencodeSessionId,

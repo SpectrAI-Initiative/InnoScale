@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as ledger from "@/lib/billing/ledger";
 import { createSessionLauncher } from "../binding/session-launcher";
 import { createGatewayTurnRunner } from "../gateway/turn-runner";
 import { SandboxBroker } from "./broker";
@@ -393,6 +394,94 @@ describe("SandboxQueueDispatcher", () => {
     directory: "/w/a", prompt: "C26", reason: "user_quota" as const,
     nowIso: "2026-12-25T00:00:00.000Z",
   };
+
+  it.each(["reset", 502, 503, 504] as const)("does not replay C when its receipt is lost (%s)", async failure => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const delivered: string[] = [];
+    let created = 0;
+    fake.intercept = (req, res) => {
+      if (req.method === "POST" && req.path === "/api/session/oc_1/prompt") {
+        delivered.push(JSON.parse(req.body.toString()).text);
+        created = Date.now();
+        fake.sessions[0].idle = created + 1;
+        if (failure === "reset") res.destroy();
+        else res.writeHead(failure).end();
+        return true;
+      }
+      if (req.method === "GET" && req.path === "/api/session/oc_1/message") {
+        res.end(JSON.stringify({ data: [{ id: "msg_c", type: "user", text: delivered[0], time: { created } }] }));
+        return true;
+      }
+      return false;
+    };
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect.soft(delivered).toEqual(["C26"]);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 1 });
+    await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+  });
+
+  it("settles exactly once when the accepted message becomes visible after a lost response", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+    let reads = 0;
+    let created = 0;
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        created = Date.now();
+        fake.sessions[0].tokens = { input: 20, output: 30 };
+        fake.sessions[0].idle = created + 1;
+        res.destroy();
+        return true;
+      }
+      if (req.path.endsWith("/message")) {
+        res.end(JSON.stringify({ data: ++reads === 1 ? [] : [
+          { id: "idle_c", type: "idle", time: { created: created + 1 } },
+          { id: "msg_c", type: "user", text: "C26", time: { created } },
+        ] }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+      expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done" });
+      expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+      expect(reads).toBe(2);
+      expect(settle.mock.calls.map(([user, key, usage]) => [user, key, usage.tokens]))
+        .toEqual([["alice", "gateway-turn:oc_1:50", 50]]);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it("does not mistake an older identical message or a different turn for a lost receipt", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        res.destroy();
+        return true;
+      }
+      if (req.path.endsWith("/message")) {
+        res.end(JSON.stringify({ data: [
+          { type: "user", text: "C26", time: { created: 100 } },
+          { type: "user", text: "unrelated", time: { created: Date.now() } },
+        ] }));
+        return true;
+      }
+      return false;
+    };
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect.soft(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", failureCode: "submission_unknown" });
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound");
+  });
 
   it("recovers an unsent prompt on its own idle host even at full capacity", async () => {
     const h = setupHarness({ maxPerUser: "1", maxInstances: "1" });

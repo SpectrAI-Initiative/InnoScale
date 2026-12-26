@@ -7,6 +7,7 @@ import type { GatewayTurnRunner } from "../gateway/turn-runner";
 import type { RuntimeSessionStore } from "../runtime-sessions";
 import type { QueueAheadContext, SandboxBroker } from "./broker";
 import {
+  SandboxError,
   SandboxCapacityError,
   SandboxCircuitOpenError,
   SandboxNotFoundError,
@@ -497,7 +498,9 @@ export class SandboxQueueDispatcher {
       const message = error instanceof Error ? error.message : String(error);
       this.log.error({ err: error, queueId: item.id, sessionId: item.sessionId }, "queued item execution failed");
       await finish({
-        status: "failed", failureCode: "dispatch_failed", failureDetail: message.slice(0, 500),
+        status: "failed",
+        failureCode: error instanceof SandboxError && error.code === "submission_unknown" ? error.code : "dispatch_failed",
+        failureDetail: message.slice(0, 500),
       }, "queue_failed");
       this.kick();
     }
