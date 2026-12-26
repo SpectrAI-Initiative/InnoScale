@@ -23,6 +23,19 @@ const OVERVIEW: HostOverview = {
 };
 
 describe("HostCapsule", () => {
+  it("shows remote quota holders without local actions", async () => {
+    const remoteHosts = [{ ...OVERVIEW.hosts[0], environment: "prod", name: "Remote task" }];
+    render(
+      <LocaleProvider>
+        <HostOverviewProvider fetchOverview={async () => ({ limit: 2, activeCount: 1, hosts: [], remoteHosts })} poll={false}>
+          <HostCapsule sessionNames={new Map()} currentSessionId={null} onOpenSession={vi.fn()} />
+        </HostOverviewProvider>
+      </LocaleProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("host-capsule"));
+    expect(screen.getByText(/prod/)).toBeInTheDocument();
+    expect(screen.queryByTestId("host-release-ses-run")).toBeNull();
+  });
   afterEach(() => cleanup());
 
   it("ignores old capacity responses and delayed prompt callbacks after the provider unmounts", async () => {

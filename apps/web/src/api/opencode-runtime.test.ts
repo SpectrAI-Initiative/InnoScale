@@ -24,6 +24,7 @@ function ready(patch: Record<string, unknown> = {}) {
     state: "ready",
     progress: null,
     error: null,
+    restoreNotice: null,
     billing: null,
     ...patch,
   };

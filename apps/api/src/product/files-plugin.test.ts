@@ -21,6 +21,7 @@ describe("AGS CSV upload", () => {
   const config = {
     region: "ap-shanghai", workspaceStorage: storage, pathMap: [{ from: "/research", to: "/" }],
     toolName: "test", domain: "example.test", instanceTimeout: "1h", workspaceMount: "workspace",
+    controlPlane: "daily",
   };
   const app = Fastify();
   app.register(filesPlugin, {

@@ -22,6 +22,7 @@ function info(patch: Partial<AgentRuntimeInfo> = {}): AgentRuntimeInfo {
     state: "ready",
     progress: null,
     error: null,
+    restoreNotice: null,
     billing: null,
     ...patch,
   };

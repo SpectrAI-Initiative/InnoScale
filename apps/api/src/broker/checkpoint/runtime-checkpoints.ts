@@ -125,7 +125,7 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     ].join("/");
   }
 
-  async checkpoint({ record, reason }: CheckpointContext): Promise<{ checkpointId: string }> {
+  async checkpoint({ record, reason, providerSnapshot = true }: CheckpointContext): Promise<{ checkpointId: string }> {
     if (!record.providerRef) throw new Error("sandbox has no instance to checkpoint");
     const createdAt = this.options.now();
     const checkpointId = `cp_${createdAt.toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}_${crypto.randomBytes(4).toString("hex")}`;
@@ -135,9 +135,23 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     const lockfiles = await this.hashLockfiles(record.providerRef, files.files.map((f) => f.path));
     const pythonPackages = await this.pythonPackages(record.providerRef);
     const state = await this.exportState(record.providerRef);
-    const providerState = this.options.provider.snapshotState
-      ? await this.options.provider.snapshotState(record.providerRef)
-      : null;
+    // Read the previous handle first. Pause keeps it (the instance disk is the
+    // copy that resume uses). A failed snapshot also keeps it, so a full quota
+    // does not erase the only restore point — unless it is already gone.
+    const previous = await this.usableHandle(await this.latestProviderState(record));
+    let providerState: unknown = null;
+    let replacedProviderState = false;
+    if (!providerSnapshot) {
+      providerState = previous;
+    } else if (this.options.provider.snapshotState) {
+      const created = await this.options.provider.snapshotState(record.providerRef);
+      if (created) {
+        providerState = created;
+        replacedProviderState = true;
+      } else {
+        providerState = previous;
+      }
+    }
     const described = (await this.options.describeSession?.(record)) ?? {};
 
     const manifest: CheckpointManifest = {
@@ -161,9 +175,6 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       createdAt: createdAt.toISOString(),
     };
 
-    // The checkpoint this one replaces: its provider state (an AGS snapshot) is freed once latest.json moves on.
-    const superseded = this.options.provider.dropState ? await this.latestProviderState(record) : null;
-
     if (state) await this.options.blobs.put(`${base}/state.tar.gz`, await gzip(state.tar), "application/gzip");
     await this.options.blobs.put(`${base}/manifest.json`, Buffer.from(JSON.stringify(manifest)), "application/json");
     await this.options.blobs.put(
@@ -171,8 +182,9 @@ export class RuntimeCheckpoints implements CheckpointHooks {
       Buffer.from(JSON.stringify({ checkpointId, createdAt: manifest.createdAt })),
       "application/json",
     );
-    if (superseded && this.options.provider.dropState) {
-      await this.options.provider.dropState(superseded).catch((error: unknown) => {
+    // Free the previous AGS snapshot only after latest.json points at the new one.
+    if (replacedProviderState && previous && this.options.provider.dropState) {
+      await this.options.provider.dropState(previous).catch((error: unknown) => {
         console.warn("[sandbox-broker] could not free a superseded checkpoint's provider state", {
           sessionId: record.sessionId,
           message: error instanceof Error ? error.message : String(error),
@@ -208,6 +220,35 @@ export class RuntimeCheckpoints implements CheckpointHooks {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A stored handle, or null when the provider says nothing is left behind it.
+   * A handle is dropped when its snapshot is restored from, replaced or evicted
+   * for quota; none of that rewrites the manifest that stores it.
+   */
+  private async usableHandle(state: unknown): Promise<unknown> {
+    if (state === null || !this.options.provider.stateAvailable) return state;
+    try {
+      return (await this.options.provider.stateAvailable(state)) ? state : null;
+    } catch (error) {
+      // Keeping a handle that may be gone costs one failed restore, which the broker reports.
+      console.warn("[sandbox-broker] could not check a stored provider handle", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return state;
+    }
+  }
+
+  async consume(checkpoint: LoadedCheckpoint): Promise<void> {
+    const manifest = checkpoint.manifest as CheckpointManifest;
+    if (manifest.providerState === null || manifest.providerState === undefined) return;
+    const base = `${this.sessionPrefix(manifest)}/checkpoints/${segment("checkpointId", manifest.checkpointId)}`;
+    await this.options.blobs.put(
+      `${base}/manifest.json`,
+      Buffer.from(JSON.stringify({ ...manifest, providerState: null })),
+      "application/json",
+    );
   }
 
   async load(target: CheckpointTarget): Promise<LoadedCheckpoint | null> {

@@ -1,4 +1,5 @@
-import { SandboxError } from "./broker/errors";
+import { SandboxConfigError, SandboxError } from "./broker/errors";
+import type { BrokerDeps } from "./broker/broker";
 import type { ProviderName, SandboxRecord } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
@@ -14,6 +15,25 @@ import type { Config } from "./config";
 import type { GatewayTurnRunner } from "./gateway/turn-runner";
 import type { RuntimeRestoreStore } from "./history/l1-context";
 import type { RuntimeSessionStore } from "./runtime-sessions";
+import { arrived, isSuccess, jsonObject, ownHeaders, READ_LIMIT, readBody, send, targetFor } from "./gateway/upstream";
+
+/**
+ * The ids in the runtime's answer to `GET /api/session/active`: the sessions
+ * with a turn running. OpenCode names each as a key (`{"ses_…": {"type":
+ * "running"}}`) and answers `{}` (or `[]`) when nothing runs. Null for a shape
+ * that names no ids.
+ */
+export function activeSessionIds(data: unknown): Set<string> | null {
+  if (Array.isArray(data)) {
+    return data.every((id) => typeof id === "string") ? new Set(data as string[]) : null;
+  }
+  if (data === null || typeof data !== "object") return null;
+  const ids = Object.keys(data as Record<string, unknown>);
+  return ids.every((id) => id.length > 0) ? new Set(ids) : null;
+}
+
+/** How long the control plane waits for a sandbox to say whether a turn runs. */
+const TURN_ASK_TIMEOUT_MS = 5_000;
 
 /**
  * What a binding knows about its workspace. Both values are resolved by the
@@ -28,6 +48,8 @@ export interface WorkspaceBinding {
 
 /** Where the runtime of a binding lives and what the Gateway enforces on it. */
 export interface RuntimeTarget {
+  /** This sandbox was provisioned with the Tencent search proxy. */
+  expectWebSearch?: boolean;
   baseUrl: string;
   password: string;
   /** Recorded in the mapping table; the Broker will decide it per session. */
@@ -89,6 +111,16 @@ export interface AppDeps {
     workspaceId: string;
     productSessionId: string;
   }): Promise<boolean>;
+  /**
+   * OpenCode messages copied to COS before the sandbox went away, plus the
+   * session id they belong to. Null when this product session has no transcript
+   * to put back. Used so a fresh sandbox continues that same session.
+   */
+  loadOpenCodeTranscript?(input: {
+    ownerUserId: string;
+    workspaceId: string;
+    productSessionId: string;
+  }): Promise<{ sessionId: string; messages: unknown[] } | null>;
   runtime: RuntimeTarget;
   /**
    * Billing eligibility and the sandbox limit, asked before a runtime is
@@ -115,6 +147,8 @@ export interface AppDeps {
   runtimeFor?(binding: { sandboxId: string; productSessionId: string }): Promise<RuntimeTarget>;
   /** Whether a bound session still has a live/resumable sandbox (Broker on). */
   isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
+  /** Why the session's live sandbox runs without the state of its last checkpoint (Broker on). */
+  sandboxRestoreNotice?(productSessionId: string): Promise<string | null>;
   /**
    * The product-facing state of the session's host (启动中 / 运行中 / 待命中 /
    * 已休眠), or null when it has none. Absent without a broker.
@@ -128,6 +162,16 @@ export interface AppDeps {
   onTurnEnd?(binding: { productSessionId: string }): Promise<void>;
   /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
+  /**
+   * Put a prompt's inline attachments on the sandbox's filesystem, under the
+   * session's working directory, and answer with the paths written. One failed
+   * write fails the call: the Gateway then forwards the prompt unchanged.
+   */
+  stagePromptFiles?(input: {
+    productSessionId: string;
+    directory: string;
+    files: Array<{ relativePath: string; bytes: Buffer }>;
+  }): Promise<string[]>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
   /** Shared control-plane queue store when SANDBOX_MODE=remote. */
@@ -166,6 +210,25 @@ export function runtimeTargetFromConfig(config: Config): RuntimeTarget {
     pin: config.OPENCODE_RUNTIME_PIN,
     forceDeny: parseList(config.OPENCODE_FORCE_DENY),
   };
+}
+
+function messageForImport(item: unknown): unknown {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const { opencodeSessionId: _tag, ...rest } = item as Record<string, unknown>;
+    return rest;
+  }
+  return item;
+}
+
+/** Session id stamped on the L1 export, or the id inside an OpenCode message info. */
+function openCodeSessionId(messages: unknown[]): string | null {
+  for (const item of messages) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as { opencodeSessionId?: unknown; info?: { id?: unknown } };
+    if (typeof record.opencodeSessionId === "string" && record.opencodeSessionId) return record.opencodeSessionId;
+    if (typeof record.info?.id === "string" && record.info.id) return record.info.id;
+  }
+  return null;
 }
 
 /**
@@ -220,6 +283,15 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       relayKey: config.RELAY_KEY,
       opencodePassword: config.OPENCODE_PASSWORD,
       ttlSec: Number(process.env.SANDBOX_CREDENTIAL_TTL_SEC) || undefined,
+      // Only when the search proxy has a credential to attach: an address with
+      // nothing behind it would turn every search into a 503 the model has to
+      // read, and the image falls back to its built-in websearch without one.
+      searchBaseUrl:
+        config.WSA_SECRET_ID && config.WSA_SECRET_KEY
+          ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() ||
+            controlPlaneRoute(config, process.env, "search/v1")
+          : undefined,
+      searchCredentialInUrl: config.SEARCH_ALLOW_URL_CREDENTIAL,
     });
     // The password a sandbox was given: its own when it got per-sandbox
     // credentials, the process password for one created before them.
@@ -270,6 +342,27 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...l1SyncLimits(process.env),
       });
     };
+    // A sandbox is paused for quota only when it is idle, and the broker cannot
+    // see a turn: this is what it asks before treating a busy sandbox as idle.
+    // A sandbox that does not answer in time is not a sandbox with no turn: the
+    // answer is null, and the sandbox stays busy. Maintenance holds one lock
+    // for all of it, so the wait is bounded.
+    const isTurnRunning: BrokerDeps["isTurnRunning"] = async (record) => {
+      const binding = await runtimeSessions.findByProductSessionId(record.sessionId);
+      if (!binding || !runtimeFor) return false;
+      const target = await runtimeFor({ sandboxId: record.id, productSessionId: record.sessionId });
+      const request = send(targetFor(target, "/api/session/active", binding.directory), "GET", ownHeaders(target, binding.directory));
+      const timer = setTimeout(() => request.destroy(), TURN_ASK_TIMEOUT_MS);
+      try {
+        const response = await arrived(request);
+        const body = await readBody(response, READ_LIMIT);
+        if (!isSuccess(response.statusCode ?? 502) || body === null) return null;
+        const running = activeSessionIds(jsonObject(body)?.data);
+        return running === null ? null : binding.opencodeSessionIds.some((id) => running.has(id));
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     const exportTranscript = async (
       record: SandboxRecord,
       options?: { clearCursorAfter?: boolean },
@@ -305,6 +398,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       onBeforeRelease: (record) => exportTranscript(record, { clearCursorAfter: true }),
       onIdle: (record) => exportTranscript(record),
       credentials,
+      isTurnRunning,
     });
     const directory = sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR);
     acquireSandbox = async (input) => {
@@ -423,6 +517,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...runtime,
         // The sandbox checks the password it was created with, not a later rotation.
         password: await passwordForSandbox(sandboxBroker!, record.providerRef, ownPassword(record)),
+        expectWebSearch: Boolean(config.WSA_SECRET_ID && config.WSA_SECRET_KEY && config.RELAY_KEY),
         baseUrl: record.endpoint,
         sandboxId: record.id,
         pin: record.runtimePin ?? runtime.pin,
@@ -449,6 +544,19 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
 
   const productSessionExists: AppDeps["productSessionExists"] = (input) =>
     historyStore.sessionExists(input.ownerUserId, input.workspaceId, input.productSessionId);
+
+  /** The COS copy of the OpenCode transcript, used to continue the same session. */
+  const loadOpenCodeTranscript: AppDeps["loadOpenCodeTranscript"] = async (input) => {
+    try {
+      const record = await historyStore.getSession(input.ownerUserId, input.workspaceId, input.productSessionId);
+      const messages = record.opencode?.messages ?? [];
+      const sessionId = openCodeSessionId(messages);
+      if (!sessionId || messages.length === 0) return null;
+      return { sessionId, messages: messages.map(messageForImport) };
+    } catch {
+      return null;
+    }
+  };
 
   const loadHistoryRecord: AppDeps["loadHistoryRecord"] = async (input) => {
     try {
@@ -606,6 +714,20 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       ? ({ productSessionId, verifyAlive }) =>
           sandboxBroker!.hasUsableSandbox(productSessionId, { verifyAlive })
       : undefined,
+    sandboxRestoreNotice: sandboxBroker
+      ? (productSessionId) => sandboxBroker!.restoreNotice(productSessionId)
+      : undefined,
+    stagePromptFiles: sandboxBroker
+      ? async ({ productSessionId, directory, files }) => {
+          const root = directory.replace(/\/+$/, "");
+          const written: string[] = [];
+          for (const file of files) {
+            await sandboxBroker!.writeFile(productSessionId, `${root}/${file.relativePath}`, file.bytes);
+            written.push(file.relativePath);
+          }
+          return written;
+        }
+      : undefined,
     describeHost: sandboxBroker
       ? async (productSessionId) => {
           const { hostStateOf } = await import("./broker/host-state");
@@ -638,6 +760,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     sandboxEventHub,
     sessionLauncher,
     turnRunner,
+    loadOpenCodeTranscript,
     loadHistoryRecord,
     restoreNotes,
   };
@@ -757,6 +880,34 @@ export function sandboxWorkdir(provider: ProviderName, workdir = "/workspace"): 
  * (deploy/opencode/opencode.json) reads INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD,
  * the runtime image requires INNOSCALE_RELAY_API_KEY / OPENCODE_SERVER_PASSWORD.
  */
+/**
+ * Where the control plane serves `path`, for a sandbox that cannot resolve the
+ * compose service name.
+ *
+ * Relay, SCP and search are three routes of one api process on one origin. A
+ * deployment that said where its relay is has therefore already said where the
+ * other two are, and deriving them is what keeps a new environment from having
+ * to repeat the same host three times -- or from naming a host for one of them
+ * that is not serving the others. Each still takes an explicit override, for a
+ * deployment that really does split them.
+ */
+export function controlPlaneRoute(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  path: "search/v1" | "scp/v1",
+): string {
+  const fallback = `http://api:${config.PORT}/${path}`;
+  const relay = env.SANDBOX_RELAY_BASE_URL?.trim();
+  if (!relay) return fallback;
+  try {
+    return new URL(`/${path}`, relay).toString();
+  } catch {
+    // An unparseable relay address is the deployment's problem to fix, not
+    // ours to guess at: fall back rather than build a URL out of a typo.
+    return fallback;
+  }
+}
+
 export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   if (config.RELAY_KEY) {
@@ -764,6 +915,23 @@ export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = proce
       env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
     const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
     if (model) out.INNOSCALE_RELAY_MODEL = model;
+  }
+  // Where a skill reaches the SCP Hub. Only the address travels: the Hub key
+  // stays in the control plane, and the sandbox proves who it is with the
+  // INNOSCALE_RELAY_API_KEY it was already given.
+  if (config.SCP_HUB_API_KEY) {
+    out.INNOSCALE_SCP_BASE_URL =
+      env.SANDBOX_SCP_BASE_URL?.trim() || controlPlaneRoute(config, env, "scp/v1");
+  }
+  // The runtime image's entrypoint picks its default agent from this variable
+  // and starts `bioeval`, which denies skills, when it is not sent. An image
+  // without the variable ignores it.
+  const agent = env.SANDBOX_DEFAULT_AGENT?.trim();
+  if (agent) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(agent)) {
+      throw new SandboxConfigError(`SANDBOX_DEFAULT_AGENT "${agent}" is not an agent name`);
+    }
+    out.INNOSCALE_DEFAULT_AGENT = agent;
   }
   return out;
 }

@@ -2,19 +2,194 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AuthContext } from "@/types/auth";
 import { GATEWAY } from "../contract";
-import type { AppDeps, SandboxPlacement } from "../deps";
+import type { AppDeps, RuntimeTarget, SandboxPlacement } from "../deps";
+import { forcedDenyRules, withForcedRules } from "../gateway/policy";
+import {
+  ask,
+  createdSessionId,
+  isSuccess,
+  jsonObject,
+  ownHeaders,
+  READ_LIMIT,
+  readBody,
+  targetFor,
+} from "../gateway/upstream";
 import { createRuntimeRestoreStore, type RuntimeRestoreStore } from "../history/l1-context";
 import type { RuntimeSession } from "../runtime-sessions";
 import type { HostState } from "../broker/host-state";
 import { mayAccessBinding } from "./access";
 import {
   ensureBinding,
-  keepsOpenCodeSessionIds,
   resolveAccess,
   type BindingPluginOptions,
   type BindingRefusal,
 } from "./plugin";
-import { createSessionLauncher, type SessionLauncher } from "./session-launcher";
+import { createSessionLauncher, type SessionLaunchResult, type SessionLauncher } from "./session-launcher";
+
+/**
+ * Put the previous OpenCode session, with its COS transcript, into a sandbox
+ * that does not already have that database. The id stays the one the product
+ * session was using, so the next prompt continues it.
+ */
+function messageForImport(item: unknown): unknown {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const { opencodeSessionId: _tag, ...rest } = item as Record<string, unknown>;
+    return rest;
+  }
+  return item;
+}
+
+/** How many times the transcript is sent before the session counts as not restored. */
+const IMPORT_ATTEMPTS = 2;
+
+/**
+ * Whether the runtime holds the imported session, and with how many messages.
+ * Null when the count cannot be read; that is not evidence against the import.
+ * `/message` is the route the chat itself reads a session's history with, and
+ * it refuses a `limit` above 200, so a long transcript counts as 200.
+ */
+async function restoredMessageCount(
+  runtime: RuntimeTarget,
+  binding: RuntimeSession,
+  sessionId: string,
+  expected: number,
+): Promise<number | null> {
+  const response = await ask(
+    targetFor(
+      runtime,
+      `/api/session/${encodeURIComponent(sessionId)}/message`,
+      binding.directory,
+      `order=asc&limit=${Math.min(expected, 200)}`,
+    ),
+    "GET",
+    ownHeaders(runtime, binding.directory),
+  );
+  const payload = await readBody(response, READ_LIMIT);
+  if (!isSuccess(response.statusCode ?? 502) || payload === null) return null;
+  const listed = jsonObject(payload)?.data;
+  return Array.isArray(listed) ? listed.length : null;
+}
+
+/**
+ * Put the previous OpenCode session, with its COS transcript, into a sandbox
+ * that does not already have that database. The id stays the one the product
+ * session was using, so the next prompt continues it.
+ *
+ * False when the runtime did not end up holding the session with its
+ * messages. The caller then reports it instead of starting an empty session.
+ */
+async function importOpenCodeSession(
+  runtime: RuntimeTarget,
+  binding: RuntimeSession,
+  sessionId: string,
+  messages: unknown[],
+  log: FastifyRequest["log"],
+): Promise<boolean> {
+  const headers = ownHeaders(runtime, binding.directory);
+  // OpenCode import requires the directory's projectID. A blank session in this
+  // sandbox is the only place that id exists before the old transcript is put back.
+  const created = await ask(
+    targetFor(runtime, "/api/session", binding.directory),
+    "POST",
+    { ...headers, "content-type": "application/json" },
+    Buffer.from(JSON.stringify({
+      location: { directory: binding.directory },
+      permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
+    })),
+  );
+  const createdBody = await readBody(created, READ_LIMIT);
+  const probeId = createdBody === null ? null : createdSessionId(createdBody);
+  // The blank session only lent its project id; it must not stay in the user's list.
+  const forgetProbe = async (): Promise<void> => {
+    if (!probeId) return;
+    await ask(targetFor(runtime, `/api/session/${encodeURIComponent(probeId)}`, binding.directory), "DELETE", headers)
+      .then((response) => readBody(response, READ_LIMIT))
+      .catch(() => undefined);
+  };
+  const projectID = (jsonObject(createdBody ?? undefined)?.data as { projectID?: unknown } | undefined)?.projectID;
+  if (!isSuccess(created.statusCode ?? 502) || typeof projectID !== "string" || !projectID) {
+    log.error(
+      { status: created.statusCode, productSessionId: binding.productSessionId },
+      "runtime did not report a project id for session import",
+    );
+    await forgetProbe();
+    return false;
+  }
+  const now = Date.now();
+  const body = Buffer.from(
+    JSON.stringify({
+      location: { directory: binding.directory },
+      info: {
+        id: sessionId,
+        projectID,
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: now, updated: now },
+        title: "继续对话",
+        permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
+        location: { directory: binding.directory },
+      },
+      messages: messages.map(messageForImport),
+    }),
+  );
+  try {
+    for (let attempt = 1; attempt <= IMPORT_ATTEMPTS; attempt++) {
+      const response = await ask(
+        targetFor(runtime, "/api/experimental/session/import", binding.directory),
+        "POST",
+        { ...headers, "content-type": "application/json" },
+        body,
+      );
+      const payload = await readBody(response, READ_LIMIT);
+      const status = response.statusCode ?? 502;
+      const imported = payload === null ? null : createdSessionId(payload);
+      const count = imported === sessionId ? await restoredMessageCount(runtime, binding, sessionId, messages.length) : null;
+      if (count === null && imported === sessionId) {
+        // The runtime took the session under its own id. Not being able to
+        // count its messages says nothing about the import, which must not be
+        // undone (nor the conversation locked out) for a failed read.
+        log.warn(
+          { productSessionId: binding.productSessionId, opencodeSessionId: sessionId, messagesInTranscript: messages.length },
+          "the imported session's messages could not be counted",
+        );
+        return true;
+      }
+      if (count !== null && count > 0) {
+        if (count < messages.length) {
+          log.warn(
+            { productSessionId: binding.productSessionId, opencodeSessionId: sessionId, expected: messages.length, restored: count },
+            "the previous session was restored with fewer messages than its transcript",
+          );
+        }
+        return true;
+      }
+      log.warn(
+        {
+          attempt,
+          status,
+          productSessionId: binding.productSessionId,
+          opencodeSessionId: sessionId,
+          messagesInRuntime: count,
+          answer: payload === null ? null : payload.toString("utf8").slice(0, 300),
+        },
+        "runtime did not restore the previous session from its transcript",
+      );
+    }
+    return false;
+  } finally {
+    await forgetProbe();
+  }
+}
+
+/** The runtime did not take the previous conversation back. */
+class SessionImportFailed extends Error {
+  constructor(
+    readonly opencodeSessionId: string,
+    readonly messages: number,
+  ) {
+    super("The previous conversation could not be restored into the sandbox");
+  }
+}
 
 /** The runtime switch and addresses the frontend starts from. */
 export interface RuntimeRoutesOptions extends BindingPluginOptions {
@@ -26,6 +201,10 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   runtimeFor?: AppDeps["runtimeFor"];
   /** Checks whether a bound session still has a live/resumable sandbox. */
   isSandboxUsable?: AppDeps["isSandboxUsable"];
+  /** COS copy of the OpenCode transcript, used to continue the same session. */
+  loadOpenCodeTranscript?: AppDeps["loadOpenCodeTranscript"];
+  /** Why the session's live sandbox runs without the state of its last checkpoint. */
+  sandboxRestoreNotice?: AppDeps["sandboxRestoreNotice"];
   /** Product-facing host state, added to every runtime answer when present. */
   describeHost?: AppDeps["describeHost"];
   /** Shared launcher so interactive continue & queue dispatch serialize OpenCode session creation. */
@@ -53,6 +232,8 @@ export interface RuntimeInfoView {
   state: "ready" | "cold";
   progress: null;
   error: null;
+  /** The sandbox lost the state of its last checkpoint (what was not restored); null otherwise. */
+  restoreNotice: string | null;
   billing: null;
   /**
    * What the user's host for this conversation is doing (启动中 / 运行中 /
@@ -74,6 +255,8 @@ export function presentRuntimeInfo(
     runtimeStatus?: "restored" | "rebuilt";
     contextBridged?: boolean;
     restoreNotes?: string[];
+    /** Why this session's live sandbox runs without its last checkpoint. */
+    restoreNotice?: string | null;
   },
 ): RuntimeInfoView {
   return {
@@ -84,6 +267,7 @@ export function presentRuntimeInfo(
     state: session && session.opencodeSessionIds.length > 0 ? "ready" : "cold",
     progress: null,
     error: null,
+    restoreNotice: input.restoreNotice ?? null,
     billing: null,
     ...(input.host ? { host: input.host } : {}),
     ...(input.runtimeStatus ? { runtimeStatus: input.runtimeStatus } : {}),
@@ -108,6 +292,10 @@ const HISTORY_UNAVAILABLE: Answer = {
 const RUNTIME_UNAVAILABLE: Answer = {
   status: 503,
   body: { error: "Agent runtime is unavailable", code: "failed" },
+};
+const SESSION_IMPORT_FAILED: Answer = {
+  status: 503,
+  body: { error: "The previous conversation could not be restored into the sandbox", code: "session_import_failed" },
 };
 
 const REFUSALS: Record<BindingRefusal, Answer> = {
@@ -136,6 +324,9 @@ const intentBody = z.object({ intent: z.enum(["open", "continue"]) });
  */
 export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = async (app, options) => {
   const restoreNotes = options.restoreNotes ?? createRuntimeRestoreStore();
+  /** One import at a time per binding, like the launcher's own guard: two
+   *  `continue` requests arriving together must not replay the transcript twice. */
+  const restoring = new Map<string, Promise<SessionLaunchResult>>();
   const launcher =
     options.sessionLauncher ??
     createSessionLauncher({
@@ -145,6 +336,43 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
       restoreNotes,
     });
 
+  /**
+   * Puts the COS transcript back under its own session id, so the model keeps
+   * the exact conversation. The launcher's L1 bridge only injects a summary
+   * into a fresh id, so this is tried first and that bridge is the fallback.
+   */
+  async function restoreFromTranscript(
+    binding: RuntimeSession,
+    transcript: { sessionId: string; messages: unknown[] },
+    productSessionId: string,
+    log: FastifyRequest["log"],
+  ): Promise<SessionLaunchResult> {
+    const inFlight = restoring.get(binding.id);
+    if (inFlight) return inFlight;
+    const pending = importOnce().finally(() => restoring.delete(binding.id));
+    restoring.set(binding.id, pending);
+    return pending;
+
+    async function importOnce(): Promise<SessionLaunchResult> {
+    const runtime = options.runtimeFor ? await options.runtimeFor(binding) : options.runtime;
+    if (!(await importOpenCodeSession(runtime, binding, transcript.sessionId, transcript.messages, log))) {
+      throw new SessionImportFailed(transcript.sessionId, transcript.messages.length);
+    }
+    const session = await options.runtimeSessions.updateSessionIds(binding.id, (ids) =>
+      ids.includes(transcript.sessionId) ? ids : [transcript.sessionId, ...ids],
+    );
+    // Recorded here so the launcher's own note, which would claim the weaker
+    // "rebuilt" bridge, is not written over this one.
+    restoreNotes.set(productSessionId, {
+      opencodeSessionId: transcript.sessionId,
+      runtimeStatus: "restored",
+      contextBridged: true,
+      restoreNotes: ["transcript_restored"],
+      recordedAt: Date.now(),
+    });
+    return { session, createdNew: true, contextBridged: true };
+    }
+  }
   function restoreFieldsFor(productSessionId: string, session: RuntimeSession | null) {
     const opencodeId = session?.opencodeSessionIds[0];
     if (!opencodeId) return {};
@@ -165,6 +393,17 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
   async function bound(auth: AuthContext, workspaceId: string, productSessionId: string) {
     const binding = await options.runtimeSessions.findByProductSessionId(productSessionId);
     return binding && binding.workspaceId === workspaceId && mayAccessBinding(auth, binding) ? binding : null;
+  }
+
+  /** Only a session the user can continue in has a sandbox whose lost state is worth telling them about. */
+  async function restoreNoticeOf(request: FastifyRequest, session: RuntimeSession | null): Promise<string | null> {
+    if (!session || session.opencodeSessionIds.length === 0 || !options.sandboxRestoreNotice) return null;
+    try {
+      return await options.sandboxRestoreNotice(session.productSessionId);
+    } catch (error) {
+      request.log.warn({ err: error, productSessionId: session.productSessionId }, "the sandbox's restore state could not be read");
+      return null;
+    }
   }
 
   /** Host state for the answer. A failed lookup never fails the answer. */
@@ -194,12 +433,13 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
           verifyAlive,
         });
         if (!usable) {
-          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId) });
+          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId), restoreNotice: null });
         }
       }
       return presentRuntimeInfo(session, {
         ...input,
         runtimePin: options.runtime.pin,
+        restoreNotice: await restoreNoticeOf(request, session),
         host: await hostOf(input.productSessionId),
         ...restoreFieldsFor(input.productSessionId, session),
       });
@@ -243,7 +483,6 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     const access = await resolveAccess(options, request, auth, input);
     if ("refusal" in access) return send(reply, REFUSALS[access.refusal]);
 
-    const previousSandboxId = access.existing?.sandboxId ?? null;
     let placement: SandboxPlacement | undefined;
     if (options.acquireSandbox) {
       const acquired = await options.acquireSandbox({ auth, ...input, directory: access.workspace.directory });
@@ -254,21 +493,27 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     const result = await ensureBinding(options, request, auth, input, placement);
     if ("refusal" in result) return send(reply, REFUSALS[result.refusal]);
 
-    let bindingSession = result.session;
-    // A dead sandbox replaced without L2 checkpoint restore no longer owns its old OpenCode SQLite rows.
-    // Restored / resumed / degraded-with-checkpoint still carry those rows — keep the ids.
-    if (
-      placement &&
-      previousSandboxId &&
-      previousSandboxId !== placement.sandboxId &&
-      !keepsOpenCodeSessionIds(placement) &&
-      bindingSession.opencodeSessionIds.length > 0
-    ) {
-      bindingSession = await options.runtimeSessions.updateSessionIds(bindingSession.id, () => []);
-    }
+    const bindingSession = result.session;
+    // A sandbox that did not get the session's previous runtime state back
+    // has none of its OpenCode rows. The COS transcript can recreate that same
+    // session under the same id, so the model keeps its context. This is asked
+    // on every `continue` while the binding names no session, so a failed
+    // restore is retried on the next one instead of being replaced by an
+    // empty conversation.
+    const transcript =
+      placement && bindingSession.opencodeSessionIds.length === 0
+        ? ((await options.loadOpenCodeTranscript?.({
+            ownerUserId: result.session.ownerUserId,
+            workspaceId: input.workspaceId,
+            productSessionId: input.productSessionId,
+          })) ?? null)
+        : null;
 
     try {
-      const { session, createdNew, contextBridged } = await start(bindingSession, request.log);
+      const { session, createdNew, contextBridged } =
+        transcript && transcript.messages.length > 0
+          ? await restoreFromTranscript(bindingSession, transcript, productSessionId, request.log)
+          : await start(bindingSession, request.log);
       const opencodeId = session.opencodeSessionIds[0];
       if (createdNew && contextBridged && opencodeId && !restoreNotes.get(productSessionId, opencodeId)) {
         restoreNotes.set(productSessionId, {
@@ -283,11 +528,19 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
         presentRuntimeInfo(session, {
           ...input,
           runtimePin: options.runtime.pin,
+          restoreNotice: await restoreNoticeOf(request, session),
           host: await hostOf(productSessionId),
           ...restoreFieldsFor(productSessionId, session),
         }),
       );
     } catch (error) {
+      if (error instanceof SessionImportFailed) {
+        request.log.error(
+          { productSessionId: input.productSessionId, opencodeSessionId: error.opencodeSessionId, messages: error.messages },
+          "the previous conversation was not restored into the sandbox",
+        );
+        return send(reply, SESSION_IMPORT_FAILED);
+      }
       request.log.error({ err: error, ...input }, "runtime session could not be started");
       return send(reply, RUNTIME_UNAVAILABLE);
     }

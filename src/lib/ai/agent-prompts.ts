@@ -48,12 +48,13 @@ ${skillList}
 
 ### SCP MCP Connection Rules
 When writing Python code that connects to SCP MCP servers:
-1. **API Key**: Always \`import os\` first, then read the SCP Hub API key via \`API_KEY = os.environ["SCP_HUB_API_KEY"]\` in Python (or \`$SCP_HUB_API_KEY\` in bash). NEVER hardcode, print, log, or return the API key in outputs.
+1. **Endpoint and auth**: Always \`import os\` first. Build the URL from the platform proxy, \`os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/<id>/<Server>"\`, and authenticate with this sandbox's own credential, \`os.environ["INNOSCALE_RELAY_API_KEY"]\`. The proxy holds whatever the Hub itself requires, so there is nothing else to supply and nothing to print, log or return.
 2. **Use \`async with\`** for proper connection lifecycle — NEVER use manual \`__aenter__()\`/\`__aexit__()\` which causes RuntimeError on cleanup:
 \`\`\`python
 import os
-API_KEY = os.environ["SCP_HUB_API_KEY"]
-async with streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": API_KEY}) as (read, write, _):
+url = os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/4/Origene-ChEMBL"
+headers = {"Authorization": "Bearer " + os.environ["INNOSCALE_RELAY_API_KEY"]}
+async with streamablehttp_client(url=url, headers=headers) as (read, write, _):
     async with ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool(tool_name, arguments=args)

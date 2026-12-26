@@ -5,6 +5,10 @@ export interface FakeSession {
   id: string;
   directory: string;
   parentID?: string;
+  /** What an import put into the session. */
+  messages?: unknown[];
+  /** Answers the session as idle with some tokens, the way the Gateway's settlement reads a finished turn. */
+  settled?: boolean;
   /** Epoch ms of the last idle (turn end); set by a prompt. */
   idle?: number;
   /** When true, GET /api/session/active lists this session as running. */
@@ -43,6 +47,10 @@ export interface FakeOpenCode {
   url: string;
   readonly requests: FakeRequest[];
   readonly sessions: FakeSession[];
+  /** Imports left to answer with a 500; an import that is not refused stores its messages. */
+  refuseImports: number;
+  /** Message-list reads left to answer with a 500. */
+  refuseMessageLists: number;
   readonly instructions: Map<string, Record<string, string>>;
   /** Optional request hook for simulating errors/auth failures/dropped connections; cleared by reset(). */
   intercept?: (request: FakeRequest, response: http.ServerResponse) => boolean;
@@ -75,6 +83,8 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
   const sessions: FakeSession[] = options.sessions ? options.sessions.map((s) => ({ ...s })) : [];
   const instructions = new Map<string, Record<string, string>>();
   const pendingIds = [...(options.nextIds ?? [])];
+  let refusedImports = 0;
+  let refusedLists = 0;
   const streams = new Set<http.ServerResponse>();
   const expectedAuth = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
 
@@ -132,6 +142,10 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     }
     if (method === "GET" && path === "/api/info") {
       json(response, 200, { data: { id: "fake-opencode", version: "2.4.3" } });
+      return;
+    }
+    if (method === "GET" && path === "/api/mcp") {
+      json(response, 200, { data: [{ name: "web", status: { status: "connected" } }] });
       return;
     }
     if (method === "GET" && path === "/api/config") {
@@ -199,7 +213,7 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       }
       const session: FakeSession = { id, directory: location?.directory ?? process.cwd() };
       sessions.push(session);
-      json(response, 200, { data: { id: session.id, location, permissions: body.permissions } });
+      json(response, 200, { data: { id: session.id, projectID: "proj_test", location, permissions: body.permissions } });
       return;
     }
     if (method === "GET" && path === "/api/session") {
@@ -247,6 +261,12 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
         // unless `manualIdle` keeps the turn active across background polls.
         if (!current.manualIdle) current.idle = Date.now() + 1;
         json(response, 200, { data: { id: `msg_${current.id}` } });
+        return;
+      }
+      // A command turn: answered at once and not billed, like the real runtime.
+      if (current && method === "POST" && rest === "/command") {
+        if (!current.manualIdle) current.idle = Date.now() + 1;
+        json(response, 200, { data: {} });
         return;
       }
       if (current && method === "PATCH" && rest === "") {
@@ -312,7 +332,13 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
         json(response, 400, { _tag: "InvalidRequestError" });
         return;
       }
-      sessions.push({ id: info.id, directory: "imported-elsewhere" });
+      if (refusedImports > 0) {
+        refusedImports -= 1;
+        json(response, 500, { _tag: "InternalServerError" });
+        return;
+      }
+      const body = bodyOf(request) as { messages?: unknown[] };
+      sessions.push({ id: info.id, directory: "imported-elsewhere", messages: body.messages ?? [] });
       json(response, 200, { data: { id: info.id } });
       return;
     }
@@ -326,6 +352,18 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
     url: `http://127.0.0.1:${port}`,
     requests,
     sessions,
+    get refuseImports() {
+      return refusedImports;
+    },
+    set refuseImports(count: number) {
+      refusedImports = count;
+    },
+    get refuseMessageLists() {
+      return refusedLists;
+    },
+    set refuseMessageLists(count: number) {
+      refusedLists = count;
+    },
     instructions,
     get intercept() {
       return activeIntercept;
@@ -338,6 +376,8 @@ export async function startFakeOpenCode(options: FakeOpenCodeOptions): Promise<F
       instructions.clear();
       sessions.splice(0, sessions.length, ...(state.sessions ?? []).map((session) => ({ ...session })));
       pendingIds.splice(0, pendingIds.length, ...(state.nextIds ?? []));
+      refusedImports = 0;
+      refusedLists = 0;
     },
     emit(event) {
       const frame = `data: ${JSON.stringify(event)}\n\n`;

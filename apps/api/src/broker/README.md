@@ -20,8 +20,9 @@ const sandbox = await broker.ensure({
 });
 // sandbox.endpoint → Gateway 代理目标；sandbox.runtimePin → 会话映射表
 
-await broker.markBusy(sessionId);  // 一轮开始（busy 不会被空闲回收）
-await broker.markIdle(sessionId);  // 一轮结束，空闲计时从此开始
+await broker.markBusy(sessionId);  // 一轮开始（busy 不会被空闲回收，也不会被配额让位暂停）
+await broker.settleTurn(sessionId); // 一轮结束：运行时确认没有新一轮在跑才回到空闲
+await broker.markIdle(sessionId);  // 无条件回到空闲，空闲计时从此开始
 await broker.touch(sessionId);     // 有流量时顺延空闲期限
 await broker.release({ sessionId, reason: "user", userId });
 
@@ -82,9 +83,13 @@ await broker.grep(sessionId, "TODO", "/workspace");          // "path:line:text"
 {COS_KEY_PREFIX}/{userId}/{workspaceId}/runtime/{sessionId}/latest.json   ← 最后写，半成品不会被读到
 ```
 
+**忙碌与配额让位**：Gateway 在运行时接受提问后调用 `markBusy`，在它跟随的那一轮结束后调用 `settleTurn`。`settleTurn` 先问 `BrokerDeps.isTurnRunning`（控制面实现为读沙箱运行时的 `GET /api/session/active`）：运行时里这个会话没有正在跑的轮次才回到 `bound`；还有新一轮在跑、等待超时或运行时问不到时保持 `busy`。恢复空闲之后会再向运行时问一次：这期间接受了新的提问就立即改回忙碌，那一轮不会因为一次让位而丢失。让位暂停（`quota_yield`）前会复查记录，开始推理的沙箱不会被暂停，提问方得到 429 `sandbox_quota_exceeded`。向运行时提问有 5 秒超时，沙箱不应答按「无法判断」处理。通过 `/api/session/:id/command`（如 `/compact`）发起的模型回合同样把沙箱标为忙碌，但网关不为它结算，回合结束后由维护任务放回空闲。一轮进行中沙箱实例死掉时，运行时问不到答案，维护任务会向 provider 确认实例已经不在，再把记录标为 `failed`，名额随之释放；实例还在只是不应答时保持 `busy`。空闲回收遇到 `busy` 记录时也会先问运行时：仍在推理的不会被暂停；运行时答复没有轮次在跑的，满 4 倍 TTL 才暂停；运行时问不到答案（很慢，或在一轮中途停止）的，满 1 倍 TTL 就暂停并保留磁盘，名额不会一直被占着。控制面没有配置 `isTurnRunning` 时维持原来的 4 倍 TTL。每轮维护会调用 `settleStaleBusy`，把开始超过 30 秒、且运行时已确认没有轮次在跑的沙箱放回空闲，所以控制面在一轮进行中重启也不会让名额一直被占着。没有 `isTurnRunning` 时 `settleTurn` 等同于 `markIdle`。
+
 `manifest.json` 按 Sandbox 需求 §5.3.1：会话/用户/工作区/来源实例/pin、`cwd`、`envAllowlist`（只记变量名）、工作区文件清单（路径/大小/mtime，最多 5000 个，跳过 `.git`、`node_modules`、`.venv` 等）、依赖清单（锁文件 sha256 + `pip freeze`）、`openTasks`、`memoryStoreEtag`、运行时状态路径与大小、原因、时间。`state.tar.gz` 是 `SANDBOX_RUNTIME_STATE_PATHS` 指定目录（OpenCode 的 SQLite 所在目录）的打包。全量 stdout、平台密钥不进 checkpoint。
 
-恢复：`ensure` 新建沙箱时先取最新 checkpoint，**在 runtime 启动前**把状态文件放回（docker：`create` → `cp` → `start`），就绪后核对工作区文件和状态文件还在不在。缺了东西或读不到 checkpoint → 仍返回可用沙箱，`runtimeStatus: "degraded"`，原因在 `restoreNotes`。
+恢复：`ensure` 新建沙箱时先取最新 checkpoint，**在 runtime 启动前**把状态文件放回（docker：`create` → `cp` → `start`），就绪后核对工作区文件和状态文件还在不在。缺了东西或读不到 checkpoint → 仍返回可用沙箱，`runtimeStatus: "degraded"`，原因在 `restoreNotes`，并写进该沙箱记录的 `statusDetail`（`restore_degraded: …`）。`SandboxBroker.restoreNotice(sessionId)` 把这段原因交给运行时路由，由前端在对话上方提示用户；沙箱被释放后提示随之消失。
+
+AGS 快照句柄（`manifest.json` 的 `providerState`）：从快照启动实例后该快照即被删除，所以 `ensure` 恢复成功后会调用 `CheckpointHooks.consume` 把这份 checkpoint 的句柄清空。新快照因配额未能创建时，checkpoint 沿用上一个句柄，但会先经 `provider.stateAvailable` 确认它还在，已不存在的不写入。
 
 装在沙箱系统盘里、工作区外面的依赖（`pip install` 到镜像里的包）**不会自动重装**：清单里有记录，由 Agent 按需重装。
 
@@ -200,7 +205,8 @@ networks:
 | `SANDBOX_CHECKPOINTS` | `auto` | `auto`：配了 `COS_*` 就开；`cos`：必须开（没配 COS 启动失败）；`off`：不做 |
 | `SANDBOX_RUNTIME_STATE_PATHS` | 空 | 沙箱内要随 checkpoint 保存的绝对路径，逗号分隔；OpenCode v2.4.3 用 `/data/opencode`（SQLite 在 `/data/opencode/data/opencode/opencode.db`） |
 | `SANDBOX_CHECKPOINT_INTERVAL_SEC` | `0` | 空闲（bound）沙箱的周期 checkpoint 间隔；0 = 只在回收前做。busy 的不做 |
-| `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出 |
+| `SANDBOX_RUNTIME_IMAGE` | — | `remote` 时必填，如 `innoscale-opencode-runtime:<pinId>`；pin 从 tag 读出。**`ags` 下只用来读 pin 和端口**：实例从 `SANDBOX_AGS_TOOL_NAME` 指向的工具启动，实际镜像写在工具模板里，换镜像要先建新工具再改工具名 |
+| `SANDBOX_DEFAULT_AGENT` | 不发 | 启动沙箱时作为 `INNOSCALE_DEFAULT_AGENT` 传给镜像入口，决定默认 agent。运行时镜像（`v2.4.3-bio15` 起；预装 ADMET-AI 的是 `v2.4.3-bio16`）不收到它时启动 `bioeval`（评测模式，禁用 skill）；产品对话设为 `bioresearch`。只接受字母、数字、`_ . -`，最长 64 |
 | `SANDBOX_RUNTIME_PIN` | 从 tag 推出 | 覆盖 pin |
 | `SANDBOX_RUNTIME_PORT` | `4096` | 镜像内 OpenCode 监听端口（以 uanu2002 的 pin 说明为准） |
 | `SANDBOX_RUNTIME_COMMAND` | 镜像默认 | 覆盖启动命令 |

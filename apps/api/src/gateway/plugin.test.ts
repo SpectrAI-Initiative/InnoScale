@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { AuthContext } from "@/types/auth";
 import * as ledger from "@/lib/billing/ledger";
 import { buildApp, type AppOptions } from "../app";
+import type { AppDeps } from "../deps";
 import { SandboxPausedError, SandboxProviderError, SandboxQuotaExceededError, SandboxStoppedError } from "../broker/errors";
 import { loadConfig } from "../config";
 import { startFakeOpenCode, type FakeOpenCode, type FakeRequest } from "../testing/fake-opencode";
@@ -240,6 +241,13 @@ describe("gateway", () => {
       expect(fake.requests).toHaveLength(0);
     });
 
+    it("checks web MCP before dispatching a prompt on an already bound session", async () => {
+      memory.deps.runtimeFor = async () => ({ ...memory.deps.runtime, expectWebSearch: true });
+      await via("POST", "/api/session/ses_live/prompt", { body: JSON.stringify({ text: "hi" }) });
+      expect(fake.requests.map(r => r.path).filter(p => p === "/api/mcp" || p.endsWith("/prompt")))
+        .toEqual(["/api/mcp", "/api/session/ses_live/prompt"]);
+    });
+
     it("marks the host running for a prompt turn and idle again once the turn settles", async () => {
       const events: string[] = [];
       memory.deps.onTurnStart = async ({ productSessionId }) => {
@@ -474,6 +482,87 @@ describe("gateway", () => {
       expect(response.statusCode).toBe(502);
       expect(unreachable).toHaveBeenCalledWith(expect.objectContaining({ productSessionId: PRODUCT }));
     });
+
+    it("marks the sandbox busy once the runtime accepts a prompt, and settled once the turn is over", async () => {
+      const started = vi.fn(async () => undefined);
+      const ended = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = started;
+      memory.deps.onTurnEnd = ended;
+
+      // A prompt the runtime refuses starts nothing.
+      const refused = await via("POST", "/api/session/ses_gone/prompt", { body: JSON.stringify({ text: "hi" }) });
+      expect(refused.statusCode).toBe(404);
+      expect(started).not.toHaveBeenCalled();
+
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+      const accepted = await via("POST", "/api/session/ses_live/prompt", { body: JSON.stringify({ text: "hi" }) });
+
+      expect(accepted.statusCode).toBe(200);
+      // Busy from the moment the turn exists, before its answer streams: pausing the sandbox meanwhile would kill it.
+      expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT }), { timeout: 15_000 });
+    }, 20_000);
+
+    it("puts a prompt's inline attachments on the sandbox before forwarding it", async () => {
+      const staged: Array<{ productSessionId: string; directory: string; names: string[] }> = [];
+      const stage: NonNullable<AppDeps["stagePromptFiles"]> = async ({ productSessionId, directory, files }) => {
+        staged.push({ productSessionId, directory, names: files.map((file) => file.relativePath) });
+        return files.map((file) => file.relativePath);
+      };
+      memory.deps.stagePromptFiles = vi.fn(stage);
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      const accepted = await via("POST", "/api/session/ses_live/prompt", {
+        body: JSON.stringify({
+          text: "which panels are true?",
+          files: [{ uri: `data:image/png;base64,${png.toString("base64")}`, mime: "image/png", name: "images/01.png" }],
+        }),
+      });
+
+      expect(accepted.statusCode).toBe(200);
+      expect(staged).toEqual([{ productSessionId: PRODUCT, directory: DIRECTORY, names: ["input/images/01.png"] }]);
+      // A prompt is preceded by the Gateway's own usage snapshot, so find it by path.
+      const forwarded = bodyOf(fake.requests.find((request) => request.path.endsWith("/prompt"))!);
+      // The model is told where the bytes are, and still gets the image itself.
+      expect(forwarded.text).toBe(
+        "which panels are true?\n\n[attachments] Saved in the working directory: ./input/images/01.png",
+      );
+      expect(forwarded.files).toHaveLength(1);
+    }, 20_000);
+
+    it("forwards the prompt unchanged when the sandbox refuses the attachment", async () => {
+      memory.deps.stagePromptFiles = vi.fn(async () => {
+        throw new Error("sandbox is gone");
+      });
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const body = JSON.stringify({
+        text: "look",
+        files: [{ uri: `data:image/png;base64,${Buffer.from("png").toString("base64")}`, name: "a.png" }],
+      });
+      const accepted = await via("POST", "/api/session/ses_live/prompt", { body });
+
+      // Staging is not worth a lost turn: the prompt goes on exactly as it came.
+      expect(accepted.statusCode).toBe(200);
+      expect(fake.requests.find((request) => request.path.endsWith("/prompt"))!.body.toString("utf8")).toBe(body);
+    }, 20_000);
+
+    it("marks the sandbox busy for a command turn as well, without billing it", async () => {
+      const started = vi.fn(async () => undefined);
+      const ended = vi.fn(async () => undefined);
+      memory.deps.onTurnStart = started;
+      memory.deps.onTurnEnd = ended;
+      fake.reset({ sessions: [{ id: "ses_live", directory: DIRECTORY, settled: true }], nextIds: [] });
+
+      const accepted = await via("POST", "/api/session/ses_live/command", { body: JSON.stringify({ command: "compact" }) });
+
+      expect(accepted.statusCode).toBe(200);
+      expect(started).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT });
+      // No billing follows a command, but its turn still ends: the ref count must balance.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith({ productSessionId: PRODUCT }));
+    });
   });
 
   describe("sessions the runtime creates", () => {
@@ -490,6 +579,7 @@ describe("gateway", () => {
       expect(response.json()).toEqual({
         data: {
           id: "ses_new1",
+          projectID: "proj_test",
           location: { directory: DIRECTORY },
           permissions: [
             { action: "*", resource: "*", effect: "allow" },

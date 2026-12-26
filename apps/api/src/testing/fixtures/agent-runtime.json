@@ -16,6 +16,7 @@
     "state": "cold",
     "progress": null,
     "error": null,
+    "restoreNotice": null,
     "billing": null
   },
   "ready": {
@@ -26,6 +27,7 @@
     "state": "ready",
     "progress": null,
     "error": null,
+    "restoreNotice": null,
     "billing": null
   },
   "refusals": {
@@ -47,6 +49,10 @@
     "runtimeUnavailable": {
       "status": 503,
       "body": { "error": "Agent runtime is unavailable", "code": "failed" }
+    },
+    "sessionImportFailed": {
+      "status": 503,
+      "body": { "error": "The previous conversation could not be restored into the sandbox", "code": "session_import_failed" }
     },
     "billing": {
       "status": 402,

@@ -264,13 +264,30 @@ export interface SandboxProvider {
    * the broker keeps checkpoints off until this is not false.
    */
   supportsRestore?: boolean;
-  /** Snapshot the provider state for restore (AGS); absent means no provider-native state. */
+  /**
+   * Snapshot the provider state for restore (AGS). Absent means no provider-native
+   * state. Resolves null when a snapshot cannot be taken without exceeding the
+   * account quota — the caller keeps the previous handle and still reclaims.
+   */
   snapshotState?(providerRef: string): Promise<unknown>;
   /**
    * Free a provider state that a newer checkpoint replaced. AGS snapshots
    * count against a small per-account quota (10), so a superseded one must go.
    */
   dropState?(state: unknown): Promise<void>;
+  /**
+   * Whether a restore handle that an older checkpoint stored can still be
+   * started from. Absent means the provider cannot tell. A handle is not
+   * usable after `create({ restoreState })` returned from it (AGS turns the
+   * snapshot into the instance), or after quota reclaim deleted it.
+   */
+  stateAvailable?(state: unknown): Promise<boolean>;
+  /**
+   * Delete oldest provider snapshots until the account is below its cap.
+   * AGS allows 10; a create that lands on the cap fails with
+   * LimitExceeded.SandboxSnapshot and then blocks reclaim.
+   */
+  reclaimSnapshots?(): Promise<void>;
 }
 
 /* ---------- checkpoint (L2) ---------- */
@@ -278,6 +295,12 @@ export interface SandboxProvider {
 export interface CheckpointContext {
   record: SandboxRecord;
   reason: "pre_reclaim" | "user" | "periodic" | "crash_best_effort";
+  /**
+   * false: write the COS checkpoint but do not take a provider snapshot.
+   * Pause keeps the instance disk, so an AGS snapshot would only spend the
+   * account quota. Default true.
+   */
+  providerSnapshot?: boolean;
 }
 
 export interface CheckpointTarget {
@@ -320,4 +343,11 @@ export interface CheckpointHooks {
    * Best effort: the release already succeeded by the time this runs.
    */
   forget?(target: CheckpointTarget): Promise<void>;
+  /**
+   * The running sandbox was started from `checkpoint`'s provider state, which
+   * the provider consumed. The checkpoint's stored copy must not be handed out
+   * again: a later checkpoint that takes no new snapshot keeps the previous
+   * handle, and would otherwise store one that no longer exists.
+   */
+  consume?(checkpoint: LoadedCheckpoint): Promise<void>;
 }

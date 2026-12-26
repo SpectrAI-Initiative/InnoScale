@@ -1,6 +1,8 @@
 import type { IncomingMessage } from "node:http";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { mayAccessBinding } from "../binding/access";
+import { waitForWebSearch } from "../binding/search-ready";
+import { promptAttachments, withAttachmentNote } from "./attachments";
 import { SandboxError, SandboxPausedError, SandboxStoppedError } from "../broker/errors";
 import { GATEWAY } from "../contract";
 import type { AppDeps, RuntimeTarget } from "../deps";
@@ -48,6 +50,8 @@ export interface GatewayPluginOptions {
   settleMaxUnreachablePolls?: number;
   /** Optional shared turn runner so Gateway and background queue share ref-counts and settle watermarks. */
   turnRunner?: GatewayTurnRunner;
+  /** Puts a prompt's inline attachments on the sandbox's filesystem. */
+  stagePromptFiles?: AppDeps["stagePromptFiles"];
 }
 
 type Log = FastifyRequest["log"];
@@ -300,15 +304,48 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     // Routes with a runtime session in the path carry no path data of their own,
     // so they are forwarded in the form the rules were judged on.
     if (decision.kind !== "pass") forwardedPath = encodePath(path);
+    const isPrompt =
+      method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/prompt");
+    // The browser sends attachments inline as data URLs: the runtime shows them
+    // to the model but writes nothing, so a prompt that names its files ("the
+    // two .gb files", "images/01-….png") is unanswerable until the bytes are on
+    // disk. Stage them under the session's working directory first, then tell
+    // the model where they went. Best-effort on purpose: this is the billable
+    // path, and a sandbox that refuses a write must not cost the user a turn.
+    if (isPrompt && options.stagePromptFiles) {
+      const parsed = jsonObject(body);
+      const files = parsed ? promptAttachments(parsed) : [];
+      if (parsed && files.length) {
+        try {
+          const written = await options.stagePromptFiles({
+            productSessionId: binding.productSessionId,
+            directory: binding.directory,
+            files,
+          });
+          if (written.length) {
+            // `files` stays in the body: images are the model's vision input.
+            parsed.text = withAttachmentNote(parsed.text, written);
+            json = parsed;
+          }
+        } catch (error) {
+          request.log.warn(
+            { err: error, productSessionId: binding.productSessionId, files: files.length },
+            "gateway could not stage the prompt's attachments; forwarding it unchanged",
+          );
+        }
+      }
+    }
     if (json) outgoing = Buffer.from(JSON.stringify(json));
 
     // A prompt turn is the billable unit. Snapshot the session's cumulative
     // tokens before forwarding, then settle the delta once the runtime has
     // finished the turn. The userId comes from the authenticated caller, never
     // from the browser-supplied body; opencode itself holds no user identity.
-    const isPrompt =
-      method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/prompt");
     const billableSessionId = isPrompt && "sessionId" in decision ? decision.sessionId : null;
+    if (isPrompt) await waitForWebSearch(runtime, binding.directory, request.log);
+    // A command (`/compact`, a template) runs a model turn as well. It is not
+    // billed here, but its sandbox is busy until the turn is over.
+    const isTurn = isPrompt || (method === "POST" && decision.kind === "session" && path.toLowerCase().endsWith("/command"));
     // A turn started now; only idle timestamps at/after this point count as
     // its completion, so an earlier idle cannot settle the turn prematurely.
     const turnStartedAt = Date.now();
@@ -324,7 +361,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
     const incomingHeaders = carryOver(request.headers, CLIENT_ONLY);
     // The host is 运行中 from before the runtime sees the prompt, so a
     // concurrent `continue` of another conversation cannot yield it mid-start.
-    if (billableSessionId) {
+    // A command turn (compact and friends) is not billed but still runs in the
+    // sandbox, so it marks the host 运行中 too; the counter is balanced below.
+    if (isTurn) {
       await startTurn(binding.productSessionId, request.log);
     }
     const endTurnHook = () => endTurn(binding.productSessionId, request.log);
@@ -372,7 +411,7 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         response = await arrived(activeUpstreamRequest);
       }
     } catch (error) {
-      if (billableSessionId) await endTurnHook();
+      if (isTurn) await endTurnHook();
       return unavailable(path, error, "runtime request failed", binding, reply);
     }
     if (billableSessionId) {
@@ -461,6 +500,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
       // (exactly the turns that still consumed tokens). The task polls the
       // session to completion and charges the full delta once, so long
       // generations are no longer truncated to the first 30s of tokens.
+      //
+      // The same task ends the sandbox's busy time. Marking it busy is what
+      // keeps it from being paused for quota while this turn runs.
       void settleTurn({
         sessionId: billableSessionId,
         binding,
@@ -478,7 +520,9 @@ export const gatewayPlugin: FastifyPluginAsync<GatewayPluginOptions> = async (ap
         })
         // Whatever happened to billing, the turn is over: the host is 待命中 again.
         .finally(() => void endTurnHook());
-    } else if (billableSessionId) {
+    } else if (isTurn) {
+      // No settlement follows a command, so its turn ends as soon as the runtime
+      // has answered: startTurn/endTurn are ref-counted and must balance.
       await endTurnHook();
     }
 

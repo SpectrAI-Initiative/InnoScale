@@ -74,6 +74,14 @@ describe("periodic checkpoints", () => {
 });
 
 describe("runMaintenance", () => {
+  it("trims provider snapshots before the rest of the pass", async () => {
+    const { broker, provider } = setup();
+    const reclaimSnapshots = vi.fn(async () => {});
+    Object.assign(provider, { reclaimSnapshots });
+    await expect(broker.runMaintenance()).resolves.toMatchObject({ ran: true });
+    expect(reclaimSnapshots).toHaveBeenCalledOnce();
+  });
+
   it("reclaims idle sandboxes and records a maintenance event", async () => {
     const { broker, store, advance } = setup();
     await broker.ensure(req("u1", "s1"));

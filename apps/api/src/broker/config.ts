@@ -36,6 +36,8 @@ export type AgsStorageConfig =
 export interface AgsConfig {
   region: string;
   toolName: string;
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  controlPlane: string;
   domain: string;
   instanceTimeout: string;
   workspaceMount: string;
@@ -102,6 +104,8 @@ const envSchema = z.object({
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  CONTROL_PLANE_ENV: z.string().trim().optional().default("prod"),
   SANDBOX_DOCKER_SNAPSHOT_MODE: z.enum(["off", "mock_ok", "fail_auth", "fail_quota"]).optional().default("off"),
   SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
   SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
@@ -254,6 +258,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     ags: {
       region: e.SANDBOX_AGS_REGION,
       toolName: e.SANDBOX_AGS_TOOL_NAME,
+      controlPlane: e.CONTROL_PLANE_ENV,
       domain: e.SANDBOX_AGS_DOMAIN || `${e.SANDBOX_AGS_REGION}.tencentags.com`,
       instanceTimeout: e.SANDBOX_AGS_INSTANCE_TIMEOUT,
       workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
@@ -275,17 +280,35 @@ export function pinFromImage(image: string | undefined): string | null {
  * Sandbox 需求 §5.7 / OpenCode 需求 §2.3: no long-lived platform secrets in a
  * sandbox. Short-lived relay credentials must use the INNOSCALE_RELAY_ prefix.
  */
+/**
+ * A platform credential, by the shape of its name. The sandbox runs the model's
+ * shell as the same uid as the agent, so anything here is readable by whatever
+ * the model decides to run; the only credentials allowed in are short-lived and
+ * bound to one sandbox.
+ *
+ * These are three patterns rather than one because a name can be credential-
+ * shaped in three different ways, and the end-anchored form alone let real ones
+ * through: TENCENT_WSA_SECRET_KEY and TENCENT_WSA_SECRET_ID are permanent CAM
+ * credentials, and both passed when only /SECRET$/ was checked.
+ */
+const SECRET_SHAPED = /(KEY|SECRET|PASSWORD|PASSWD|TOKEN|CREDENTIALS?|_PAT|_AK|_SK)$/;
+const SECRET_SUBSTRING = /(SECRET|CREDENTIAL|PRIVATE_KEY|APIKEY)/;
+const SECRET_PREFIX = /^(TENCENT|COS_|AUTH_|DATABASE_|AWS_|GITHUB_)/;
+
 export function assertRuntimeEnvAllowed(env: Record<string, string> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env ?? {})) {
     if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
       throw new SandboxConfigError(`Invalid runtime env name "${key}"`);
     }
-    const secretLike = /(API_KEY|SECRET|PASSWORD|TOKEN|PRIVATE_KEY)$/.test(key) || /^(TENCENTCLOUD_|COS_|AUTH_|DATABASE_)/.test(key);
+    const secretLike = SECRET_SHAPED.test(key) || SECRET_SUBSTRING.test(key) || SECRET_PREFIX.test(key);
     // The sandbox's own basic-auth password. The control plane generates it and
     // the Gateway presents it; it is not a platform credential.
     const sandboxOwnPassword = key === "OPENCODE_PASSWORD" || key === "OPENCODE_SERVER_PASSWORD";
-    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword) {
+    // A public key is non-secret by construction; the Ed25519 runtime ticket
+    // design hands the sandbox one so it can verify what the control plane signs.
+    const publicKey = /_PUBLIC_KEY$/.test(key);
+    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword && !publicKey) {
       throw new SandboxConfigError(
         `Runtime env "${key}" looks like a platform secret; only short-lived INNOSCALE_RELAY_* credentials may enter a sandbox`,
       );

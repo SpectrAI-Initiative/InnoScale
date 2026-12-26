@@ -1,0 +1,5 @@
+Design Gibson assembly primers (with 20 bp overlaps) to capture M. genitalium atpG in pUC19 linearized with SmaI.
+
+Retrieve the necessary sequences or data from a source of your choosing. In your answer, refer to the sequences using only the following file names (not full paths) with any valid extension (e.g., .gb, .fa, .fasta): GCF_040556925.1_genomic, pUC19
+
+Provide your final answer as the forward and reverse primer sequences (5' to 3'), comma-separated, surrounded by XML tags like this: <answer>FORWARD_PRIMER,REVERSE_PRIMER</answer>

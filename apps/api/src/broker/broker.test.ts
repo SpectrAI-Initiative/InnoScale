@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxBroker, type BrokerDeps } from "./broker";
 import { readBrokerConfig } from "./config";
@@ -16,6 +17,18 @@ import { createSandboxCredentials, verifyRelayToken } from "./credentials";
 import { FakeSandboxProvider } from "./providers/fake";
 import { MemorySandboxStore } from "./store";
 import type { CheckpointHooks, EnsureInput } from "./types";
+
+it("serializes the last account slot and cannot yield another plane's standby host", async () => {
+  const prod = new MemorySandboxStore("prod");
+  const pre = new MemorySandboxStore("pre3", prod.records);
+  const a = setup({ SANDBOX_MAX_PER_USER: "1" }, { store: prod }).broker;
+  const b = setup({ SANDBOX_MAX_PER_USER: "1" }, { store: pre }).broker;
+  const results = await Promise.allSettled([a.ensure(req("u1", "a")), b.ensure(req("u1", "b"))]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const loser = results[0].status === "fulfilled" ? b : a;
+  await expect(loser.ensure(req("u1", "retry"))).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+  expect(await prod.listByUser("u1", undefined, "account")).toHaveLength(1);
+});
 
 const BASE_ENV = {
   SANDBOX_MODE: "remote",
@@ -232,6 +245,189 @@ describe("SandboxBroker.ensure", () => {
       activeSessionIds: ["s1", "s2"],
     });
     expect(eventTypes(store)).toContain("quota_rejected");
+  });
+
+  it("keeps a sandbox that is running a turn when another conversation needs its slot", async () => {
+    const { broker, store } = setup();
+    const running = await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s1");
+    const idle = (await store.findLiveBySession("s2"))!.id;
+
+    // The slot comes from the idle sandbox, not the older one that is running a turn:
+    // pausing that one would kill its turn.
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false, status: "bound" });
+    expect((await store.get(running.sandboxId))!.status).toBe("busy");
+    expect((await store.get(idle))!.status).toBe("paused");
+
+    // Once the turn is over, the same sandbox yields its slot again.
+    await broker.markIdle("s1");
+    await expect(broker.ensure(req("u1", "s2"))).resolves.toMatchObject({ reused: false });
+    expect((await store.get(running.sandboxId))!.status).toBe("paused");
+  });
+
+  it("does not pause for quota a sandbox whose turn started after it was chosen as idle", async () => {
+    const { broker, store, provider } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    // The sandbox idle longest is the one that gives up its slot.
+    const victimRecord = (await store.findLiveBySession("s1"))!;
+    const victim = victimRecord.id;
+    const pause = vi.spyOn(provider, "pause");
+
+    // Between the choice and the pause, a prompt is accepted for the victim.
+    const get = store.get.bind(store);
+    const read = vi.spyOn(store, "get").mockImplementation(async (id: string) => {
+      if (id === victim && (await get(id))?.status === "bound") {
+        read.mockRestore();
+        await broker.markBusy("s1");
+      }
+      return get(id);
+    });
+
+    // The turn keeps its sandbox: the yield is aborted and tried again on the
+    // sandbox that is still idle, so the conversation asking for a slot gets one.
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false });
+    expect((await store.get(victim))!.status).toBe("busy");
+    expect(pause).not.toHaveBeenCalledWith(victimRecord.providerRef);
+  });
+
+  it("does not pause for quota a sandbox whose turn starts while its checkpoint is being taken", async () => {
+    const { broker, store, provider } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    const victimRecord = (await store.findLiveBySession("s1"))!;
+    const victim = victimRecord.id;
+    const pause = vi.spyOn(provider, "pause");
+
+    // The victim is read once when the pause is requested and once more right
+    // before its instance is stopped; the turn starts in between.
+    let reads = 0;
+    const get = store.get.bind(store);
+    const read = vi.spyOn(store, "get").mockImplementation(async (id: string) => {
+      const record = await get(id);
+      if (id === victim && ++reads === 2 && record?.status === "bound") {
+        read.mockRestore();
+        await broker.markBusy("s1");
+        return get(id);
+      }
+      return record;
+    });
+
+    // Same invariant, one step later: the turn starts while the checkpoint is taken.
+    await expect(broker.ensure(req("u1", "s3"))).resolves.toMatchObject({ reused: false });
+    expect(pause).not.toHaveBeenCalledWith(victimRecord.providerRef);
+    expect((await store.get(victim))!.status).toBe("busy");
+  });
+
+  it("treats a busy sandbox whose runtime answers nothing as idle after the plain idle time", async () => {
+    const { broker, store, advance } = setup({}, { isTurnRunning: async () => null });
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    const unreachable = (await store.findLiveBySession("s1"))!.id;
+
+    // Just started, or still inside the idle time: the slot stays taken.
+    expect(await broker.settleStaleBusy()).toEqual([]);
+    advance(600_000 - 1_000);
+    expect((await broker.reapIdle()).released).toEqual([]);
+    expect((await store.get(unreachable))!.status).toBe("busy");
+
+    // Thirty minutes without an answer from the runtime: paused, disk kept, slot free.
+    advance(2_000);
+    expect((await broker.reapIdle()).released).toEqual([unreachable]);
+    expect((await store.get(unreachable))!.status).toBe("paused");
+    expect(store.events.find((event) => event.type === "paused")?.detail).toMatchObject({ reason: "idle_ttl" });
+  });
+
+  it("does not reclaim as idle a busy sandbox whose turn is still running", async () => {
+    const { broker, store, advance } = setup({}, { isTurnRunning: async (record) => record.sessionId === "s1" });
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s1");
+    await broker.markBusy("s2");
+    const running = (await store.findLiveBySession("s1"))!.id;
+    const silent = (await store.findLiveBySession("s2"))!.id;
+
+    advance(4 * 600_000 + 1_000);
+    const summary = await broker.reapIdle();
+
+    expect(summary.released).toEqual([silent]);
+    expect((await store.get(running))!.status).toBe("busy");
+    expect((await store.get(silent))!.status).toBe("paused");
+  });
+
+  it("goes back to busy when a new turn starts while the sandbox is being made idle", async () => {
+    const answers: Array<boolean | null> = [false, true, false];
+    const { broker, store } = setup({}, { isTurnRunning: async () => answers.shift() ?? null });
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    const sandboxId = (await store.findLiveBySession("s1"))!.id;
+
+    await broker.settleTurn("s1");
+    expect((await store.get(sandboxId))!.status).toBe("busy");
+    expect(eventTypes(store).slice(-2)).toEqual(["idle", "busy"]);
+
+    // The next settle finds the turn over and nothing new started.
+    await broker.settleTurn("s1");
+    expect((await store.get(sandboxId))!.status).toBe("bound");
+  });
+
+  it("frees a busy sandbox only once its runtime says the turn is over", async () => {
+    let running: boolean | null = true;
+    const asked: string[] = [];
+    const { broker, store } = setup({}, {
+      isTurnRunning: async (record) => {
+        asked.push(record.sessionId);
+        return running;
+      },
+    });
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    const sandboxId = (await store.findLiveBySession("s1"))!.id;
+
+    // A queued or newer prompt may still be running in the same sandbox.
+    await broker.settleTurn("s1");
+    expect((await store.get(sandboxId))!.status).toBe("busy");
+    // Not knowing is not knowing it is idle.
+    running = null;
+    await broker.settleTurn("s1");
+    expect((await store.get(sandboxId))!.status).toBe("busy");
+
+    running = false;
+    await broker.settleTurn("s1");
+    expect((await store.get(sandboxId))!.status).toBe("bound");
+    expect(eventTypes(store)).toContain("idle");
+
+    await broker.settleTurn("s1");
+    // Three settles, and one more question after each of the two that found the turn over.
+    expect(asked).toEqual(["s1", "s1", "s1", "s1"]);
+  });
+
+  it("frees a busy sandbox after a turn when the runtime cannot be asked", async () => {
+    const { broker, store } = setup();
+    await broker.ensure(req("u1", "s1"));
+    await broker.markBusy("s1");
+    await broker.settleTurn("s1");
+    expect((await store.findLiveBySession("s1"))!.status).toBe("bound");
+  });
+
+  it("maintenance frees a busy sandbox whose turn no longer runs, and leaves a running one alone", async () => {
+    const { broker, store, advance } = setup({}, { isTurnRunning: async (record) => record.sessionId !== "s1" });
+    await broker.ensure(req("u1", "s1"));
+    await broker.ensure(req("u1", "s2"));
+    await broker.markBusy("s1");
+    await broker.markBusy("s2");
+    const finished = (await store.findLiveBySession("s1"))!.id;
+    const stillRunning = (await store.findLiveBySession("s2"))!.id;
+
+    // A turn that just started is left to the Gateway that follows it.
+    expect(await broker.settleStaleBusy()).toEqual([]);
+    expect((await store.get(finished))!.status).toBe("busy");
+
+    advance(60_000);
+    expect(await broker.settleStaleBusy()).toEqual([finished]);
+    expect((await store.get(finished))!.status).toBe("bound");
+    expect((await store.get(stillRunning))!.status).toBe("busy");
   });
 
   it("frees the slot after release so a new session can start", async () => {
@@ -536,7 +732,7 @@ describe("SandboxBroker.release and pause", () => {
     const { sandboxId } = await broker.ensure(req("u1", "s1"));
 
     await expect(broker.release({ sessionId: "s1", reason: "admin_reclaim" })).resolves.toMatchObject({ checkpointId: "cp-1" });
-    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim" }));
+    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim", providerSnapshot: true }));
     expect((await store.get(sandboxId))!.lastCheckpointId).toBe("cp-1");
   });
 
@@ -636,6 +832,15 @@ describe("SandboxBroker.release and pause", () => {
 
     await expect(broker.release({ sessionId: "s1", reason: "user" })).resolves.toMatchObject({ status: "terminated" });
     expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user");
+  });
+
+  it("pauses without taking a provider snapshot", async () => {
+    const hooks: CheckpointHooks = { checkpoint: vi.fn(async () => ({ checkpointId: "cp-1" })) };
+    const { broker } = setup({}, { checkpoints: hooks });
+    await broker.ensure(req("u1", "s1"));
+
+    await expect(broker.pause({ sessionId: "s1", reason: "idle_ttl" })).resolves.toMatchObject({ status: "paused", checkpointId: "cp-1" });
+    expect(hooks.checkpoint).toHaveBeenCalledWith(expect.objectContaining({ reason: "pre_reclaim", providerSnapshot: false }));
   });
 
   it("runs the before-release hook before pause and still pauses when the hook fails", async () => {
@@ -838,8 +1043,9 @@ describe("SandboxBroker.release and pause", () => {
     const state = Buffer.from("tar-bytes");
     const hooks: CheckpointHooks = {
       checkpoint: async () => ({ checkpointId: "cp-9" }),
-      load: vi.fn(async () => ({ checkpointId: "cp-9", state, manifest: {} })),
+      load: vi.fn(async () => ({ checkpointId: "cp-9", state, manifest: {}, providerState: { kind: "ags-snapshot", snapshotId: "snap-9" } })),
       verify: vi.fn(async () => ({ ok: true, notes: [] })),
+      consume: vi.fn(async () => {}),
     };
     const provider = new FakeSandboxProvider("docker", false);
     const { broker } = setup({}, { checkpoints: hooks }, provider);
@@ -851,6 +1057,30 @@ describe("SandboxBroker.release and pause", () => {
     });
     expect(hooks.load).toHaveBeenCalledWith({ userId: "u1", workspaceId: "ws-u1", sessionId: "s1" });
     expect(provider.created[0].initialState).toBe(state);
+    // The snapshot the instance was started from no longer exists; the checkpoint must stop offering it.
+    expect(hooks.consume).toHaveBeenCalledExactlyOnceWith({ checkpointId: "cp-9", state, manifest: {}, providerState: { kind: "ags-snapshot", snapshotId: "snap-9" } });
+  });
+
+  it("tells why a live sandbox runs without the state of its last checkpoint", async () => {
+    const hooks: CheckpointHooks = {
+      checkpoint: async () => ({ checkpointId: "cp-gone" }),
+      load: async () => ({ checkpointId: "cp-gone", state: null, manifest: {}, providerState: { kind: "ags-snapshot", snapshotId: "snap-deleted" } }),
+    };
+    const provider = new FakeSandboxProvider("docker", false);
+    const create = provider.create.bind(provider);
+    provider.create = vi.fn(async (input, signal) => {
+      if (input.restoreState) throw new Error("ResourceUnavailable.SandboxSnapshot: Snapshot snap-deleted is not ACTIVE");
+      return create(input, signal);
+    });
+    const { broker } = setup({}, { checkpoints: hooks }, provider);
+
+    expect(await broker.restoreNotice("s1")).toBeNull();
+    await broker.ensure(req("u1", "s1"));
+    expect(await broker.restoreNotice("s1")).toMatch(/^The last checkpoint could not be loaded: Restoring the checkpoint failed: .*not ACTIVE$/);
+
+    // The notice belongs to the sandbox that lost the state, not to the session.
+    await broker.release({ sessionId: "s1", reason: "user", force: true });
+    expect(await broker.restoreNotice("s1")).toBeNull();
   });
 
   it("returns a usable but degraded sandbox when the checkpoint cannot be loaded or verified", async () => {
@@ -1136,6 +1366,34 @@ describe("SandboxBroker tools API", () => {
     await broker.ensure(req("u1", "s1"));
     await expect(broker.readFile("s1", "/workspace/a.txt")).resolves.toEqual(Buffer.from("hello"));
     await expect(broker.writeFile("s1", "/workspace/b.txt", "world")).resolves.toBeUndefined();
+  });
+
+  it("splits a file too big for one argv entry into appended pieces", async () => {
+    // envd passes the payload as one argv entry and Linux caps that at 128 KiB,
+    // so a 200 KiB file has to arrive as several writes that rebuild it in order.
+    const { broker, provider } = withExec({ stdout: Buffer.alloc(0) });
+    await broker.ensure(req("u1", "s1"));
+    const body = randomBytes(200 * 1024);
+    await broker.writeFile("s1", "/workspace/big.bin", body);
+
+    const calls = (provider.exec as unknown as { mock: { calls: Array<[string, string[], unknown]> } }).mock.calls;
+    expect(calls.length).toBe(4);
+    for (const [, command] of calls) {
+      // The ceiling is on one argv entry, which is the encoded payload.
+      expect(command.at(-1)!.length).toBeLessThan(128 * 1024);
+    }
+    expect(calls[0]![1][2]).toContain("> \"$1\"");
+    for (const [, command] of calls.slice(1)) expect(command[2]).toContain(">> \"$1\"");
+    const rebuilt = Buffer.concat(calls.map(([, command]) => Buffer.from(command.at(-1)!, "base64")));
+    expect(rebuilt.equals(body)).toBe(true);
+  });
+
+  it("refuses a file past the write ceiling", async () => {
+    const { broker } = withExec({ stdout: Buffer.alloc(0) });
+    await broker.ensure(req("u1", "s1"));
+    await expect(broker.writeFile("s1", "/workspace/huge.bin", Buffer.alloc(9 * 1024 * 1024))).rejects.toMatchObject({
+      code: "sandbox_file_too_large",
+    });
   });
 
   it("lists a directory and greps", async () => {

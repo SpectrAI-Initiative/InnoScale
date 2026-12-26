@@ -44,6 +44,7 @@ export interface HostOverview {
   limit: number;
   activeCount: number;
   hosts: HostView[];
+  remoteHosts?: (HostView & { environment: string })[];
   /** Platform-wide active count and cap (aggregate numbers only). */
   platform?: { limit: number; activeCount: number; idleCount?: number };
   /** Server-authoritative FIFO queue items for the signed-in user. */
@@ -86,12 +87,14 @@ export function parseQueuedHostView(value: unknown): QueuedHostView | null {
 export function parseHostOverview(value: unknown): HostOverview {
   const body = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   const hosts = Array.isArray(body.hosts) ? body.hosts : [];
-  const parsed: HostView[] = hosts.flatMap((item) => {
+  const remoteHosts: NonNullable<HostOverview["remoteHosts"]> = [];
+  const parsed: HostView[] = [];
+  function addHost(item: unknown, remote: boolean) {
     const entry = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
     const productSessionId = text(entry.productSessionId);
     const state = parseHostState(entry.state);
-    if (!productSessionId || !state) return [];
-    return [{
+    if (!productSessionId || !state) return;
+    const host: HostView = {
       productSessionId,
       workspaceId: text(entry.workspaceId) ?? "",
       state,
@@ -102,10 +105,18 @@ export function parseHostOverview(value: unknown): HostOverview {
           ? entry.holdsSlot
           : state === "starting" || state === "running" || state === "idle",
       ...(text(entry.name) ? { name: text(entry.name)! } : {}),
-    }];
-  });
+    };
+    if (!remote) parsed.push(host);
+    else if (host.holdsSlot && text(entry.environment)) {
+      remoteHosts.push({ ...host, environment: text(entry.environment)! });
+    }
+  }
+  for (const item of hosts) addHost(item, false);
+  if (Array.isArray(body.remoteHosts)) {
+    for (const item of body.remoteHosts) addHost(item, true);
+  }
   const limit = typeof body.limit === "number" && body.limit > 0 ? body.limit : 2;
-  const activeCount = typeof body.activeCount === "number" ? body.activeCount : parsed.filter((h) => h.holdsSlot).length;
+  const activeCount = typeof body.activeCount === "number" ? body.activeCount : remoteHosts.length + parsed.filter((h) => h.holdsSlot).length;
   const rawPlatform = (typeof body.platform === "object" && body.platform !== null ? body.platform : null) as Record<string, unknown> | null;
   const platform =
     rawPlatform && typeof rawPlatform.limit === "number" && rawPlatform.limit > 0
@@ -123,6 +134,7 @@ export function parseHostOverview(value: unknown): HostOverview {
     limit,
     activeCount,
     hosts: parsed,
+    ...(remoteHosts.length ? { remoteHosts } : {}),
     ...(platform ? { platform } : {}),
     ...(queue !== undefined ? { queue } : {}),
     ...(version !== undefined ? { version } : {}),

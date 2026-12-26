@@ -75,6 +75,13 @@ export interface BrokerDeps {
    */
   onIdle?: (record: SandboxRecord) => Promise<void>;
   /**
+   * Whether the sandbox's runtime is still running a turn of its session.
+   * False only when the runtime answered and no turn is running; null when it
+   * cannot be asked. Without it the Gateway's word about a turn is all the
+   * broker has.
+   */
+  isTurnRunning?: (record: SandboxRecord) => Promise<boolean | null>;
+  /**
    * Per-sandbox relay token and OpenCode password, put into each sandbox at
    * create. A sandbox whose credentials expired or were derived from rotated
    * keys is replaced from its checkpoint on the next continue.
@@ -114,6 +121,21 @@ export interface Watermark {
 }
 
 const POLL_INTERVAL_MS = 500;
+/** Start of `statusDetail` on a sandbox that runs without its last checkpoint. */
+const RESTORE_DEGRADED_PREFIX = "restore_degraded: ";
+/** A turn younger than this is left to the Gateway that started it; only older busy sandboxes are checked by maintenance. */
+const BUSY_SETTLE_GRACE_MS = 30_000;
+
+/**
+ * envd has no stdin, so writeFile hands the payload to `execve` as one argv
+ * entry and Linux caps a single entry at MAX_ARG_STRLEN (128 KiB) — a bigger
+ * one fails with "argument list too long". 65535 is the largest multiple of 3
+ * under that ceiling once base64 inflates it by 4/3, and a multiple of 3
+ * encodes without padding, so the pieces decode back into one contiguous file.
+ */
+const WRITE_CHUNK_BYTES = 65_535;
+/** Each chunk costs an exec round trip, so cap a single file at 128 of them. */
+const WRITE_MAX_BYTES = 8 * 1024 * 1024;
 const MAX_QUOTA_YIELD_RETRIES = 4;
 const ORPHAN_GRACE_MS = 15_000;
 
@@ -140,6 +162,7 @@ export class SandboxBroker {
   private readonly checkpoints?: CheckpointHooks;
   private readonly onBeforeRelease?: BrokerDeps["onBeforeRelease"];
   private readonly onIdle?: BrokerDeps["onIdle"];
+  private readonly isTurnRunning?: BrokerDeps["isTurnRunning"];
   private readonly credentials?: SandboxCredentials;
   private readonly now: () => Date;
   private readonly newId: (kind: "sandbox" | "event") => string;
@@ -166,6 +189,7 @@ export class SandboxBroker {
     this.checkpoints = deps.checkpoints;
     this.onBeforeRelease = deps.onBeforeRelease;
     this.onIdle = deps.onIdle;
+    this.isTurnRunning = deps.isTurnRunning;
     this.credentials = deps.credentials;
     this.onSlotAvailable = deps.onSlotAvailable;
     this.onStateChange = deps.onStateChange;
@@ -297,7 +321,8 @@ export class SandboxBroker {
     const decision = await this.store.withGlobalLock("slot_alloc", async () => {
       const current = await this.store.get(live.id);
       if (!current || current.status !== "paused") return { kind: "stale" as const };
-      const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES);
+      const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES, "account");
+      const localSessionIds = active.filter((r) => r.controlPlane === this.store.controlPlane).map((r) => r.sessionId);
       const selfVictims =
         active.length >= this.config.maxPerUser
           ? this.pickQuotaYieldVictims(active, live.sessionId, active.length - this.config.maxPerUser + 1)
@@ -318,12 +343,12 @@ export class SandboxBroker {
         if (ahead === "user_quota") {
           await this.event("quota_rejected", null, live.userId, live.sessionId, {
             limit: this.config.maxPerUser,
-            activeSessionIds: active.map((r) => r.sessionId),
+            activeSessionIds: localSessionIds,
             queuedAhead: true,
           });
           throw new SandboxQuotaExceededError(
             this.config.maxPerUser,
-            active.map((r) => r.sessionId),
+            localSessionIds,
           );
         }
         if (ahead === "platform_capacity") {
@@ -341,11 +366,11 @@ export class SandboxBroker {
         }
         await this.event("quota_rejected", null, live.userId, live.sessionId, {
           limit: this.config.maxPerUser,
-          activeSessionIds: active.map((r) => r.sessionId),
+          activeSessionIds: localSessionIds,
         });
         throw new SandboxQuotaExceededError(
           this.config.maxPerUser,
-          active.map((r) => r.sessionId),
+          localSessionIds,
         );
       }
       if (platformActive >= this.config.maxInstances) {
@@ -422,7 +447,8 @@ export class SandboxBroker {
       }
 
       // A new slot is needed (fresh create, or resume of a paused sandbox).
-      const active = await this.store.listByUser(input.userId, ACTIVE_STATUSES);
+      const active = await this.store.listByUser(input.userId, ACTIVE_STATUSES, "account");
+      const localSessionIds = active.filter((r) => r.controlPlane === this.store.controlPlane).map((r) => r.sessionId);
       const selfVictims =
         active.length >= this.config.maxPerUser
           ? this.pickQuotaYieldVictims(active, input.sessionId, active.length - this.config.maxPerUser + 1)
@@ -443,12 +469,12 @@ export class SandboxBroker {
         if (ahead === "user_quota") {
           await this.event("quota_rejected", null, input.userId, input.sessionId, {
             limit: this.config.maxPerUser,
-            activeSessionIds: active.map((r) => r.sessionId),
+            activeSessionIds: localSessionIds,
             queuedAhead: true,
           });
           throw new SandboxQuotaExceededError(
             this.config.maxPerUser,
-            active.map((r) => r.sessionId),
+            localSessionIds,
           );
         }
         if (ahead === "platform_capacity") {
@@ -466,11 +492,11 @@ export class SandboxBroker {
         }
         await this.event("quota_rejected", null, input.userId, input.sessionId, {
           limit: this.config.maxPerUser,
-          activeSessionIds: active.map((r) => r.sessionId),
+          activeSessionIds: localSessionIds,
         });
         throw new SandboxQuotaExceededError(
           this.config.maxPerUser,
-          active.map((r) => r.sessionId),
+          localSessionIds,
         );
       }
       if (platformActive >= this.config.maxInstances) {
@@ -583,6 +609,7 @@ export class SandboxBroker {
     const candidates = active
       .filter(
         (record) =>
+          record.controlPlane === this.store.controlPlane &&
           record.status === "bound" &&
           record.statusDetail !== "pausing" &&
           record.statusDetail !== "releasing" &&
@@ -785,7 +812,7 @@ export class SandboxBroker {
     const create = async (): Promise<ProviderInstance> => {
       if (!restoring) return this.provider.create(base, controller.signal);
       try {
-        return await this.provider.create(
+        const instance = await this.provider.create(
           {
             ...base,
             initialState: loaded.checkpoint?.state ?? undefined,
@@ -793,6 +820,20 @@ export class SandboxBroker {
           },
           controller.signal,
         );
+        const startedFrom: LoadedCheckpoint | null = loaded.checkpoint?.providerState ? loaded.checkpoint : null;
+        // The provider state the instance was started from is spent: AGS turns
+        // the snapshot into the instance's disk and deletes it, whether or not
+        // the instance becomes ready. The checkpoint must stop offering it, or
+        // the next snapshot-less checkpoint stores a handle to nothing.
+        if (startedFrom && this.checkpoints?.consume) {
+          await this.checkpoints.consume(startedFrom).catch((error: unknown) => {
+            this.log.warn("could not mark the restored checkpoint's provider state as used", {
+              sandboxId: record.id,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
+        return instance;
       } catch (error) {
         if (controller.signal.aborted) throw error;
         // §5.3.3: a checkpoint that cannot be put back (its AGS snapshot was
@@ -951,7 +992,7 @@ export class SandboxBroker {
     const degraded = notes.length > 0;
     const updated = await this.store.update(record.id, {
       lastCheckpointId: checkpointId ?? record.lastCheckpointId,
-      statusDetail: degraded ? `restore_degraded: ${notes.join("; ")}`.slice(0, 1000) : null,
+      statusDetail: degraded ? `${RESTORE_DEGRADED_PREFIX}${notes.join("; ")}`.slice(0, 1000) : null,
     });
     if (degraded) {
       this.log.warn("sandbox restored in degraded state", { sandboxId: record.id, checkpointId, notes });
@@ -1051,6 +1092,66 @@ export class SandboxBroker {
     }
   }
 
+  /**
+   * Gateway: the turn it followed is over. A queued or newer prompt may have
+   * started another turn in the same sandbox, and the turn may outlive the
+   * Gateway's wait, so the runtime is asked before the sandbox counts as idle:
+   * a sandbox that is paused for quota while its turn runs loses that turn.
+   */
+  async settleTurn(sessionId: string): Promise<void> {
+    if (!this.isTurnRunning) return this.markIdle(sessionId);
+    const record = await this.store.findLiveBySession(sessionId);
+    if (!record || record.status !== "busy") return;
+    if (!(await this.settleIfIdle(record))) {
+      await this.store.update(record.id, { lastActiveAt: this.now().toISOString() });
+    }
+  }
+
+  /** Busy sandboxes whose turn is already over go back to idle (the control plane restarted mid-turn, or gave up waiting). */
+  async settleStaleBusy(): Promise<string[]> {
+    const settled: string[] = [];
+    if (!this.isTurnRunning) return settled;
+    const grace = this.now().getTime() - BUSY_SETTLE_GRACE_MS;
+    for (const record of await this.store.list(["busy"])) {
+      // A turn that just started is still the Gateway's to settle.
+      if (Date.parse(record.updatedAt) > grace) continue;
+      if ((await this.turnRunning(record)) === false && (await this.settleIfIdle(record))) settled.push(record.id);
+    }
+    return settled;
+  }
+
+  /**
+   * Makes a busy sandbox idle when its runtime runs no turn. The runtime is
+   * asked again once the sandbox is idle: a prompt it accepted in between is a
+   * new turn, and the sandbox goes back to busy at once. Without the second
+   * question that turn could be lost to the next quota yield.
+   */
+  private async settleIfIdle(record: SandboxRecord): Promise<boolean> {
+    if ((await this.turnRunning(record)) !== false) return false;
+    // Through markIdle, not setActivity: the busy -> bound flip is only made for
+    // the holder of the idle token markIdle mints, so that a second turn's
+    // export cannot be mistaken for this one's.
+    await this.markIdle(record.sessionId);
+    const current = await this.store.findLiveBySession(record.sessionId);
+    if (current?.status === "bound" && (await this.turnRunning(current)) === true) {
+      this.log.info("a new turn started while the sandbox was made idle", { sandboxId: record.id, sessionId: record.sessionId });
+      await this.setActivity(record.sessionId, "busy");
+    }
+    return true;
+  }
+
+  private async turnRunning(record: SandboxRecord): Promise<boolean | null> {
+    try {
+      return (await this.isTurnRunning!(record)) ?? null;
+    } catch (error) {
+      this.log.warn("could not ask whether a turn is still running", {
+        sandboxId: record.id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
   /** Gateway: traffic seen for the session; pushes the idle deadline out. */
   async touch(sessionId: string): Promise<void> {
     const record = await this.store.findLiveBySession(sessionId);
@@ -1093,6 +1194,17 @@ export class SandboxBroker {
       }
     }
     return true;
+  }
+
+  /**
+   * Why the session's live sandbox runs without the state of its last
+   * checkpoint, for the user who is about to continue in it. Null when the
+   * sandbox was started fresh by design, restored, or has no live record.
+   */
+  async restoreNotice(sessionId: string): Promise<string | null> {
+    const record = await this.store.findLiveBySession(sessionId);
+    const detail = record?.statusDetail;
+    return detail?.startsWith(RESTORE_DEGRADED_PREFIX) ? detail.slice(RESTORE_DEGRADED_PREFIX.length) : null;
   }
 
   /** Gateway: mark the session's sandbox `failed` if a live probe confirms it is dead. */
@@ -1329,7 +1441,9 @@ export class SandboxBroker {
     }
     const checkpointId = skipCheckpoint
       ? null
-      : await this.checkpointGate(record, input.reason, input.force === true);
+      : // The paused instance keeps its disk and resume starts that same instance,
+        // so a provider snapshot here would only eat the account's snapshot quota.
+        await this.checkpointGate(record, input.reason, input.force === true, false);
     await this.runBeforeRelease(record, input.reason);
     if (!record.providerRef) throw new SandboxProviderError("Sandbox has no provider instance");
 
@@ -1444,7 +1558,11 @@ export class SandboxBroker {
     return Buffer.from(result.stdout.toString("utf8").trim(), "base64");
   }
 
-  /** Write bytes to a sandbox file, creating parent directories. 512 KiB cap per call. */
+  /**
+   * Write bytes to a sandbox file, creating parent directories. The payload
+   * travels in WRITE_CHUNK_BYTES pieces: the first truncates the file, the rest
+   * append, so a file larger than one argv entry still arrives whole.
+   */
   async writeFile(
     sessionId: string,
     filePath: string,
@@ -1453,18 +1571,31 @@ export class SandboxBroker {
   ): Promise<void> {
     this.assertSandboxPath(filePath);
     const body = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
-    if (body.length > 512 * 1024) {
-      throw new SandboxError("writeFile is limited to 512 KiB per call", "sandbox_file_too_large", 413);
+    if (body.length > WRITE_MAX_BYTES) {
+      throw new SandboxError(
+        `writeFile is limited to ${WRITE_MAX_BYTES / (1024 * 1024)} MiB per file`,
+        "sandbox_file_too_large",
+        413,
+      );
     }
-    const encoded = body.toString("base64");
-    const script = 'mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" | base64 -d > "$1"';
-    const result = await this.exec(
-      sessionId,
-      ["sh", "-c", script, "sh", filePath, encoded],
-      { userId: options.userId, timeoutMs: options.timeoutMs ?? 30_000 },
-    );
-    if (result.exitCode !== 0) {
-      throw new SandboxError(`writeFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_write_failed", 502);
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    // An empty file still needs the one call that creates it.
+    const offsets = body.length === 0 ? [0] : [];
+    for (let offset = 0; offset < body.length; offset += WRITE_CHUNK_BYTES) offsets.push(offset);
+    for (const offset of offsets) {
+      const chunk = body.subarray(offset, offset + WRITE_CHUNK_BYTES);
+      const script =
+        offset === 0
+          ? 'mkdir -p -- "$(dirname -- "$1")" && printf %s "$2" | base64 -d > "$1"'
+          : 'printf %s "$2" | base64 -d >> "$1"';
+      const result = await this.exec(
+        sessionId,
+        ["sh", "-c", script, "sh", filePath, chunk.toString("base64")],
+        { userId: options.userId, timeoutMs },
+      );
+      if (result.exitCode !== 0) {
+        throw new SandboxError(`writeFile failed: ${result.stderr.trim().slice(0, 300)}`, "sandbox_write_failed", 502);
+      }
     }
   }
 
@@ -1568,7 +1699,12 @@ export class SandboxBroker {
     return record;
   }
 
-  private async checkpointGate(record: SandboxRecord, reason: ReleaseReason, force: boolean): Promise<string | null> {
+  private async checkpointGate(
+    record: SandboxRecord,
+    reason: ReleaseReason,
+    force: boolean,
+    providerSnapshot = true,
+  ): Promise<string | null> {
     const hasRuntime = !!record.providerRef && record.status !== "paused" && record.status !== "creating";
     if (!hasRuntime) return null;
     if (!this.checkpoints) {
@@ -1579,7 +1715,7 @@ export class SandboxBroker {
       return null;
     }
     try {
-      const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "pre_reclaim" });
+      const { checkpointId } = await this.checkpoints.checkpoint({ record, reason: "pre_reclaim", providerSnapshot });
       await this.event("checkpoint_ok", record.id, record.userId, record.sessionId, { checkpointId, reason });
       return checkpointId;
     } catch (error) {
@@ -1635,7 +1771,7 @@ export class SandboxBroker {
     const summary: ReapSummary = { released: [], failed: [], staleCreatesFailed: [], pausedReleased: [] };
     const now = this.now().getTime();
     const idleCutoff = now - this.config.idleTtlSec * 1000;
-    // A turn should not run for hours; treat a long-silent busy sandbox as idle.
+    // A busy sandbox gets four times the idle time before its runtime is asked.
     const busyCutoff = now - this.config.idleTtlSec * 4 * 1000;
     const createCutoff = now - this.config.createTimeoutSec * 2 * 1000;
     const pausedCutoff = now - this.config.pausedTtlSec * 1000;
@@ -1649,8 +1785,27 @@ export class SandboxBroker {
         }
         continue;
       }
-      const cutoff = record.status === "busy" ? busyCutoff : idleCutoff;
-      if (lastActive >= cutoff) continue;
+      // A busy sandbox is never paused here while its runtime vouches for a
+      // running turn, however long the turn takes. When the runtime answers
+      // that no turn runs, the sandbox is left to the settle above unless it
+      // has been silent for four times the idle time, as it is when there is
+      // no way to ask at all. When the runtime cannot be asked (slow, or
+      // stopped mid-turn), the plain idle time is enough: pausing keeps its
+      // disk, and a slot held by a sandbox that answers nothing is lost to the
+      // user meanwhile.
+      let silentEnough = idleCutoff;
+      if (record.status === "busy") {
+        silentEnough = busyCutoff;
+        if (this.isTurnRunning) {
+          const answer = await this.turnRunning(record);
+          if (answer === true) {
+            await this.store.update(record.id, { lastActiveAt: new Date(now).toISOString() });
+            continue;
+          }
+          if (answer === null) silentEnough = idleCutoff;
+        }
+      }
+      if (lastActive >= silentEnough) continue;
       try {
         await this.reclaimForSystem(record, "idle_ttl");
         summary.released.push(record.id);
@@ -1786,6 +1941,16 @@ export class SandboxBroker {
     | { ran: true; checkpoints: { checkpointed: string[]; failed: string[] }; reap: ReapSummary; reconcile: ReconcileSummary | null }
   > {
     const result = await this.store.tryGlobalLock("maintenance", async () => {
+      if (this.provider.reclaimSnapshots) {
+        try {
+          await this.provider.reclaimSnapshots();
+        } catch (error) {
+          this.log.warn("snapshot reclaim failed", {
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      await this.settleStaleBusy();
       const checkpoints = await this.periodicCheckpoints();
       const reap = await this.reapIdle();
       const reconcile = options.reconcile ? await this.reconcile() : null;
@@ -1911,8 +2076,10 @@ export class SandboxBroker {
   /* ------------------------------------------------------- queries */
 
   /** GET /api/sandbox/me */
-  listForUser(userId: string): Promise<SandboxRecord[]> {
-    return this.store.listByUser(userId, LIVE_STATUSES);
+  get controlPlane() { return this.store.controlPlane; }
+
+  listForUser(userId: string, scope: "local" | "account" = "local"): Promise<SandboxRecord[]> {
+    return this.store.listByUser(userId, LIVE_STATUSES, scope);
   }
 
   /** Per-user active cap (creating + bound + busy). */

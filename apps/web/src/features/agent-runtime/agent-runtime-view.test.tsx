@@ -50,6 +50,7 @@ function ready(patch: Partial<AgentRuntimeInfo> = {}): AgentRuntimeInfo {
     state: "ready",
     progress: null,
     error: null,
+    restoreNotice: null,
     billing: null,
     ...patch,
   };
@@ -571,6 +572,27 @@ describe("AgentRuntimeView while the App is mounted", () => {
 
     fireEvent.click(screen.getByTestId("cold-wake-btn"));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
+  });
+
+  it("tells the user when the sandbox was started without the state of its last checkpoint, until they dismiss it", async () => {
+    const notice = "Restoring the checkpoint failed: the snapshot is not ACTIVE";
+    const api = runtimeApi({ get: vi.fn().mockResolvedValue(ready({ restoreNotice: notice })) });
+    await mountApp(api);
+    // The periodic check keeps reporting it: the notice is the sandbox's, not one answer's.
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+
+    const banner = await screen.findByTestId("agent-restore-notice");
+    expect(banner).toHaveTextContent("上次的运行状态没有完整恢复");
+    expect(banner).toHaveTextContent(notice);
+    expect(document.getElementById("opencode-slot")).toHaveTextContent("app v2.4.2");
+
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(screen.queryByTestId("agent-restore-notice")).toBeNull();
+
+    // A different reason is shown again.
+    vi.mocked(api.get).mockResolvedValue(ready({ restoreNotice: "2 workspace files from the checkpoint are missing" }));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(await screen.findByTestId("agent-restore-notice")).toHaveTextContent("2 workspace files");
   });
 
   it("keeps the App mounted while the control plane cannot be reached, and says so after a few tries", async () => {

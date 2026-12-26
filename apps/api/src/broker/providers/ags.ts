@@ -23,7 +23,8 @@ import { TencentApiClient, TencentApiError, type TencentCredentials } from "./te
  * - The runtime is reached at https://{port}-{instanceId}.{domain} with an
  *   X-Access-Token header; tokens are fetched per instance and refreshed.
  *
- * Not yet: exec inside the sandbox (envd), so L2 checkpoints are off on AGS.
+ * Exec runs through envd's Connect process API on the management port; it has
+ * no stdin, so anything it carries in travels as an argv entry.
  */
 export type AgsStorage = { cos: { bucketName: string; bucketPath: string; endpoint?: string } } | { cfs: { fileSystemId: string; path: string } };
 
@@ -31,6 +32,9 @@ export interface AgsProviderConfig {
   region: string;
   /** Sandbox tool (template) name for this environment. */
   toolName: string;
+  /** Which control plane owns the instances this provider manages. pre, pre2,
+   *  pre3 and prod share one Tencent account, so instances carry this name. */
+  controlPlane: string;
   /** Data-plane domain, default `{region}.tencentags.com`. */
   domain: string;
   /** AGS auto-stops an instance after this; the broker's idle TTL normally acts first. Max 24h. */
@@ -42,6 +46,27 @@ export interface AgsProviderConfig {
   /** Optional full mount definitions, needed when restoring from a snapshot. */
   workspaceStorage?: AgsStorage;
   dataStorage?: AgsStorage;
+}
+
+/** Account-wide AGS snapshot cap. CreateSandboxSnapshot fails with LimitExceeded.SandboxSnapshot at this count. */
+const AGS_SNAPSHOT_QUOTA = 10;
+/** Slots kept free so a create does not land on the cap. */
+const AGS_SNAPSHOT_HEADROOM = 2;
+const AGS_SNAPSHOT_NAME_PREFIX = "innoscale-";
+/** A snapshot younger than this may still be waiting for its manifest to be written. */
+const AGS_SNAPSHOT_FRESH_MS = 60_000;
+/**
+ * Snapshots taken before the quota fix. Maintenance deletes every InnoScale
+ * snapshot older than this; later ones stay under the cap of 8.
+ * 2026-12-19 00:00 CST.
+ */
+const AGS_STOCK_SNAPSHOT_BEFORE = Date.parse("2026-12-18T16:00:00.000Z");
+
+interface AgsSnapshot {
+  SnapshotId: string;
+  SnapshotName?: string;
+  Status?: string;
+  CreateTime?: string;
 }
 
 /** The one API method the provider needs; injectable for tests. */
@@ -70,6 +95,8 @@ export interface AgsProviderOptions {
 interface AgsInstance {
   InstanceId: string;
   Status: string;
+  ToolId?: string;
+  ToolName?: string;
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
@@ -79,11 +106,32 @@ const SANDBOX_ID_KEY = "innoscale-sandbox-v2";
 const LEGACY_ID_KEY = "innoscale-sandbox-id";
 const PLANE_KEY = "innoscale-control-plane";
 const CREATED_KEY = "innoscale-created-ms";
+/**
+ * Prefix of the per-plane key (`<prefix>-<plane>`) written by the pre2 build
+ * that fixed the same cross-plane destruction before PLANE_KEY existed. Read so
+ * an upgrade still owns the instances that build left running; never written.
+ */
+const PER_PLANE_ID_KEY_PREFIX = LEGACY_ID_KEY;
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 const CONNECT_COMPRESSED_FLAG = 0x01;
 const CONNECT_END_STREAM_FLAG = 0x02;
+
+function isSnapshotQuotaError(error: unknown): boolean {
+  return error instanceof TencentApiError && error.code === "LimitExceeded.SandboxSnapshot";
+}
+
+function isInnoScaleSnapshot(snapshot: AgsSnapshot): boolean {
+  return (snapshot.SnapshotName ?? "").startsWith(AGS_SNAPSHOT_NAME_PREFIX);
+}
+
+function snapshotTime(snapshot: AgsSnapshot): number {
+  const parsed = Date.parse(snapshot.CreateTime ?? "");
+  if (!Number.isNaN(parsed)) return parsed;
+  const match = /-(\d{13})$/.exec(snapshot.SnapshotName ?? "");
+  return match ? Number(match[1]) : 0;
+}
 
 export function agsSubPath(pathMap: AgsProviderConfig["pathMap"], workspacePath: string): string {
   const normalized = workspacePath.replace(/\/+$/, "");
@@ -188,10 +236,15 @@ export class AgsSandboxProvider implements SandboxProvider {
   private readonly envdTokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly envdReady = new Set<string>();
   private readonly ports = new Map<string, number>();
+  /** undefined = not resolved yet, null = resolution failed or tool not found. */
+  private toolIdCache: string | null | undefined;
 
   constructor(options: AgsProviderOptions) {
     this.config = options.config;
-    this.controlPlane = options.controlPlane ?? readControlPlaneEnv();
+    // config.controlPlane comes from CONTROL_PLANE_ENV via readBrokerConfig, the
+    // same source readControlPlaneEnv() reads; it is kept in the chain so the
+    // broker config stays the single place an environment declares its name.
+    this.controlPlane = options.controlPlane ?? options.config.controlPlane ?? readControlPlaneEnv();
     this.client =
       options.client ??
       new TencentApiClient({ credentials: options.credentials, service: "ags", version: "2025-09-20", region: options.config.region });
@@ -233,6 +286,36 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
+  /** The per-plane key the pre2 build wrote; read for back-compat, never written. */
+  private get perPlaneIdKey(): string {
+    return `${PER_PLANE_ID_KEY_PREFIX}-${this.controlPlane}`;
+  }
+
+  /**
+   * DescribeSandboxInstanceList filters by ToolId, but the tool is configured by
+   * name, so resolve it once. A failure here is not fatal: list() then filters
+   * by ToolName on the records instead.
+   */
+  private async resolveToolId(): Promise<string | null> {
+    if (this.toolIdCache !== undefined) return this.toolIdCache;
+    try {
+      const page = await this.api<{ SandboxToolSet?: Array<{ ToolId?: string; ToolName?: string }> }>(
+        "DescribeSandboxToolList",
+        { Limit: 100 },
+      );
+      const hit = (page.SandboxToolSet ?? []).find((tool) => tool.ToolName === this.config.toolName);
+      this.toolIdCache = hit?.ToolId ?? null;
+    } catch {
+      this.toolIdCache = null;
+    }
+    return this.toolIdCache;
+  }
+
+  /**
+   * Reads this control plane's marker, falling back to the pre-namespacing key so
+   * instances created by an older build are still recognised. Safe because the
+   * caller has already restricted the list to this environment's own tool.
+   */
   private async api<T = Record<string, unknown>>(action: string, params: Record<string, unknown>): Promise<T> {
     return (await this.client.call(action, params)) as T;
   }
@@ -357,14 +440,66 @@ export class AgsSandboxProvider implements SandboxProvider {
   async dropState(state: unknown): Promise<void> {
     const snapshot = state as { kind?: string; snapshotId?: string } | null;
     if (snapshot?.kind !== "ags-snapshot" || !snapshot.snapshotId) return;
-    await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshot.snapshotId });
+    await this.deleteSnapshot(snapshot.snapshotId);
   }
 
-  /** Create an AGS snapshot of the running instance for restore. */
-  async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
+  /**
+   * Whether a stored restore handle still names a snapshot that can be started
+   * from. A snapshot is gone once it was restored from, replaced by a newer
+   * checkpoint, or evicted for quota, and a manifest cannot record that.
+   */
+  async stateAvailable(state: unknown): Promise<boolean> {
+    const snapshot = state as { kind?: string; snapshotId?: string } | null;
+    if (snapshot?.kind !== "ags-snapshot" || !snapshot.snapshotId) return false;
+    const page = await this.api<{ SnapshotSet?: AgsSnapshot[] }>("DescribeSandboxSnapshotList", {
+      SnapshotIds: [snapshot.snapshotId],
+    });
+    return page.SnapshotSet?.some((item) => item.SnapshotId === snapshot.snapshotId && item.Status === "ACTIVE") ?? false;
+  }
+
+  /**
+   * Drop every InnoScale snapshot left by the old quota bug, then keep the
+   * account under the cap. Maintenance runs this so a full quota is cleared
+   * before the next release tries to create one.
+   */
+  async reclaimSnapshots(): Promise<void> {
+    // The cutoff is a wall-clock date. A clock that is still behind it would
+    // read every snapshot taken today as stock.
+    if (this.now() >= AGS_STOCK_SNAPSHOT_BEFORE) {
+      const all = await this.listSnapshots();
+      for (const snapshot of all) {
+        if (!isInnoScaleSnapshot(snapshot) || snapshot.Status === "DELETING" || !snapshot.SnapshotId) continue;
+        const at = snapshotTime(snapshot);
+        if (at > 0 && at < AGS_STOCK_SNAPSHOT_BEFORE) await this.deleteSnapshot(snapshot.SnapshotId);
+      }
+    }
+    await this.freeSnapshotSlots(AGS_SNAPSHOT_QUOTA - AGS_SNAPSHOT_HEADROOM);
+  }
+
+  /**
+   * Create an AGS snapshot of the running instance. Never surfaces
+   * LimitExceeded.SandboxSnapshot: oldest innoscale snapshots are deleted
+   * first, and if the cap is still full the checkpoint continues without one.
+   */
+  async snapshotState(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string } | null> {
+    const target = AGS_SNAPSHOT_QUOTA - AGS_SNAPSHOT_HEADROOM;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.freeSnapshotSlots(target, { providerRef, force: attempt > 0 });
+      if ((await this.listSnapshots()).length >= AGS_SNAPSHOT_QUOTA) continue;
+      try {
+        return await this.createSnapshot(providerRef);
+      } catch (error) {
+        if (!isSnapshotQuotaError(error)) throw error;
+      }
+    }
+    console.warn("[sandbox-broker] skipped an AGS snapshot; the account quota has no free slot");
+    return null;
+  }
+
+  private async createSnapshot(providerRef: string): Promise<{ kind: "ags-snapshot"; snapshotId: string }> {
     const created = await this.api<{ Snapshot?: { SnapshotId?: string; Status?: string } }>("CreateSandboxSnapshot", {
       InstanceId: providerRef,
-      SnapshotName: `innoscale-${providerRef.slice(0, 24)}-${Date.now()}`,
+      SnapshotName: `${AGS_SNAPSHOT_NAME_PREFIX}${providerRef.slice(0, 24)}-${this.now()}`,
       Memory: false,
     });
     const snapshotId = created.Snapshot?.SnapshotId;
@@ -384,6 +519,65 @@ export class AgsSandboxProvider implements SandboxProvider {
     throw new SandboxProviderError(`AGS snapshot ${snapshotId} did not become ACTIVE`);
   }
 
+  /** Delete oldest innoscale snapshots until the account-wide count is at or below `target`. */
+  private async freeSnapshotSlots(
+    target: number,
+    options: { providerRef?: string; force?: boolean } = {},
+  ): Promise<void> {
+    const all = await this.listSnapshots();
+    let used = all.length;
+    if (used <= target) return;
+    const ownPrefix = options.providerRef
+      ? `${AGS_SNAPSHOT_NAME_PREFIX}${options.providerRef.slice(0, 24)}-`
+      : null;
+    const ordered = all
+      .filter((snapshot) => snapshot.SnapshotId && snapshot.Status !== "DELETING" && isInnoScaleSnapshot(snapshot))
+      .sort((a, b) => {
+        const aOwn = ownPrefix && (a.SnapshotName ?? "").startsWith(ownPrefix) ? 0 : 1;
+        const bOwn = ownPrefix && (b.SnapshotName ?? "").startsWith(ownPrefix) ? 0 : 1;
+        if (aOwn !== bOwn) return aOwn - bOwn;
+        return snapshotTime(a) - snapshotTime(b);
+      });
+    for (const snapshot of ordered) {
+      if (used <= target) return;
+      const own = !!ownPrefix && (snapshot.SnapshotName ?? "").startsWith(ownPrefix);
+      const ageMs = this.now() - snapshotTime(snapshot);
+      // At the cap, a young snapshot is deleted too: leaving it would make the next create fail.
+      if (!own && !options.force && ageMs >= 0 && ageMs < AGS_SNAPSHOT_FRESH_MS && used < AGS_SNAPSHOT_QUOTA) continue;
+      if (await this.deleteSnapshot(snapshot.SnapshotId)) used -= 1;
+    }
+  }
+
+  private async listSnapshots(): Promise<AgsSnapshot[]> {
+    const out: AgsSnapshot[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await this.api<{ SnapshotSet?: AgsSnapshot[]; TotalCount?: number }>(
+        "DescribeSandboxSnapshotList",
+        { Limit: 100, Offset: offset },
+      );
+      const batch = page.SnapshotSet ?? [];
+      out.push(...batch);
+      offset += batch.length;
+      if (!batch.length || batch.length < 100 || offset > 500 || (page.TotalCount !== undefined && offset >= page.TotalCount)) break;
+    }
+    return out;
+  }
+
+  private async deleteSnapshot(snapshotId: string): Promise<boolean> {
+    try {
+      await this.api("DeleteSandboxSnapshot", { SnapshotId: snapshotId });
+      return true;
+    } catch (error) {
+      if (error instanceof TencentApiError && /NotFound|NotExist/i.test(error.code)) return true;
+      console.warn("[sandbox-broker] could not delete an AGS snapshot", {
+        snapshotId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
   async destroy(providerRef: string): Promise<void> {
     this.tokens.delete(providerRef);
     try {
@@ -396,17 +590,30 @@ export class AgsSandboxProvider implements SandboxProvider {
 
   async list(): Promise<LiveProviderInstance[]> {
     const out: LiveProviderInstance[] = [];
+    const toolId = await this.resolveToolId();
     let nextToken: string | undefined;
     do {
       const page = await this.api<{ InstanceSet?: AgsInstance[]; NextToken?: string }>("DescribeSandboxInstanceList", {
         MaxResults: 100,
+        // Without ToolId the list is account-wide, so a control plane sees the
+        // other environments' instances and reconcile() destroys them as orphans.
+        ...(toolId ? { ToolId: toolId } : {}),
         ...(nextToken ? { NextToken: nextToken } : {}),
       });
       for (const instance of page.InstanceSet ?? []) {
         if (instance.Status === "STOPPED") continue;
+        // Belt and braces: keep only this environment's own tool, whichever side filtered.
+        if (toolId) {
+          if (instance.ToolId && instance.ToolId !== toolId) continue;
+        } else if (instance.ToolName && instance.ToolName !== this.config.toolName) {
+          continue;
+        }
         const tag = (key: string) => instance.Metadata?.find((m) => m.Name === key)?.Value;
         const id = tag(SANDBOX_ID_KEY);
-        const sandboxId = id || tag(LEGACY_ID_KEY);
+        const perPlaneId = tag(this.perPlaneIdKey);
+        const sandboxId = id || perPlaneId || tag(LEGACY_ID_KEY);
+        // Instances without any of our keys belong to another control plane or
+        // another user of the account; never touch them.
         if (!sandboxId) continue;
         const live: LiveProviderInstance = {
           providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING",
@@ -418,6 +625,10 @@ export class AgsSandboxProvider implements SandboxProvider {
           live.controlPlane = plane;
           const ms = tag(CREATED_KEY);
           if (ms && /^\d{13}$/.test(ms)) live.createdAt = new Date(Number(ms)).toISOString();
+        } else if (perPlaneId) {
+          // The key name itself carries this plane, so the instance is ours by
+          // construction: no PLANE_KEY to compare, and ownership is not in doubt.
+          live.controlPlane = this.controlPlane;
         }
         out.push(live);
       }

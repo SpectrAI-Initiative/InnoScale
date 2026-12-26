@@ -1,0 +1,65 @@
+# innoscale-opencode-runtime:v2.4.3-bio23
+#
+# Built directly on top of v2.4.3-bio21 (preserving 100% of bio21's clean skill
+# library, probe_scp, search relay-credential header auth, and undeclared-count
+# detector/switch) with all bio22 + post-audit P0/P1/P2 hardening fixes:
+#   * Native per-session conversation-mode 5-step sequential blind option review
+#     (`conversationSeqOptions: true`, kill-switch `BIOAGENT_CONV_SEQ_OPTIONS=0`).
+#   * P0 hardening: strict natural-layout option delimiter (`NATURAL_OPTION_START`,
+#     excluding `A:`/`A,`/`A。`), explicit `NATURAL_MCQ_CUE`, and unconditional
+#     `NON_MCQ_TASK_CUE` guard -> 0 false triggers across adversarial non-MCQ prompts.
+#   * P1 hardening:
+#     - Blank-line tail boundary prevents swallowing trailing user notes / workspace paths.
+#     - Turn-2 MCQ activation after Turn-1 non-MCQ in the same conversation.
+#     - Parent-scoped verifier isolation (zero concurrent-session misclassification,
+#       zero cross-session wildcard bleed, persistent `childSids` across late hooks).
+#     - Compaction safety both before `allShown` (masks unrevealed options + restores
+#       active option) and after `allShown` (retires completed MCQ on follow-up turns).
+#     - Strict bio21 parity when `BIOAGENT_SEQ_OPTIONS=1` falls back without solver-prompt.txt.
+#   * P2 hardening: conversation-mode `verifyReadyMaxCalls` capped at 50 (aligned with
+#     non-sequential `budget-guard` subagent denial@51), natural `FORMAT_REMINDER`, and
+#     `test_plugins.mjs` mode `0600` (matching bio21).
+#
+# Build from repository root:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio23 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio23 \
+#     .
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21
+ARG BIO_TAG=v2.4.3-bio23
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+COPY --chown=root:root --chmod=0644 resource/bio-harness/plugins/seq-options/index.js /opt/innoscale/bio-harness/plugins/seq-options/index.js
+COPY --chown=root:root --chmod=0644 resource/bio-harness/harness-config.json /opt/innoscale/bio-harness/harness-config.json
+COPY --chown=root:root --chmod=0600 resource/bio-harness/tests/test_plugins.mjs /opt/innoscale/bio-harness/tests/test_plugins.mjs
+
+# Re-verify every bio21 invariant plus bio23's conversationSeqOptions hardening invariants.
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    grep -q "extractConversationMCQ" "$seq"; \
+    grep -q "NATURAL_MCQ_CUE" "$seq"; \
+    grep -q "NON_MCQ_TASK_CUE" "$seq"; \
+    grep -q "renderPostCompactionState" "$seq"; \
+    grep -q "BIOAGENT_CONV_SEQ_OPTIONS" "$seq"; \
+    [ "$(stat -c '%a' /opt/innoscale/bio-harness/tests/test_plugins.mjs)" = "600" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.conversationSeqOptions' /opt/innoscale/bio-harness/harness-config.json)" = "true" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF,conversation-seq-options,conv-seq-hardened"

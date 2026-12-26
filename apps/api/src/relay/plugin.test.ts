@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from "nod
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
 import { issueRelayToken, verifyRelayToken } from "../broker/credentials";
-import { parseModelMap, relayPlugin } from "./plugin";
+import { parseModelMap, relayPlugin, searchCapabilities } from "./plugin";
 
 interface Captured {
   url?: string;
@@ -55,6 +55,19 @@ async function buildApp(verifyToken?: (token: string) => Promise<boolean>) {
 }
 
 describe("model relay", () => {
+  it("reports only the search capabilities offered on this turn", () => {
+    const tools = ["web_search", "webfetch", "private_tool"].map(name => ({
+      type: "function", function: { name, description: "private" },
+    }));
+    expect(searchCapabilities(tools)).toEqual({
+      webSearch: true, webFetch: true, builtinSearch: false, legacySearch: false,
+    });
+    expect(searchCapabilities([null, { function: { name: "deepseek_search" } }])).toEqual({
+      webSearch: false, webFetch: false, builtinSearch: false, legacySearch: true,
+    });
+    expect(searchCapabilities(undefined).webSearch).toBe(false);
+  });
+
   it("rejects a missing or wrong relay key without calling the provider", async () => {
     const app = await buildApp();
     captured.length = 0;

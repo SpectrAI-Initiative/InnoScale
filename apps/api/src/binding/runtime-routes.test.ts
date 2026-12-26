@@ -22,7 +22,7 @@ const fixture = JSON.parse(
   cold: Record<string, unknown>;
   ready: Record<string, unknown>;
   refusals: Record<
-    "unauthorized" | "forbidden" | "historyUnavailable" | "runtimeUnavailable" | "billing" | "quota",
+    "unauthorized" | "forbidden" | "historyUnavailable" | "runtimeUnavailable" | "sessionImportFailed" | "billing" | "quota",
     { status: number; body: Record<string, unknown> }
   >;
 };
@@ -483,7 +483,185 @@ describe("the runtime of a session, as the frontend asks for it", () => {
       expect(sessionsCreated()).toHaveLength(1);
     });
 
-    it("bridges COS L1 history on rebuilt sessions, sets contextBridged, and omits bridge fields on empty history", async () => {
+    it("imports the COS transcript into the same OpenCode session when the sandbox is new", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_dead",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_stale_oc"]);
+      memory.deps.loadOpenCodeTranscript = async () => ({
+        sessionId: "ses_stale_oc",
+        messages: [{ id: "msg_1", opencodeSessionId: "ses_stale_oc", parts: [{ type: "text", text: "hello" }] }],
+      });
+      memory.deps.acquireSandbox = vi.fn(async () => ({
+        sandboxId: "sbx_fresh",
+        runtimePin: PIN,
+        runtimeStatus: "fresh" as const,
+      }));
+      await restart();
+
+      const continued = await post(app, { intent: "continue" });
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_stale_oc" });
+      expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
+        sandboxId: "sbx_fresh",
+        opencodeSessionIds: ["ses_stale_oc"],
+      });
+      expect(sessionsCreated()).toHaveLength(1);
+      const imported = fake.requests.find((request) => request.method === "POST" && request.path === "/api/experimental/session/import");
+      expect(JSON.parse(imported!.body.toString("utf8"))).toMatchObject({
+        info: { id: "ses_stale_oc", projectID: "proj_test" },
+        messages: [{ id: "msg_1", parts: [{ type: "text", text: "hello" }] }],
+      });
+    });
+
+    /** Binds the session to a sandbox that is gone and gives it the transcript of its earlier OpenCode session. */
+    async function staleSession() {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_dead",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_stale_oc"]);
+      memory.deps.loadOpenCodeTranscript = async () => ({
+        sessionId: "ses_stale_oc",
+        messages: [{ id: "msg_1", opencodeSessionId: "ses_stale_oc", parts: [{ type: "text", text: "hello" }] }],
+      });
+      memory.deps.acquireSandbox = vi.fn(async () => ({
+        sandboxId: "sbx_fresh",
+        runtimePin: PIN,
+        runtimeStatus: "fresh" as const,
+      }));
+      await restart();
+    }
+
+    const importsRequested = () =>
+      fake.requests.filter((request) => request.method === "POST" && request.path === "/api/experimental/session/import");
+    const sessionsDeleted = () =>
+      fake.requests.filter((request) => request.method === "DELETE" && request.path.startsWith("/api/session/"));
+
+    it("removes the blank session that only lent its project id", async () => {
+      await staleSession();
+
+      await post(app, { intent: "continue" });
+
+      // One blank session was created for its project id (the first id the runtime hands out) ...
+      expect(sessionsCreated()).toHaveLength(1);
+      // ... and deleted once the import was checked, so it does not stay in the user's list.
+      expect(sessionsDeleted().map((request) => request.path)).toEqual(["/api/session/ses_runtime_example"]);
+      expect(fake.sessions.map((session) => session.id)).toEqual(["ses_stale_oc"]);
+    });
+
+    it("reads the session back after the import and sends the transcript again when it did not take", async () => {
+      await staleSession();
+      fake.refuseImports = 1;
+
+      const continued = await post(app, { intent: "continue" });
+
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_stale_oc" });
+      expect(importsRequested()).toHaveLength(2);
+      expect(sessionsDeleted()).toHaveLength(1);
+      // The count is read with the route the chat reads history with.
+      const read = fake.requests.find((request) => request.method === "GET" && request.path === "/api/session/ses_stale_oc/message");
+      expect(read?.query.get("location[directory]")).toBe(aliceWorkspace.folderPath);
+    });
+
+    it("keeps the import when the runtime took the session but its messages could not be counted", async () => {
+      await staleSession();
+      // Both reads of the message list fail; the import itself is accepted.
+      fake.refuseMessageLists = 2;
+
+      const continued = await post(app, { intent: "continue" });
+
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_stale_oc" });
+      // A read that failed is no reason to send the transcript again.
+      expect(importsRequested()).toHaveLength(1);
+      expect(memory.runtimeSessions.rows.get("ses_example")!.opencodeSessionIds).toEqual(["ses_stale_oc"]);
+    });
+
+    it("imports once when two continue requests arrive together", async () => {
+      await staleSession();
+
+      const [first, second] = await Promise.all([post(app, { intent: "continue" }), post(app, { intent: "continue" })]);
+
+      expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+      expect(importsRequested()).toHaveLength(1);
+      expect(sessionsCreated()).toHaveLength(1);
+      expect(fake.sessions.filter((session) => session.id === "ses_stale_oc")).toHaveLength(1);
+    });
+
+    it("answers 503 and opens no empty conversation when the transcript cannot be restored, and tries again on the next continue", async () => {
+      await staleSession();
+      fake.refuseImports = 2;
+
+      const refused = await post(app, { intent: "continue" });
+
+      expect(refused.statusCode).toBe(fixture.refusals.sessionImportFailed.status);
+      expect(refused.json()).toEqual(fixture.refusals.sessionImportFailed.body);
+      expect(importsRequested()).toHaveLength(2);
+      // The binding names no session, so no empty one was started for the user.
+      expect(memory.runtimeSessions.rows.get("ses_example")!.opencodeSessionIds).toEqual([]);
+      expect(fake.sessions.map((session) => session.id)).toEqual([]);
+      expect((await get(app)).json()).toEqual(fixture.cold);
+
+      // The sandbox is still there; the next continue restores the conversation into it.
+      memory.deps.acquireSandbox = vi.fn(async () => ({
+        sandboxId: "sbx_fresh",
+        runtimePin: PIN,
+        runtimeStatus: "resumed" as const,
+      }));
+      await restart();
+      const continued = await post(app, { intent: "continue" });
+
+      expect(continued.statusCode).toBe(200);
+      expect(continued.json()).toMatchObject({ state: "ready", opencodeSessionId: "ses_stale_oc" });
+      expect(memory.runtimeSessions.rows.get("ses_example")).toMatchObject({
+        sandboxId: "sbx_fresh",
+        opencodeSessionIds: ["ses_stale_oc"],
+      });
+      expect(sessionsCreated()).toHaveLength(2);
+      expect(sessionsDeleted()).toHaveLength(2);
+    });
+
+    it("tells the frontend when the sandbox lost the state of its last checkpoint", async () => {
+      const bound = await memory.runtimeSessions.bind({
+        productSessionId: "ses_example",
+        workspaceId: "ws-alice",
+        ownerUserId: "alice",
+        runtime: "opencode",
+        directory: aliceWorkspace.folderPath,
+        sandboxId: "sbx_degraded",
+        runtimePin: PIN,
+      });
+      await memory.runtimeSessions.updateSessionIds(bound.id, () => ["ses_with_history"]);
+      memory.deps.isSandboxUsable = vi.fn(async () => true);
+      memory.deps.sandboxRestoreNotice = vi.fn(async () => "2 workspace files from the checkpoint are missing");
+      await restart();
+
+      const read = await get(app);
+
+      expect(read.statusCode).toBe(200);
+      const expected: Record<string, unknown> = {
+        ...(fixture.ready as Record<string, unknown>),
+        opencodeSessionId: "ses_with_history",
+        restoreNotice: "2 workspace files from the checkpoint are missing",
+      };
+      expect(read.json()).toEqual(expected);
+      expect(memory.deps.sandboxRestoreNotice).toHaveBeenCalledExactlyOnceWith("ses_example");
+  });
+
+  it("bridges COS L1 history on rebuilt sessions, sets contextBridged, and omits bridge fields on empty history", async () => {
       const restoreNotes = createRuntimeRestoreStore();
       let withHistory = true;
       const runtimeTarget = { baseUrl: fake.url, password: PASSWORD, sandboxId: "static-sidecar", pin: PIN, forceDeny: ["webfetch"] };

@@ -93,6 +93,7 @@ describe("the control plane's answers, from the file both sides share", () => {
       ["unauthorized", "unauthorized", true],
       ["historyUnavailable", "failed", false],
       ["runtimeUnavailable", "failed", false],
+      ["sessionImportFailed", "failed", false],
     ];
 
     for (const [name, code, decision] of cases) {
