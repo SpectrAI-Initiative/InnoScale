@@ -35,13 +35,14 @@ describe("SandboxQueueDispatcher", () => {
   });
 
   function setupHarness(options: {
+    plane?: string;
     maxPerUser?: string;
     maxInstances?: string;
     existingSessions?: string[];
     checkEligibility?: SandboxQueueDispatcher["deps"]["checkEligibility"];
   } = {}) {
     let clock = Date.parse("2026-12-25T00:00:00.000Z");
-    const sandboxStore = new MemorySandboxStore("test");
+    const sandboxStore = new MemorySandboxStore(options.plane ?? "test");
     const queueStore = new MemorySandboxQueueStore("test");
     const provider = new FakeSandboxProvider("docker", true);
     const config = readBrokerConfig({
@@ -138,6 +139,21 @@ describe("SandboxQueueDispatcher", () => {
       },
     };
   }
+
+  it("leaves a queued job waiting when another environment holds the last slot", async () => {
+    const h = setupHarness({ plane: "pre3", maxPerUser: "1" });
+    const input = { userId: "alice", workspaceId: "ws-a", sessionId: "a1" };
+    await h.broker.ensure({ ...input, workspacePath: "/w/a" });
+    const row = await h.sandboxStore.findLiveBySession("a1");
+    h.sandboxStore.records.set(row!.id, { ...row!, controlPlane: "prod" });
+    await h.queueStore.enqueue({ ...input, sessionId: "a2", ownerUserId: "alice",
+      directory: "/w/a", prompt: "queued", reason: "user_quota" });
+    const ensure = vi.spyOn(h.broker, "ensure");
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(ensure).not.toHaveBeenCalled();
+    expect(await h.queueStore.findActiveBySession("a2")).toMatchObject({ status: "queued" });
+  });
 
   it("enforces Anti-HOL Blocking: personally full user A at head does not block user B with free quota", async () => {
     const h = setupHarness({ maxPerUser: "2", maxInstances: "10" });

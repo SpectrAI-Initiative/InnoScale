@@ -97,6 +97,7 @@ export interface HostOverview {
   activeCount: number;
   /** Every live host of the user (active + transitional + sleeping), newest activity first. */
   hosts: HostView[];
+  remoteHosts?: (HostView & { environment: string })[];
   /** Platform-wide active count and cap (aggregate numbers only). */
   platform?: { limit: number; activeCount: number; idleCount?: number };
   /** Current user's backend-queued/dispatching sessions, FIFO ordered. */
@@ -122,12 +123,17 @@ export function presentOverview(
   platform?: { limit: number; activeCount: number; idleCount?: number },
   queue?: QueuedHostView[],
   version?: number,
+  localPlane?: string,
 ): HostOverview {
   // A new instance can be bound before its queued first prompt starts.
   // Keep the slot visible as starting until dispatch marks it busy.
   const dispatching = new Set(queue?.filter((item) => item.status === "dispatching" && item.prompt?.trim())
     .map((item) => item.productSessionId));
+  const remoteHosts = records
+    .filter((r) => localPlane && r.controlPlane !== localPlane && holdsQuotaSlot(r.status, r.statusDetail))
+    .map((r) => ({ ...presentHost(r, names.get(r.sessionId)), environment: r.controlPlane }));
   const hosts = records
+    .filter((r) => !localPlane || r.controlPlane === localPlane)
     .map((record) => {
       const host = presentHost(record, names.get(record.sessionId));
       if (host.state === "idle" && dispatching.has(record.sessionId)) host.state = "starting";
@@ -136,7 +142,8 @@ export function presentOverview(
     .sort((a, b) => ORDER[a.state] - ORDER[b.state] || b.lastActiveAt.localeCompare(a.lastActiveAt));
   return {
     limit,
-    activeCount: hosts.filter((host) => host.holdsSlot).length,
+    ...(remoteHosts.length ? { remoteHosts } : {}),
+    activeCount: remoteHosts.length + hosts.filter((host) => host.holdsSlot).length,
     hosts,
     ...(platform ? { platform } : {}),
     ...(queue ? { queue } : {}),

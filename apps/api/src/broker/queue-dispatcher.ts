@@ -34,7 +34,7 @@ const defaultLogger: QueueDispatcherLogger = {
 
 export interface SandboxQueueDispatcherDeps {
   broker: SandboxBroker;
-  sandboxStore: Pick<SandboxStore, "list" | "listByUser" | "tryGlobalLock">;
+  sandboxStore: Pick<SandboxStore, "remoteSlotCounts" | "list" | "listByUser" | "tryGlobalLock">;
   queueStore: SandboxQueueStore;
   runtimeSessions: RuntimeSessionStore;
   sessionLauncher: SessionLauncher;
@@ -163,7 +163,7 @@ export class SandboxQueueDispatcher {
       if (item.sessionId === ctx.sessionId || item.status !== "queued") continue;
       let userCount = userCountCache.get(item.userId);
       if (userCount === undefined) {
-        userCount = (await this.deps.sandboxStore.listByUser(item.userId, ACTIVE_STATUSES)).length;
+        userCount = (await this.deps.sandboxStore.listByUser(item.userId, ACTIVE_STATUSES, "account")).length;
         userCountCache.set(item.userId, userCount);
       }
       if (userCount < ctx.maxPerUser) {
@@ -260,6 +260,10 @@ export class SandboxQueueDispatcher {
         yieldablePool.push(sbx);
       }
     }
+    // Foreign slots affect only personal capacity, never local platform capacity or eviction.
+    const users = [...new Set(queuedItems.map((item) => item.userId))];
+    const remoteCounts = await this.deps.sandboxStore.remoteSlotCounts(users);
+    for (const [userId, count] of remoteCounts) ledgerFor(userId).total += count;
     yieldablePool.sort((a, b) => Date.parse(a.lastActiveAt) - Date.parse(b.lastActiveAt));
 
     let virtualPlatformActive = activeSandboxes.length;
@@ -290,7 +294,7 @@ export class SandboxQueueDispatcher {
 
       if (userLedger.total >= maxPerUser) {
         // Personal cap full: allowed only via own idle host self-yield (net 0 platform change).
-        if (userLedger.yieldableBound > 0) {
+        if (userLedger.total === maxPerUser && userLedger.yieldableBound > 0) {
           const ownIdx = yieldablePool.findIndex((r) => r.userId === item.userId && r.sessionId !== item.sessionId);
           if (ownIdx >= 0) {
             yieldablePool.splice(ownIdx, 1);

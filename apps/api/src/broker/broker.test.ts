@@ -18,6 +18,18 @@ import { FakeSandboxProvider } from "./providers/fake";
 import { MemorySandboxStore } from "./store";
 import type { CheckpointHooks, EnsureInput } from "./types";
 
+it("serializes the last account slot and cannot yield another plane's standby host", async () => {
+  const prod = new MemorySandboxStore("prod");
+  const pre = new MemorySandboxStore("pre3", prod.records);
+  const a = setup({ SANDBOX_MAX_PER_USER: "1" }, { store: prod }).broker;
+  const b = setup({ SANDBOX_MAX_PER_USER: "1" }, { store: pre }).broker;
+  const results = await Promise.allSettled([a.ensure(req("u1", "a")), b.ensure(req("u1", "b"))]);
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const loser = results[0].status === "fulfilled" ? b : a;
+  await expect(loser.ensure(req("u1", "retry"))).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+  expect(await prod.listByUser("u1", undefined, "account")).toHaveLength(1);
+});
+
 const BASE_ENV = {
   SANDBOX_MODE: "remote",
   SANDBOX_PROVIDER: "docker",

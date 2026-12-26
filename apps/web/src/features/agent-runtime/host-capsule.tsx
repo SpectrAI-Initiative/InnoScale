@@ -87,7 +87,8 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
         ? { ...host, state: "running" as const }
         : host,
     );
-  const running = activeHosts.filter((host) => host.state === "running").length;
+  const remoteHosts = overview.remoteHosts ?? [];
+  const running = [...activeHosts, ...remoteHosts].filter((host) => host.state === "running").length;
   const nameOf = (host: HostView) =>
     host.name ?? sessionNames.get(host.productSessionId) ?? (zh ? "其他项目中的对话" : "Conversation in another project");
 
@@ -140,12 +141,24 @@ export function HostCapsule({ sessionNames, currentSessionId, onOpenSession, onO
               <X />
             </button>
           </div>
-          {activeHosts.length === 0 ? (
+          {activeHosts.length === 0 && !remoteHosts.length ? (
             <div className="host-drawer-empty">
               {zh ? "暂无主机。发送消息时会自动为对话启动一台。" : "No hosts yet. One starts when you send a message."}
             </div>
           ) : (
             <ul className="host-drawer-list">
+              {remoteHosts.map((host) => (
+                <li key={host.environment + ":" + host.productSessionId} className="host-row">
+                  <HostDot state={host.state} />
+                  <div className="host-row-main">
+                    <strong>{nameOf(host)}</strong>
+                    <span className="host-row-meta">
+                      <span>{hostCopy(host.state, zh).label}</span>
+                      <span>{zh ? `请在 ${host.environment} 管理` : `Manage in ${host.environment}`}</span>
+                    </span>
+                  </div>
+                </li>
+              ))}
               {activeHosts.map((host) => {
                 const copy = hostCopy(host.state, zh);
                 const name = nameOf(host);

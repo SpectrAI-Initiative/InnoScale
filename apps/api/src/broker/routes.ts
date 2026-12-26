@@ -99,7 +99,7 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
 
   async function buildOverviewForUser(auth: AuthContext): Promise<HostOverview> {
     const version = options.eventHub ? options.eventHub.currentVersion() : undefined;
-    const records = await options.broker.listForUser(auth.user.id);
+    const records = await options.broker.listForUser(auth.user.id, "account");
     const allQueue = options.queueStore ? await options.queueStore.listActiveAll() : null;
     const userQueue = allQueue ? allQueue.filter((item) => item.userId === auth.user.id) : null;
     let names = new Map<string, string>();
@@ -124,7 +124,7 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
             presentQueueItem(item, allQueue, idx, userQueue.length, names.get(item.sessionId)),
           )
         : undefined;
-    return presentOverview(records, options.broker.quotaLimit, names, platform, queueViews, version);
+    return presentOverview(records, options.broker.quotaLimit, names, platform, queueViews, version, options.broker.controlPlane);
   }
 
   function notifyQueueEvent(userId: string, allActive: SandboxQueueRecord[], reason: string) {
@@ -327,7 +327,7 @@ export const sandboxRoutesPlugin: FastifyPluginAsync<SandboxRouteOptions> = asyn
 
         let reason = requestedReason;
         if (!reason) {
-          const userHosts = await options.broker.listForUser(auth.user.id);
+          const userHosts = await options.broker.listForUser(auth.user.id, "account");
           const userActive = userHosts.filter((h) => h.status === "creating" || h.status === "bound" || h.status === "busy");
           reason = userActive.length >= options.broker.quotaLimit ? "user_quota" : "platform_capacity";
         }

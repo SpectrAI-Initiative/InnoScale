@@ -321,7 +321,8 @@ export class SandboxBroker {
     const decision = await this.store.withGlobalLock("slot_alloc", async () => {
       const current = await this.store.get(live.id);
       if (!current || current.status !== "paused") return { kind: "stale" as const };
-      const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES);
+      const active = await this.store.listByUser(live.userId, ACTIVE_STATUSES, "account");
+      const localSessionIds = active.filter((r) => r.controlPlane === this.store.controlPlane).map((r) => r.sessionId);
       const selfVictims =
         active.length >= this.config.maxPerUser
           ? this.pickQuotaYieldVictims(active, live.sessionId, active.length - this.config.maxPerUser + 1)
@@ -342,12 +343,12 @@ export class SandboxBroker {
         if (ahead === "user_quota") {
           await this.event("quota_rejected", null, live.userId, live.sessionId, {
             limit: this.config.maxPerUser,
-            activeSessionIds: active.map((r) => r.sessionId),
+            activeSessionIds: localSessionIds,
             queuedAhead: true,
           });
           throw new SandboxQuotaExceededError(
             this.config.maxPerUser,
-            active.map((r) => r.sessionId),
+            localSessionIds,
           );
         }
         if (ahead === "platform_capacity") {
@@ -365,11 +366,11 @@ export class SandboxBroker {
         }
         await this.event("quota_rejected", null, live.userId, live.sessionId, {
           limit: this.config.maxPerUser,
-          activeSessionIds: active.map((r) => r.sessionId),
+          activeSessionIds: localSessionIds,
         });
         throw new SandboxQuotaExceededError(
           this.config.maxPerUser,
-          active.map((r) => r.sessionId),
+          localSessionIds,
         );
       }
       if (platformActive >= this.config.maxInstances) {
@@ -446,7 +447,8 @@ export class SandboxBroker {
       }
 
       // A new slot is needed (fresh create, or resume of a paused sandbox).
-      const active = await this.store.listByUser(input.userId, ACTIVE_STATUSES);
+      const active = await this.store.listByUser(input.userId, ACTIVE_STATUSES, "account");
+      const localSessionIds = active.filter((r) => r.controlPlane === this.store.controlPlane).map((r) => r.sessionId);
       const selfVictims =
         active.length >= this.config.maxPerUser
           ? this.pickQuotaYieldVictims(active, input.sessionId, active.length - this.config.maxPerUser + 1)
@@ -467,12 +469,12 @@ export class SandboxBroker {
         if (ahead === "user_quota") {
           await this.event("quota_rejected", null, input.userId, input.sessionId, {
             limit: this.config.maxPerUser,
-            activeSessionIds: active.map((r) => r.sessionId),
+            activeSessionIds: localSessionIds,
             queuedAhead: true,
           });
           throw new SandboxQuotaExceededError(
             this.config.maxPerUser,
-            active.map((r) => r.sessionId),
+            localSessionIds,
           );
         }
         if (ahead === "platform_capacity") {
@@ -490,11 +492,11 @@ export class SandboxBroker {
         }
         await this.event("quota_rejected", null, input.userId, input.sessionId, {
           limit: this.config.maxPerUser,
-          activeSessionIds: active.map((r) => r.sessionId),
+          activeSessionIds: localSessionIds,
         });
         throw new SandboxQuotaExceededError(
           this.config.maxPerUser,
-          active.map((r) => r.sessionId),
+          localSessionIds,
         );
       }
       if (platformActive >= this.config.maxInstances) {
@@ -607,6 +609,7 @@ export class SandboxBroker {
     const candidates = active
       .filter(
         (record) =>
+          record.controlPlane === this.store.controlPlane &&
           record.status === "bound" &&
           record.statusDetail !== "pausing" &&
           record.statusDetail !== "releasing" &&
@@ -2073,8 +2076,10 @@ export class SandboxBroker {
   /* ------------------------------------------------------- queries */
 
   /** GET /api/sandbox/me */
-  listForUser(userId: string): Promise<SandboxRecord[]> {
-    return this.store.listByUser(userId, LIVE_STATUSES);
+  get controlPlane() { return this.store.controlPlane; }
+
+  listForUser(userId: string, scope: "local" | "account" = "local"): Promise<SandboxRecord[]> {
+    return this.store.listByUser(userId, LIVE_STATUSES, scope);
   }
 
   /** Per-user active cap (creating + bound + busy). */

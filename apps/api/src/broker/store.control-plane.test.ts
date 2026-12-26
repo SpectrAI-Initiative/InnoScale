@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { presentOverview } from "./host-state";
 import { MemorySandboxStore } from "./store";
 import type { SandboxRecord } from "./types";
+
+it("shares account slots but not session control across pre and prod", async () => {
+  const shared = new Map<string, SandboxRecord>();
+  const pre = new MemorySandboxStore("pre3", shared);
+  for (const plane of ["prod", "pre", "daily"]) {
+    await new MemorySandboxStore(plane, shared).insert(record({ id: plane, sessionId: "same", controlPlane: plane }));
+  }
+  await pre.insert(record({ id: "other", userId: "u2", sessionId: "other", controlPlane: "pre3" }));
+  const rows = await pre.listByUser("u1", undefined, "account");
+  const view = presentOverview(rows, 2, new Map(), undefined, undefined, undefined, "pre3");
+  expect(view.activeCount).toBe(2);
+  expect(view.hosts).toEqual([]);
+  expect(view.remoteHosts?.map((h) => h.environment)).toEqual(["prod", "pre"]);
+  expect(await pre.findLiveBySession("same")).toBeNull();
+  expect(await new MemorySandboxStore("daily", shared).listByUser("u1", undefined, "account")).toHaveLength(1);
+});
 
 function record(partial: Partial<SandboxRecord> & Pick<SandboxRecord, "id" | "sessionId" | "controlPlane">): SandboxRecord {
   const now = "2026-12-01T00:00:00.000Z";
