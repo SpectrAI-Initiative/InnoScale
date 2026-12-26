@@ -3,6 +3,19 @@ import { timingSafeEqual } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { isRelayToken } from "../broker/credentials";
 
+// Only report known capabilities. Never log prompts, arguments or arbitrary MCP names.
+export function searchCapabilities(tools: unknown) {
+  const names = new Set(
+    Array.isArray(tools) ? tools.map((tool) => tool?.function?.name) : [],
+  );
+  return {
+    webSearch: names.has("web_search"),
+    legacySearch: names.has("deepseek_search"),
+    builtinSearch: names.has("websearch"),
+    webFetch: names.has("webfetch"),
+  };
+}
+
 export interface RelayOptions {
   /** Key the OpenCode runtime presents; never the provider key itself. */
   relayKey: string;
@@ -33,12 +46,19 @@ export interface RelayOptions {
   maxRetries?: number;
   /** Delay between retries, ms. Defaults to 500. */
   retryDelayMs?: number;
+  /**
+   * Max idle wait between chunks once streaming has begun, ms. Prevents an
+   * upstream stall after the first byte from wedging a turn indefinitely.
+   * Defaults to 90s.
+   */
+  streamIdleTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 500;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 function bearer(header: string | undefined): string | undefined {
   const match = /^Bearer\s+(.+)$/i.exec(header ?? "");
@@ -82,6 +102,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
   const firstByteTimeoutMs = options.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 
   app.addContentTypeParser("application/json", (_request, payload, done) =>
     done(null, payload),
@@ -113,7 +134,7 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
       else if (Buffer.isBuffer(raw)) buf = raw;
       else buf = Buffer.from(await new Response(raw).arrayBuffer());
       body = buf.toString("utf8");
-      if (Object.keys(modelMap).length > 0 && body) {
+      if (body) {
         let json: Record<string, unknown>;
         try {
           json = JSON.parse(body) as Record<string, unknown>;
@@ -122,8 +143,11 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
             error: { message: "Request body is not valid JSON", type: "invalid_request_error" },
           });
         }
-        if (typeof json.model === "string" && modelMap[json.model]) json.model = modelMap[json.model];
-        body = JSON.stringify(json);
+        request.log.info(searchCapabilities(json?.tools), "relay search capabilities");
+        if (typeof json?.model === "string" && Object.hasOwn(modelMap, json.model)) {
+          json.model = modelMap[json.model];
+          body = JSON.stringify(json);
+        }
       }
     }
 
@@ -230,12 +254,34 @@ export const relayPlugin: FastifyPluginAsync<RelayOptions> = async (app, options
     const write = async (chunk: Uint8Array) => {
       if (!reply.raw.write(Buffer.from(chunk))) await once(reply.raw, "drain");
     };
+    const readWithIdleTimeout = async (): Promise<ReadableStreamReadResult<Uint8Array> | null> => {
+      if (!Number.isFinite(streamIdleTimeoutMs) || streamIdleTimeoutMs <= 0) {
+        return reader!.read();
+      }
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          reader!.read(),
+          new Promise<"idle_timeout">((resolve) => {
+            idleTimer = setTimeout(() => resolve("idle_timeout"), streamIdleTimeoutMs);
+          }),
+        ]);
+        if (result === "idle_timeout") {
+          request.log.warn({ streamIdleTimeoutMs }, "relay upstream stream stalled; aborting");
+          void reader!.cancel().catch(() => undefined);
+          return null;
+        }
+        return result;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+    };
     try {
       if (first && !first.done && first.value) await write(first.value);
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        await write(value);
+        const next = await readWithIdleTimeout();
+        if (!next || next.done) break;
+        await write(next.value);
       }
     } catch (error) {
       // The runtime closes its side when a turn is interrupted; the upstream read

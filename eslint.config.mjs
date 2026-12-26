@@ -17,6 +17,29 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  {
+    // Plain Node scripts, run with `node` outside any bundler or tsconfig.
+    // typescript-eslint switches `no-undef` off for .ts because the compiler
+    // already resolves names; .mjs gets no such pass, so without naming the
+    // runtime's own globals here every `console` or `process` reads as
+    // undefined. The SPA lints itself and resource/ is ignored, so every .mjs
+    // this config still sees is a Node script.
+    files: ["**/*.mjs"],
+    languageOptions: {
+      globals: {
+        AbortController: "readonly",
+        AbortSignal: "readonly",
+        Buffer: "readonly",
+        TextDecoder: "readonly",
+        URL: "readonly",
+        console: "readonly",
+        fetch: "readonly",
+        performance: "readonly",
+        process: "readonly",
+        setTimeout: "readonly",
+      },
+    },
+  },
   globalIgnores([
     "out/**",
     "build/**",

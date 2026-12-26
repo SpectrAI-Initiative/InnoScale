@@ -1,3 +1,4 @@
+import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { workspaces } from "@/lib/db/schema";
@@ -71,15 +72,37 @@ export async function checkWorkspacePathsAccess(
     .from(workspaces)
     .where(ownedWorkspaceFilter(auth));
 
-  const allowed = canonicalPaths.every((targetPath) =>
-    rows.some((row) => {
-      try {
-        return isPathWithinRoot(targetPath, canonicalizePath(row.folderPath));
-      } catch {
-        return false;
+  // Avoid running synchronous fs.realpathSync across every workspace of a user
+  // on every request: check matching candidate paths first, and only fall back
+  // to canonicalizing non-matching roots (in case a workspace root itself uses
+  // a symlink) when no lexical prefix matched.
+  const allowed = canonicalPaths.every((targetPath) => {
+    const lexicalMatches: string[] = [];
+    const others: string[] = [];
+    for (const row of rows) {
+      const resolved = path.resolve(row.folderPath);
+      if (isPathWithinRoot(targetPath, resolved)) {
+        lexicalMatches.push(row.folderPath);
+      } else {
+        others.push(row.folderPath);
       }
-    }),
-  );
+    }
+    for (const folderPath of lexicalMatches) {
+      try {
+        if (isPathWithinRoot(targetPath, canonicalizePath(folderPath))) return true;
+      } catch {
+        // Try remaining roots.
+      }
+    }
+    for (const folderPath of others) {
+      try {
+        if (isPathWithinRoot(targetPath, canonicalizePath(folderPath))) return true;
+      } catch {
+        // Ignore broken workspace paths.
+      }
+    }
+    return false;
+  });
 
   if (!allowed) {
     return { ok: false };

@@ -20,7 +20,7 @@ import type { IdeationSharedContext } from "@/lib/research-ideation/types";
 import type { PaperDiscussionSharedContext } from "@/lib/paper-discussion/types";
 import type { AuthContext } from "@/types/auth";
 import { deepResearchErrorPayload } from "@/lib/deep-research/route-core";
-import { withPaperBilling } from "./billing";
+import { clientAbortSignal, withPaperBilling } from "./billing";
 import { readJson, requireUser, sendError, sendJson, type ProductRouteOptions } from "./http";
 
 const VALID_SOURCES = new Set<string>(SEARCHABLE_ARTICLE_SOURCES);
@@ -234,7 +234,7 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
           : { model: await getConfiguredModel() };
         const abortSignal = clientAbortSignal(request);
         const systemPrompt = buildPaperSummarizationPrompt(trimArticlesForLLM(articles));
-        let result = await generateText({
+        const result = await generateText({
           model,
           system: `${systemPrompt}\n\n请直接输出完整正文，不要把输出预算花在内部推理上；每个章节都要写完，避免句子中途截断。`,
           prompt: "Please analyze and summarize all the papers listed above.",
@@ -315,7 +315,7 @@ export const paperStudyPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
           `${baseSystemPrompt}\n\n重要：直接输出完整正文，不要把 token 预算花在内部推理上；` +
           "每个章节都要写完并保持句子完整，不要在中途停止。";
         const abortSignal = clientAbortSignal(request);
-        let result = await generateText({
+        const result = await generateText({
           model,
           system: systemPrompt,
           prompt: "请基于以上完整内容输出结构化中文总结。",

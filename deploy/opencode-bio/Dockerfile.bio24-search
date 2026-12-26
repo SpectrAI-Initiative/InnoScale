@@ -1,0 +1,24 @@
+# Build from deploy/opencode-bio. Only the image's own harness is modified.
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio24@sha256:f0ef05ca37e0ee3e6ae4bb3cd18d0bf160994cd01300a2ad15fed57c7a5c0f3d
+FROM ${BASE_IMAGE}
+USER root
+COPY --chmod=0644 search-note-bio24.md /opt/innoscale/bio-harness/search-note-tencent.md
+RUN set -eu; \
+    entry=/usr/local/bin/innoscale-opencode-entrypoint; \
+    cd /opt/innoscale/bio-harness; \
+    grep -Fq 'for file in bio_tools.py deepseek_search_mcp.py; do' "$entry"; \
+    grep -Fq 'case "${DSH_SEARCH_BASE_URL:-}" in' "$entry"; \
+    sed -i -e '/^case "\${DSH_SEARCH_BASE_URL:-}" in$/,/^esac$/d' \
+           -e 's/for file in bio_tools.py deepseek_search_mcp.py;/for file in bio_tools.py;/' "$entry"; \
+    bash -n "$entry"; \
+    if grep -Eq '^case .*DSH_SEARCH|bio_search=deepseek|deepseek_search_mcp.py;' "$entry"; then exit 1; fi; \
+    jq -e '.mcp.servers.web | type == "object"' harness-config.json >/dev/null; \
+    jq 'del(.mcp.servers.deepseek) | .agents |= with_entries(if (.value.system | type) == "string" then .value.system |= gsub("deepseek_search|websearch"; "the active web search tool listed for this turn") else . end)' harness-config.json > config.new; \
+    cat config.new > harness-config.json; \
+    rm config.new; \
+    rm -f deepseek_search_mcp.py; \
+    sed -i 's/`deepseek_search` (`need_content=true` for page text)/the active web search tool listed for this turn/g' AGENTS.md; \
+    if grep -Eq 'deepseek_search|need_content' AGENTS.md harness-config.json; then exit 1; fi; \
+    test -r tencent_search_mcp.py; \
+    grep -q INNOSCALE_RELAY_API_KEY tencent_search_mcp.py
+LABEL ai.innoscale.opencode.bio-tag="v2.4.3-bio24-search"

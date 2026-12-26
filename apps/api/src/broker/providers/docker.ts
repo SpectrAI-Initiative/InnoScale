@@ -88,6 +88,8 @@ export interface DockerProviderOptions {
  */
 export class DockerSandboxProvider implements SandboxProvider {
   readonly name = "docker" as const;
+  snapshotState?: (providerRef: string) => Promise<unknown>;
+  dropState?: (state: unknown) => Promise<void>;
   private readonly config: DockerProviderConfig;
   private readonly run: DockerRunner;
   private readonly runBinary: DockerBinaryRunner;
@@ -105,6 +107,25 @@ export class DockerSandboxProvider implements SandboxProvider {
     this.runBinary = options.runBinary ?? defaultDockerBinaryRunner;
     this.probe = options.probe ?? defaultHealthProbe;
     this.healthIntervalMs = options.healthIntervalMs ?? 500;
+    if (this.config.snapshotMode === "fail_auth") {
+      this.snapshotState = async () => {
+        throw new SandboxProviderError(
+          "CreateSandboxSnapshot failed: AuthFailure.UnauthorizedOperation: Unauthorized operation (simulated)",
+        );
+      };
+    } else if (this.config.snapshotMode === "fail_quota") {
+      this.snapshotState = async () => {
+        throw new SandboxProviderError(
+          "CreateSandboxSnapshot failed: LimitExceeded.SandboxSnapshot: Current: 10, Max: 10 (simulated)",
+        );
+      };
+    } else if (this.config.snapshotMode === "mock_ok") {
+      this.snapshotState = async (providerRef) => ({
+        kind: "docker-mock-snapshot",
+        snapshotId: `snap-mock-${providerRef.slice(0, 20)}-${Date.now()}`,
+      });
+      this.dropState = async () => undefined;
+    }
   }
 
   /** Map the stored workspace path to the host directory to bind-mount (L0). */
@@ -146,6 +167,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       "--label", `${LABEL}.user=${input.userId}`,
       "--label", `${LABEL}.session=${input.sessionId}`,
       "--label", `${LABEL}.pin=${input.runtime.pinId ?? "unknown"}`,
+      "--label", `${LABEL}.network=${this.config.network}`,
       // PID 1 forwards stop signals and reaps zombies left by agent shell commands.
       "--init",
       "--network", this.config.network,
@@ -206,26 +228,59 @@ export class DockerSandboxProvider implements SandboxProvider {
     const out = await this.run([
       "ps", "--all",
       "--filter", `label=${LABEL}=1`,
-      "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}`,
+      "--filter", `label=${LABEL}.network=${this.config.network}`,
+      "--format", `{{.Names}}\t{{.State}}\t{{.Label "${LABEL}.id"}}\t{{.CreatedAt}}`,
     ]);
     return out
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
-        const [providerRef, state, sandboxId] = line.split("\t");
-        return { providerRef, running: state === "running", sandboxId: sandboxId || null };
+        const [providerRef, state, sandboxId, rawCreatedAt] = line.split("\t");
+        const createdAt = parseDockerCreatedAt(rawCreatedAt);
+        return {
+          providerRef,
+          running: state === "running",
+          sandboxId: sandboxId || null,
+          ...(createdAt ? { createdAt } : {}),
+        };
       });
   }
 
   async isAlive(providerRef: string, endpoint: string | null): Promise<boolean> {
     try {
       const state = (await this.run(["inspect", "--format", "{{.State.Running}}", providerRef])).trim();
-      if (state !== "true") return false;
+      if (state !== "true") {
+        const inspectState = await this.run([
+          "inspect",
+          "--format",
+          "status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}",
+          providerRef,
+        ]).catch(() => "");
+        const tailLogs = await this.run(["logs", "--tail", "25", providerRef]).catch(() => "");
+        console.warn("[docker-sandbox] container not running during isAlive", {
+          providerRef,
+          state,
+          inspectState: inspectState.trim(),
+          tailLogs: tailLogs.trim().slice(-1500),
+        });
+        return false;
+      }
     } catch {
       return false;
     }
-    return endpoint ? this.probe(endpoint) : true;
+    if (!endpoint) return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const signal =
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(3_000)
+          : undefined;
+      if (await this.probe(endpoint, signal)) return true;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    return false;
   }
 
   async exec(
@@ -405,4 +460,15 @@ export function passwordFromContainerEnv(text: string): string | null {
     if (key === "OPENCODE_SERVER_PASSWORD") legacy = value;
   }
   return legacy;
+}
+
+/** Parse Docker's `{{.CreatedAt}}` (e.g. `2026-12-25 04:30:12 +0000 UTC`) into ISO 8601. */
+export function parseDockerCreatedAt(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  // Normalize trailing timezone abbreviation like " UTC" or " CST" after numeric offset.
+  const normalized = trimmed.replace(/\s+[A-Z]{2,5}$/, "");
+  const ms = Date.parse(normalized);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
 }

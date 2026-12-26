@@ -1,0 +1,24 @@
+{
+  "case_id": "T02_lab_seqqa2_complexity_inject",
+  "official_key": "labbench2/seqqa2/inject/f5efdbe5-b70f-4b1c-bf8b-31bf36f28bb1",
+  "bench": "labbench2",
+  "tag": "seqqa2",
+  "mode": "inject",
+  "type": "sequence_complexity",
+  "expected_output": "100.0",
+  "metadata": {
+    "id": "f5efdbe5-b70f-4b1c-bf8b-31bf36f28bb1",
+    "tag": "seqqa2",
+    "type": "sequence_complexity",
+    "sources": [],
+    "validator_params": {
+      "sequence": "ACACACACGTGTGTGT",
+      "metric": "repeat_density"
+    },
+    "answer_regex": "(?P<answer>-?[\\d.]+)"
+  },
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

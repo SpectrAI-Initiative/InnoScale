@@ -23,7 +23,25 @@ describe("readBrokerConfig", () => {
 
   it("never allows more than two sandboxes per user during the free period", () => {
     expect(() => readBrokerConfig({ SANDBOX_MAX_PER_USER: "3" })).toThrow(SandboxConfigError);
+    expect(() =>
+      readBrokerConfig({
+        SANDBOX_MODE: "remote",
+        SANDBOX_PROVIDER: "ags",
+        SANDBOX_AGS_TOOL_NAME: "tool",
+        SANDBOX_RUNTIME_IMAGE: "registry.example/innoscale-opencode-runtime:v2.4.2",
+        SANDBOX_MAX_PER_USER: "3",
+        SANDBOX_DOCKER_ALLOWED: "true",
+        SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER: "true",
+      }),
+    ).toThrow(SandboxConfigError);
     expect(readBrokerConfig({ SANDBOX_MAX_PER_USER: "1" }).maxPerUser).toBe(1);
+    expect(
+      readBrokerConfig({
+        ...remoteDocker,
+        SANDBOX_MAX_PER_USER: "3",
+        SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER: "true",
+      }).maxPerUser,
+    ).toBe(3);
   });
 
   it("refuses the docker provider unless explicitly allowed (never online)", () => {

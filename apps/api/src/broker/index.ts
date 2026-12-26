@@ -9,7 +9,7 @@ import { readBrokerConfig, type BrokerConfig, type EnvSource } from "./config";
 import { SandboxConfigError } from "./errors";
 import { MysqlSandboxStore } from "./mysql-store";
 import { DockerSandboxProvider } from "./providers/docker";
-import { AgsSandboxProvider } from "./providers/ags";
+import { AgsSandboxProvider, agsSubPath, workspaceObjectKey } from "./providers/ags";
 import type { CheckpointHooks, SandboxProvider, SandboxRecord } from "./types";
 
 export * from "./types";
@@ -25,6 +25,23 @@ export { AgsSandboxProvider, buildAgsToolSpec } from "./providers/ags";
 export { RuntimeCheckpoints, type CheckpointManifest, type SessionDescription } from "./checkpoint/runtime-checkpoints";
 export { CosBlobStore, MemoryBlobStore, type BlobStore } from "./checkpoint/blob-store";
 export { startBrokerMaintenance, type MaintenanceHandle, type MaintenanceOptions } from "./maintenance";
+
+/** Only Docker shares the API filesystem. Use the actual AGS mount, never a local shadow copy. */
+export function createAgsCsvWriter(config: BrokerConfig["ags"], env: EnvSource = process.env) {
+  const cos = readCosConfig(env);
+  return async (folder: string, name: string, content: string) => {
+    const storage = config.workspaceStorage;
+    if (!cos || !storage || !("cos" in storage)) {
+      throw new SandboxConfigError("CSV upload needs a configured AGS COS workspace mount");
+    }
+    const subPath = agsSubPath(config.pathMap, folder);
+    const key = workspaceObjectKey(storage.cos.bucketPath, subPath, name);
+    await putObjectBytes(
+      { ...cos, bucket: storage.cos.bucketName, region: config.region },
+      key, Buffer.from(content, "utf8"), "text/csv; charset=utf-8", { createOnly: true },
+    );
+  };
+}
 
 export function createProvider(config: BrokerConfig, env: EnvSource = process.env): SandboxProvider {
   switch (config.provider) {
@@ -43,6 +60,7 @@ export function createProvider(config: BrokerConfig, env: EnvSource = process.en
       const cos = readCosConfig(env);
       return new AgsSandboxProvider({
         config: config.ags,
+        controlPlane: readControlPlaneEnv(env),
         credentials: { secretId, secretKey },
         // The control plane's COS credentials create each session's workspace
         // prefix; the CAM user needs PutObject on the workspace bucket path.

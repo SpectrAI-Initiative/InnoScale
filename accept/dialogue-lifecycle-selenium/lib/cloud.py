@@ -127,7 +127,7 @@ def ags_instances_for_sandbox(sandbox_id: str) -> list[dict]:
     out = []
     for item in ags_all_instances():
         tags = {m.get("Name"): m.get("Value") for m in item.get("Metadata") or []}
-        if tags.get("innoscale-sandbox-id") == sandbox_id:
+        if (tags.get("innoscale-sandbox-v2") or tags.get("innoscale-sandbox-id")) == sandbox_id:
             out.append(item)
     return out
 

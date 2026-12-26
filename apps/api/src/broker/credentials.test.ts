@@ -54,3 +54,34 @@ describe("sandbox credentials", () => {
     expect(createSandboxCredentials({ relayKey: "k" })!.envFor({ id: "s", userId: "u", createdAt: new Date(NOW).toISOString() })).not.toHaveProperty("OPENCODE_PASSWORD");
   });
 });
+
+describe("search URL", () => {
+  const sandbox = { id: "sbx-1", userId: "u-1", createdAt: new Date().toISOString() };
+
+  it("carries the credential only while the image cannot send a header", () => {
+    const withUrlCred = createSandboxCredentials({
+      relayKey: "k",
+      searchBaseUrl: "http://172.17.16.17:8787/search/v1",
+      searchCredentialInUrl: true,
+    })!.envFor(sandbox);
+    expect(withUrlCred.INNOSCALE_SEARCH_URL).toContain("/SearchPro?k=");
+    expect(withUrlCred.INNOSCALE_SEARCH_URL).toContain(
+      encodeURIComponent(withUrlCred.INNOSCALE_RELAY_API_KEY),
+    );
+
+    // The image that falls back to INNOSCALE_RELAY_API_KEY sends the header, so
+    // the URL goes back to being an address and nothing else.
+    const headerOnly = createSandboxCredentials({
+      relayKey: "k",
+      searchBaseUrl: "http://172.17.16.17:8787/search/v1",
+    })!.envFor(sandbox);
+    expect(headerOnly.INNOSCALE_SEARCH_URL).toBe("http://172.17.16.17:8787/search/v1/SearchPro");
+    expect(headerOnly.INNOSCALE_SEARCH_URL).not.toContain(headerOnly.INNOSCALE_RELAY_API_KEY);
+    expect(headerOnly.INNOSCALE_SEARCH_URL).not.toContain("k=");
+  });
+
+  it("sends no search address when there is no proxy to reach", () => {
+    const none = createSandboxCredentials({ relayKey: "k" })!.envFor(sandbox);
+    expect(none.INNOSCALE_SEARCH_URL).toBeUndefined();
+  });
+});

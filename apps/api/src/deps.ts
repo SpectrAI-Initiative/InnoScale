@@ -1,11 +1,19 @@
 import { SandboxConfigError, SandboxError } from "./broker/errors";
 import type { BrokerDeps } from "./broker/broker";
-import type { ProviderName } from "./broker/types";
+import type { ProviderName, SandboxRecord } from "./broker/types";
 import type { FastifyRequest } from "fastify";
 import type { AuthContext } from "@/types/auth";
+import type { AgentSessionRecord } from "@/lib/storage/agent-history";
+import type { SessionLauncher } from "./binding/session-launcher";
 import type { SandboxBroker } from "./broker/broker";
+import type { SandboxEventHub } from "./broker/event-hub";
 import type { EnsureResult } from "./broker/types";
+import type { HostState } from "./broker/host-state";
+import type { SandboxQueueDispatcher } from "./broker/queue-dispatcher";
+import type { SandboxQueueStore } from "./broker/queue-store";
 import type { Config } from "./config";
+import type { GatewayTurnRunner } from "./gateway/turn-runner";
+import type { RuntimeRestoreStore } from "./history/l1-context";
 import type { RuntimeSessionStore } from "./runtime-sessions";
 import { arrived, isSuccess, jsonObject, ownHeaders, READ_LIMIT, readBody, send, targetFor } from "./gateway/upstream";
 
@@ -40,6 +48,8 @@ export interface WorkspaceBinding {
 
 /** Where the runtime of a binding lives and what the Gateway enforces on it. */
 export interface RuntimeTarget {
+  /** This sandbox was provisioned with the Tencent search proxy. */
+  expectWebSearch?: boolean;
   baseUrl: string;
   password: string;
   /** Recorded in the mapping table; the Broker will decide it per session. */
@@ -65,6 +75,8 @@ export interface SandboxPlacement {
    * absent when ensure fell through to a blank sandbox.
    */
   checkpointId?: string | null;
+  /** Human-readable restore/degradation notes from Broker ensure. */
+  restoreNotes?: string[];
 }
 
 /**
@@ -83,6 +95,7 @@ export interface EligibilityRefusal {
  * run pass in-memory ones.
  */
 export interface AppDeps {
+  uploadWorkspaceCsv?: (folder: string, name: string, content: string) => Promise<void>;
   authenticate(request: FastifyRequest): Promise<AuthContext | null>;
   /**
    * Whether a per-sandbox relay token may call the Relay: signed with
@@ -136,14 +149,49 @@ export interface AppDeps {
   isSandboxUsable?(input: { productSessionId: string; verifyAlive?: boolean }): Promise<boolean>;
   /** Why the session's live sandbox runs without the state of its last checkpoint (Broker on). */
   sandboxRestoreNotice?(productSessionId: string): Promise<string | null>;
+  /**
+   * The product-facing state of the session's host (启动中 / 运行中 / 待命中 /
+   * 已休眠), or null when it has none. Absent without a broker.
+   */
+  describeHost?(productSessionId: string): Promise<{ state: HostState; lastActiveAt: string } | null>;
+  /** Names of the given sessions from Agent History, for the host overview. */
+  sessionNames?(auth: AuthContext, hosts: Array<{ sessionId: string; workspaceId: string }>): Promise<Map<string, string>>;
+  /** Gateway: a prompt turn was accepted by the runtime (host becomes 运行中). */
+  onTurnStart?(binding: { productSessionId: string }): Promise<void>;
+  /** Gateway: the prompt turn finished, failed or timed out (host becomes 待命中). */
+  onTurnEnd?(binding: { productSessionId: string }): Promise<void>;
   /** Gateway feedback when forwarding to a sandbox fails at the network layer. */
   onRuntimeUnreachable?(binding: { productSessionId: string }): Promise<void>;
-  /** A prompt was accepted for the product session: its sandbox must not be paused or reclaimed while the turn runs. */
-  onTurnStarted?(binding: { productSessionId: string }): Promise<void>;
-  /** The turn the Gateway followed is over; the sandbox becomes idle unless its runtime still runs a turn. */
-  onTurnEnded?(binding: { productSessionId: string }): Promise<void>;
+  /**
+   * Put a prompt's inline attachments on the sandbox's filesystem, under the
+   * session's working directory, and answer with the paths written. One failed
+   * write fails the call: the Gateway then forwards the prompt unchanged.
+   */
+  stagePromptFiles?(input: {
+    productSessionId: string;
+    directory: string;
+    files: Array<{ relativePath: string; bytes: Buffer }>;
+  }): Promise<string[]>;
   /** Present when SANDBOX_MODE=remote, so the process can run broker maintenance. */
   sandboxBroker?: SandboxBroker;
+  /** Shared control-plane queue store when SANDBOX_MODE=remote. */
+  sandboxQueueStore?: SandboxQueueStore;
+  /** Shared FIFO queue dispatcher when SANDBOX_MODE=remote. */
+  sandboxQueueDispatcher?: SandboxQueueDispatcher;
+  /** User-level SSE event hub for GET /api/sandbox/events when SANDBOX_MODE=remote. */
+  sandboxEventHub?: SandboxEventHub;
+  /** Shared runtime session launcher (interactive + queued). */
+  sessionLauncher?: SessionLauncher;
+  /** Shared Gateway turn/settlement runner (interactive + queued). */
+  turnRunner?: GatewayTurnRunner;
+  /** Optional L1 history loader used when bridging context into a brand-new OpenCode session. */
+  loadHistoryRecord?: (input: {
+    ownerUserId: string;
+    workspaceId: string;
+    productSessionId: string;
+  }) => Promise<Pick<AgentSessionRecord, "session" | "messages" | "opencode"> | null>;
+  /** Shared L1->L2 restore metadata store across launcher and runtime routes. */
+  restoreNotes?: RuntimeRestoreStore;
 }
 
 /** `"a, b"` → `["a", "b"]`. Blank names are dropped. */
@@ -203,27 +251,47 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
   const brokerConfig = readBrokerConfig(process.env);
   const runtime = runtimeTargetFromConfig(config);
 
+  let uploadWorkspaceCsv: AppDeps["uploadWorkspaceCsv"];
   let sandboxBroker: SandboxBroker | undefined;
+  let sandboxStoreForQueue: import("./broker/store").SandboxStore | undefined;
+  let sandboxQueueStore: SandboxQueueStore | undefined;
+  let sandboxEventHub: SandboxEventHub | undefined;
+  let onTurnProgress: ((binding: { productSessionId: string }) => Promise<void>) | undefined;
   let acquireSandbox: AppDeps["acquireSandbox"];
   let runtimeFor: AppDeps["runtimeFor"];
   let verifyRelayToken: AppDeps["verifyRelayToken"];
   if (brokerConfig.mode === "remote") {
-    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxProviderError, SandboxQuotaExceededError }] =
+    const [{ createBrokerFromEnv }, { MysqlSandboxStore }, { MysqlSandboxQueueStore }, { SandboxEventHub }, { getPool }, { DOCKER_CONTAINER_WORKDIR }, { SandboxCapacityError, SandboxPausedError, SandboxQuotaExceededError, SandboxStoppedError }, { hostStateOf }] =
       await Promise.all([
         import("./broker"),
         import("./broker/mysql-store"),
+        import("./broker/mysql-queue-store"),
+        import("./broker/event-hub"),
         import("@/lib/db"),
         import("./broker/providers/docker"),
         import("./broker/errors"),
+        import("./broker/host-state"),
       ]);
     const pool = getPool();
     const store = new MysqlSandboxStore(pool, controlPlane);
+    sandboxStoreForQueue = store;
+    sandboxQueueStore = new MysqlSandboxQueueStore(pool, controlPlane);
+    sandboxEventHub = new SandboxEventHub();
     const credentialsModule = await import("./broker/credentials");
     const { LIVE_STATUSES } = await import("./broker/types");
     const credentials = credentialsModule.createSandboxCredentials({
       relayKey: config.RELAY_KEY,
       opencodePassword: config.OPENCODE_PASSWORD,
       ttlSec: Number(process.env.SANDBOX_CREDENTIAL_TTL_SEC) || undefined,
+      // Only when the search proxy has a credential to attach: an address with
+      // nothing behind it would turn every search into a 503 the model has to
+      // read, and the image falls back to its built-in websearch without one.
+      searchBaseUrl:
+        config.WSA_SECRET_ID && config.WSA_SECRET_KEY
+          ? process.env.SANDBOX_SEARCH_BASE_URL?.trim() ||
+            controlPlaneRoute(config, process.env, "search/v1")
+          : undefined,
+      searchCredentialInUrl: config.SEARCH_ALLOW_URL_CREDENTIAL,
     });
     // The password a sandbox was given: its own when it got per-sandbox
     // credentials, the process password for one created before them.
@@ -245,27 +313,19 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         );
       };
     }
-    const { syncSandboxTranscript } = await import("./history/l1-sync");
+    const { createL1SyncCursorCache, syncSandboxTranscript } = await import("./history/l1-sync");
+    const l1CursorCache = createL1SyncCursorCache();
+    const l1SyncQueues = new Map<string, Promise<void>>();
     const l1Log = {
       warn(message: string, detail?: Record<string, unknown>) {
         console.warn(`[l1-sync] ${message}`, detail ?? "");
       },
     };
-    const exportTranscript = async (record: {
-      id: string;
-      sessionId: string;
-      endpoint: string | null;
-      providerRef?: string | null;
-      credentialKeyId?: string | null;
-    }) => {
+    const exportTranscriptOnce = async (record: SandboxRecord) => {
       let extraHeaders: Record<string, string> = {};
       let password = ownPassword(record);
       if (sandboxBroker) {
-        try {
-          extraHeaders = await sandboxBroker.endpointHeaders(record.sessionId);
-        } catch {
-          extraHeaders = {};
-        }
+        extraHeaders = await sandboxBroker.transcriptHeaders(record);
         password = await passwordForSandbox(sandboxBroker, record.providerRef, password);
       }
       await syncSandboxTranscript({
@@ -274,6 +334,10 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         store: historyStore,
         password,
         extraHeaders,
+        cursorStore: l1CursorCache,
+        refreshHeaders: sandboxBroker
+          ? () => sandboxBroker!.transcriptHeaders(record, { forceRefresh: true })
+          : undefined,
         log: l1Log,
         ...l1SyncLimits(process.env),
       });
@@ -299,8 +363,39 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         clearTimeout(timer);
       }
     };
+    const exportTranscript = async (
+      record: SandboxRecord,
+      options?: { clearCursorAfter?: boolean },
+    ) => {
+      const prev = l1SyncQueues.get(record.sessionId) ?? Promise.resolve();
+      const run = prev.then(
+        () => exportTranscriptOnce(record),
+        () => exportTranscriptOnce(record),
+      );
+      const settled = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      l1SyncQueues.set(record.sessionId, settled);
+      try {
+        await run;
+      } finally {
+        if (options?.clearCursorAfter) l1CursorCache.clear(record.id);
+        if (l1SyncQueues.get(record.sessionId) === settled) l1SyncQueues.delete(record.sessionId);
+      }
+    };
+    onTurnProgress = async ({ productSessionId }) => {
+      if (!sandboxBroker) return;
+      const record = await sandboxBroker.hostOf(productSessionId);
+      if (!record || record.status !== "busy" || !record.endpoint) return;
+      await exportTranscript(record);
+    };
+    if (brokerConfig.provider === "ags") {
+      const { createAgsCsvWriter } = await import("./broker");
+      uploadWorkspaceCsv = createAgsCsvWriter(brokerConfig.ags);
+    }
     sandboxBroker = createBrokerFromEnv(pool, {
-      onBeforeRelease: (record) => exportTranscript(record),
+      onBeforeRelease: (record) => exportTranscript(record, { clearCursorAfter: true }),
       onIdle: (record) => exportTranscript(record),
       credentials,
       isTurnRunning,
@@ -321,18 +416,21 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
           directory,
           runtimeStatus: ensured.runtimeStatus,
           checkpointId: ensured.checkpointId,
+          restoreNotes: ensured.restoreNotes,
         };
       } catch (error) {
         if (error instanceof SandboxQuotaExceededError) {
+          const live = await sandboxBroker!.listForUser(input.auth.user.id).catch(() => []);
           const names = await activeSessionNames({
             sessionIds: error.activeSessionIds,
-            sandboxes: () => sandboxBroker!.listForUser(input.auth.user.id),
+            sandboxes: async () => live,
             listSessions: async (workspaceId) => {
               const workspace = await access.findOwnedWorkspace(input.auth, workspaceId);
               if (!workspace) return [];
-              return (await historyStore.listSessions(history.historyOwnerId(workspace), workspaceId)).sessions;
+              return historyStore.peekSessions(history.historyOwnerId(workspace), workspaceId);
             },
           });
+          const bySession = new Map(live.map((record) => [record.sessionId, record]));
           return {
             refusal: {
               status: 429,
@@ -341,31 +439,72 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
                 code: "quota_exceeded",
                 quota: {
                   limit: error.limit,
-                  active: error.activeSessionIds.map((productSessionId) => ({
-                    productSessionId,
-                    name: names.get(productSessionId) ?? productSessionId,
-                  })),
+                  // Each holder says what it is doing and since when, so the
+                  // user can decide whether to wait, switch or release.
+                  active: error.activeSessionIds.map((productSessionId) => {
+                    const record = bySession.get(productSessionId);
+                    return {
+                      productSessionId,
+                      name: names.get(productSessionId) ?? productSessionId,
+                      ...(record
+                        ? {
+                            workspaceId: record.workspaceId,
+                            state: hostStateOf(record.status, record.statusDetail),
+                            lastActiveAt: record.lastActiveAt,
+                            readyAt: record.readyAt,
+                          }
+                        : {}),
+                    };
+                  }),
                 },
               },
             },
           };
         }
+        if (error instanceof SandboxCapacityError) {
+          return {
+            refusal: {
+              status: 503,
+              body: {
+                error: error.message,
+                code: "sandbox_capacity",
+                ...(error.limit !== undefined
+                  ? {
+                      quota: {
+                        scope: "platform",
+                        limit: error.limit,
+                        activeCount: error.active ?? error.limit,
+                        active: [],
+                      },
+                    }
+                  : {}),
+              },
+            },
+          };
+        }
         const refusal = sandboxErrorRefusal(error);
-        if (refusal) return { refusal };
+        if (refusal) return { refusal: refusal as EligibilityRefusal };
         throw error;
       }
     };
     runtimeFor = async (binding) => {
-      let record = await store.get(binding.sandboxId);
-      // Idle reclaim clears the endpoint and stops the container. The binding
-      // still says ready, so the next Gateway request resumes that sandbox
-      // instead of answering 500. wake never creates one.
-      if (!record?.endpoint) {
-        const ensured = await sandboxBroker!.wake(binding.productSessionId);
-        record = await store.get(ensured.sandboxId);
+      const stopping = sandboxBroker!.stoppingState(binding.sandboxId);
+      if (stopping === "terminated") throw new SandboxStoppedError();
+      if (stopping === "paused") throw new SandboxPausedError();
+      const record = await store.get(binding.sandboxId);
+      // The Gateway never wakes or creates a host. A sleeping host answers 409
+      // and a released one 410; the browser then shows the conversation's COS
+      // history with "已休眠", and only `continue` (sending a message / 唤醒)
+      // brings it back. Silent wakes here used to steal another conversation's
+      // slot whenever a stale tab polled (the wake-on-open ping-pong).
+      if (!record || record.status === "terminated" || record.status === "failed" || record.status === "releasing" || record.statusDetail === "releasing") {
+        throw new SandboxStoppedError();
       }
-      if (!record?.endpoint) {
-        throw new SandboxProviderError(`Sandbox ${binding.sandboxId} has no endpoint`);
+      if (record.status === "creating") {
+        throw new SandboxError("This conversation's host is still starting", "sandbox_starting", 409);
+      }
+      if (record.status === "paused" || record.status === "pausing" || record.statusDetail === "pausing" || !record.endpoint) {
+        throw new SandboxPausedError();
       }
       await sandboxBroker!.touch(binding.productSessionId);
       let extraHeaders: Record<string, string> = {};
@@ -378,12 +517,178 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ...runtime,
         // The sandbox checks the password it was created with, not a later rotation.
         password: await passwordForSandbox(sandboxBroker!, record.providerRef, ownPassword(record)),
+        expectWebSearch: Boolean(config.WSA_SECRET_ID && config.WSA_SECRET_KEY && config.RELAY_KEY),
         baseUrl: record.endpoint,
         sandboxId: record.id,
         pin: record.runtimePin ?? runtime.pin,
         extraHeaders,
       };
     };
+  }
+
+  const onTurnStart: AppDeps["onTurnStart"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.markBusy(productSessionId);
+      }
+    : undefined;
+  const onTurnEnd: AppDeps["onTurnEnd"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.markIdle(productSessionId);
+      }
+    : undefined;
+  const onRuntimeUnreachable: AppDeps["onRuntimeUnreachable"] = sandboxBroker
+    ? async ({ productSessionId }) => {
+        await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
+      }
+    : undefined;
+
+  const productSessionExists: AppDeps["productSessionExists"] = (input) =>
+    historyStore.sessionExists(input.ownerUserId, input.workspaceId, input.productSessionId);
+
+  /** The COS copy of the OpenCode transcript, used to continue the same session. */
+  const loadOpenCodeTranscript: AppDeps["loadOpenCodeTranscript"] = async (input) => {
+    try {
+      const record = await historyStore.getSession(input.ownerUserId, input.workspaceId, input.productSessionId);
+      const messages = record.opencode?.messages ?? [];
+      const sessionId = openCodeSessionId(messages);
+      if (!sessionId || messages.length === 0) return null;
+      return { sessionId, messages: messages.map(messageForImport) };
+    } catch {
+      return null;
+    }
+  };
+
+  const loadHistoryRecord: AppDeps["loadHistoryRecord"] = async (input) => {
+    try {
+      return await historyStore.getSession(input.ownerUserId, input.workspaceId, input.productSessionId);
+    } catch {
+      return null;
+    }
+  };
+
+  const { createSessionLauncher } = await import("./binding/session-launcher");
+  const { createGatewayTurnRunner } = await import("./gateway/turn-runner");
+  const { createRuntimeRestoreStore, injectL1ContextToSession } = await import("./history/l1-context");
+  const restoreNotes = createRuntimeRestoreStore();
+  const sessionLauncher = createSessionLauncher({
+    runtime,
+    runtimeFor,
+    runtimeSessions,
+    loadHistoryRecord,
+    injectContext: injectL1ContextToSession,
+    restoreNotes,
+  });
+  const turnRunner = createGatewayTurnRunner({
+    runtime,
+    runtimeFor,
+    onRuntimeUnreachable,
+    onTurnStart,
+    onTurnEnd,
+    onTurnProgress,
+  });
+
+  if (sandboxBroker && sandboxEventHub) {
+    const hub = sandboxEventHub;
+    const broker = sandboxBroker;
+    const queueStoreRef = sandboxQueueStore;
+    const broadcastStateChange = (userId: string | null, reason: string) => {
+      // A failed capacity refresh is retried on the next change or poll.
+      void hub.refreshCapacity(() => broker.platformCapacity()).catch(() => undefined);
+      if (!userId) {
+        hub.publishAll(reason);
+        return;
+      }
+      if (!queueStoreRef) {
+        hub.publishUser(userId, reason);
+        return;
+      }
+      void queueStoreRef
+        .listActiveAll()
+        .then(
+          (active) => {
+            if (active.length === 0) {
+              hub.publishUser(userId, reason);
+              return;
+            }
+            const users = new Set<string>([userId]);
+            for (const item of active) users.add(item.userId);
+            hub.publishUsers(users, reason);
+          },
+          () => hub.publishUser(userId, reason),
+        );
+    };
+    sandboxBroker.setStateChangeHook(broadcastStateChange);
+  }
+
+  let sandboxQueueDispatcher: SandboxQueueDispatcher | undefined;
+  if (sandboxBroker && sandboxStoreForQueue && sandboxQueueStore) {
+    const [{ SandboxQueueDispatcher }, { DOCKER_CONTAINER_WORKDIR }] = await Promise.all([
+      import("./broker/queue-dispatcher"),
+      import("./broker/providers/docker"),
+    ]);
+    const hub = sandboxEventHub;
+    const queueStoreRef = sandboxQueueStore;
+    sandboxQueueDispatcher = new SandboxQueueDispatcher({
+      broker: sandboxBroker,
+      sandboxStore: sandboxStoreForQueue,
+      queueStore: sandboxQueueStore,
+      runtimeSessions,
+      sessionLauncher,
+      turnRunner,
+      runtimePin: runtime.pin,
+      sandboxDirectory: sandboxWorkdir(brokerConfig.provider, DOCKER_CONTAINER_WORKDIR),
+      runtimeEnv: sandboxRuntimeEnv(config),
+      createTimeoutSec: brokerConfig.createTimeoutSec,
+      onQueueChange: hub
+        ? (userId, reason) => {
+            if (!userId) {
+              hub.publishAll(reason);
+              return;
+            }
+            void queueStoreRef
+              .listActiveAll()
+              .then(
+                (active) => {
+                  const users = new Set<string>([userId]);
+                  for (const item of active) users.add(item.userId);
+                  hub.publishUsers(users, reason);
+                },
+                () => hub.publishUser(userId, reason),
+              );
+          }
+        : undefined,
+      checkEligibility: async ({ userId, workspaceId, productSessionId }) =>
+        billing.checkBillingEligibility({
+          auth: {
+            user: {
+              id: userId,
+              email: "",
+              name: userId,
+              role: "user",
+              isActive: true,
+              lastLoginAt: null,
+              createdAt: "",
+              updatedAt: "",
+            },
+            session: { id: "queue-dispatch", expiresAt: "" },
+            token: "",
+          },
+          workspaceId,
+          productSessionId,
+        }),
+      productSessionExists,
+      getSessionName: async ({ ownerUserId, workspaceId, productSessionId }) => {
+        const list = await historyStore.peekSessions(ownerUserId, workspaceId);
+        return list.find((item) => item.id === productSessionId)?.name ?? null;
+      },
+      renameSession: async ({ ownerUserId, workspaceId, productSessionId, name }) => {
+        await historyStore.renameSession(ownerUserId, workspaceId, productSessionId, name);
+      },
+    });
+    sandboxBroker.setQueueHooks({
+      onSlotAvailable: () => sandboxQueueDispatcher!.kick(),
+      checkQueueAhead: (ctx) => sandboxQueueDispatcher!.checkQueueAhead(ctx),
+    });
   }
 
   return {
@@ -400,28 +705,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         ownerUserId: history.historyOwnerId(workspace),
       };
     },
-    productSessionExists(input) {
-      return historyStore.sessionExists(
-        input.ownerUserId,
-        input.workspaceId,
-        input.productSessionId,
-      );
-    },
-    async loadOpenCodeTranscript(input) {
-      try {
-        const record = await historyStore.getSession(
-          input.ownerUserId,
-          input.workspaceId,
-          input.productSessionId,
-        );
-        const messages = record.opencode?.messages ?? [];
-        const sessionId = openCodeSessionId(messages);
-        if (!sessionId || messages.length === 0) return null;
-        return { sessionId, messages: messages.map(messageForImport) };
-      } catch {
-        return null;
-      }
-    },
+    productSessionExists,
     runtime,
     checkEligibility: (input) => billing.checkBillingEligibility(input),
     acquireSandbox,
@@ -433,14 +717,52 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
     sandboxRestoreNotice: sandboxBroker
       ? (productSessionId) => sandboxBroker!.restoreNotice(productSessionId)
       : undefined,
-    onTurnStarted: sandboxBroker ? (binding) => sandboxBroker!.markBusy(binding.productSessionId) : undefined,
-    onTurnEnded: sandboxBroker ? (binding) => sandboxBroker!.settleTurn(binding.productSessionId) : undefined,
-    onRuntimeUnreachable: sandboxBroker
-      ? async ({ productSessionId }) => {
-          await sandboxBroker!.reportUnreachable(productSessionId).catch(() => undefined);
+    stagePromptFiles: sandboxBroker
+      ? async ({ productSessionId, directory, files }) => {
+          const root = directory.replace(/\/+$/, "");
+          const written: string[] = [];
+          for (const file of files) {
+            await sandboxBroker!.writeFile(productSessionId, `${root}/${file.relativePath}`, file.bytes);
+            written.push(file.relativePath);
+          }
+          return written;
         }
       : undefined,
+    describeHost: sandboxBroker
+      ? async (productSessionId) => {
+          const { hostStateOf } = await import("./broker/host-state");
+          const record = await sandboxBroker!.hostOf(productSessionId);
+          return record
+            ? { state: hostStateOf(record.status, record.statusDetail), lastActiveAt: record.lastActiveAt }
+            : null;
+        }
+      : undefined,
+    sessionNames: sandboxBroker
+      ? (authContext, hosts) =>
+          historyStore.getSessionNamesByIds?.(authContext.user.id, hosts.map((host) => host.sessionId)) ??
+          activeSessionNames({
+            sessionIds: hosts.map((host) => host.sessionId),
+            sandboxes: async () => hosts,
+            listSessions: async (workspaceId) => {
+              const workspace = await access.findOwnedWorkspace(authContext, workspaceId);
+              if (!workspace) return [];
+              return historyStore.peekSessions(history.historyOwnerId(workspace), workspaceId);
+            },
+          })
+      : undefined,
+    onTurnStart,
+    onTurnEnd,
+    onRuntimeUnreachable,
+    uploadWorkspaceCsv,
     sandboxBroker,
+    sandboxQueueStore,
+    sandboxQueueDispatcher,
+    sandboxEventHub,
+    sessionLauncher,
+    turnRunner,
+    loadOpenCodeTranscript,
+    loadHistoryRecord,
+    restoreNotes,
   };
 }
 
@@ -558,6 +880,34 @@ export function sandboxWorkdir(provider: ProviderName, workdir = "/workspace"): 
  * (deploy/opencode/opencode.json) reads INNOSCALE_RELAY_KEY / OPENCODE_PASSWORD,
  * the runtime image requires INNOSCALE_RELAY_API_KEY / OPENCODE_SERVER_PASSWORD.
  */
+/**
+ * Where the control plane serves `path`, for a sandbox that cannot resolve the
+ * compose service name.
+ *
+ * Relay, SCP and search are three routes of one api process on one origin. A
+ * deployment that said where its relay is has therefore already said where the
+ * other two are, and deriving them is what keeps a new environment from having
+ * to repeat the same host three times -- or from naming a host for one of them
+ * that is not serving the others. Each still takes an explicit override, for a
+ * deployment that really does split them.
+ */
+export function controlPlaneRoute(
+  config: Config,
+  env: NodeJS.ProcessEnv,
+  path: "search/v1" | "scp/v1",
+): string {
+  const fallback = `http://api:${config.PORT}/${path}`;
+  const relay = env.SANDBOX_RELAY_BASE_URL?.trim();
+  if (!relay) return fallback;
+  try {
+    return new URL(`/${path}`, relay).toString();
+  } catch {
+    // An unparseable relay address is the deployment's problem to fix, not
+    // ours to guess at: fall back rather than build a URL out of a typo.
+    return fallback;
+  }
+}
+
 export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   if (config.RELAY_KEY) {
@@ -565,6 +915,13 @@ export function sandboxRuntimeEnv(config: Config, env: NodeJS.ProcessEnv = proce
       env.SANDBOX_RELAY_BASE_URL?.trim() || `http://api:${config.PORT}/relay/v1`;
     const model = env.SANDBOX_RELAY_MODEL?.trim() || env.LLM_MODEL?.trim();
     if (model) out.INNOSCALE_RELAY_MODEL = model;
+  }
+  // Where a skill reaches the SCP Hub. Only the address travels: the Hub key
+  // stays in the control plane, and the sandbox proves who it is with the
+  // INNOSCALE_RELAY_API_KEY it was already given.
+  if (config.SCP_HUB_API_KEY) {
+    out.INNOSCALE_SCP_BASE_URL =
+      env.SANDBOX_SCP_BASE_URL?.trim() || controlPlaneRoute(config, env, "scp/v1");
   }
   // The runtime image's entrypoint picks its default agent from this variable
   // and starts `bioeval`, which denies skills, when it is not sent. An image

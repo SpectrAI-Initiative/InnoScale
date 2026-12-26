@@ -14,6 +14,7 @@ export interface SessionCloseRefusal {
 }
 
 export interface ProductRouteOptions {
+  uploadWorkspaceCsv?: AppDeps["uploadWorkspaceCsv"];
   authenticate: AppDeps["authenticate"];
   /**
    * Release the session's sandbox and drop its runtime binding. Called only

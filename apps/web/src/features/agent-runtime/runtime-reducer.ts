@@ -74,7 +74,8 @@ export type AgentRuntimeAction =
   | { type: "online"; value: boolean }
   | { type: "app_loading" }
   | { type: "app_loaded"; app: LoadedOpenCodeApp }
-  | { type: "app_failed"; error: unknown };
+  | { type: "app_failed"; error: unknown }
+  | { type: "clear_quota" };
 
 export const initialAgentRuntimeState: AgentRuntimeState = {
   status: "resolving",
@@ -217,6 +218,13 @@ export function agentRuntimeReducer(state: AgentRuntimeState, action: AgentRunti
       return {
         ...state,
         gatewayFailures: action.signal === "ok" ? 0 : state.gatewayFailures + 1,
+      };
+    case "clear_quota":
+      return {
+        ...initialAgentRuntimeState,
+        status: "cold",
+        info: state.info,
+        online: state.online,
       };
     case "online":
       return { ...state, online: action.value };

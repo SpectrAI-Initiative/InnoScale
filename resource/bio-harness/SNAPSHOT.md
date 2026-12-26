@@ -1,6 +1,8 @@
-# 这个目录是只读副本，不是部署物
+# 说明（historical snapshot — bio17+ 起已直接参与 `deploy/opencode-bio/Dockerfile.bio*` 增量构建）
 
-`resource/bio-harness/` 是 jianyu 那份科研 harness 在 `v65-oc-qw4` 的快照，**不参与任何构建**，改它不会影响沙箱里跑的东西。
+> **更新（2026-12-25）**：自 `v2.4.3-bio17` / `bio21` / `bio23` 起，`deploy/opencode-bio/Dockerfile.bio22` 与 `Dockerfile.bio23` 会从本目录显式窄路径拷贝 `plugins/seq-options/index.js`、`harness-config.json`、`tests/test_plugins.mjs`（绝不拷贝 `cases/` 答案目录）。`deploy/opencode/Dockerfile`（纯 upstream 封装）仍不拷贝本目录。下方为 2026-12-14 / 12-17 期间的历史记录。
+
+`resource/bio-harness/` 原为科研 harness 在 `v65-oc-qw4` 的快照：
 
 - 我们的 `deploy/opencode/Dockerfile` 只是 upstream `opencode` 的薄封装，加一个 `deploy/opencode/opencode.json`，**不拷贝本目录**。
 - 沙箱实际跑的是 `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio<N>`，由 jianyu 单独构建，harness 在镜像里的 `/opt/innoscale/bio-harness/`（root 所有）。

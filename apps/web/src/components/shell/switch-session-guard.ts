@@ -4,14 +4,15 @@ export const SANDBOX_QUOTA_LIMIT = 2;
 const QUOTA_ACTIVE = new Set(["creating", "bound", "busy"]);
 
 export function shouldConfirmSessionSwitch(
-  reasoning: boolean,
-  quotaFull: boolean,
-  currentId: string | null | undefined,
-  nextId: string,
+  _reasoning: boolean,
+  _quotaFull: boolean,
+  _currentId: string | null | undefined,
+  _nextId: string,
 ): boolean {
-  // Idle dialogues keep their transcript and can continue. A warning is only
-  // needed when every sandbox slot is taken and this turn is still reasoning.
-  return reasoning && quotaFull && Boolean(currentId) && currentId !== nextId;
+  // Opening another session only views its COS history and never starts or
+  // wakes a host, so switching never steals a slot from a running turn and
+  // in-flight turns keep running in their sandbox in the background.
+  return false;
 }
 
 export function countActiveSandboxes(sandboxes: { status?: string }[]): number {

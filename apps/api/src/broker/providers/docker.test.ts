@@ -68,6 +68,7 @@ describe("DockerSandboxProvider", () => {
     expect(flag("--network")).toBe("innoscale-sandbox");
     expect(flag("--mount")).toBe("type=bind,source=/data/innoscale/research/u1/proj,target=/workspace");
     expect(runArgs).toContain("innoscale.sandbox.id=sbx_abc");
+    expect(runArgs).toContain("innoscale.sandbox.network=innoscale-sandbox");
     expect(runArgs).toContain("INNOSCALE_RELAY_TOKEN=t");
     expect(runArgs).toContain("no-new-privileges");
     expect(runArgs).toContain("--init");
@@ -180,12 +181,26 @@ describe("DockerSandboxProvider", () => {
     ]);
   });
 
-  it("lists labelled containers for reconciliation", async () => {
-    const docker = fakeDocker({ ps: () => "innoscale-sbx_a\trunning\tsbx_a\ninnoscale-sbx_b\texited\t\n" });
+  it("lists labelled containers scoped to this network for reconciliation", async () => {
+    const docker = fakeDocker({
+      ps: () =>
+        "innoscale-sbx_a\trunning\tsbx_a\t2026-12-25 04:00:00 +0000 UTC\ninnoscale-sbx_b\texited\t\t\n",
+    });
     const provider = new DockerSandboxProvider({ config: baseConfig, run: docker.run });
     await expect(provider.list()).resolves.toEqual([
-      { providerRef: "innoscale-sbx_a", running: true, sandboxId: "sbx_a" },
+      {
+        providerRef: "innoscale-sbx_a",
+        running: true,
+        sandboxId: "sbx_a",
+        createdAt: "2026-12-25T04:00:00.000Z",
+      },
       { providerRef: "innoscale-sbx_b", running: false, sandboxId: null },
+    ]);
+    expect(docker.calls).toContainEqual([
+      "ps", "--all",
+      "--filter", "label=innoscale.sandbox=1",
+      "--filter", "label=innoscale.sandbox.network=innoscale-sandbox",
+      "--format", '{{.Names}}\t{{.State}}\t{{.Label "innoscale.sandbox.id"}}\t{{.CreatedAt}}',
     ]);
   });
 
@@ -270,5 +285,28 @@ describe("DockerSandboxProvider", () => {
     // Windows reports a chmod 0777 directory as 0666. Inside the Linux api container it is 0777.
     expect(mode & 0o200).toBe(0o200);
     if (process.platform !== "win32") expect(mode).toBe(0o777);
+  });
+
+  it("wires optional snapshot simulation only when snapshotMode is enabled", async () => {
+    const defaultProvider = new DockerSandboxProvider({ config: baseConfig, run: fakeDocker().run });
+    expect(defaultProvider.snapshotState).toBeUndefined();
+
+    const failAuthProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "fail_auth" },
+      run: fakeDocker().run,
+    });
+    await expect(failAuthProvider.snapshotState!("innoscale-sbx_a")).rejects.toThrow(/AuthFailure\.UnauthorizedOperation/);
+
+    const failQuotaProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "fail_quota" },
+      run: fakeDocker().run,
+    });
+    await expect(failQuotaProvider.snapshotState!("innoscale-sbx_a")).rejects.toThrow(/LimitExceeded\.SandboxSnapshot/);
+
+    const okProvider = new DockerSandboxProvider({
+      config: { ...baseConfig, snapshotMode: "mock_ok" },
+      run: fakeDocker().run,
+    });
+    await expect(okProvider.snapshotState!("innoscale-sbx_a")).resolves.toMatchObject({ kind: "docker-mock-snapshot" });
   });
 });

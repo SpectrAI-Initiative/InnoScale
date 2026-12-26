@@ -10,6 +10,7 @@ import { TencentApiError, tc3Authorization } from "./tencent-api";
 const config: AgsProviderConfig = {
   region: "ap-shanghai",
   toolName: "innoscale-runtime-daily",
+  controlPlane: "daily",
   domain: "ap-shanghai.tencentags.com",
   instanceTimeout: "24h",
   workspaceMount: "workspace",
@@ -72,7 +73,9 @@ describe("AgsSandboxProvider", () => {
       MountOptions: [{ Name: "workspace", SubPath: "workspaces/u1/proj" }],
       CustomConfiguration: { Resources: { CPU: "4", Memory: "8Gi", Storage: "10Gi" } },
     });
-    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-id", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-created-ms", Value: String(Date.parse("2026-12-01T00:00:00Z")) });
     expect(start.CustomConfiguration.Env).toContainEqual({ Name: "INNOSCALE_RELAY_TOKEN", Value: "t" });
     // Health checked with the instance Token, only after the instance was RUNNING.
     // TrafficToken is refused on a VPC tool's runtime port (401 AUTHENTICATION_FAILED).
@@ -148,6 +151,9 @@ describe("AgsSandboxProvider", () => {
       StorageMounts: [{ Name: "workspace", MountPath: "/workspace" }],
     });
     expect(start).not.toHaveProperty("ToolName");
+    expect(start.Metadata).toContainEqual({ Name: "innoscale-sandbox-v2", Value: "sbx_abc" });
+    expect(start.Metadata).toContainEqual(expect.objectContaining({ Name: "innoscale-control-plane" }));
+    expect(start.Metadata).not.toContainEqual(expect.objectContaining({ Name: "innoscale-sandbox-id" }));
     expect(start.CustomConfiguration).toMatchObject({
       Env: [
         { Name: "INNOSCALE_SANDBOX_ID", Value: "sbx_abc" },
@@ -156,15 +162,16 @@ describe("AgsSandboxProvider", () => {
     });
   });
 
-  it("caches access tokens and refreshes them before they expire", async () => {
+  it("caches access tokens, refreshes them before expiry, and honors forceRefresh", async () => {
     const { call } = fakeAgs({ statuses: ["RUNNING"] });
     let now = Date.parse("2026-12-01T00:00:00Z");
     const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: async () => true, now: () => now });
 
     expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
     expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
+    expect(await provider.accessHeaders("ins-1", { forceRefresh: true })).toEqual({ "X-Access-Token": "token-2" });
     now = Date.parse("2026-12-01T00:56:00Z"); // within 5 min of expiry
-    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-2" });
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-3" });
   });
 
   it("falls back to TrafficToken only when AGS returns no Token", async () => {
@@ -459,6 +466,31 @@ describe("AgsSandboxProvider", () => {
     expect(() => provider.subPathFor("/research/../etc")).toThrow(SandboxConfigError);
   });
 
+  it("isolates scoped instances while still reporting legacy IDs for liveness only", async () => {
+    const at = "2026-12-01T00:00:00.000Z";
+    const scoped = (plane: string) => ({
+      InstanceId: "ins-" + plane, Status: "RUNNING", Metadata: [
+        { Name: "innoscale-sandbox-v2", Value: "sbx_" + plane },
+        { Name: "innoscale-control-plane", Value: plane },
+        { Name: "innoscale-created-ms", Value: String(Date.parse(at)) },
+      ],
+    });
+    const client = fakeAgs({ instances: [
+      ...["pre", "pre2", "pre3", "prod"].map(scoped),
+      { InstanceId: "ins-old", Status: "PAUSED", Metadata: [{ Name: "innoscale-sandbox-id", Value: "sbx_old" }] },
+      { InstanceId: "ins-unscoped", Status: "RUNNING", Metadata: [{ Name: "innoscale-sandbox-v2", Value: "sbx_unowned" }] },
+    ] });
+    const provider = new AgsSandboxProvider({
+      controlPlane: "pre3", config, credentials: { secretId: "i", secretKey: "k" }, client,
+    });
+    expect(await provider.list()).toEqual([
+      { providerRef: "ins-pre3", sandboxId: "sbx_pre3", controlPlane: "pre3", running: true, createdAt: at },
+      { providerRef: "ins-old", sandboxId: "sbx_old", running: false },
+    ]);
+  });
+
+  // The plain key predates both the per-plane key and PLANE_KEY; still read so a
+  // deploy does not lose track of instances an older build started.
   it("lists only instances it created and skips stopped ones", async () => {
     const { call } = fakeAgs({
       instances: [
@@ -471,6 +503,43 @@ describe("AgsSandboxProvider", () => {
     await expect(provider.list()).resolves.toEqual([{ providerRef: "ins-a", sandboxId: "sbx_a", running: true }]);
   });
 
+  it("leaves another control plane's instances out of the list, so reconcile cannot destroy them", async () => {
+    // pre, pre2, pre3 and prod share one Tencent account and DescribeSandboxInstanceList
+    // is account-wide; claiming a neighbour's instance makes reconcile() destroy it.
+    const call = vi.fn(async (action: string, _params: Record<string, unknown>) => {
+      if (action === "DescribeSandboxToolList") {
+        return { SandboxToolSet: [{ ToolId: "sdt-daily", ToolName: "innoscale-runtime-daily" }] };
+      }
+      if (action === "DescribeSandboxInstanceList") {
+        return {
+          InstanceSet: [
+            { InstanceId: "ins-mine", Status: "RUNNING", ToolId: "sdt-daily", Metadata: [{ Name: "innoscale-sandbox-id-daily", Value: "sbx_mine" }] },
+            { InstanceId: "ins-neighbour", Status: "RUNNING", ToolId: "sdt-pre2", Metadata: [{ Name: "innoscale-sandbox-id-pre2", Value: "sbx_theirs" }] },
+          ],
+        };
+      }
+      return {};
+    });
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call } });
+
+    // The per-plane key names this plane, so the instance is claimed as ours.
+    await expect(provider.list()).resolves.toEqual([
+      { providerRef: "ins-mine", sandboxId: "sbx_mine", controlPlane: "daily", running: true },
+    ]);
+    const listed = call.mock.calls.find((c) => c[0] === "DescribeSandboxInstanceList")![1] as { ToolId?: string };
+    expect(listed.ToolId).toBe("sdt-daily");
+  });
+
+  it("marks new instances with a sandbox id key scoped to this control plane", async () => {
+    const { call } = fakeAgs();
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe: vi.fn(async () => true), healthIntervalMs: 1 });
+
+    await provider.create(input());
+
+    const start = call.mock.calls.find((c) => c[0] === "StartSandboxInstance")![1] as { Metadata: Array<{ Name: string; Value: string }> };
+    expect(start.Metadata.map((m) => m.Name)).not.toContain("innoscale-sandbox-id");
+  });
+
   it("treats stopping a missing instance as done and pauses without memory", async () => {
     const call = vi.fn(async (action: string) => {
       if (action === "StopSandboxInstance") throw new TencentApiError(action, "ResourceNotFound.Instance", "gone");
@@ -480,6 +549,72 @@ describe("AgsSandboxProvider", () => {
     await expect(provider.destroy("ins-x")).resolves.toBeUndefined();
     await provider.pause("ins-1");
     expect(call).toHaveBeenCalledWith("PauseSandboxInstance", { InstanceId: "ins-1", Memory: false });
+  });
+
+  it("isAlive retries transient DescribeSandboxInstanceList errors and preserves live sandboxes", async () => {
+    let attempts = 0;
+    const call = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") {
+        attempts += 1;
+        if (attempts === 1) throw new TencentApiError(action, "RequestLimitExceeded", "throttled");
+        return { InstanceSet: [{ InstanceId: "ins-1", Status: "RUNNING" }] };
+      }
+      if (action === "AcquireSandboxInstanceToken") {
+        return { Token: "token-1", ExpiresAt: "2026-12-01T01:00:00Z" };
+      }
+      return {};
+    });
+    const probe = vi.fn(async () => true);
+    const provider = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call }, probe, healthIntervalMs: 1 });
+
+    await expect(provider.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(true);
+    expect(attempts).toBe(2);
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    const alwaysThrottled = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") throw new TencentApiError(action, "InternalError", "temporary");
+      return {};
+    });
+    const resilient = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call: alwaysThrottled }, healthIntervalMs: 1 });
+    await expect(resilient.isAlive("ins-1", null)).resolves.toBe(true);
+
+    const notFound = vi.fn(async (action: string) => {
+      if (action === "DescribeSandboxInstanceList") throw new TencentApiError(action, "ResourceNotFound.Instance", "gone");
+      return {};
+    });
+    const missing = new AgsSandboxProvider({ config, credentials: { secretId: "i", secretKey: "k" }, client: { call: notFound }, healthIntervalMs: 1 });
+    await expect(missing.isAlive("ins-1", null)).resolves.toBe(false);
+    expect(notFound).toHaveBeenCalledTimes(1);
+  });
+
+  it("isAlive invalidates cached token and retries probe once before declaring dead", async () => {
+    const { call } = fakeAgs({ statuses: ["RUNNING", "RUNNING"] });
+    const probe = vi.fn(async (_url: string, headers: Record<string, string>) => headers["X-Access-Token"] === "token-2");
+    const provider = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: { call },
+      probe,
+      healthIntervalMs: 1,
+      now: () => Date.parse("2026-12-01T00:00:00Z"),
+    });
+
+    // Warm the cached token ("token-1").
+    expect(await provider.accessHeaders("ins-1")).toEqual({ "X-Access-Token": "token-1" });
+    await expect(provider.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(true);
+    expect(probe).toHaveBeenNthCalledWith(1, "https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "token-1" });
+    expect(probe).toHaveBeenNthCalledWith(2, "https://4096-ins-1.ap-shanghai.tencentags.com/health", { "X-Access-Token": "token-2" });
+
+    const deadProbe = vi.fn(async () => false);
+    const dead = new AgsSandboxProvider({
+      config,
+      credentials: { secretId: "i", secretKey: "k" },
+      client: fakeAgs({ statuses: ["RUNNING"] }),
+      probe: deadProbe,
+      healthIntervalMs: 1,
+    });
+    await expect(dead.isAlive("ins-1", "https://4096-ins-1.ap-shanghai.tencentags.com/health")).resolves.toBe(false);
+    expect(deadProbe).toHaveBeenCalledTimes(2);
   });
 });
 

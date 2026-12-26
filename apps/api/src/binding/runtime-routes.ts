@@ -14,7 +14,9 @@ import {
   readBody,
   targetFor,
 } from "../gateway/upstream";
+import { createRuntimeRestoreStore, type RuntimeRestoreStore } from "../history/l1-context";
 import type { RuntimeSession } from "../runtime-sessions";
+import type { HostState } from "../broker/host-state";
 import { mayAccessBinding } from "./access";
 import {
   ensureBinding,
@@ -22,6 +24,7 @@ import {
   type BindingPluginOptions,
   type BindingRefusal,
 } from "./plugin";
+import { createSessionLauncher, type SessionLaunchResult, type SessionLauncher } from "./session-launcher";
 
 /**
  * Put the previous OpenCode session, with its COS transcript, into a sandbox
@@ -202,6 +205,18 @@ export interface RuntimeRoutesOptions extends BindingPluginOptions {
   loadOpenCodeTranscript?: AppDeps["loadOpenCodeTranscript"];
   /** Why the session's live sandbox runs without the state of its last checkpoint. */
   sandboxRestoreNotice?: AppDeps["sandboxRestoreNotice"];
+  /** Product-facing host state, added to every runtime answer when present. */
+  describeHost?: AppDeps["describeHost"];
+  /** Shared launcher so interactive continue & queue dispatch serialize OpenCode session creation. */
+  sessionLauncher?: SessionLauncher;
+  /** Shared L1->L2 restore metadata store across interactive and queue-dispatched boots. */
+  restoreNotes?: RuntimeRestoreStore;
+}
+
+/** The session's host as the user sees it. Absent without a broker. */
+export interface RuntimeHostView {
+  state: HostState;
+  lastActiveAt: string | null;
 }
 
 /**
@@ -220,12 +235,29 @@ export interface RuntimeInfoView {
   /** The sandbox lost the state of its last checkpoint (what was not restored); null otherwise. */
   restoreNotice: string | null;
   billing: null;
+  /**
+   * What the user's host for this conversation is doing (启动中 / 运行中 /
+   * 待命中 / 已休眠 / none). A `cold` answer with `host.state === "sleeping"`
+   * means "history is readable; sending a message wakes it".
+   */
+  host?: RuntimeHostView;
+  runtimeStatus?: "restored" | "rebuilt";
+  contextBridged?: boolean;
+  restoreNotes?: string[];
 }
 
 export function presentRuntimeInfo(
   session: RuntimeSession | null,
-  input: { productSessionId: string; runtimePin: string },
-  restoreNotice: string | null = null,
+  input: {
+    productSessionId: string;
+    runtimePin: string;
+    host?: RuntimeHostView;
+    runtimeStatus?: "restored" | "rebuilt";
+    contextBridged?: boolean;
+    restoreNotes?: string[];
+    /** Why this session's live sandbox runs without its last checkpoint. */
+    restoreNotice?: string | null;
+  },
 ): RuntimeInfoView {
   return {
     productSessionId: input.productSessionId,
@@ -235,8 +267,12 @@ export function presentRuntimeInfo(
     state: session && session.opencodeSessionIds.length > 0 ? "ready" : "cold",
     progress: null,
     error: null,
-    restoreNotice,
+    restoreNotice: input.restoreNotice ?? null,
     billing: null,
+    ...(input.host ? { host: input.host } : {}),
+    ...(input.runtimeStatus ? { runtimeStatus: input.runtimeStatus } : {}),
+    ...(input.contextBridged ? { contextBridged: true } : {}),
+    ...(input.restoreNotes?.length ? { restoreNotes: input.restoreNotes } : {}),
   };
 }
 
@@ -274,42 +310,6 @@ function send(reply: FastifyReply, answer: Answer): FastifyReply {
   return reply.code(answer.status).send(answer.body);
 }
 
-/** The runtime answered, but not with the session that was asked for. */
-class RuntimeSessionNotCreated extends Error {}
-
-/**
- * Asks the runtime for a session under `binding`, in the binding's directory
- * and with the rules the Gateway forces on every session, and returns its id.
- * The runtime not being reachable is `RuntimeUnreachable`.
- */
-async function createRuntimeSession(
-  runtime: RuntimeTarget,
-  binding: RuntimeSession,
-  log: FastifyRequest["log"],
-): Promise<string> {
-  const body = Buffer.from(
-    JSON.stringify({
-      location: { directory: binding.directory },
-      permissions: withForcedRules([], forcedDenyRules(runtime.forceDeny)),
-    }),
-  );
-  // AGS's data plane refuses a request with a body and no Content-Type
-  // (400 DATA_PLANE_INVALID_REQUEST) before it reaches OpenCode.
-  const headers = { ...ownHeaders(runtime, binding.directory), "content-type": "application/json" };
-  const response = await ask(targetFor(runtime, "/api/session", binding.directory), "POST", headers, body);
-  const payload = await readBody(response, READ_LIMIT);
-  const status = response.statusCode ?? 502;
-  const sessionId = payload === null ? null : createdSessionId(payload);
-  if (!isSuccess(status) || !sessionId) {
-    log.error(
-      { status, productSessionId: binding.productSessionId, answer: payload === null ? null : payload.toString("utf8").slice(0, 300) },
-      "runtime did not create a session",
-    );
-    throw new RuntimeSessionNotCreated();
-  }
-  return sessionId;
-}
-
 const intentBody = z.object({ intent: z.enum(["open", "continue"]) });
 
 /**
@@ -323,29 +323,70 @@ const intentBody = z.object({ intent: z.enum(["open", "continue"]) });
  *   the user's explicit request, never a side effect of opening a session.
  */
 export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = async (app, options) => {
-  // One start per binding at a time, so a double click does not create two runtime sessions.
-  const starting = new Map<string, Promise<RuntimeSession>>();
+  const restoreNotes = options.restoreNotes ?? createRuntimeRestoreStore();
+  /** One import at a time per binding, like the launcher's own guard: two
+   *  `continue` requests arriving together must not replay the transcript twice. */
+  const restoring = new Map<string, Promise<SessionLaunchResult>>();
+  const launcher =
+    options.sessionLauncher ??
+    createSessionLauncher({
+      runtime: options.runtime,
+      runtimeFor: options.runtimeFor,
+      runtimeSessions: options.runtimeSessions,
+      restoreNotes,
+    });
 
-  async function start(
+  /**
+   * Puts the COS transcript back under its own session id, so the model keeps
+   * the exact conversation. The launcher's L1 bridge only injects a summary
+   * into a fresh id, so this is tried first and that bridge is the fallback.
+   */
+  async function restoreFromTranscript(
     binding: RuntimeSession,
+    transcript: { sessionId: string; messages: unknown[] },
+    productSessionId: string,
     log: FastifyRequest["log"],
-    restore?: () => Promise<RuntimeSession | null>,
-  ): Promise<RuntimeSession> {
-    if (binding.opencodeSessionIds.length > 0 && !restore) return binding;
-    let pending = starting.get(binding.id);
-    if (!pending) {
-      pending = (async () => {
-        const restored = restore ? await restore() : null;
-        if (restored?.opencodeSessionIds.length) return restored;
-        const runtime = options.runtimeFor ? await options.runtimeFor(binding) : options.runtime;
-        const sessionId = await createRuntimeSession(runtime, binding, log);
-        return options.runtimeSessions.updateSessionIds(binding.id, (ids) =>
-          ids.includes(sessionId) ? ids : [...ids, sessionId],
-        );
-      })().finally(() => starting.delete(binding.id));
-      starting.set(binding.id, pending);
-    }
+  ): Promise<SessionLaunchResult> {
+    const inFlight = restoring.get(binding.id);
+    if (inFlight) return inFlight;
+    const pending = importOnce().finally(() => restoring.delete(binding.id));
+    restoring.set(binding.id, pending);
     return pending;
+
+    async function importOnce(): Promise<SessionLaunchResult> {
+    const runtime = options.runtimeFor ? await options.runtimeFor(binding) : options.runtime;
+    if (!(await importOpenCodeSession(runtime, binding, transcript.sessionId, transcript.messages, log))) {
+      throw new SessionImportFailed(transcript.sessionId, transcript.messages.length);
+    }
+    const session = await options.runtimeSessions.updateSessionIds(binding.id, (ids) =>
+      ids.includes(transcript.sessionId) ? ids : [transcript.sessionId, ...ids],
+    );
+    // Recorded here so the launcher's own note, which would claim the weaker
+    // "rebuilt" bridge, is not written over this one.
+    restoreNotes.set(productSessionId, {
+      opencodeSessionId: transcript.sessionId,
+      runtimeStatus: "restored",
+      contextBridged: true,
+      restoreNotes: ["transcript_restored"],
+      recordedAt: Date.now(),
+    });
+    return { session, createdNew: true, contextBridged: true };
+    }
+  }
+  function restoreFieldsFor(productSessionId: string, session: RuntimeSession | null) {
+    const opencodeId = session?.opencodeSessionIds[0];
+    if (!opencodeId) return {};
+    const note = restoreNotes.get(productSessionId, opencodeId);
+    if (!note) return {};
+    return {
+      runtimeStatus: note.runtimeStatus,
+      ...(note.contextBridged ? { contextBridged: true } : {}),
+      ...(note.restoreNotes.length > 0 ? { restoreNotes: note.restoreNotes } : {}),
+    };
+  }
+
+  async function start(binding: RuntimeSession, log: FastifyRequest["log"]) {
+    return launcher.ensureOpenCodeSession(binding, log);
   }
 
   /** The binding when it is the caller's and belongs to this workspace, else null. */
@@ -365,6 +406,17 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
     }
   }
 
+  /** Host state for the answer. A failed lookup never fails the answer. */
+  async function hostOf(productSessionId: string): Promise<RuntimeHostView | undefined> {
+    if (!options.describeHost) return undefined;
+    try {
+      const host = await options.describeHost(productSessionId);
+      return host ?? { state: "none", lastActiveAt: null };
+    } catch {
+      return undefined;
+    }
+  }
+
   async function look(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -381,10 +433,16 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
           verifyAlive,
         });
         if (!usable) {
-          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin });
+          return presentRuntimeInfo(null, { ...input, runtimePin: options.runtime.pin, host: await hostOf(input.productSessionId), restoreNotice: null });
         }
       }
-      return presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin }, await restoreNoticeOf(request, session));
+      return presentRuntimeInfo(session, {
+        ...input,
+        runtimePin: options.runtime.pin,
+        restoreNotice: await restoreNoticeOf(request, session),
+        host: await hostOf(input.productSessionId),
+        ...restoreFieldsFor(input.productSessionId, session),
+      });
     }
 
     // The frontend polls GET every few seconds (DB state check), while open
@@ -452,25 +510,28 @@ export const runtimeRoutesPlugin: FastifyPluginAsync<RuntimeRoutesOptions> = asy
         : null;
 
     try {
-      // The import shares the one-at-a-time guard of the first runtime session,
-      // so two `continue` requests in flight import once.
-      const session = await start(
-        bindingSession,
-        request.log,
+      const { session, createdNew, contextBridged } =
         transcript && transcript.messages.length > 0
-          ? async () => {
-              const runtime = options.runtimeFor ? await options.runtimeFor(bindingSession) : options.runtime;
-              if (!(await importOpenCodeSession(runtime, bindingSession, transcript.sessionId, transcript.messages, request.log))) {
-                throw new SessionImportFailed(transcript.sessionId, transcript.messages.length);
-              }
-              return options.runtimeSessions.updateSessionIds(bindingSession.id, (ids) =>
-                ids.includes(transcript.sessionId) ? ids : [transcript.sessionId, ...ids],
-              );
-            }
-          : undefined,
-      );
+          ? await restoreFromTranscript(bindingSession, transcript, productSessionId, request.log)
+          : await start(bindingSession, request.log);
+      const opencodeId = session.opencodeSessionIds[0];
+      if (createdNew && contextBridged && opencodeId && !restoreNotes.get(productSessionId, opencodeId)) {
+        restoreNotes.set(productSessionId, {
+          opencodeSessionId: opencodeId,
+          runtimeStatus: "rebuilt",
+          contextBridged: true,
+          restoreNotes: ["l1_history_bridged"],
+          recordedAt: Date.now(),
+        });
+      }
       return reply.code(200).send(
-        presentRuntimeInfo(session, { ...input, runtimePin: options.runtime.pin }, await restoreNoticeOf(request, session)),
+        presentRuntimeInfo(session, {
+          ...input,
+          runtimePin: options.runtime.pin,
+          restoreNotice: await restoreNoticeOf(request, session),
+          host: await hostOf(productSessionId),
+          ...restoreFieldsFor(productSessionId, session),
+        }),
       );
     } catch (error) {
       if (error instanceof SessionImportFailed) {
