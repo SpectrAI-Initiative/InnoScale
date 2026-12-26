@@ -171,6 +171,30 @@ describe("SandboxQueueDispatcher", () => {
     expect.soft(cancellation).toMatchObject({ id: record.id, status: "cancelled", prompt: "只回复 C26" });
     expect.soft(busy).not.toHaveBeenCalledWith("a3");
     expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("paused");
+  });
+
+  it.each(["idle", "busy", "requeued"])("handles a cancel at the gateway submission boundary (%s)", async (state) => {
+    const h = setupHarness();
+    const input = { userId: "alice", ownerUserId: "alice", workspaceId: "ws-a", sessionId: "a3",
+      directory: "/w/a", prompt: "C26", reason: "user_quota" as const };
+    const { record } = await h.queueStore.enqueue(input);
+    const submit = h.queueStore.beginSubmission.bind(h.queueStore);
+    vi.spyOn(h.queueStore, "beginSubmission").mockImplementationOnce(async (...args) => {
+      await h.queueStore.cancel("alice", "a3", undefined, record.id);
+      if (state === "busy") await h.broker.markBusy("a3");
+      if (state === "requeued") await h.queueStore.enqueue({ ...input, prompt: "replacement" });
+      return submit(...args);
+    });
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(h.queueStore.rows.get(record.id)?.status).toBe("cancelled");
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
+    const expected = state === "busy" ? "busy" : state === "idle" ? "paused" : "bound";
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe(expected);
+    if (state === "requeued") {
+      expect(await h.queueStore.findActiveBySession("a3")).toMatchObject({ prompt: "replacement" });
+    }
   });
 
   it("leaves a queued job waiting when another environment holds the last slot", async () => {

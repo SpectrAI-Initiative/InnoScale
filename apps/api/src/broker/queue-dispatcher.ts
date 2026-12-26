@@ -382,7 +382,7 @@ export class SandboxQueueDispatcher {
 
       // 3. Acquire or resume sandbox (fromQueue bypasses anti-line-jumping check).
       if (!await stillClaimed()) return;
-      let ensured;
+      let ensured: Awaited<ReturnType<SandboxBroker["ensure"]>>;
       try {
         ensured = await this.deps.broker.ensure({
           userId: item.userId,
@@ -413,7 +413,24 @@ export class SandboxQueueDispatcher {
         throw error;
       }
 
-      if (!await stillClaimed()) return;
+      // A cancellation can land while the provider is provisioning or the
+      // gateway is waiting for readiness. Return only this new, idle lease.
+      // Never force a shutdown, touch a reused host or evict a newer request.
+      const pauseCancelledHost = async () => {
+        if (ensured.reused || ensured.runtimeStatus !== "fresh") return;
+        const row = await this.deps.queueStore.getById(item.id);
+        if (row?.status !== "cancelled" || row.attempts !== item.attempts) return;
+        if (await this.deps.queueStore.findActiveBySession(item.sessionId)) return;
+        try {
+          await this.deps.broker.pause({
+            sandboxId: ensured.sandboxId, userId: item.userId, reason: "quota_yield",
+          });
+        } catch (error) {
+          // A concurrent start wins the broker's bound -> pausing check.
+          this.log.warn({ err: error, queueId: item.id }, "cancelled queue host could not be paused");
+        }
+      };
+      if (!await stillClaimed()) return await pauseCancelledHost();
       const placement: SandboxPlacement = {
         sandboxId: ensured.sandboxId,
         runtimePin: ensured.runtimePin ?? this.deps.runtimePin,
@@ -466,7 +483,7 @@ export class SandboxQueueDispatcher {
           userId: item.userId,
           log: this.log,
         });
-        if (!submitted) return;
+        if (!submitted) return await pauseCancelledHost();
         await this.autoTitleBestEffort(item, promptText);
       }
 

@@ -105,7 +105,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
   const zh = locale === "zh";
   const cancelWait = () => {
     void runtime.cancelWaitForSlot().then((confirmed) => {
-      if (confirmed) toast.success(zh ? "已取消排队，消息未发送。已启动的主机可在主机管理中释放。" : "Queue cancelled. No message sent. Release any idle host in Hosts.");
+      if (confirmed) toast.success(zh ? "已取消排队，消息未发送。" : "Queue cancelled. No message sent.");
     }, (error: { status?: number }) => {
       toast.error(error?.status === 409
         ? (zh ? "消息已开始提交，无法取消排队。运行中可点击终止。" : "Submission started. Use Stop once running.")

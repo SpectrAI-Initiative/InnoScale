@@ -66,6 +66,7 @@ export function mergeQueuedPrompt(existing: string | null | undefined, incoming:
  */
 export interface SandboxQueueStore {
   readonly controlPlane: string;
+  getById(id: string): Promise<SandboxQueueRecord | null>;
   findActiveBySession(sessionId: string): Promise<SandboxQueueRecord | null>;
   listActiveForUser(userId: string): Promise<SandboxQueueRecord[]>;
   listActiveAll(): Promise<SandboxQueueRecord[]>;
@@ -101,6 +102,11 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
 
   private sortActive(items: SandboxQueueRecord[]): SandboxQueueRecord[] {
     return items.sort((a, b) => a.seq - b.seq).map((item) => ({ ...item }));
+  }
+
+  async getById(id: string): Promise<SandboxQueueRecord | null> {
+    const row = this.rows.get(id);
+    return row?.controlPlane === this.controlPlane ? { ...row } : null;
   }
 
   async findActiveBySession(sessionId: string): Promise<SandboxQueueRecord | null> {

@@ -190,7 +190,7 @@ export class MysqlSandboxQueueStore implements SandboxQueueStore {
     return Number(rows[0]?.n ?? 0);
   }
 
-  private async getById(id: string): Promise<SandboxQueueRecord | null> {
+  async getById(id: string): Promise<SandboxQueueRecord | null> {
     const rows = await this.db
       .select()
       .from(sandboxQueue)
