@@ -118,7 +118,10 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
   const coldHost = hosts.hostOf(sessionId)?.state ??
     (hosts.overview && (answeredHost === "releasing" || answeredHost === "pausing") ? "none" : answeredHost ?? "none");
   const serverQueued = runtime.serverQueueItem;
-  const activeQueuedPrompt = serverQueued?.prompt ?? runtime.pendingPrompt;
+  const attachingPrompt = useNativeChat && !runtime.mounted &&
+    (runtime.status === "cold" || runtime.status === "resolving" || runtime.status === "quota_exceeded")
+    ? runtime.attachingPrompt : null;
+  const activeQueuedPrompt = serverQueued?.prompt ?? attachingPrompt ?? runtime.pendingPrompt;
   const pendingNote = activeQueuedPrompt
     ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
     : undefined;
@@ -155,6 +158,23 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         title={t("pinMismatchTitle")}
         body={t("pinMismatchBody", { runtimePin: runtimePin ?? "—", appPin: appPin ?? "—" })}
         action={retryAction()}
+      />
+    );
+  } else if (attachingPrompt) {
+    content = (
+      <ColdHistoryView
+        key={`${workspaceId}:${sessionId}`}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        sessionName={sessionName}
+        storageScope={storageScope}
+        locale={locale}
+        hostState="starting"
+        queuedPrompt={attachingPrompt}
+        attaching
+        onSend={runtime.sendFromCold}
+        onWake={runtime.continueSession}
+        onOpenPreview={onOpenPreview}
       />
     );
   } else if (
@@ -292,6 +312,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}
             onBindStop={onBindStop}
+            historyPreview={runtime.attachingPrompt}
             initialPrompt={runtime.pendingPrompt}
             onInitialPromptConsumed={runtime.consumePendingPrompt}
             restoredDraft={runtime.restoredDraft}

@@ -581,6 +581,16 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     }
   }, [sessionId, mounted, hosts.supported, hosts.overview, hostStateNow, check]);
 
+  // Keep a display-only copy across the gap between queue removal and
+  // transcript attachment. Never put it in pendingPrompt (which sends a POST).
+  const [lastQueueItem, setLastQueueItem] = useState(queuedItem);
+  const attaching = hostStateNow === "running" || hostStateNow === "starting";
+  useEffect(() => {
+    if (queuedItem || !attaching) setLastQueueItem(queuedItem);
+  }, [queuedItem, attaching]);
+  const attachingPrompt = !queuedItem && attaching && lastQueueItem?.productSessionId === sessionId
+    && lastQueueItem.workspaceId === workspaceId ? lastQueueItem.prompt : null;
+
   const prevQueueRef = useRef<{ key: string; hadItem: boolean }>({ key: `${workspaceId}:${sessionId}`, hadItem: Boolean(queuedItem) });
   useEffect(() => {
     const key = `${workspaceId}:${sessionId}`;
@@ -721,6 +731,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     elapsedMs,
     pinMismatch: isOpenCodePinMismatch(state),
     serverQueueItem: queuedItem,
+    attachingPrompt,
     serverQuota,
     continueSession,
     sendFromCold,

@@ -48,6 +48,28 @@ describe("OpencodeChat COS history preservation", () => {
     );
   }
 
+  it("shows a promoted prompt until history loads without posting it again", async () => {
+    const loaded = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("/message?") ? loaded.promise : jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <LocaleProvider>
+        <OpencodeChat serverUrl="/api/opencode" sessionId="oc_queue" productSessionId="prod-queue"
+          workspaceId="ws-1" locale="zh" onGatewaySignal={vi.fn()} historyPreview="queue-marker" />
+      </LocaleProvider>,
+    );
+    expect(screen.getByTestId("attaching-prompt")).toHaveTextContent("queue-marker");
+    await act(async () => {
+      loaded.resolve(jsonResponse({ data: [
+        { id: "msg_c", type: "user", text: "queue-marker", time: { created: Date.now() } },
+      ] }));
+    });
+    await waitFor(() => expect(screen.queryByTestId("attaching-prompt")).toBeNull());
+    expect(screen.getAllByText("queue-marker")).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/prompt"))).toBe(false);
+  });
+
   it("renders v2 text fragments before polling, ignores another session and reconciles the full text", async () => {
     let feed!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({ start(controller) { feed = controller; } });

@@ -163,6 +163,8 @@ interface OpencodeChatProps {
   onBindStop?: (stop: (() => Promise<void>) | null) => void;
   /** A message typed in the cold view; sent once as soon as the chat is ready. */
   initialPrompt?: string | null;
+  /** Already sent by the queue. Only shown while the first transcript is loading. */
+  historyPreview?: string | null;
   /** Called when `initialPrompt` has been handed to the runtime. */
   onInitialPromptConsumed?: () => void;
   /** Unsent prompt restored back into the composer when cold-boot dispatch fails. */
@@ -1521,7 +1523,7 @@ function bootedSeedFor(ocSessionId: string): ChatMessage[] {
   }];
 }
 
-export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onHistoryFallback, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
+export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspaceId, locale, onGatewaySignal, onHistoryFallback, onOpenPreview, onFirstPrompt, onExecutingChange, onBindStop, initialPrompt, historyPreview, onInitialPromptConsumed, restoredDraft, contextBridged, sessionName, storageScope }: OpencodeChatProps) {
   const hosts = useHostOverview();
   const refreshHosts = hosts.refresh;
   const scope = storageScope ?? "anonymous";
@@ -2458,6 +2460,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
       <div className="oc-chat-scroll" ref={scrollRef}>
         <div className="oc-chat-inner">
+          {awaitingHistory && historyPreview && (
+            <div className="oc-chat-row oc-chat-row-user" data-testid="attaching-prompt">
+              <div className="oc-chat-ask"><span>{historyPreview}</span></div>
+            </div>
+          )}
           {awaitingHistory ? (
             <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
               <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
@@ -2865,6 +2872,7 @@ interface ColdHistoryViewProps {
   queuedPrompt?: string | null;
   /** Whether this queued conversation is actively waiting for the next free host. */
   queuedWaiting?: boolean;
+  attaching?: boolean;
   /** A message the user typed and that is waiting for the host (restored into the box). */
   draft?: string | null;
   /** Start or wake the host and send `text` once it is ready. */
@@ -2893,6 +2901,7 @@ export function ColdHistoryView({
   hostState,
   queuedPrompt,
   queuedWaiting = true,
+  attaching = false,
   draft,
   onSend,
   onWake,
@@ -3010,7 +3019,7 @@ export function ColdHistoryView({
   const waitingInitialLoad = !resolved && !queuedPrompt;
   const isTitledEmpty = Boolean(sessionName && !isDefaultSessionName(sessionName));
   const showEmptyHero = !waitingInitialLoad && !hasVisibleThread && !historyError && !isTitledEmpty;
-  const hideComposer = waitingInitialLoad && !footer;
+  const hideComposer = attaching || (waitingInitialLoad && !footer);
   const submit = () => {
     const value = text.trim();
     if (!value) return;

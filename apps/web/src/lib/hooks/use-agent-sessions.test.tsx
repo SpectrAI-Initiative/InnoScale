@@ -50,6 +50,41 @@ describe("useAgentSessions", () => {
     expect(result.current.activeSessionId).toBe("ses-b");
   });
 
+  it("refreshes a promoted queue entry without following another tab's selection", async () => {
+    const list = vi.spyOn(history, "fetchAgentSessionList").mockResolvedValue(serverList());
+    vi.spyOn(history, "setActiveAgentSession").mockResolvedValue(undefined);
+    const a = renderHook(() => useAgentSessions("ws-1"));
+    const b = renderHook(() => useAgentSessions("ws-1"));
+    await waitFor(() => expect(a.result.current.hydrated && b.result.current.hydrated).toBe(true));
+    act(() => b.result.current.setActiveSessionId("ses-b"));
+    list.mockResolvedValue({ ...serverList("ses-b"), sessions: [sessionA, { ...sessionB, name: "Running" }] });
+    await act(async () => { await Promise.all([a.result.current.refresh(), b.result.current.refresh()]); });
+    expect(a.result.current.sessions[1].name).toBe("Running");
+    expect(a.result.current.activeSessionId).toBe("ses-a");
+    expect(b.result.current.activeSessionId).toBe("ses-b");
+    expect(localStorage.getItem("ib:u:user-1:agent-active-session:ws-1")).toBe("ses-b");
+    list.mockResolvedValue({ ...serverList("ses-b"), sessions: [sessionB] });
+    await act(async () => { await a.result.current.refresh(); });
+    expect(a.result.current.activeSessionId).toBe("ses-b");
+  });
+
+  it("does not undo creation when an earlier queue refresh arrives late", async () => {
+    const list = vi.spyOn(history, "fetchAgentSessionList").mockResolvedValue(serverList());
+    const { result } = renderHook(() => useAgentSessions("ws-1"));
+    await waitFor(() => expect(result.current.hydrated).toBe(true));
+    const delayed = Promise.withResolvers<ReturnType<typeof serverList>>();
+    list.mockReturnValueOnce(delayed.promise);
+    const refresh = result.current.refresh();
+    const c = { ...sessionA, id: "ses-c", name: "New" };
+    vi.spyOn(history, "createAgentSession").mockResolvedValue({
+      session: c, sessions: [sessionA, sessionB, c], activeSessionId: c.id,
+    });
+    await act(async () => { await result.current.createSession(); });
+    await act(async () => { delayed.resolve(serverList()); await refresh; });
+    expect(result.current.activeSessionId).toBe(c.id);
+    expect(result.current.sessions.map(s => s.id)).toContain(c.id);
+  });
+
   it("uploads pre-COS local sessions once when the server index is still empty", async () => {
     localStorage.setItem(
       "ib:u:user-1:agent-sessions:ws-1",
