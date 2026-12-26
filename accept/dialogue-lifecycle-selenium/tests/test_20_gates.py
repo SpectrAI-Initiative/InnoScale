@@ -584,7 +584,11 @@ def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, wor
         })
         return started["Instance"]["InstanceId"]
 
-    orphan = start([{"Name": "innoscale-sandbox-id", "Value": f"sbx_accept_orphan_{stamp}"}])
+    orphan = start([
+        {"Name": "innoscale-sandbox-v2", "Value": f"sbx_accept_orphan_{stamp}"},
+        {"Name": "innoscale-control-plane", "Value": stack_env().get("CONTROL_PLANE_ENV") or "prod"},
+        {"Name": "innoscale-created-ms", "Value": str(int(time.time() * 1000))},
+    ])
     foreign = start([{"Name": "accept-owner", "Value": f"not-innoscale-{stamp}"}])
     # The DB side: a live sandbox whose instance disappears behind the broker's back.
     sid = new_session(api, workspace_id, "L7")

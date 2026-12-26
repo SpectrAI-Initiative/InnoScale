@@ -115,6 +115,24 @@ if ! ip -4 addr | grep -q "inet ${PRE_RELAY_BIND}/"; then
   exit 1
 fi
 
+# Sandbox egress. A sandbox has no route to the internet, so it leaves through
+# the squid proxy on this VM. The security-group rules, the AGS tool's proxy
+# variables and the proxy's own client list all follow from this environment's
+# tool and the address above, so they are ensured here rather than set by hand
+# on every new pre VM. Already-correct stacks print four "ok" lines and change
+# nothing. Rules are only ever added, never removed.
+echo "==> sandbox egress (security groups + AGS tool proxy env)"
+python3 "$root/scripts/ensure-sandbox-egress.py" \
+  --env-file "$env_file" --relay-bind "$PRE_RELAY_BIND" \
+  --render-dir "$root/.runtime/squid" --apply
+
+# Its own compose project: in the `innoscale` project a later `up
+# --remove-orphans` would tear the proxy down and every sandbox would silently
+# lose the network.
+echo "==> egress proxy on ${PRE_RELAY_BIND}:3128"
+COMPOSE_PROJECT_NAME=innoscale-proxy docker compose --env-file "$env_file" \
+  -f "$root/docker-compose.proxy.pre.yml" up -d
+
 # The OpenCode App the workspace page mounts. The official build is delivered as
 # dist-app/<pin>/; until it is, PRE_ALLOW_PROBE_APP=true mounts the probe App.
 pin="$(read_env_value OPENCODE_RUNTIME_PIN)"; pin="${pin:-2.4.3}"

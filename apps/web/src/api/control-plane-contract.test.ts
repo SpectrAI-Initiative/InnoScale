@@ -69,6 +69,21 @@ describe("the control plane's answers, from the file both sides share", () => {
     expect(absoluteServerUrl(info.gatewayBaseUrl)).toBe(new URL("/api/opencode", document.baseURI).href);
   });
 
+  it("parses optional L1 context-bridging fields without changing fixture defaults", () => {
+    const info = parseAgentRuntimeInfo(
+      {
+        ...fixture.ready,
+        runtimeStatus: "rebuilt",
+        contextBridged: true,
+        restoreNotes: ["l1_history_bridged"],
+      },
+      PATH,
+    );
+    expect(info.runtimeStatus).toBe("rebuilt");
+    expect(info.contextBridged).toBe(true);
+    expect(info.restoreNotes).toEqual(["l1_history_bridged"]);
+  });
+
   describe("a refusal, read through the real client on `continue`", () => {
     // [answer in the fixture, code the UI gets, whether it is a decision about the session]
     const cases: Array<[keyof typeof refusals, AgentRuntimeErrorCode, boolean]> = [

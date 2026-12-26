@@ -1,5 +1,6 @@
 import { resolveSafeRedirectPath } from "@/lib/auth/redirect-policy";
 import { ApiError, apiRequest } from "./http";
+import { parseHostState, type HostState } from "./sandbox-hosts";
 
 /**
  * contract(xinping-liu): control-plane endpoints for the per-session runtime,
@@ -48,9 +49,29 @@ export interface AgentBillingInfo {
 }
 
 /** contract(xinping-liu): who holds the sandboxes when the quota is hit. Rides on a 429 refusal. */
+export interface AgentQuotaHolder {
+  productSessionId: string;
+  name: string;
+  /** Present when the control plane says what the holder is doing. */
+  workspaceId?: string;
+  state?: HostState;
+  lastActiveAt?: string | null;
+  readyAt?: string | null;
+}
+
 export interface AgentQuotaInfo {
+  /** "user" (per-account cap, default) or "platform" (cluster-wide cap). */
+  scope?: "user" | "platform";
   limit: number;
-  active: Array<{ productSessionId: string; name: string }>;
+  /** Total active sandboxes counted against `limit`, when reported. */
+  activeCount?: number;
+  active: AgentQuotaHolder[];
+}
+
+/** The session's host as the user sees it (启动中 / 运行中 / 待命中 / 已休眠 / none). */
+export interface AgentRuntimeHost {
+  state: HostState;
+  lastActiveAt: string | null;
 }
 
 export interface AgentRuntimeInfo {
@@ -74,6 +95,14 @@ export interface AgentRuntimeInfo {
   restoreNotice: string | null;
   /** Billing state of the account, when the control plane reports it. */
   billing: AgentBillingInfo | null;
+  /** Host state, when the control plane has a broker. A cold answer with `sleeping` means "send to wake". */
+  host?: AgentRuntimeHost;
+  /** How this runtime was started when rebuilt/restored with L1 context bridging. */
+  runtimeStatus?: "restored" | "rebuilt";
+  /** True when L1 COS history was injected into the rebuilt OpenCode session. */
+  contextBridged?: boolean;
+  /** Machine-readable notes attached when restoring or rebuilding context. */
+  restoreNotes?: string[];
 }
 
 export type AgentRuntimeIntent = "open" | "continue";
@@ -172,15 +201,34 @@ export function parseAgentBillingInfo(value: unknown): AgentBillingInfo | null {
 /** Accepts a well-formed `quota` block; anything else is null. */
 export function parseAgentQuotaInfo(value: unknown): AgentQuotaInfo | null {
   const quota = record(value);
-  if (!Array.isArray(quota.active)) return null;
+  const scope = quota.scope === "platform" ? "platform" : quota.scope === "user" ? "user" : undefined;
+  if (scope !== "platform" && !Array.isArray(quota.active)) return null;
+  if (scope === "platform" && typeof quota.limit !== "number") return null;
+  const activeCount = typeof quota.activeCount === "number" ? quota.activeCount : undefined;
+  const rawActive = Array.isArray(quota.active) ? quota.active : [];
   return {
+    ...(scope ? { scope } : {}),
     limit: typeof quota.limit === "number" ? quota.limit : 2,
-    active: quota.active.flatMap((item) => {
+    ...(activeCount !== undefined ? { activeCount } : {}),
+    active: rawActive.flatMap((item) => {
       const entry = record(item);
       const productSessionId = text(entry.productSessionId);
-      return productSessionId ? [{ productSessionId, name: text(entry.name) ?? productSessionId }] : [];
+      if (!productSessionId) return [];
+      const state = parseHostState(entry.state);
+      const holder: AgentQuotaHolder = { productSessionId, name: text(entry.name) ?? productSessionId };
+      if (text(entry.workspaceId)) holder.workspaceId = text(entry.workspaceId)!;
+      if (state) holder.state = state;
+      if ("lastActiveAt" in entry) holder.lastActiveAt = timestamp(entry.lastActiveAt);
+      if ("readyAt" in entry) holder.readyAt = timestamp(entry.readyAt);
+      return [holder];
     }),
   };
+}
+
+function parseRuntimeHost(value: unknown): AgentRuntimeHost | null {
+  const host = record(value);
+  const state = parseHostState(host.state);
+  return state ? { state, lastActiveAt: timestamp(host.lastActiveAt) } : null;
 }
 
 /** Accepts only a well-formed AgentRuntimeInfo; anything else is a contract break, not a state. */
@@ -194,6 +242,13 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
   if (!gatewayBaseUrl.startsWith("/") || gatewayBaseUrl.startsWith("//") || gatewayBaseUrl.includes("\\")) {
     throw new AgentRuntimeError("failed", `Runtime response has a non-same-origin gateway URL (${path})`, 200, path);
   }
+  const host = parseRuntimeHost(entry.host);
+  const runtimeStatus =
+    entry.runtimeStatus === "restored" || entry.runtimeStatus === "rebuilt" ? entry.runtimeStatus : undefined;
+  const contextBridged = entry.contextBridged === true ? true : undefined;
+  const restoreNotes = Array.isArray(entry.restoreNotes)
+    ? entry.restoreNotes.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : undefined;
   return {
     productSessionId: text(entry.productSessionId) ?? "",
     opencodeSessionId: text(entry.opencodeSessionId),
@@ -204,6 +259,10 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     error: text(entry.error),
     restoreNotice: text(entry.restoreNotice),
     billing: parseAgentBillingInfo(entry.billing),
+    ...(host ? { host } : {}),
+    ...(runtimeStatus ? { runtimeStatus } : {}),
+    ...(contextBridged ? { contextBridged } : {}),
+    ...(restoreNotes && restoreNotes.length > 0 ? { restoreNotes } : {}),
   };
 }
 
@@ -211,6 +270,9 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
 export function classifyRuntimeError(error: unknown): AgentRuntimeErrorCode {
   if (error instanceof AgentRuntimeError) return error.code;
   if (error instanceof ApiError) {
+    if (error.code === "sandbox_capacity" || error.code === "sandbox_quota_exceeded" || error.code === "sandbox_queue_ahead") {
+      return "quota_exceeded";
+    }
     const code = KNOWN_CODES.find((candidate) => candidate === error.code);
     if (code) return code;
     switch (error.status) {
@@ -247,9 +309,13 @@ export function toRuntimeError(error: unknown, path: string): AgentRuntimeError 
   const serverCode = error instanceof ApiError && error.code && error.code !== classified ? error.code : "";
   const message = describeRuntimeError(error);
   const detail = serverCode && !message.includes(serverCode) ? `${serverCode}: ${message}` : message;
+  let quota = parseAgentQuotaInfo(body.quota);
+  if (!quota && error instanceof ApiError && (error.code === "sandbox_capacity" || error.code === "sandbox_queue_ahead")) {
+    quota = { scope: "platform", limit: 0, active: [] };
+  }
   return new AgentRuntimeError(classified, detail, status, path, {
     billing: parseAgentBillingInfo(body.billing),
-    quota: parseAgentQuotaInfo(body.quota),
+    quota,
   });
 }
 

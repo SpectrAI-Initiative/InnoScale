@@ -7,10 +7,15 @@ import {
   ownedWorkspaceFilter,
 } from "@/lib/auth/workspace-access";
 import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
-import { db } from "@/lib/db";
+import { db, getPool } from "@/lib/db";
 import { isUniqueConstraintError } from "@/lib/db/errors";
 import { notes, sources, workspaces } from "@/lib/db/schema";
 import { isDirectory, pathExists } from "@/lib/files/filesystem";
+import { historyOwnerId } from "@/lib/storage/agent-history-types";
+import {
+  getMysqlAgentSessionDirectory,
+  seedWorkspaceDefaultSession,
+} from "@/lib/storage/mysql-agent-sessions";
 import {
   exceptionStatus,
   objectBody,
@@ -120,6 +125,17 @@ export const workspacesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
         .from(workspaces)
         .where(eq(workspaces.id, id))
         .limit(1);
+      if (process.env.AGENT_SESSIONS_MYSQL !== "0" && process.env.DATABASE_URL?.trim()) {
+        try {
+          await seedWorkspaceDefaultSession(
+            getMysqlAgentSessionDirectory(getPool()),
+            historyOwnerId({ ownerUserId }),
+            id,
+          );
+        } catch {
+          // Best effort: listSessions lazily creates the default session on demand.
+        }
+      }
       return reply.code(201).send(created[0]);
     } catch (error) {
       if (isUniqueConstraintError(error)) {
@@ -201,6 +217,13 @@ export const workspacesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (
       if (!workspace) return;
 
       await db.delete(workspaces).where(eq(workspaces.id, workspaceId));
+      if (process.env.AGENT_SESSIONS_MYSQL !== "0" && process.env.DATABASE_URL?.trim()) {
+        try {
+          await getMysqlAgentSessionDirectory(getPool()).deleteWorkspace(workspaceId);
+        } catch {
+          // Best effort cleanup of session directory rows.
+        }
+      }
       return reply.send({ success: true });
     } catch (error) {
       const failure = exceptionStatus(error, "Failed to delete workspace");

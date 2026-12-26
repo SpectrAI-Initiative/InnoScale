@@ -7,6 +7,8 @@ export const FREE_PERIOD_MAX_PER_USER = 2;
 
 export type SandboxMode = "off" | "remote";
 
+export type DockerSnapshotMode = "off" | "mock_ok" | "fail_auth" | "fail_quota";
+
 export interface DockerProviderConfig {
   /** Docker network the runtime containers join. */
   network: string;
@@ -23,6 +25,8 @@ export interface DockerProviderConfig {
    * (tests and laptops without root); sandboxes can still reach internal networks.
    */
   isolation: "required" | "off";
+  /** Local AGS snapshot simulation mode for fault-injection testing. */
+  snapshotMode?: DockerSnapshotMode;
 }
 
 export type AgsStorageConfig =
@@ -94,6 +98,7 @@ const envSchema = z.object({
   SANDBOX_BREAKER_MIN_SAMPLES: int(20, 1),
   SANDBOX_BREAKER_COOLDOWN_SEC: int(60, 1),
   SANDBOX_DOCKER_ALLOWED: bool,
+  SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER: bool,
   SANDBOX_DOCKER_NETWORK: z.string().trim().optional().default("innoscale-sandbox"),
   SANDBOX_DOCKER_ENDPOINT: z.enum(["network", "published"]).optional().default("network"),
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
@@ -101,6 +106,7 @@ const envSchema = z.object({
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
   /** Namespaces this control plane's sandboxes on a shared Tencent account. */
   CONTROL_PLANE_ENV: z.string().trim().optional().default("prod"),
+  SANDBOX_DOCKER_SNAPSHOT_MODE: z.enum(["off", "mock_ok", "fail_auth", "fail_quota"]).optional().default("off"),
   SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
   SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
   SANDBOX_AGS_DOMAIN: z.string().trim().optional(),
@@ -182,7 +188,11 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       'SANDBOX_MODE=local_exec is not supported; use SANDBOX_MODE=remote with SANDBOX_PROVIDER=docker for local work',
     );
   }
-  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER) {
+  const allowCustomPerUser =
+    e.SANDBOX_PROVIDER === "docker" &&
+    e.SANDBOX_DOCKER_ALLOWED &&
+    e.SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER;
+  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER && !allowCustomPerUser) {
     throw new SandboxConfigError(
       `SANDBOX_MAX_PER_USER cannot exceed ${FREE_PERIOD_MAX_PER_USER} during the free period`,
     );
@@ -243,6 +253,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
       enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
       isolation: e.SANDBOX_DOCKER_ISOLATION,
+      snapshotMode: e.SANDBOX_DOCKER_SNAPSHOT_MODE,
     },
     ags: {
       region: e.SANDBOX_AGS_REGION,

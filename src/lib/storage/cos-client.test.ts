@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CosHttpError, getObjectBytes, putObjectBytes } from "./cos-client";
+import { CosHttpError, CosPreconditionError, getObject, getObjectBytes, putObject, putObjectBytes } from "./cos-client";
 
 const config = { secretId: "id", secretKey: "key", bucket: "b-123", region: "ap-shanghai", keyPrefix: "agent" };
 
@@ -67,5 +67,41 @@ describe("binary COS objects", () => {
   it("surfaces other HTTP errors", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("AccessDenied", { status: 403 })));
     await expect(getObjectBytes(config, "k")).rejects.toBeInstanceOf(CosHttpError);
+  });
+
+  it("retries once on transient network errors and 503 responses, without retrying 412 or 403", async () => {
+    const netGetMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200, headers: { etag: '"e1"' } }));
+    vi.stubGlobal("fetch", netGetMock);
+    await expect(getObject(config, "k-get")).resolves.toEqual({ body: '{"ok":true}', etag: '"e1"' });
+    expect(netGetMock).toHaveBeenCalledTimes(2);
+
+    const netPutMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { etag: '"e2"' } }));
+    vi.stubGlobal("fetch", netPutMock);
+    await expect(putObject(config, "k-put", '{"a":1}')).resolves.toBe('"e2"');
+    expect(netPutMock).toHaveBeenCalledTimes(2);
+
+    const retry503Mock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { etag: '"e3"' } }));
+    vi.stubGlobal("fetch", retry503Mock);
+    await expect(putObject(config, "k-503", '{"b":2}')).resolves.toBe('"e3"');
+    expect(retry503Mock).toHaveBeenCalledTimes(2);
+
+    const noRetry412Mock = vi.fn(async () => new Response("Precondition Failed", { status: 412 }));
+    vi.stubGlobal("fetch", noRetry412Mock);
+    await expect(putObject(config, "k-412", "{}", { ifNoneMatch: "*" })).rejects.toBeInstanceOf(CosPreconditionError);
+    expect(noRetry412Mock).toHaveBeenCalledTimes(1);
+
+    const noRetry403Mock = vi.fn(async () => new Response("Forbidden", { status: 403 }));
+    vi.stubGlobal("fetch", noRetry403Mock);
+    await expect(getObjectBytes(config, "k-403")).rejects.toBeInstanceOf(CosHttpError);
+    expect(noRetry403Mock).toHaveBeenCalledTimes(1);
   });
 });

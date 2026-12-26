@@ -29,12 +29,14 @@ export type SandboxStatus =
   | "creating"
   | "bound"
   | "busy"
+  | "pausing"
+  | "releasing"
   | "paused"
   | "terminated"
   | "failed";
 
 export const ACTIVE_STATUSES: readonly SandboxStatus[] = ["creating", "bound", "busy"];
-export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused"];
+export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused", "pausing", "releasing"];
 
 export type ReleaseReason =
   | "user"
@@ -141,6 +143,11 @@ export interface EnsureInput {
    * platform secrets are refused — see assertRuntimeEnvAllowed.
    */
   runtimeEnv?: Record<string, string>;
+  /**
+   * Set by SandboxQueueDispatcher when promoting a queued conversation so the
+   * anti-line-jumping guard allows this call to claim the slot.
+   */
+  fromQueue?: boolean;
 }
 
 export interface EnsureResult {
@@ -210,9 +217,13 @@ export interface ProviderInstance {
 }
 
 export interface LiveProviderInstance {
+  /** Explicit ownership, absent on legacy AGS instances and local providers. */
+  controlPlane?: string;
   providerRef: string;
   sandboxId: string | null;
   running: boolean;
+  /** Optional ISO creation timestamp used by reconcile to guard freshly spawning containers. */
+  createdAt?: string;
 }
 
 export interface SandboxProvider {
@@ -228,7 +239,7 @@ export interface SandboxProvider {
   pause?(providerRef: string): Promise<void>;
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
   /** Auth headers for the runtime endpoint (AGS tokens); absent means none needed. */
-  accessHeaders?(providerRef: string): Promise<Record<string, string>>;
+  accessHeaders?(providerRef: string, options?: { forceRefresh?: boolean }): Promise<Record<string, string>>;
   /**
    * Basic-auth password this instance was started with. The process password
    * can change later; the instance keeps the one it was given. Absent when

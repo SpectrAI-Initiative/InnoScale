@@ -77,7 +77,7 @@ RUN --mount=type=bind,source=bio16-overlay,target=/tmp/bio16-src \
     find /opt/innoscale/skills -type d -exec chmod 0755 {} +; \
     find /opt/innoscale/skills -type f -exec chmod 0644 {} +; \
     python3 /tmp/bio16-src/update_skills.py /opt/innoscale/skills; \
-    ! grep -rl "sk-a0033dde" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report
+    ! grep -rlE "sk-[0-9a-f]{8}" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report
 
 # Missing CLI runtimes & tools split across clean layers (< 150 MiB compressed each; NO docker)
 # CLI Layer 1: file + compression + C/C++ build toolchain (file, xz, make, gcc, g++)

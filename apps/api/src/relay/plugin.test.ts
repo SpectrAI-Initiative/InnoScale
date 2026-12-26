@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from "nod
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import Fastify from "fastify";
 import { issueRelayToken, verifyRelayToken } from "../broker/credentials";
-import { parseModelMap, relayPlugin } from "./plugin";
+import { parseModelMap, relayPlugin, searchCapabilities } from "./plugin";
 
 interface Captured {
   url?: string;
@@ -55,6 +55,19 @@ async function buildApp(verifyToken?: (token: string) => Promise<boolean>) {
 }
 
 describe("model relay", () => {
+  it("reports only the search capabilities offered on this turn", () => {
+    const tools = ["web_search", "webfetch", "private_tool"].map(name => ({
+      type: "function", function: { name, description: "private" },
+    }));
+    expect(searchCapabilities(tools)).toEqual({
+      webSearch: true, webFetch: true, builtinSearch: false, legacySearch: false,
+    });
+    expect(searchCapabilities([null, { function: { name: "deepseek_search" } }])).toEqual({
+      webSearch: false, webFetch: false, builtinSearch: false, legacySearch: true,
+    });
+    expect(searchCapabilities(undefined).webSearch).toBe(false);
+  });
+
   it("rejects a missing or wrong relay key without calling the provider", async () => {
     const app = await buildApp();
     captured.length = 0;
@@ -419,6 +432,42 @@ describe("relay first-byte timeout and retry", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(calls).toBe(1);
+    await app.close();
+  });
+
+  it("aborts a stalled SSE stream when no subsequent chunk arrives within streamIdleTimeoutMs", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+        // Never enqueue again and never close.
+      },
+    });
+    const fetchImpl = (async () =>
+      new Response(stalled, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      })) as unknown as typeof fetch;
+
+    const app = Fastify({ logger: false });
+    await app.register(relayPlugin, {
+      relayKey: "k",
+      upstreamBaseUrl: "http://unused/v1",
+      upstreamApiKey: "p",
+      streamIdleTimeoutMs: 50,
+      fetchImpl,
+    });
+
+    const started = Date.now();
+    const response = await app.inject({
+      method: "POST",
+      url: "/chat/completions",
+      headers: { authorization: "Bearer k", "content-type": "application/json" },
+      payload: JSON.stringify({ model: "m", stream: true, messages: [] }),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('"content":"hi"');
+    expect(Date.now() - started).toBeLessThan(1_000);
     await app.close();
   });
 });

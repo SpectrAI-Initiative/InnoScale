@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router";
 import { seedDeepResearch } from "@/lib/demo-seed";
 import { useStorageScope, scopeKey } from "@/lib/hooks/use-storage-scope";
@@ -11,6 +11,19 @@ import { Zap, FileText, Copy, Download, PanelRightClose, ArrowLeft, Maximize2, M
 import { CreateWorkspaceDialog } from "@/components/workspaces/create-workspace-dialog";
 import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AgentRuntimeView } from "@/features/agent-runtime/agent-runtime-view";
+import { HostOverviewProvider } from "@/features/agent-runtime/host-overview";
+import { useHostOverview } from "@/features/agent-runtime/host-overview-context";
+import { HostCapsule } from "@/features/agent-runtime/host-capsule";
+import {
+  clearBackgroundLaunch,
+  getBackgroundLaunchEpoch,
+  hasHandingOffBackgroundLaunch,
+  hasQueuedBackgroundLaunch,
+  hasStartingBackgroundLaunch,
+  subscribeBackgroundLaunches,
+} from "@/features/agent-runtime/background-launches";
+import { readSessionDraft } from "@/features/agent-runtime/session-drafts";
+import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
@@ -25,7 +38,6 @@ import {
 } from "@/lib/shell/surface";
 import type { Workspace } from "@/types";
 import { WorkspaceRail } from "./workspace-rail";
-import { readSandboxQuota, shouldConfirmSessionSwitch } from "./switch-session-guard";
 import { SidebarResizeHandle } from "./sidebar-resize-handle";
 import { useWorkspaceSidebarLayout } from "./use-workspace-sidebar-layout";
 import type { SettingsSection } from "./settings-nav";
@@ -50,10 +62,21 @@ function ViewFallback() {
   return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loading")}</div>;
 }
 
-export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenProps) {
+export function WorkspaceScreen(props: WorkspaceScreenProps) {
+  // One host overview for the whole workspace shell: rail dots, the host
+  // capsule, the conversation strip and the quota card all read it.
+  return (
+    <HostOverviewProvider>
+      <WorkspaceScreenInner {...props} />
+    </HostOverviewProvider>
+  );
+}
+
+function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProps) {
   const t = useTranslations("shell");
   const tHome = useTranslations("home");
   const router = useShellRouter();
+  const hosts = useHostOverview();
   const [searchParams] = useSearchParams();
   const surface = useMemo(() => parseShellSurface(searchParams), [searchParams]);
   const { workspaces, mutate: mutateWorkspaces } = useWorkspaces();
@@ -65,6 +88,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     createSession,
     closeSession,
     renameSession,
+    refresh: refreshSessions,
     hydrated,
     error: sessionsError,
     retry: retrySessions,
@@ -77,14 +101,6 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const [railReady, setRailReady] = useState(false);
   const [railResizing, setRailResizing] = useState(false);
   const confirm = useConfirmDialog();
-  const executingRef = useRef(false);
-  const stopTurnRef = useRef<(() => Promise<void>) | null>(null);
-  const onExecutingChange = useCallback((executing: boolean) => {
-    executingRef.current = executing;
-  }, []);
-  const onBindStop = useCallback((stop: (() => Promise<void>) | null) => {
-    stopTurnRef.current = stop;
-  }, []);
   const tCommon = useTranslations("common");
   const workspaceContainer = useRef<HTMLDivElement>(null);
   const {
@@ -129,6 +145,47 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     if (isAuthDisabled && scope) void seedDeepResearch(scope, workspace.id);
   }, [isAuthDisabled, scope, workspace.id]);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions[0];
+  const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.id, session.name])), [sessions]);
+  const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
+  const prevServerQueueIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const queue = hosts.overview?.queue;
+    if (!queue) {
+      prevServerQueueIdsRef.current = new Set();
+      return;
+    }
+    const currentIds = new Set(queue.map((item) => item.productSessionId));
+    let promoted = false;
+    for (const prevId of prevServerQueueIdsRef.current) {
+      if (!currentIds.has(prevId) && hosts.hostOf(prevId) !== null) {
+        promoted = true;
+        break;
+      }
+    }
+    prevServerQueueIdsRef.current = currentIds;
+    if (promoted) void refreshSessions();
+  }, [hosts.overview?.queue, hosts.version, hosts, refreshSessions]);
+
+  const railHostStateOf = useCallback(
+    (sessionId: string): DisplayHostState => {
+      const serverHost = hosts.hostOf(sessionId);
+      const serverState = serverHost?.state ?? "none";
+      if (serverState === "pausing" || serverState === "releasing") return serverState;
+      // Only the overview can grant a slot. During a yield the previous
+      // host may already be pausing before a replacement has been admitted.
+      const starting = launchEpoch >= 0 && hasStartingBackgroundLaunch(sessionId);
+      const handingOff = launchEpoch >= 0 && hasHandingOffBackgroundLaunch(sessionId);
+      if (serverHost?.holdsSlot) {
+        if (handingOff) return "running";
+        if (starting && serverState !== "running") return "starting";
+        return serverState;
+      }
+      if (hosts.queueOf?.(sessionId) || starting || handingOff ||
+          (launchEpoch >= 0 && hasQueuedBackgroundLaunch(sessionId))) return "queued";
+      return serverState;
+    },
+    [hosts, launchEpoch],
+  );
 
   // The chat remounts on session / runtime changes; its `onFirstPrompt` callback
   // must read the freshest session list, not the render snapshot it captured.
@@ -139,15 +196,44 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
   const autoRenamedRef = useRef<Set<string>>(new Set());
 
   const go = (next: ShellSurface) => router.replace(buildWorkspaceHref(workspace.id, next));
+  const [creatingSession, setCreatingSession] = useState(false);
+  const creatingSessionRef = useRef(false);
+  const manualEmptySessionsRef = useRef<Set<string>>(new Set());
   const newSession = async () => {
-    let createdId: string;
+    if (!hydrated || creatingSessionRef.current) return;
+    // Prevent spamming empty default-named sessions when the user already
+    // created an unused blank conversation and clicks "+" repeatedly.
+    const currentActive = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
+    if (
+      currentActive
+      && manualEmptySessionsRef.current.has(currentActive.id)
+      && isDefaultSessionName(currentActive.name)
+      && !hosts.hostOf(currentActive.id)
+      && !hosts.queueOf?.(currentActive.id)
+      && !hasStartingBackgroundLaunch(currentActive.id)
+      && !hasQueuedBackgroundLaunch(currentActive.id)
+      && !readSessionDraft(scope, workspace.id, currentActive.id).trim()
+    ) {
+      go({ ...surface, view: "agent", previewPath: null });
+      toast.info("当前已是空白新对话，可直接提问");
+      window.setTimeout(() => {
+        const box = document.querySelector<HTMLTextAreaElement>("[data-testid='cold-composer-input'], .oc-chat-form textarea");
+        box?.focus();
+      }, 0);
+      return;
+    }
+    creatingSessionRef.current = true;
+    setCreatingSession(true);
     try {
-      createdId = (await createSession()).id;
+      const created = await createSession();
+      if (created?.id) manualEmptySessionsRef.current.add(created.id);
     } catch {
       toast.error(t("sessionCreateFailed"));
       return;
+    } finally {
+      creatingSessionRef.current = false;
+      setCreatingSession(false);
     }
-    setActiveSessionId(createdId);
     go({ ...surface, view: "agent", previewPath: null });
     toast.success(t("sessionCreated"));
   };
@@ -254,31 +340,24 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
     })();
   };
 
-  const selectAgentSession = async (sessionId: string) => {
-    const reasoning = executingRef.current;
-    const currentId = activeSession?.id;
-    if (reasoning && currentId && currentId !== sessionId) {
-      const quota = await readSandboxQuota();
-      const quotaFull = Boolean(quota && quota.used >= quota.limit);
-      if (shouldConfirmSessionSwitch(reasoning, quotaFull, currentId, sessionId) && quota) {
-        const name = activeSession?.name ?? "";
-        const ok = await confirm.ask({
-          title: t("switchRunningTitle"),
-          description: t("switchRunningBody", { name }),
-          details: [
-            t("switchRunningQuota", { used: quota.used, limit: quota.limit }),
-            t("switchRunningTask", { name }),
-          ],
-          confirmLabel: t("switchRunningConfirm"),
-          cancelLabel: tCommon("cancel"),
-        });
-        if (!ok) return;
-        try {
-          await stopTurnRef.current?.();
-        } catch {
-          /* The dialogue still changes; the turn already left the page. */
-        }
+  const openElsewhere = (targetWorkspaceId: string, targetSessionId?: string) => {
+    if (scope && targetSessionId) {
+      try {
+        localStorage.setItem(scopeKey(scope, `agent-active-session:${targetWorkspaceId}`), targetSessionId);
+      } catch {
+        // storage full or private mode
       }
+    }
+    router.push(`/workspace/${encodeURIComponent(targetWorkspaceId)}`);
+  };
+
+  const selectAgentSession = (sessionId: string) => {
+    if (!sessionsRef.current.some((session) => session.id === sessionId)) {
+      const host = hosts.hostOf(sessionId);
+      if (host?.workspaceId && host.workspaceId !== workspace.id) {
+        openElsewhere(host.workspaceId, sessionId);
+      }
+      return;
     }
     setActiveSessionId(sessionId);
     go({ ...surface, view: "agent", previewPath: null });
@@ -301,6 +380,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
         workspaces={workspaces}
         current={workspace}
         sessions={sessions}
+        sessionsHydrated={hydrated}
+        creatingSession={creatingSession}
+        hostStateOf={hosts.supported ? railHostStateOf : undefined}
         activeSessionId={activeSession?.id ?? ""}
         researchSessions={researchSessions}
         activeResearchId={surface.researchSessionId}
@@ -369,7 +451,7 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             }
           })();
         }}
-        onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
+        onSelectSession={(sessionId) => selectAgentSession(sessionId)}
         onRenameSession={(session) => {
           void (async () => {
             const name = await confirm.ask({
@@ -404,6 +486,8 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             if (!ok) return;
             try {
               await closeSession(session.id);
+              clearBackgroundLaunch(workspace.id, session.id);
+              void hosts.refresh();
               go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
             } catch {
@@ -450,6 +534,23 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             )}
             <span className="mtitle">{headerTitle}</span>
             <div className="tabs">
+              <HostCapsule
+                sessionNames={sessionNames}
+                currentSessionId={surface.view === "agent" ? (activeSession?.id ?? null) : null}
+                onOpenSession={(sessionId) => selectAgentSession(sessionId)}
+                onOpenElsewhere={(host) => {
+                  if (host.workspaceId) openElsewhere(host.workspaceId, host.productSessionId);
+                }}
+                confirmRelease={(_host, name) =>
+                  confirm.ask({
+                    title: "释放正在运行的主机？",
+                    description: `「${name}」还在执行任务，释放会中断这一轮。对话记录与文件会保留。`,
+                    confirmLabel: "中断并释放",
+                    cancelLabel: tCommon("cancel"),
+                    tone: "destructive",
+                  }).then(Boolean)
+                }
+              />
               <button className={`pill${surface.view === "skills" ? " on" : ""}`} type="button" data-tip="技能库" onClick={() => showView("skills")}>
                 <Zap /><span>技能库</span>
               </button>
@@ -462,7 +563,9 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
 
         <div className="viewbody">
           {surface.view === "agent" && !hydrated && (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("loadSessions")}</div>
+            <div className="oc-chat oc-chat-blank-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">
+              <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
+            </div>
           )}
           {surface.view === "agent" && hydrated && !activeSession && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
@@ -471,18 +574,22 @@ export function WorkspaceScreen({ workspace, workspaceRoots }: WorkspaceScreenPr
             <AgentRuntimeView
               workspaceId={workspace.id}
               sessionId={activeSession.id}
-              onSelectSession={(sessionId) => { void selectAgentSession(sessionId); }}
-              onExecutingChange={onExecutingChange}
-              onBindStop={onBindStop}
+              sessionName={activeSession.name}
+              storageScope={scope}
+              onSelectSession={(sessionId) => selectAgentSession(sessionId)}
+              onOpenElsewhere={openElsewhere}
               onOpenPreview={(path) => go(openPreview(surface, path))}
-              onFirstPrompt={(text) => {
+              onFirstPrompt={(text, targetSessionId) => {
                 // Only default "新对话N" names are replaced by the first question,
                 // mirroring the Deep Research intake behaviour. Read the freshest
                 // sessions/active id from refs: the chat remounts on runtime changes
                 // and a captured render snapshot can still hold the pre-rename name.
                 const latest = sessionsRef.current;
-                const id = activeSessionIdRef.current || latest[0]?.id;
-                const current = latest.find((s) => s.id === id) ?? activeSession;
+                const id = targetSessionId || activeSessionIdRef.current || latest[0]?.id;
+                if (id) manualEmptySessionsRef.current.delete(id);
+                const current = targetSessionId
+                  ? latest.find((s) => s.id === targetSessionId)
+                  : (latest.find((s) => s.id === id) ?? activeSession);
                 if (!current || !isDefaultSessionName(current.name)) return;
                 if (autoRenamedRef.current.has(current.id)) return;
                 const next = deriveSessionTitle(text);

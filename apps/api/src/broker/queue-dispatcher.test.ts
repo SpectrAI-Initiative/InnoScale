@@ -1,0 +1,365 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSessionLauncher } from "../binding/session-launcher";
+import { createGatewayTurnRunner } from "../gateway/turn-runner";
+import { SandboxBroker } from "./broker";
+import { readBrokerConfig } from "./config";
+import { SandboxCapacityError, SandboxQuotaExceededError } from "./errors";
+import { SandboxQueueDispatcher } from "./queue-dispatcher";
+import { MemorySandboxQueueStore } from "./queue-store";
+import { FakeSandboxProvider } from "./providers/fake";
+import { MemorySandboxStore } from "./store";
+import { startFakeOpenCode, type FakeOpenCode } from "../testing/fake-opencode";
+import { createMemoryDeps } from "../testing/memory-deps";
+
+describe("SandboxQueueDispatcher", () => {
+  let fake: FakeOpenCode;
+  const originalAuthMode = process.env.AUTH_MODE;
+
+  beforeAll(async () => {
+    fake = await startFakeOpenCode({ password: "pw" });
+  });
+
+  afterAll(async () => {
+    await fake.close();
+  });
+
+  beforeEach(() => {
+    process.env.AUTH_MODE = "local";
+    fake.reset({ sessions: [], nextIds: ["oc_1", "oc_2", "oc_3", "oc_4", "oc_5", "oc_6"] });
+    fake.requests.length = 0;
+  });
+
+  afterAll(() => {
+    if (originalAuthMode === undefined) delete process.env.AUTH_MODE;
+    else process.env.AUTH_MODE = originalAuthMode;
+  });
+
+  function setupHarness(options: {
+    plane?: string;
+    maxPerUser?: string;
+    maxInstances?: string;
+    existingSessions?: string[];
+    checkEligibility?: SandboxQueueDispatcher["deps"]["checkEligibility"];
+  } = {}) {
+    let clock = Date.parse("2026-12-25T00:00:00.000Z");
+    const sandboxStore = new MemorySandboxStore(options.plane ?? "test");
+    const queueStore = new MemorySandboxQueueStore("test");
+    const provider = new FakeSandboxProvider("docker", true);
+    const config = readBrokerConfig({
+      SANDBOX_MODE: "remote",
+      SANDBOX_PROVIDER: "docker",
+      SANDBOX_DOCKER_ALLOWED: "true",
+      SANDBOX_RUNTIME_IMAGE: "innoscale-opencode-runtime:test",
+      SANDBOX_MAX_PER_USER: options.maxPerUser ?? "2",
+      SANDBOX_MAX_INSTANCES: options.maxInstances ?? "10",
+      SANDBOX_CREATE_TIMEOUT_SEC: "30",
+    });
+
+    const memory = createMemoryDeps({
+      users: [],
+      workspaces: [],
+      productSessions: options.existingSessions ?? [
+        "alice/ws-a/a1",
+        "alice/ws-a/a2",
+        "alice/ws-a/a3",
+        "alice/ws-a/a4",
+        "bob/ws-b/b1",
+        "bob/ws-b/b2",
+        "bob/ws-b/b3",
+        "charlie/ws-c/c1",
+      ],
+      runtime: { baseUrl: fake.url, password: "pw", sandboxId: "sbx", pin: "2.4.3", forceDeny: [] },
+    });
+
+    const sessionNames = new Map<string, string>([
+      ["a3", "新对话2"],
+      ["b3", "新对话1"],
+    ]);
+
+    const broker = new SandboxBroker({
+      config,
+      store: sandboxStore,
+      provider,
+      now: () => new Date(clock),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+
+    const runtimeFor = async () => memory.deps.runtime;
+    const sessionLauncher = createSessionLauncher({
+      runtime: memory.deps.runtime,
+      runtimeFor,
+      runtimeSessions: memory.runtimeSessions,
+    });
+    const turnRunner = createGatewayTurnRunner({
+      runtime: memory.deps.runtime,
+      runtimeFor,
+      onTurnStart: async ({ productSessionId }) => {
+        await broker.markBusy(productSessionId);
+      },
+      onTurnEnd: async ({ productSessionId }) => {
+        await broker.markIdle(productSessionId);
+      },
+      settlePollMs: 5,
+    });
+
+    const dispatcher = new SandboxQueueDispatcher({
+      broker,
+      sandboxStore,
+      queueStore,
+      runtimeSessions: memory.runtimeSessions,
+      sessionLauncher,
+      turnRunner,
+      runtimePin: "2.4.3",
+      sandboxDirectory: "/research/users/alice/ws",
+      createTimeoutSec: config.createTimeoutSec,
+      now: () => new Date(clock),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      checkEligibility: options.checkEligibility,
+      productSessionExists: memory.deps.productSessionExists,
+      getSessionName: async ({ productSessionId }) => sessionNames.get(productSessionId) ?? null,
+      renameSession: async ({ productSessionId, name }) => {
+        sessionNames.set(productSessionId, name);
+      },
+    });
+    broker.setQueueHooks({
+      onSlotAvailable: () => dispatcher.kick(),
+      checkQueueAhead: (ctx) => dispatcher.checkQueueAhead(ctx),
+    });
+
+    return {
+      broker,
+      sandboxStore,
+      queueStore,
+      dispatcher,
+      memory,
+      sessionNames,
+      provider,
+      advance: (ms: number) => {
+        clock += ms;
+      },
+    };
+  }
+
+  it("leaves a queued job waiting when another environment holds the last slot", async () => {
+    const h = setupHarness({ plane: "pre3", maxPerUser: "1" });
+    const input = { userId: "alice", workspaceId: "ws-a", sessionId: "a1" };
+    await h.broker.ensure({ ...input, workspacePath: "/w/a" });
+    const row = await h.sandboxStore.findLiveBySession("a1");
+    h.sandboxStore.records.set(row!.id, { ...row!, controlPlane: "prod" });
+    await h.queueStore.enqueue({ ...input, sessionId: "a2", ownerUserId: "alice",
+      directory: "/w/a", prompt: "queued", reason: "user_quota" });
+    const ensure = vi.spyOn(h.broker, "ensure");
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(ensure).not.toHaveBeenCalled();
+    expect(await h.queueStore.findActiveBySession("a2")).toMatchObject({ status: "queued" });
+  });
+
+  it("enforces Anti-HOL Blocking: personally full user A at head does not block user B with free quota", async () => {
+    const h = setupHarness({ maxPerUser: "2", maxInstances: "10" });
+    await h.broker.ensure({ userId: "alice", workspaceId: "ws-a", sessionId: "a1", workspacePath: "/w/a" });
+    await h.broker.ensure({ userId: "alice", workspaceId: "ws-a", sessionId: "a2", workspacePath: "/w/a" });
+    await h.broker.markBusy("a1");
+    await h.broker.markBusy("a2");
+
+    await h.broker.ensure({ userId: "bob", workspaceId: "ws-b", sessionId: "b1", workspacePath: "/w/b" });
+    await h.broker.ensure({ userId: "bob", workspaceId: "ws-b", sessionId: "b2", workspacePath: "/w/b" });
+    await h.broker.markBusy("b1");
+    await h.broker.markBusy("b2");
+
+    // Alice queues a3 first (seq 1), then Bob queues b3 (seq 2).
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a3",
+      directory: "/w/a",
+      prompt: "Alice queued prompt",
+      reason: "user_quota",
+    });
+    await h.queueStore.enqueue({
+      userId: "bob",
+      ownerUserId: "bob",
+      workspaceId: "ws-b",
+      sessionId: "b3",
+      directory: "/w/b",
+      prompt: "Bob queued prompt",
+      reason: "user_quota",
+    });
+
+    // While Alice is still 2/2 busy, Bob finishes b1 -> b3 must run without being blocked by a3!
+    await h.broker.markIdle("b1");
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+
+    expect(await h.queueStore.findActiveBySession("a3")).toMatchObject({ status: "queued" });
+    expect(await h.queueStore.findActiveBySession("b3")).toBeNull();
+    const bobQueue = [...h.queueStore.rows.values()].find((r) => r.sessionId === "b3");
+    expect(bobQueue).toMatchObject({ status: "done" });
+    expect(h.sessionNames.get("b3")).toBe("Bob queued pro…");
+    const promptReqs = fake.requests.filter((r) => r.method === "POST" && r.path.endsWith("/prompt"));
+    expect(promptReqs).toHaveLength(1);
+    expect(JSON.parse(promptReqs[0].body.toString("utf8"))).toEqual({ text: "Bob queued prompt" });
+  });
+
+  it("prevents line-jumping on both user quota and platform capacity and delivers offline prompt + auto-title", async () => {
+    const h = setupHarness({ maxPerUser: "2", maxInstances: "3" });
+    await h.broker.ensure({ userId: "alice", workspaceId: "ws-a", sessionId: "a1", workspacePath: "/w/a" });
+    await h.broker.markBusy("a1");
+    await h.broker.ensure({ userId: "alice", workspaceId: "ws-a", sessionId: "a2", workspacePath: "/w/a" });
+    await h.broker.markBusy("a2");
+    await h.broker.ensure({ userId: "bob", workspaceId: "ws-b", sessionId: "b1", workspacePath: "/w/b" });
+    await h.broker.markBusy("b1");
+
+    // Alice queues a3 (seq 1). Platform is also full (3/3), Bob queues b2 (seq 2).
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a3",
+      directory: "/w/a",
+      prompt: "帮我分析蛋白折叠路径",
+      reason: "user_quota",
+    });
+    await h.queueStore.enqueue({
+      userId: "bob",
+      ownerUserId: "bob",
+      workspaceId: "ws-b",
+      sessionId: "b2",
+      directory: "/w/b",
+      prompt: "Bob question",
+      reason: "platform_capacity",
+    });
+
+    // Alice finishes a1 and releases it: platform drops to 2/3, Alice active=1/2.
+    await h.broker.release({ sessionId: "a1", userId: "alice", reason: "user", force: true });
+
+    // Even before dispatcher runs, Alice cannot cut ahead of a3 with a4,
+    // and Charlie cannot cut ahead of b2 (eligible platform waiter) for the freed platform slot!
+    await expect(
+      h.broker.ensure({ userId: "alice", workspaceId: "ws-a", sessionId: "a4", workspacePath: "/w/a" }),
+    ).rejects.toBeInstanceOf(SandboxQuotaExceededError);
+    await expect(
+      h.broker.ensure({ userId: "charlie", workspaceId: "ws-c", sessionId: "c1", workspacePath: "/w/c" }),
+    ).rejects.toBeInstanceOf(SandboxCapacityError);
+
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+
+    expect([...h.queueStore.rows.values()].find((r) => r.sessionId === "a3")).toMatchObject({ status: "done" });
+    expect([...h.queueStore.rows.values()].find((r) => r.sessionId === "b2")).toMatchObject({ status: "done" });
+    expect(h.sessionNames.get("a3")).toBe("分析蛋白折叠路径");
+    // Both ran in strict FIFO order (a3 first, then once a3 finished and became idle, b2 yielded a3 and ran).
+    const dispatchedTexts = fake.requests
+      .filter((r) => r.method === "POST" && r.path.endsWith("/prompt"))
+      .map((r) => JSON.parse(r.body.toString("utf8")).text);
+    expect(dispatchedTexts).toEqual(["帮我分析蛋白折叠路径", "Bob question"]);
+  });
+
+  it("serializes dispatches per user so A3 completes before A4 claims a slot", async () => {
+    const h = setupHarness({ maxPerUser: "2", maxInstances: "10" });
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a3",
+      directory: "/w/a",
+      prompt: "First",
+      reason: "user_quota",
+    });
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a4",
+      directory: "/w/a",
+      prompt: "Second",
+      reason: "user_quota",
+    });
+
+    await h.dispatcher.tick();
+    // Wait one microtask: only a3 is claimed/started in this first pass, while a4 waits for a3 to finish dispatching,
+    // or executes right after a3 kicks on completion.
+    const rowA4 = () => [...h.queueStore.rows.values()].find((r) => r.sessionId === "a4")!;
+    expect(rowA4().attempts).toBeLessThanOrEqual(1);
+    await h.dispatcher.waitForIdle();
+
+    const rows = [...h.queueStore.rows.values()].sort((a, b) => a.seq - b.seq);
+    expect(rows.map((r) => r.status)).toEqual(["done", "done"]);
+    const promptOrder = fake.requests
+      .filter((r) => r.method === "POST" && r.path.endsWith("/prompt"))
+      .map((r) => JSON.parse(r.body.toString("utf8")).text);
+    expect(promptOrder).toEqual(["First", "Second"]);
+  });
+
+  it("marks item failed on billing refusal and cancels deleted sessions during dispatch", async () => {
+    const h = setupHarness({
+      existingSessions: ["alice/ws-a/a3"], // a4 missing from COS
+      checkEligibility: async ({ productSessionId }) =>
+        productSessionId === "a3"
+          ? { status: 402, body: { error: "余额不足", code: "billing_rejected" } }
+          : null,
+    });
+
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a3",
+      directory: "/w/a",
+      prompt: "Should fail billing",
+      reason: "user_quota",
+    });
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a4",
+      directory: "/w/a",
+      prompt: "Deleted session",
+      reason: "user_quota",
+    });
+
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+
+    const rows = [...h.queueStore.rows.values()];
+    expect(rows.find((r) => r.sessionId === "a3")).toMatchObject({ status: "failed", failureCode: "billing_rejected" });
+    expect(rows.find((r) => r.sessionId === "a4")).toMatchObject({ status: "cancelled" });
+    expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+  });
+
+  it("recovers stale dispatching rows while preserving original seq", async () => {
+    const h = setupHarness();
+    const first = await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a3",
+      directory: "/w/a",
+      prompt: "Stale recover",
+      reason: "user_quota",
+    });
+    await h.queueStore.claim(first.record.id, "2026-12-25T00:00:00.000Z");
+    await h.queueStore.enqueue({
+      userId: "alice",
+      ownerUserId: "alice",
+      workspaceId: "ws-a",
+      sessionId: "a4",
+      directory: "/w/a",
+      prompt: "Later",
+      reason: "user_quota",
+    });
+
+    // Advance clock past createTimeoutSec (30) + 30s = 60s.
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+
+    const promptOrder = fake.requests
+      .filter((r) => r.method === "POST" && r.path.endsWith("/prompt"))
+      .map((r) => JSON.parse(r.body.toString("utf8")).text);
+    // Original seq for a3 was preserved so Stale recover ran BEFORE Later!
+    expect(promptOrder).toEqual(["Stale recover", "Later"]);
+  });
+});

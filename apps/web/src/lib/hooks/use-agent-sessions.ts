@@ -130,14 +130,12 @@ function migrateIfNeeded(scope: string, workspaceId: string): AgentSession[] | n
   return null;
 }
 
-function applyList(
+function resolveAndCacheList(
   scope: string | null,
   workspaceId: string,
   sessions: AgentSession[],
   activeSessionId: string,
-  setSessionsState: (sessions: AgentSession[]) => void,
-  setActiveSessionIdState: (id: string) => void,
-) {
+): string {
   const localActive = scope ? readActiveId(scope, workspaceId) : null;
   const active = sessions.some((session) => session.id === localActive)
     ? localActive!
@@ -146,9 +144,15 @@ function applyList(
     writeSessions(scope, workspaceId, sessions);
     if (active) writeActiveId(scope, workspaceId, active);
   }
-  setSessionsState(sessions);
-  setActiveSessionIdState(active);
+  return active;
 }
+
+type SessionSnapshot = {
+  workspaceId: string;
+  sessions: AgentSession[];
+  activeSessionId: string;
+  hydrated: boolean;
+};
 
 /**
  * Session rail for one workspace. COS (L1) is the only authority: every call
@@ -161,13 +165,48 @@ function applyList(
  */
 export function useAgentSessions(workspaceId: string) {
   const { scope, ready } = useStorageScope();
-  const [sessions, setSessionsState] = useState<AgentSession[]>([]);
-  const [activeSessionId, setActiveSessionIdState] = useState<string>("");
-  const [hydrated, setHydrated] = useState(false);
+  const [snapshot, setSnapshot] = useState<SessionSnapshot>(() => ({
+    workspaceId,
+    sessions: [],
+    activeSessionId: "",
+    hydrated: false,
+  }));
   // A load failure belongs to the workspace it happened in, so switching workspaces shows none.
   const [failure, setFailure] = useState<{ workspaceId: string; message: string } | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const hydrateGen = useRef(0);
+  const currentWorkspaceIdRef = useRef(workspaceId);
+  currentWorkspaceIdRef.current = workspaceId;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const applyForWorkspace = useCallback(
+    (
+      targetWorkspaceId: string,
+      nextSessions: AgentSession[],
+      preferredActiveId: string,
+      isHydrated = true,
+    ) => {
+      const active = resolveAndCacheList(scope, targetWorkspaceId, nextSessions, preferredActiveId);
+      // Background renames or late-resolving mutations from a previous workspace
+      // update that workspace's cache only and never overwrite the currently viewed one.
+      if (mountedRef.current && currentWorkspaceIdRef.current === targetWorkspaceId) {
+        setSnapshot({
+          workspaceId: targetWorkspaceId,
+          sessions: nextSessions,
+          activeSessionId: active,
+          hydrated: isHydrated,
+        });
+      }
+    },
+    [scope],
+  );
 
   useEffect(() => {
     if (!ready || !scope) return;
@@ -177,20 +216,16 @@ export function useAgentSessions(workspaceId: string) {
     void (async () => {
       migrateIfNeeded(scope, workspaceId);
       const localSessions = readSessions(scope, workspaceId);
-      // Paint the cached list immediately so a reload never shows an empty rail
-      // while the server round-trip is in flight (the same stale-while-revalidate
-      // behaviour SWR gives the Deep Research list). The authoritative server
-      // response below replaces or confirms it a moment later.
+      // Paint the cached rail immediately so a reload never shows an empty rail
+      // while the server round-trip is in flight, while keeping `hydrated: false`
+      // until the server confirms the authoritative session list before booting runtime.
       if (localSessions.length > 0) {
-        applyList(
-          scope,
+        applyForWorkspace(
           workspaceId,
           localSessions,
           readActiveId(scope, workspaceId) ?? localSessions[0].id,
-          setSessionsState,
-          setActiveSessionIdState,
+          false,
         );
-        setHydrated(true);
       }
       try {
         let listed = await fetchAgentSessionList(workspaceId);
@@ -216,17 +251,14 @@ export function useAgentSessions(workspaceId: string) {
             migratable: false,
           };
         }
-        applyList(scope, workspaceId, listed.sessions, listed.activeSessionId, setSessionsState, setActiveSessionIdState);
+        applyForWorkspace(workspaceId, listed.sessions, listed.activeSessionId);
       } catch (loadError) {
         if (cancelled || gen !== hydrateGen.current) return;
         if (localSessions.length > 0) {
-          applyList(
-            scope,
+          applyForWorkspace(
             workspaceId,
             localSessions,
             readActiveId(scope, workspaceId) ?? localSessions[0].id,
-            setSessionsState,
-            setActiveSessionIdState,
           );
         }
         setFailure({
@@ -234,19 +266,35 @@ export function useAgentSessions(workspaceId: string) {
           message: loadError instanceof Error ? loadError.message : "Failed to load agent sessions",
         });
       } finally {
-        if (!cancelled && gen === hydrateGen.current) setHydrated(true);
+        if (
+          !cancelled &&
+          gen === hydrateGen.current &&
+          mountedRef.current &&
+          currentWorkspaceIdRef.current === workspaceId
+        ) {
+          setSnapshot((prev) =>
+            prev.workspaceId === workspaceId
+              ? { ...prev, hydrated: true }
+              : { workspaceId, sessions: [], activeSessionId: "", hydrated: true },
+          );
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [ready, scope, workspaceId, retryToken]);
+  }, [ready, scope, workspaceId, retryToken, applyForWorkspace]);
 
   const setActiveSessionId = useCallback(
     (id: string) => {
-      setActiveSessionIdState(id);
+      if (currentWorkspaceIdRef.current !== workspaceId) return;
       if (scope) writeActiveId(scope, workspaceId, id);
+      setSnapshot((prev) =>
+        prev.workspaceId === workspaceId
+          ? { ...prev, activeSessionId: id }
+          : prev,
+      );
       void setActiveAgentSession(workspaceId, id).catch(() => {
         // The active marker is a convenience; the next successful load re-syncs it.
       });
@@ -256,9 +304,12 @@ export function useAgentSessions(workspaceId: string) {
 
   const createSession = useCallback(async (): Promise<AgentSession> => {
     const created = await createAgentSession(workspaceId);
-    applyList(scope, workspaceId, created.sessions, created.session.id, setSessionsState, setActiveSessionIdState);
+    // POST /agent-sessions already persists activeSessionId in COS; sync the local cache first
+    // so resolveAndCacheList selects the new session without triggering a redundant PATCH.
+    if (scope) writeActiveId(scope, workspaceId, created.session.id);
+    applyForWorkspace(workspaceId, created.sessions, created.session.id);
     return created.session;
-  }, [scope, workspaceId]);
+  }, [scope, workspaceId, applyForWorkspace]);
 
   const closeSession = useCallback(
     async (id: string) => {
@@ -266,17 +317,17 @@ export function useAgentSessions(workspaceId: string) {
       if (scope) {
         try { localStorage.removeItem(messageKey(scope, workspaceId, id)); } catch { /* ignore */ }
       }
-      applyList(scope, workspaceId, updated.sessions, updated.activeSessionId, setSessionsState, setActiveSessionIdState);
+      applyForWorkspace(workspaceId, updated.sessions, updated.activeSessionId);
     },
-    [scope, workspaceId],
+    [scope, workspaceId, applyForWorkspace],
   );
 
   const renameSession = useCallback(
     async (id: string, name: string) => {
       const updated = await renameAgentSession(workspaceId, id, name);
-      applyList(scope, workspaceId, updated.sessions, updated.activeSessionId, setSessionsState, setActiveSessionIdState);
+      applyForWorkspace(workspaceId, updated.sessions, updated.activeSessionId);
     },
-    [scope, workspaceId],
+    [workspaceId, applyForWorkspace],
   );
 
   const retry = useCallback(() => {
@@ -284,6 +335,21 @@ export function useAgentSessions(workspaceId: string) {
     setRetryToken((token) => token + 1);
   }, []);
 
+  const refresh = useCallback(async () => {
+    if (!ready || !scope) return;
+    try {
+      const listed = await fetchAgentSessionList(workspaceId);
+      if (!mountedRef.current || currentWorkspaceIdRef.current !== workspaceId) return;
+      applyForWorkspace(workspaceId, listed.sessions, listed.activeSessionId);
+    } catch {
+      // Keep current list; polling or manual retry handles transient errors.
+    }
+  }, [ready, scope, workspaceId, applyForWorkspace]);
+
+  const matching = snapshot.workspaceId === workspaceId;
+  const sessions = matching ? snapshot.sessions : [];
+  const activeSessionId = matching ? snapshot.activeSessionId : "";
+  const hydrated = matching ? snapshot.hydrated : false;
   const error = failure && failure.workspaceId === workspaceId ? failure.message : null;
 
   return {
@@ -293,6 +359,7 @@ export function useAgentSessions(workspaceId: string) {
     createSession,
     closeSession,
     renameSession,
+    refresh,
     hydrated,
     /** Set when the session list could not be loaded from the server. */
     error,

@@ -6,8 +6,9 @@
 # docs/开发说明.md「沙箱出网走预发机上的正向代理」.
 #
 # Bound to the VM's private address only: the sandbox subnet reaches it, the
-# internet never does (pre VM security group also only opens 3128 to
-# 172.17.48.0/24).
+# internet never does (the host security group also only opens 3128 to that
+# environment's own sandbox subnet; scripts/ensure-sandbox-egress.py keeps both
+# that rule and the files mounted below in step with the AGS tool).
 #
 #   COMPOSE_PROJECT_NAME=innoscale-proxy PRE_RELAY_BIND=<pre VM private IP> \
 #     docker compose --env-file .env.docker.pre -f docker-compose.proxy.pre.yml up -d
@@ -26,8 +27,11 @@ services:
     ports:
       - "${PRE_RELAY_BIND:?set PRE_RELAY_BIND to the pre CVM private IP}:3128:3128"
     volumes:
-      - ./deploy/squid/squid.conf:/etc/squid/squid.conf:ro
-      - ./deploy/squid/allowed-domains.txt:/etc/squid/allowed-domains.txt:ro
+      - ${SQUID_CONF_DIR:-./deploy/squid}/squid.conf:/etc/squid/squid.conf:ro
+      - ${SQUID_CONF_DIR:-./deploy/squid}/allowed-domains.txt:/etc/squid/allowed-domains.txt:ro
+      # Generated per environment, never committed: see --render-dir.
+      - ${SQUID_CLIENTS_DIR:-./.runtime/squid}/sandbox-clients.txt:/etc/squid/sandbox-clients.txt:ro
+      - ${SQUID_CLIENTS_DIR:-./.runtime/squid}/probe-clients.txt:/etc/squid/probe-clients.txt:ro
       - proxy-logs:/var/log/squid
       - proxy-spool:/var/spool/squid
     healthcheck:

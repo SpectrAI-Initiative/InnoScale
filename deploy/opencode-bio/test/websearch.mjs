@@ -19,8 +19,9 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay } from "./relay.mjs";
 
-const IMAGE = process.argv[2] ?? "ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio26";
-const DOCKER = (process.env.DOCKER ?? "sudo -n docker").split(" ");
+const IMAGE = process.argv[2] ?? "innoscale-opencode-runtime:v2.4.3-bio21-clean";
+const desktop = process.platform === "win32" || process.platform === "darwin";
+const DOCKER = (process.env.DOCKER ?? (desktop ? "docker" : "sudo -n docker")).split(" ");
 const PORT = 14099, PASSWORD = "pw", RELAY_KEY = "k", MODEL = "innoscale-relay";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,13 +46,13 @@ async function probe({ label, extraEnv = [] }) {
   fs.chmodSync(data, 0o777);
 
   const relay = await startRelay({ apiKey: RELAY_KEY, model: MODEL });
-  const url = relay.url.replace("RELAY_HOST", "127.0.0.1");
+  const url = relay.url.replace("RELAY_HOST", desktop ? "host.docker.internal" : "127.0.0.1");
   docker(["rm", "-f", name]);
-  docker(["run", "-d", "--name", name, "--network", "host",
+  docker(["run", "-d", "--name", name, ...(desktop ? ["-p", `127.0.0.1:${PORT}:${PORT}`] : ["--network", "host"]),
     "-e", `OPENCODE_SERVER_PASSWORD=${PASSWORD}`, "-e", `INNOSCALE_RELAY_BASE_URL=${url}`,
     "-e", `INNOSCALE_RELAY_API_KEY=${RELAY_KEY}`, "-e", `INNOSCALE_RELAY_MODEL=${MODEL}`,
     "-e", `PORT=${PORT}`,
-    "-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`, ...extraEnv,
+    ...(desktop ? [] : ["-v", `${workspace}:/workspace`, "-v", `${data}:/data/opencode`]), ...extraEnv,
     IMAGE]);
   try {
     let up = false;
@@ -72,6 +73,18 @@ async function probe({ label, extraEnv = [] }) {
     });
     const parsed = JSON.parse(made.text);
     if (!parsed.data) throw new Error(`session refused: ${made.status} ${made.text.slice(0, 200)}`);
+    if (label === "tencent") {
+      let ready = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const status = await call("GET", "/api/mcp?location%5Bdirectory%5D=%2Fworkspace");
+        if (JSON.parse(status.text).data?.some(s => s.name === "web" && s.status.status === "connected")) {
+          ready = true;
+          break;
+        }
+        await sleep(200);
+      }
+      if (!ready) throw new Error("web MCP did not connect within 5s");
+    }
     await call("POST", `/api/session/${parsed.data.id}/prompt`, {
       text: `[[bio]]${JSON.stringify({ steps: [{ tool: "shell", input: { command: "echo ws" } }] })}`,
     });
@@ -83,7 +96,9 @@ async function probe({ label, extraEnv = [] }) {
     const names = new Set();
     for (const m of bodies.matchAll(/"name"\s*:\s*"([a-zA-Z0-9_.-]{2,40})"/g)) names.add(m[1]);
     const logs = docker(["logs", name]).stdout + docker(["logs", name]).stderr;
-    return { names, bodies, logs, bodyCount: relay.bodies.length };
+    const clean = docker(["exec", name, "sh", "-c",
+      "test -f /workspace/bio_tools.py && test ! -e /workspace/deepseek_search_mcp.py"]);
+    return { names, bodies, logs, bodyCount: relay.bodies.length, cleanWorkspace: clean.status === 0 };
   } finally {
     docker(["rm", "-f", name]);
     await relay.close();
@@ -124,6 +139,11 @@ const tencent = await probe({
   extraEnv: ["-e", "INNOSCALE_SEARCH_URL=http://127.0.0.1:19998/search/v1"],
 });
 show(tencent, "tencent 模式");
+if (IMAGE.endsWith("bio24-search")) {
+  check("seeded bio_tools without obsolete search script", tencent.cleanWorkspace);
+  check("no obsolete search instructions or tools sent to the model",
+    tencent.bodyCount > 0 && !tencent.bodies.includes("deepseek_search"));
+}
 check("the built-in websearch is withdrawn", !tencent.names.has("websearch"),
   tencent.names.has("websearch") ? "STILL offered: the model can still pick the tool that always fails" : "no longer in the tool list");
 check("the MCP search takes its place", tencent.names.has("web_search"),

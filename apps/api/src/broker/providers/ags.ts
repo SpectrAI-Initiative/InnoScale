@@ -1,3 +1,4 @@
+import { readControlPlaneEnv } from "../../../../../src/lib/control-plane-env";
 import { SandboxConfigError, SandboxProviderError } from "../errors";
 import type {
   LiveProviderInstance,
@@ -75,6 +76,7 @@ export interface AgsApi {
 
 export interface AgsProviderOptions {
   config: AgsProviderConfig;
+  controlPlane?: string;
   credentials: TencentCredentials;
   client?: AgsApi;
   probe?: (url: string, headers: Record<string, string>, signal?: AbortSignal) => Promise<boolean>;
@@ -98,18 +100,18 @@ interface AgsInstance {
   Metadata?: Array<{ Name?: string; Value?: string }>;
 }
 
+// Older control planes destroy any unknown instance bearing the v1 key.
+// Never dual-write it, even during a rolling upgrade.
+const SANDBOX_ID_KEY = "innoscale-sandbox-v2";
+const LEGACY_ID_KEY = "innoscale-sandbox-id";
+const PLANE_KEY = "innoscale-control-plane";
+const CREATED_KEY = "innoscale-created-ms";
 /**
- * Metadata key prefix for the broker's own sandbox id.
- *
- * The key carries the control-plane name because pre, pre2, pre3 and prod share
- * one Tencent account and DescribeSandboxInstanceList is account-wide: with one
- * shared key every control plane read another's instances as its own and
- * destroyed them as orphans in reconcile(). Namespacing makes another control
- * plane's instances read as "not ours" even to a build that predates this.
+ * Prefix of the per-plane key (`<prefix>-<plane>`) written by the pre2 build
+ * that fixed the same cross-plane destruction before PLANE_KEY existed. Read so
+ * an upgrade still owns the instances that build left running; never written.
  */
-const SANDBOX_ID_KEY_PREFIX = "innoscale-sandbox-id";
-/** Written before the namespacing above; still read, never written. */
-const LEGACY_SANDBOX_ID_KEY = SANDBOX_ID_KEY_PREFIX;
+const PER_PLANE_ID_KEY_PREFIX = LEGACY_ID_KEY;
 /** Refresh tokens this long before AGS says they expire. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -129,6 +131,28 @@ function snapshotTime(snapshot: AgsSnapshot): number {
   if (!Number.isNaN(parsed)) return parsed;
   const match = /-(\d{13})$/.exec(snapshot.SnapshotName ?? "");
   return match ? Number(match[1]) : 0;
+}
+
+export function agsSubPath(pathMap: AgsProviderConfig["pathMap"], workspacePath: string): string {
+  const normalized = workspacePath.replace(/\/+$/, "");
+  if (!normalized.startsWith("/") || normalized.split("/").includes("..")) {
+    throw new SandboxConfigError(`Workspace path "${workspacePath}" must be absolute`);
+  }
+  for (const { from, to } of pathMap) {
+    if (normalized === from || normalized.startsWith(`${from}/`)) {
+      const rest = normalized.slice(from.length);
+      // AGS MountOptions.SubPath is relative to the mount root; a leading / is rejected.
+      return `${to.replace(/\/+$/, "")}${rest}`.replace(/^\/+/, "") || ".";
+    }
+  }
+  throw new SandboxConfigError(`Workspace path "${workspacePath}" is outside SANDBOX_AGS_PATH_MAP; refusing to mount it`);
+}
+
+export function workspaceObjectKey(bucketPath: string, subPath: string, name: string): string {
+  return [bucketPath, subPath, name]
+    .map((part) => part.replace(/^\/+|\/+$/g, ""))
+    .filter((part) => part && part !== ".")
+    .join("/");
 }
 
 function storageSourceFor(storage: AgsStorage) {
@@ -184,7 +208,11 @@ function raiseConnectEndStream(payload: Buffer): void {
 
 async function probeWithHeaders(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
   try {
-    const response = await fetch(url, { headers, signal, redirect: "manual" });
+    const response = await fetch(url, {
+      headers,
+      signal: signal ?? AbortSignal.timeout(5_000),
+      redirect: "manual",
+    });
     await response.body?.cancel();
     return response.status < 500;
   } catch {
@@ -197,6 +225,7 @@ export class AgsSandboxProvider implements SandboxProvider {
   /** envd exec for checkpoints; restore uses an AGS snapshot captured at checkpoint time. */
   readonly supportsRestore = true;
   private readonly config: AgsProviderConfig;
+  private readonly controlPlane: string;
   private readonly client: AgsApi;
   private readonly probe: NonNullable<AgsProviderOptions["probe"]>;
   private readonly fetchImpl: typeof fetch;
@@ -212,6 +241,10 @@ export class AgsSandboxProvider implements SandboxProvider {
 
   constructor(options: AgsProviderOptions) {
     this.config = options.config;
+    // config.controlPlane comes from CONTROL_PLANE_ENV via readBrokerConfig, the
+    // same source readControlPlaneEnv() reads; it is kept in the chain so the
+    // broker config stays the single place an environment declares its name.
+    this.controlPlane = options.controlPlane ?? options.config.controlPlane ?? readControlPlaneEnv();
     this.client =
       options.client ??
       new TencentApiClient({ credentials: options.credentials, service: "ags", version: "2025-09-20", region: options.config.region });
@@ -220,6 +253,17 @@ export class AgsSandboxProvider implements SandboxProvider {
     this.healthIntervalMs = options.healthIntervalMs ?? 1000;
     this.now = options.now ?? Date.now;
     this.prepareWorkspace = options.prepareWorkspace;
+  }
+
+  private metadata(input: ProviderCreateInput) {
+    return [
+      { Name: SANDBOX_ID_KEY, Value: input.sandboxId },
+      { Name: PLANE_KEY, Value: this.controlPlane },
+      { Name: CREATED_KEY, Value: String(this.now()) },
+      { Name: "innoscale-user", Value: input.userId },
+      { Name: "innoscale-session", Value: input.sessionId },
+      { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
+    ];
   }
 
   /** Writes `<bucketPath>/<subPath>/.keep` for a COS workspace mount; see prepareWorkspace. */
@@ -231,10 +275,7 @@ export class AgsSandboxProvider implements SandboxProvider {
         "A COS workspace mount needs prepareWorkspace (COS credentials) so the session's directory exists before the sandbox mounts it",
       );
     }
-    const key = [storage.cos.bucketPath, subPath, ".keep"]
-      .map((part) => part.replace(/^\/+|\/+$/g, ""))
-      .filter(Boolean)
-      .join("/");
+    const key = workspaceObjectKey(storage.cos.bucketPath, subPath, ".keep");
     try {
       await this.prepareWorkspace(storage.cos.bucketName, key);
     } catch (error) {
@@ -245,9 +286,9 @@ export class AgsSandboxProvider implements SandboxProvider {
     }
   }
 
-  /** The metadata key this control plane writes and trusts. */
-  private get sandboxIdKey(): string {
-    return `${SANDBOX_ID_KEY_PREFIX}-${this.config.controlPlane}`;
+  /** The per-plane key the pre2 build wrote; read for back-compat, never written. */
+  private get perPlaneIdKey(): string {
+    return `${PER_PLANE_ID_KEY_PREFIX}-${this.controlPlane}`;
   }
 
   /**
@@ -275,29 +316,13 @@ export class AgsSandboxProvider implements SandboxProvider {
    * instances created by an older build are still recognised. Safe because the
    * caller has already restricted the list to this environment's own tool.
    */
-  private readSandboxId(instance: AgsInstance): string | null {
-    const value = (name: string) => instance.Metadata?.find((m) => m.Name === name)?.Value || null;
-    return value(this.sandboxIdKey) ?? value(LEGACY_SANDBOX_ID_KEY);
-  }
-
   private async api<T = Record<string, unknown>>(action: string, params: Record<string, unknown>): Promise<T> {
     return (await this.client.call(action, params)) as T;
   }
 
   /** Map the stored workspace path to the SubPath inside the tool's workspace mount. */
   subPathFor(workspacePath: string): string {
-    const normalized = workspacePath.replace(/\/+$/, "");
-    if (!normalized.startsWith("/") || normalized.split("/").includes("..")) {
-      throw new SandboxConfigError(`Workspace path "${workspacePath}" must be absolute`);
-    }
-    for (const { from, to } of this.config.pathMap) {
-      if (normalized === from || normalized.startsWith(`${from}/`)) {
-        const rest = normalized.slice(from.length);
-        // AGS MountOptions.SubPath is relative to the mount root; a leading / is rejected.
-        return `${to.replace(/\/+$/, "")}${rest}`.replace(/^\/+/, "") || ".";
-      }
-    }
-    throw new SandboxConfigError(`Workspace path "${workspacePath}" is outside SANDBOX_AGS_PATH_MAP; refusing to mount it`);
+    return agsSubPath(this.config.pathMap, workspacePath);
   }
 
   endpointFor(instanceId: string, port: number): string {
@@ -326,12 +351,7 @@ export class AgsSandboxProvider implements SandboxProvider {
         ...(this.config.workspaceStorage
           ? { MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }] }
           : {}),
-        Metadata: [
-          { Name: this.sandboxIdKey, Value: input.sandboxId },
-          { Name: "innoscale-user", Value: input.userId },
-          { Name: "innoscale-session", Value: input.sessionId },
-          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
-        ],
+        Metadata: this.metadata(input),
         CustomConfiguration: {
           Env: [
             { Name: "INNOSCALE_SANDBOX_ID", Value: input.sandboxId },
@@ -390,12 +410,7 @@ export class AgsSandboxProvider implements SandboxProvider {
               MountOptions: [{ Name: this.config.workspaceMount, SubPath: subPath }],
             }
           : {}),
-        Metadata: [
-          { Name: this.sandboxIdKey, Value: input.sandboxId },
-          { Name: "innoscale-user", Value: input.userId },
-          { Name: "innoscale-session", Value: input.sessionId },
-          { Name: "innoscale-pin", Value: input.runtime.pinId ?? "unknown" },
-        ],
+        Metadata: this.metadata(input),
         CustomConfiguration: {
           Env: [
             { Name: "INNOSCALE_SANDBOX_ID", Value: input.sandboxId },
@@ -593,11 +608,29 @@ export class AgsSandboxProvider implements SandboxProvider {
         } else if (instance.ToolName && instance.ToolName !== this.config.toolName) {
           continue;
         }
-        const sandboxId = this.readSandboxId(instance);
-        // Instances without our metadata belong to another control plane or
+        const tag = (key: string) => instance.Metadata?.find((m) => m.Name === key)?.Value;
+        const id = tag(SANDBOX_ID_KEY);
+        const perPlaneId = tag(this.perPlaneIdKey);
+        const sandboxId = id || perPlaneId || tag(LEGACY_ID_KEY);
+        // Instances without any of our keys belong to another control plane or
         // another user of the account; never touch them.
         if (!sandboxId) continue;
-        out.push({ providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING" });
+        const live: LiveProviderInstance = {
+          providerRef: instance.InstanceId, sandboxId, running: instance.Status === "RUNNING",
+        };
+        // Legacy hosts remain visible for liveness, but never prove ownership for cleanup.
+        if (id) {
+          const plane = tag(PLANE_KEY);
+          if (plane !== this.controlPlane) continue;
+          live.controlPlane = plane;
+          const ms = tag(CREATED_KEY);
+          if (ms && /^\d{13}$/.test(ms)) live.createdAt = new Date(Number(ms)).toISOString();
+        } else if (perPlaneId) {
+          // The key name itself carries this plane, so the instance is ours by
+          // construction: no PLANE_KEY to compare, and ownership is not in doubt.
+          live.controlPlane = this.controlPlane;
+        }
+        out.push(live);
       }
       nextToken = page.NextToken || undefined;
     } while (nextToken);
@@ -605,13 +638,28 @@ export class AgsSandboxProvider implements SandboxProvider {
   }
 
   async isAlive(providerRef: string, endpoint: string | null): Promise<boolean> {
+    let status: string | null;
     try {
-      const status = await this.status(providerRef);
-      if (status !== "RUNNING") return false;
-    } catch {
-      return false;
+      status = await this.status(providerRef);
+    } catch (error) {
+      if (error instanceof TencentApiError && /NotFound|NotExist/i.test(error.code)) return false;
+      await new Promise((r) => setTimeout(r, Math.min(this.healthIntervalMs, 250)));
+      try {
+        status = await this.status(providerRef);
+      } catch (retryError) {
+        if (retryError instanceof TencentApiError && /NotFound|NotExist/i.test(retryError.code)) return false;
+        // Transient DescribeSandboxInstanceList errors (network glitch, API throttling)
+        // are not proof the sandbox died; preserve the live instance.
+        return true;
+      }
     }
+    if (status !== "RUNNING") return false;
     if (!endpoint) return true;
+    if (await this.probe(endpoint, await this.accessHeaders(providerRef))) return true;
+    // Cached AGS tokens can become stale/invalidated before expiresAt; clear cache
+    // and retry once with a fresh token before treating the sandbox as unreachable.
+    this.tokens.delete(providerRef);
+    await new Promise((r) => setTimeout(r, Math.min(this.healthIntervalMs, 250)));
     return this.probe(endpoint, await this.accessHeaders(providerRef));
   }
 
@@ -634,7 +682,8 @@ export class AgsSandboxProvider implements SandboxProvider {
    * Headers the Gateway must send with every request to the runtime
    * endpoint. Cached per instance and refreshed before expiry.
    */
-  async accessHeaders(providerRef: string): Promise<Record<string, string>> {
+  async accessHeaders(providerRef: string, options: { forceRefresh?: boolean } = {}): Promise<Record<string, string>> {
+    if (options.forceRefresh) this.tokens.delete(providerRef);
     const cached = this.tokens.get(providerRef);
     if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > this.now()) {
       return { "X-Access-Token": cached.token };
