@@ -1,5 +1,5 @@
 ﻿# Local entrypoint on Windows.
-# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Stack (see docs/architecture/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
 # Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
 # Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
@@ -395,7 +395,7 @@ $agentRuntime = Read-EnvMap $EnvFile
 if ($agentRuntime["AGENT_RUNTIME"] -and $agentRuntime["AGENT_RUNTIME"] -ne "opencode") {
   throw "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $($agentRuntime['AGENT_RUNTIME'])"
 }
-Write-Host "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+Write-Host "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/architecture/架构.md)"
 Write-Host "Agent runtime: opencode only"
 
 $composeFiles = @(

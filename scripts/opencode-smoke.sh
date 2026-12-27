@@ -573,7 +573,7 @@ if [[ "$gate" == "browser" ]]; then
 
   say "Ready for the browser"
   info "Open   http://127.0.0.1:${web_port}/workspace/ws-smoke   (signed in as alice by the smoke control plane)"
-  info "Walk   docs/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
+  info "Walk   docs/ops/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
   info "       ask, streaming reply, allow one permission, answer, interrupt"
   info "Stop   Ctrl-C stops the frontend and the control plane; scripts/opencode-smoke.sh cleanup removes the stack"
   wait "$vite_pid" || true

@@ -1,4 +1,4 @@
-"""Browser smoke for every gate of docs/对话生命周期验收.md §2 (A/S/G/L/D/N).
+"""Browser smoke for every gate of docs/acceptance/对话生命周期验收.md §2 (A/S/G/L/D/N).
 
 Each test is one gate id. It runs in a logged-in browser against the real
 stack (AGS sandboxes when the host is the AGS acceptance host) and writes a

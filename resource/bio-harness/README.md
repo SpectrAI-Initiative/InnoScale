@@ -40,7 +40,7 @@ resource/bio-harness/
 ├── stage-case.py                # 展示案例只读 input/ 部署脚本（支持递归拷贝 input/images/*.png）
 ├── tencent_search_mcp.py        # 腾讯云联网搜索 MCP Server（环境变量启用，工具名 web_search）
 ├── search-note-tencent.md       # 启用腾讯云 web_search 时注入的检索说明
-├── PRE-ENV-VARS.md              # 预发环境所需环境变量清单与统一外部秘钥隔离方案
+├── （密钥与入箱变量见 docs/architecture/沙箱密钥隔离.md）
 ├── variant.json                 # Harness 文件映射与环境变量元数据
 ├── requirements.txt             # Python 依赖清单（替代原 30MB 预编译轮子）
 ├── bio_tools.py                 # 科研工具集（克隆仿真/引物核验/PDF渲染/图像放大/条带增强/OA文献/专利/数据库）
@@ -111,9 +111,9 @@ if isinstance(payload.get("tools"), list) and len(payload["tools"]) == 0:
 
 ---
 
-### 镜像同步说明（`v2.4.3-bio17`）
+### 镜像同步说明
 
-本目录当前与运行时镜像 `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17`（`sha256:858cd3ce0f00d76eda51a4f7e5d65d897d350fbeecb446a492d1c36f23178706`）保持同步：
+本目录是构建输入。各环境实际运行的 tag 以密封配置 `SANDBOX_RUNTIME_IMAGE` 和对应 AGS 工具为准，见 [docs/architecture/OpenCode运行时镜像.md](../../docs/architecture/OpenCode运行时镜像.md)。下面保留 bio17 合入时的同步记录：
 - **10 题代表性案例替换**：`cases/` 已更新为 `T01`–`T10` 共 10 题（镜像 `/opt/innoscale/bio-cases/` 严格仅打包只读 `input/`，不含任何 `eval_only/` 文件；`stage-case.py` 支持递归拷贝 `input/images/*.png`）。
 - **P0 收尾同步与兜底**：新增 `plugins/sync-subagent/index.js` 同步阻塞等待 `verifier` 子会话返回，并在 `AGENTS.md` 补充 `verifier` 超时/被拒时的主代理自检提交兜底条款。
 - **P1 路径规范化答案防护**：`plugins/bench-guard/index.js` 对工具路径与复合 shell `cd` 命令做 POSIX 绝对路径规范化，仅放行 `input/` 前缀。

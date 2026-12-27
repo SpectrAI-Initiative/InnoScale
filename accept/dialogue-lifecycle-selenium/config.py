@@ -1,6 +1,6 @@
 """Environment for dialogue-lifecycle Selenium acceptance against local Daily stack.
 
-Aligned with docs/对话生命周期验收.md §3 and scripts/accept-opencode-*.mjs.
+Aligned with docs/acceptance/对话生命周期验收.md §3 and scripts/accept-opencode-*.mjs.
 Missing auth env → scenarios SKIP (未执行), not functional failure.
 """
 

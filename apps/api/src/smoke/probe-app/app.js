@@ -9,7 +9,7 @@
 //   - reads every response to the end;
 //   - opens the session it is given, follows the runtime's event stream, sends
 //     prompts, answers one permission request, and interrupts.
-// It is the reference implementation of docs/OpenCode-App构建物交接.md,
+// It is the reference implementation of the official App mount contract in docs/ops/开发说明.md,
 // sections 2 and 4. No framework and no build: the smoke script copies this
 // file and the manifest into apps/web/public/opencode-app/2.4.3/.
 //
