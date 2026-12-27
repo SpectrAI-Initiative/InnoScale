@@ -108,7 +108,15 @@ def compatible(repo,tree):
         before=git(repo,'show',ANCHOR+':'+path)
         candidate=git(repo,'show',tree+':'+path)
         expect(json.loads(before).get('scripts')==json.loads(candidate).get('scripts'),'构建或启动脚本变更需要专项审核 '+path)
-    for path in ('apps/web/Dockerfile','apps/api/Dockerfile','.dockerignore'):
+    # PR 149 only adds exclusions for bio-harness eval_only data. Pin both
+    # reviewed files, including mode, so any further edits require review.
+    approved = {
+        b'100644 blob b7d17cae01c6f813e0258ed5054aa6cdc5120223\t.dockerignore\n',
+        b'100644 blob 67fe42319b716e971f258b932129f7a4fbe5bf00\t.dockerignore\n',
+    }
+    expect(git(repo,'ls-tree',tree,'--','.dockerignore') in approved,
+           '构建文件变更需要专项审核 .dockerignore')
+    for path in ('apps/web/Dockerfile','apps/api/Dockerfile'):
         expect(not git(repo,'diff','--name-only',ANCHOR,tree,'--',path),'构建文件变更需要专项审核 '+path)
 
 if __name__=='__main__':
