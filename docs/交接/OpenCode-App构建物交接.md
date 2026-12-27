@@ -143,11 +143,11 @@ mount(slot: HTMLElement, props: {
 3. 在官方界面里提问 → 流式回复 → 触发一次需要审批的命令并批准 → 得到回答 → 打断生效。
 4. 控制面的日志里**没有任何请求因为缺 `x-innoscale-session` 被拒绝**（没有 400），也没有弹出 App 自己的密码框。
 
-现在自动化到了哪一步：冒烟脚本第 5 关用 curl 把这条链路（三个端点、Gateway、一轮带审批的真实对话、打断）对真实运行时跑了一遍，135 项全过。【冒烟】浏览器一级有一个按 2.1.4 协议写的探针页面（`apps/api/src/smoke/probe-app/`，没有构建步骤）：它就是第 2、4 节的参照实现，2026-12-05 已经在真实浏览器里把"外壳 → 控制面 → Gateway → 运行时"走通过一遍（`scripts/opencode-smoke.sh browser`，`docs/开发说明.md` 的第 6 关）。真实构建物到了就把它换下来，其余不变。
+现在自动化到了哪一步：冒烟脚本第 5 关用 curl 把这条链路（三个端点、Gateway、一轮带审批的真实对话、打断）对真实运行时跑了一遍，135 项全过。【冒烟】浏览器一级有一个按 2.1.4 协议写的探针页面（`apps/api/src/smoke/probe-app/`，没有构建步骤）：它就是第 2、4 节的参照实现，2026-12-05 已经在真实浏览器里把"外壳 → 控制面 → Gateway → 运行时"走通过一遍（`scripts/opencode-smoke.sh browser`，`docs/运维/开发说明.md` 的第 6 关）。真实构建物到了就把它换下来，其余不变。
 
 ## 8. 我们这边已经有的
 
-- 控制面的三个端点和 Gateway：接口说明在 `docs/开发说明.md` 的「会话运行时接口」「Gateway」两节。
+- 控制面的三个端点和 Gateway：接口说明在 `docs/运维/开发说明.md` 的「会话运行时接口」「Gateway」两节。
 - 前端外壳这一侧的约定实现：`apps/web/src/features/agent-runtime/opencode/`（`types.ts` 是参数，`server-connection.ts` 是请求头的名字和绝对地址的换算，`bridge.ts` 是主题和语言的消息）。`apps/web/README.md` 的「官方 App」一节是同一份约定的前端表述。
 - 两边共用的响应样例：`apps/api/src/testing/fixtures/agent-runtime.json`。
 - 冒烟脚本 `scripts/opencode-smoke.sh`（第 5 关）。

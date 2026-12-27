@@ -1,5 +1,5 @@
-"""Clauses of docs/对话生命周期验收.md the first rounds did not cover, one test per line of
-docs/对话生命周期验收-逐条对照.md (ids in the test names). Normal acceptance config, real AGS."""
+"""Clauses of docs/验收/对话生命周期验收.md the first rounds did not cover, one test per line of
+docs/验收/对话生命周期验收.md (ids in the test names). Normal acceptance config, real AGS."""
 
 from __future__ import annotations
 

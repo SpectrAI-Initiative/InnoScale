@@ -3,9 +3,9 @@
  * Acceptance §7 samples for a running local stack.
  *
  * Prints P50/P95/P99 only. It does not decide that a gate passed.
- * Targets live in docs/Agent-in-Sandbox与OpenCode脱Next总验收.md §7
- * (cold ensure → ready ≤ 60s; hot prompt accept ≤ 500ms, excluding first token).
- * How to run: docs/开发说明.md, section「性能采样（验收 §7）」.
+ * Reference targets: cold ensure → ready ≤ 60s; hot prompt accept ≤ 500ms,
+ * excluding first token. The script only prints samples.
+ * How to run: docs/运维/开发说明.md, section「性能采样（验收 §7）」.
  *
  *   ACCEPT_BASE_URL   default http://127.0.0.1:3000
  *   ACCEPT_COOKIE     Cookie header after login (required)

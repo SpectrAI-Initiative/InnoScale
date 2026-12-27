@@ -4,8 +4,8 @@ Runtime identity is the Tencent Cloud Keycloak stack (daily / prod CVMs). The
 application no longer starts Keycloak or identity MySQL locally. Browsers reach
 Keycloak through the app Nginx gateway at same-origin `/auth` (upstream Keycloak
 stays on `:8280` root paths; `KC_HOSTNAME` includes the `/auth` frontend path).
-See `docs/keycloak-local.md` and the architecture diagrams in
-`docs/开发说明.md` / `docs/用户与部署说明.md`.
+See `docs/运维/Keycloak.md` and the architecture diagrams in
+`docs/运维/开发说明.md` / `docs/架构/用户与数据隔离.md`.
 
 These files remain as reference / offline salvage only:
 

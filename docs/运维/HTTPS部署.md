@@ -2,9 +2,9 @@
 
 对外入口：`https://innoscale.cn`。TLS 在应用 CVM 的 Nginx 容器终结（**不是** CLB 证书），证书文件落在仓库外的 `deploy/tls/`（已 gitignore）。
 
-当前发布目录与回滚入口见[线上部署](./开发说明.md#线上部署)。网关配置见 `docker-compose.https.yml` 和 `deploy/nginx/innoscale.conf`。
+当前发布目录与回滚入口见[线上部署](开发说明.md#线上部署)。网关配置见 `docker-compose.https.yml` 和 `deploy/nginx/innoscale.conf`。
 
-**本地联调不要跟这份手册混用。** 本机用自签证书目录 `deploy/tls-local/` + `scripts/local-tls.sh` + `INNOSCALE_LOCAL_HTTPS=true`，入口是 `https://localhost:8443`；步骤见 [开发说明.md §6.1](./开发说明.md)。
+**本地联调不要跟这份手册混用。** 本机用自签证书目录 `deploy/tls-local/` + `scripts/local-tls.sh` + `INNOSCALE_LOCAL_HTTPS=true`，入口是 `https://localhost:8443`；步骤见 [开发说明.md §6.1](开发说明.md)。
 
 ## 当前状态（2026-12-09）
 
@@ -73,7 +73,7 @@ chmod 600 /opt/InnoScale/deploy/tls/privkey.pem
 
 ## 3. 切 OIDC / Cookie / Keycloak
 
-当前生产配置来源见[线上部署](./开发说明.md#线上部署)。以下为核对项，续证无需重新生成业务环境文件。
+当前生产配置来源见[线上部署](开发说明.md#线上部署)。以下为核对项，续证无需重新生成业务环境文件。
 
 ```bash
 AUTH_OIDC_ISSUER=https://innoscale.cn/auth/realms/innoscale
@@ -142,7 +142,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://innoscale.cn/api/auth/oidc/sta
 
 ## 7. 回滚
 
-证书异常时恢复上一套匹配的证书链和私钥，按第 8 节检查并重载。应用回滚见[线上部署](./开发说明.md#线上部署)。两种回滚都保留 HTTPS、Secure Cookie 和当前 issuer。
+证书异常时恢复上一套匹配的证书链和私钥，按第 8 节检查并重载。应用回滚见[线上部署](开发说明.md#线上部署)。两种回滚都保留 HTTPS、Secure Cookie 和当前 issuer。
 
 ## 8. 续期
 

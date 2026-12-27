@@ -1,6 +1,6 @@
 # InnoScale
 
-**发布入口** · [CI 工作台](https://ci.innoscale.cn/) · [预发流程](./docs/开发说明.md#发布到预发) · [生产切流与回滚](./docs/开发说明.md#线上部署)。本地环境仅供开发与验证，发布使用 CI 制品。
+**发布入口** · [CI 工作台](https://ci.innoscale.cn/) · [预发流程](./docs/运维/开发说明.md#发布到预发) · [生产切流与回滚](./docs/运维/开发说明.md#线上部署)。本地环境仅供开发与验证，发布使用 CI 制品。
 
 <p align="center">
   <img src="site/logos/20260316-112548.png" alt="InnoScale Logo" width="200" />
@@ -70,13 +70,13 @@ Open Deep Research when a remote profile is configured. Review the proposed chan
 
 When the service is running, open it in a browser, register, create a workspace, and click Sync.
 
-Installation and deployment are described in [开发说明](docs/开发说明.md). The online service is production. Changes go through pre first (`https://pre.innoscale.cn`, same stack with its own databases, bucket and sandboxes); do not deploy to production until a change has been verified locally and on pre.
+Installation and deployment are described in [开发说明](docs/运维/开发说明.md). The online service is production. Changes go through pre first (`https://pre.innoscale.cn`, same stack sharing production databases, billing and COS, with isolated sandboxes); do not deploy to production until a change has been verified locally and on pre.
 
 <a id="community"></a>
 
 ## Community
 
-Questions about installation and deployment belong in [开发说明](docs/开发说明.md). Bugs and feature requests belong in [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues). For direct conversation, join the Feishu or WeChat group below.
+Questions about installation and deployment belong in [开发说明](docs/运维/开发说明.md). Bugs and feature requests belong in [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues). For direct conversation, join the Feishu or WeChat group below.
 
 <p align="center">
   <a href="#community">

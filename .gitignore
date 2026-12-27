@@ -89,7 +89,7 @@ SecretKey.csv
 /workspace/
 /ags-cold-start-*/
 
-# OpenCode upstream + App static builds (GB-scale / binary; rebuild locally — docs/开发说明.md)
+# OpenCode upstream + App static builds (GB-scale / binary; rebuild locally — docs/运维/开发说明.md)
 /resource/opencode/upstream/
 /resource/opencode/dist-app/
 /public/opencode-app/

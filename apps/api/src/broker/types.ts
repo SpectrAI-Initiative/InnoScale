@@ -1,6 +1,5 @@
 /**
- * Sandbox Broker contract (InnoScale-OpenCode-Runtime改造需求 §4.5 / §6.4,
- * InnoScale-Sandbox弹性扩容需求 §3 / §8).
+ * Sandbox Broker contract. See docs/架构/架构.md §5.
  *
  * The control plane calls the broker in-process after the Billing gate. The
  * broker owns instance lifecycle and quota; it never proxies OpenCode traffic,

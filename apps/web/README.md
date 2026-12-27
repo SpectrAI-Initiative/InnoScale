@@ -1,6 +1,6 @@
 # apps/web — InnoScale 前端（Vite + React）
 
-InnoScale 的前端 SPA：登录态、工作区、会话 rail、设置，以及把**官方 OpenCode App** 嵌进工作区页的 `#opencode-slot`。聊天界面本身不自研。对应《InnoScale OpenCode Runtime 改造需求》§4.4、§6.3、§6.3.1。
+InnoScale 的前端 SPA：登录态、工作区、会话 rail、设置，以及把**官方 OpenCode App** 嵌进工作区页的 `#opencode-slot`。聊天界面本身不自研。挂载合同见 [`docs/交接/OpenCode-App构建物交接.md`](../../docs/交接/OpenCode-App构建物交接.md)。
 
 - 包管理器 npm，Node `>=24`。根目录**不是** npm workspaces，所有命令都带 `npm --prefix apps/web`。
 - 根目录的 `tsc` / `eslint` / `vitest` 都跳过 `apps/`，本目录用自己的配置。
@@ -43,7 +43,7 @@ PowerShell 写环境变量：`$env:VITE_API_MOCK = "1"; npm --prefix apps/web ru
 
 真实的 Keycloak 登录只在 Nginx gateway 后面能走通（回调地址是正式域名），本地单独起 `vite` 时请用 mock 模式。`WEB_AUTH_PROXY_TARGET` 可以把 `/auth` 代理到 Keycloak，但解决不了回调域名的问题。
 
-生产形态：Compose 服务 `web` 托管 `vite build` 产物；gateway 把 `/` → web、全部 `/api` → `api`、`/opencode-app` → web。分层见 `docs/架构.md`。
+生产形态：Compose 服务 `web` 托管 `vite build` 产物；gateway 把 `/` → web、全部 `/api` → `api`、`/opencode-app` → web。分层见 `docs/架构/架构.md`。
 
 ## 校验
 
@@ -101,7 +101,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ### 控制面（Xinping-Liu）
 
-三个端点**已实现**（`apps/api`，接口说明在 `docs/开发说明.md` 的「会话运行时接口」）。遇到比这套前端更旧的控制面时它回 404：配置退回构建期值；会话运行时显示「接口尚未就绪」并给出重试。前端这边的实现位置 `src/api/runtime-config.ts`、`src/api/opencode-runtime.ts`，都标了 `contract(xinping-liu)`。
+三个端点**已实现**（`apps/api`，接口说明在 `docs/运维/开发说明.md` 的「会话运行时接口」）。遇到比这套前端更旧的控制面时它回 404：配置退回构建期值；会话运行时显示「接口尚未就绪」并给出重试。前端这边的实现位置 `src/api/runtime-config.ts`、`src/api/opencode-runtime.ts`，都标了 `contract(xinping-liu)`。
 
 | 端点 | 用途 |
 |------|------|
@@ -141,7 +141,7 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ### 官方 App（uanu2002）
 
-**完整的需求在 [`docs/OpenCode-App构建物交接.md`](../../docs/OpenCode-App构建物交接.md)**（交付目录、怎么从上游源码构建、参数、网络规则、必须打的补丁、验收方式），开头有一段可以直接转发的版本。这一节是同一份约定的摘要。
+**完整的需求在 [`docs/交接/OpenCode-App构建物交接.md`](../../docs/交接/OpenCode-App构建物交接.md)**（交付目录、怎么从上游源码构建、参数、网络规则、必须打的补丁、验收方式），开头有一段可以直接转发的版本。这一节是同一份约定的摘要。
 
 前端不 import `resource/opencode`。每个 pin 发布一个目录，放在 `opencodeAppBaseUrl/<pinId>/`（生产由 Nginx 托管；本地放到 `apps/web/public/opencode-app/<pinId>/`），里面至少有：
 
@@ -174,8 +174,8 @@ mock 模式下，Vite 开发服务器自己应答 `/api/*` 和 `/opencode-app/*`
 
 ## 还没做的
 
-- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway。和真实运行时之间的链路：对运行时这一侧已经用冒烟脚本第 5 关验证过；浏览器一级用另一个探针页面（`apps/api/src/smoke/probe-app/`，按 2.1.4 的协议说话）把这套页面接到真实控制面上走通了（第 6 关）；真实构建物到了再做原生渲染的验收。都在 `docs/开发说明.md`。
+- **用真实构建物验收原生渲染**：这次的仿真界面只复刻了上游的结构和风险点，官方 OpenCode 界面真实的样式、字体、弹窗只能在 uanu2002 的构建物到了之后，用同一套场景再走一遍。仿真界面调的是 OpenCode **1.x** 的接口（`/global/health`、`message.part.updated` 这些），2.1.4 已经换成 `/api/...` 和另一套事件，所以它只能配 mock Gateway。和真实运行时之间的链路：对运行时这一侧已经用冒烟脚本第 5 关验证过；浏览器一级用另一个探针页面（`apps/api/src/smoke/probe-app/`，按 2.1.4 的协议说话）把这套页面接到真实控制面上走通了（第 6 关）；真实构建物到了再做原生渲染的验收。都在 `docs/运维/开发说明.md`。
 - **冷会话的历史记录由谁出图**：文档要求只读 COS 回显，又禁止自研聊天渲染。需要和控制面约定：冷会话时由 Gateway 用 COS 快照直接应答官方 App，这样前端仍然只挂官方 App。当前实现对 `state: "cold"` 只显示「启动沙箱」提示，不渲染历史。
 - **旧面板里官方 App 没有对应物的功能**没有迁移，需要产品决定去留：Buddy 陪伴、记忆面板、费用显示、上下文压缩对话框、四种 agent 模式、技能斜杠补全。
 - 右侧文件预览（`?file=`）保留可用，但原先由旧聊天面板的「打开文件」触发，现在只能通过地址打开。
-- 产品 API（auth / workspaces / DR / 技能 / 文献等）在 `apps/api`。细节见 `docs/架构.md`。
+- 产品 API（auth / workspaces / DR / 技能 / 文献等）在 `apps/api`。细节见 `docs/架构/架构.md`。

@@ -1,4 +1,4 @@
-"""The scripts docs/对话生命周期验收.md §3/§4 names, run as written against the acceptance stack
+"""The scripts docs/验收/对话生命周期验收.md §3/§4 names, run as written against the acceptance stack
 with the signed-in browser's cookie. A script that prints SKIP is a failure here: it means the
 stack or the cookie was missing, which this run must not be."""
 

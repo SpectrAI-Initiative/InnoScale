@@ -68,13 +68,13 @@ InnoScale 面向希望从自有材料中获得有依据回答的研究人员，�
 
 本地执行 `.\scripts\docker-up-local.ps1` 或 `./scripts/docker-up-local.sh`。本机只跑应用容器；业务 MySQL 与 Keycloak 在腾讯云 daily。脚本会先校验二者可达，再构建启动。浏览器打开后经身份服务登录，建立工作区，然后点击同步。
 
-安装、部署与架构图见 [开发说明](docs/开发说明.md)、[用户与部署说明](docs/用户与部署说明.md)。没有预发环境；线上即生产。未经本地验证的变更，不应部署到线上。
+安装、部署与架构图见 [开发说明](docs/运维/开发说明.md)、[架构](docs/架构/架构.md)。预发与生产共用业务数据，沙箱隔离。未经本地和预发验证的变更，不应部署到线上。
 
 <a id="community"></a>
 
 ## 社区
 
-安装与部署方面的问题见 [开发说明](docs/开发说明.md)。缺陷与功能建议请提交到 [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues)。如需直接交流，可加入下方飞书或微信群。
+安装与部署方面的问题见 [开发说明](docs/运维/开发说明.md)。缺陷与功能建议请提交到 [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues)。如需直接交流，可加入下方飞书或微信群。
 
 <p align="center">
   <a href="#community">

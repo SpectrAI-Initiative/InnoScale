@@ -1,6 +1,6 @@
 # Sandbox Broker（沙箱分配）
 
-负责人：Xiao-Youth。需求来源：`InnoScale-OpenCode-Runtime改造需求.md` §4.5 / §6.4，`InnoScale-Sandbox弹性扩容需求.md` §3 / §6 / §8。
+负责人：Xiao-Youth。现行边界见 [`docs/架构/架构.md`](../../../../docs/架构/架构.md) §5。
 
 一句话：**按 Agent 会话要沙箱、限额、回收；把 OpenCode Runtime 镜像跑进去并交出内网地址。** Broker 不代理 OpenCode 流量，不写 L1 对话，不注入 L3 记忆，不判断 Billing 资格。
 
@@ -109,7 +109,7 @@ AGS 快照句柄（`manifest.json` 的 `providerState`）：从快照启动实�
 | `SANDBOX_PROVIDER` | 状态 | 用途 |
 |---|---|---|
 | `docker` | 已实现 | 本地 / 开发联调；每台沙箱一个容器。必须同时设 `SANDBOX_DOCKER_ALLOWED=true`，**线上禁止** |
-| `ags` | 已实现控制面调用，**未在真实实例上跑过** | 腾讯云 Agent 沙箱，线上默认方案（见下节） |
+| `ags` | 已实现，预发与生产在用 | 腾讯云 Agent 沙箱，线上默认方案（见下节） |
 | `cvm` | 未实现 | AGS 不够用时的回退，同一接口 |
 
 测试和控制面 mock 可用 `FakeSandboxProvider` + `MemorySandboxStore`。
@@ -127,9 +127,9 @@ Docker provider 的容器：`--cpus 4 --memory 8192m --init`，标签 `innoscale
 
 ## AGS provider
 
-`providers/ags.ts`。直接用腾讯云 API 3.0 签名调用（`providers/tencent-api.ts`，与 `scripts/ssm-env.sh` 同一套签名），不在共享的 `package.json` 里加 SDK。签名、只读接口和**真实实例起停**都已对真实账号验证通过；冷启动实测见 `docs/ags-cold-start-2026-12.md`（4C8G 自定义镜像约 3.0s，P95 3.3s；加 COS 挂载 P95 3.9s）。
+`providers/ags.ts`。直接用腾讯云 API 3.0 签名调用（`providers/tencent-api.ts`，与 `scripts/ssm-env.sh` 同一套签名），不在共享的 `package.json` 里加 SDK。签名、只读接口和**真实实例起停**都已对真实账号验证通过。
 
-**默认镜像：没有隐式默认值。** `SANDBOX_MODE=remote` 时 `SANDBOX_RUNTIME_IMAGE` 必填，缺了直接报 `SandboxConfigError`。镜像层已交付 pin `v2.4.3`：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`（digest `sha256:9c4b79b8…`），镜像内带 `/usr/bin/envd`、OpenCode 2.4.3、端口 4096；SQLite 在 `/data/opencode/data/opencode/opencode.db`，checkpoint 范围是 `/data/opencode`。AGS 工具必须用 `Command=/usr/bin/tini`、`Args=["--","/usr/local/bin/innoscale-opencode-entrypoint"]`、Probe 走 49983 `/health`，并给 `INNOSCALE_ENVD=on`；`buildAgsToolSpec()` 已支持 `args`、`env`、`probePort`、`dataStorage` 和 `privileged`。真实镜像实测见 `docs/ags-cold-start-2026-12.md`（10 轮均值 5.0s，P95 5.8s）。本地 Docker e2e 仍用 `busybox:1.36` 顶替，不是产品镜像。部署 env `config/secrets/docker.{local,online}.env` 里尚未写入 `SANDBOX_*`/`TENCENTCLOUD_*`，接控制面前要补。
+**默认镜像：没有隐式默认值。** `SANDBOX_MODE=remote` 时 `SANDBOX_RUNTIME_IMAGE` 必填，缺了直接报 `SandboxConfigError`。镜像层已交付 pin `v2.4.3`：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3`（digest `sha256:9c4b79b8…`），镜像内带 `/usr/bin/envd`、OpenCode 2.4.3、端口 4096；SQLite 在 `/data/opencode/data/opencode/opencode.db`，checkpoint 范围是 `/data/opencode`。AGS 工具必须用 `Command=/usr/bin/tini`、`Args=["--","/usr/local/bin/innoscale-opencode-entrypoint"]`、Probe 走 49983 `/health`，并给 `INNOSCALE_ENVD=on`；`buildAgsToolSpec()` 已支持 `args`、`env`、`probePort`、`dataStorage` 和 `privileged`。本地 Docker e2e 仍用 `busybox:1.36` 顶替，不是产品镜像。部署 env `config/secrets/docker.{local,online}.env` 里尚未写入 `SANDBOX_*`/`TENCENTCLOUD_*`，接控制面前要补。
 
 模型：
 - 每个环境一个**沙箱工具**（模板），由运维一次性创建，内容用 `buildAgsToolSpec()` 生成：runtime 镜像、4C/8Gi/10Gi、端口与健康检查、网络、名为 `workspace` 的存储挂载（COS 或 CFS），不开特权。
@@ -228,7 +228,7 @@ networks:
 | `SANDBOX_DOCKER_DISK_QUOTA` | `false` | 加 `--storage-opt size=10G` |
 | `SANDBOX_DOCKER_ISOLATION` | `required` | `required`：网络必须由 `host/sandbox-network.sh` 建好；`off`：仅测试 |
 
-这些变量目前只有 Broker 读取，控制面接入（`apps/api` 启动时创建 Broker）之后，再按 AGENTS.md 写进 `docs/开发说明.md` 和启动脚本生成的 env 模板。
+这些变量目前只有 Broker 读取，控制面接入（`apps/api` 启动时创建 Broker）之后，再按 AGENTS.md 写进 `docs/运维/开发说明.md` 和启动脚本生成的 env 模板。
 
 ## 尚未完成
 

@@ -30,7 +30,7 @@
 本文是计费子系统与 Daily 人工验收的**唯一权威文档**：含产品原则、架构边界、数据与 API 契约、环境门禁、完整用户体验验收步骤、出门条与签收。不依赖其它产品需求附录。
 
 - 分支基线：`jinglin/billing-fullstack`（起点 `0e95d2f`）。
-- 验收环境：本机 Daily `http://127.0.0.1:3000`（`web` + `api` + 同域 Nginx gateway → daily Keycloak / daily 业务 MySQL / daily 计费 MySQL）。**无预发。未签收前不对生产切流。** 分层见 [架构.md](./架构.md)。
+- 验收环境：本机 Daily `http://127.0.0.1:3000`（`web` + `api` + 同域 Nginx gateway → daily Keycloak / daily 业务 MySQL / daily 计费 MySQL）。**无预发。未签收前不对生产切流。** 分层见 [架构.md](../架构/架构.md)。
 - 状态：2026-12-05 机器验收收口（§11）；2026-12-06 将 OneID 通过标准改回**同源弹窗**（与 `jinglin/oneid-billing-vibeui-fullstack` 一致），并补齐 §11.13 P1 回滚检查单 / §11.14 生产邮件门禁。**Daily §7.2 / §8 主路径已绿**；生产计费冒烟见 §11.11。**§10 人签与 §11.14 真实邮件实测仍待完成后方可切流**。
 - 原则：每一步以**用户能感知的结果**为准，不只看接口 200。
 - 范围边界：本分支**不含** `apps/`（OpenCode 控制面属 `local/opencode-runtime-billing-accept`）。上线包与工作树不得夹带未跟踪的 `apps/`。
@@ -601,7 +601,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 
 | # | 机器侧技术就绪 | 书面/演练 | 备注 |
 |---|---------------|-----------|------|
-| P1 | ✅ 检查单已写入 §11.13 | ⛔ 责任人签字栏待签 | Daily/prod 业务库与计费库分离已验证（prod `biz=172.17.16.11` ≠ `bill=172.17.16.10`）；回滚步骤与演练记录见 §11.13 / `docs/开发说明.md`。**仍缺**：责任人在 §11.13 签字 |
+| P1 | ✅ 检查单已写入 §11.13 | ⛔ 责任人签字栏待签 | Daily/prod 业务库与计费库分离已验证（prod `biz=172.17.16.11` ≠ `bill=172.17.16.10`）；回滚步骤与演练记录见 §11.13 / `docs/运维/开发说明.md`。**仍缺**：责任人在 §11.13 签字 |
 | P2 | ✅ 物化+启动已演练 | ⛔ 书面未签 | 2026-12-05：本机 SSM materialize `innoscale-docker-online` OK；生产 `docker-up-online.sh` 跑通（materialize → 双库 assert → Keycloak → build → up）。曾缺：**billing-prod SG 未放行应用 CVM**（已补 `172.17.16.4/32` + VPC 段）；**无 buildx**（脚本已回退 `docker build`，平台按宿主机 arch）。已补 `user_model_api_keys`。 |
 | P3 | ✅ 配置已落地 | ⚠️ 产品口头开赠送 | FREE_GRANT daily/prod 密封均为 `true`，UNTIL=`2027-01-01T23:59:59+08:00`；**ENFORCEMENT daily/prod 密封与 online 容器均为 `true`**。PERIOD=5000；token/credit 汇率为代码常量 20000。**缺**：书面签收栏 |
 | P4 | ✅ 实机部署+计费闭环冒烟 | ⛔ 完整授权未齐 | 2026-12-05 应用 CVM `/opt/InnoScale` online 部署；外网 `innoscale.cn` 计费闭环见 §11.11。仍建议补齐 P1 回滚检查单签字后当作正式发布闭环 |
@@ -787,7 +787,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 
 ### 11.13 P1 回滚检查单（正式写入）
 
-用途：满足 §7.3 P1「库与回滚」；上线前由发布责任人勾选并签字。操作细则以 `docs/开发说明.md`「从零开始：本地开发 / 线上 / 数据与备份 / HTTPS」为准。
+用途：满足 §7.3 P1「库与回滚」；上线前由发布责任人勾选并签字。操作细则以 `docs/运维/开发说明.md`「从零开始：本地开发 / 线上 / 数据与备份 / HTTPS」为准。
 
 | # | 项 | 通过标准 | 机器证据（2026-12-05/06） | 勾选 |
 |---|----|----------|---------------------------|------|
@@ -795,7 +795,7 @@ efunded，ledger delta_credits=0 + reason；无重复扣 |
 | R2 | 备份可用 | 业务库与计费库均可按腾讯云自动备份或各自 `mysqldump` 恢复；密钥不进 git | 控制台自动备份策略已核对（见运维笔记，勿贴连接串） | ✅ |
 | R3 | 镜像保留 | `docker-up-online` 升级前记下并保留上一版 `innoscale` 镜像 tag / image id，直到登录、工作区、模型回复均正常 | 2026-12-05 演练：升级前保留旧镜像；冒烟失败可 `up` 回旧 tag | ✅ |
 | R4 | Compose 回滚 | `docker compose --env-file .env.docker.online -f docker-compose.yml -f docker-compose.online.yml stop` 后，用上一版代码/镜像 `up -d --no-build web api`；gateway 一并恢复 | 演练步骤写入本表；证书场景另见 R5 | ✅ |
-| R5 | HTTPS 回滚 | 有 TLS 时：三文件（含 https overlay）`stop` → 仅基础+online `up`；或撤 `deploy/tls/` 后重启。回滚后清 Secure Cookie 再登 | `docs/开发说明.md` HTTPS 回滚段 | ✅ |
+| R5 | HTTPS 回滚 | 有 TLS 时：三文件（含 https overlay）`stop` → 仅基础+online `up`；或撤 `deploy/tls/` 后重启。回滚后清 Secure Cookie 再登 | `docs/运维/开发说明.md` HTTPS 回滚段 | ✅ |
 | R6 | 配置回滚 | 线上 env 仅经 SSM `innoscale-docker-online` 物化；回滚密封字段后 `ssm-env publish`（仅密封）再 `docker-up-online`；勿手改容器内明文后当正式态 | 2026-12-05 materialize OK | ✅ |
 | R7 | 数据面 | Agent 会话在 COS prod 桶；回滚应用不自动清 COS。切库到 `innoscale` 前勿删旧库 `innoclaw` | 桶与库边界已在架构图核对 | ✅ |
 | R8 | 发布包洁净 | 发布树无 `.env.docker.*`、无未跟踪 `apps/`、无 `.runtime/`、无本机 scratch | 本分支工作树已清 `apps/`；`apps` 仅存于 `local/opencode-runtime-billing-accept` | ✅ |

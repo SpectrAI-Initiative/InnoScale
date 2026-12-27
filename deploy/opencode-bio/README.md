@@ -1,25 +1,28 @@
 # InnoScale Bio OpenCode 运行时镜像打包与发布手册
 
-> **当前基线版本**：`ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17`  
+> **架构说明**：[docs/架构/OpenCode运行时镜像.md](../../docs/架构/OpenCode运行时镜像.md)  
+> **密钥隔离**：[docs/架构/沙箱密钥隔离.md](../../docs/架构/沙箱密钥隔离.md)  
 > **适用人群**：生物 Agent / 沙箱运行时 / 预发与线上部署维护同学  
-> **配套环境变量与密钥隔离规范**：[PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)
+> 下文构建路径仍以 bio15 / bio17 为复现基线。各环境当前运行 tag 以密封配置 `SANDBOX_RUNTIME_IMAGE` 为准；生产与预发一文档记载为 `v2.4.3-bio24-search`。
 
 ---
 
 ## 1. 概述与镜像演进架构
+
+`bio16-overlay/` 是 bio16 在 bio15 上叠加 ADMET-AI 与改写 skills 的历史层，说明已并入本节。现行环境不要再按 bio16 新建 AGS 工具。
 
 `innoscale-opencode-runtime:v2.4.3-bio*` 是基于已交付的 `v2.4.3` OpenCode 运行时基镜像逐层叠加的科研沙箱镜像。**所有迭代严格复用底层 `/usr/local/bin/opencode` 二进制（`sha256: 7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109`）**，通过多阶段/分层控制确保每一层压缩体积 `< 150 MiB`，避免触发腾讯云 CCR 单层上限。
 
 ```mermaid
 flowchart LR
     PIN["v2.4.3 Pin 基镜像<br/>(OpenCode 2.4.3 + envd + Ubuntu 24.04)"]
-    BIO15["v2.4.3-bio15<br/>(Dockerfile.bio15)<br/>Python venv / 生信 CLI / 中文字体 /<br/>229 skills / T01..T10 仅 input/"]
-    BIO17["v2.4.3-bio17 (当前基线)<br/>(Dockerfile.bio17)<br/>torch 拆层 + ADMET-AI 2.0.1 + 6 层通用 CLI +<br/>Tencent WSA MCP + bio17 harness 加固"]
-    BIO18["v2.4.3-bio18+ (日常迭代)<br/>(Dockerfile.incremental.example)<br/>增量新增软件 / Python 包 / R 包 / 热修"]
+    BIO15["v2.4.3-bio15<br/>(Dockerfile.bio15)<br/>Python venv / 生信 CLI / 中文字体 /<br/>skills / T01..T10 仅 input/"]
+    BIO17["v2.4.3-bio17<br/>(Dockerfile.bio17)<br/>torch 拆层 + ADMET-AI + WSA MCP + harness 加固"]
+    LATER["bio18 … bio24-search<br/>增量热修与搜索代持"]
 
     PIN -->|"全量重打 (--mode full)"| BIO15
     BIO15 -->|"复现 bio17 (--mode bio17)"| BIO17
-    BIO17 -->|"推荐日常增量构建"| BIO18
+    BIO17 -->|"增量 Dockerfile"| LATER
 ```
 
 ---
@@ -155,8 +158,8 @@ python3 deploy/opencode-bio/scripts/build-bio-image.py \
 
 5. **零密钥入镜规范**
    - 严禁把任何真实 API Key、AK/SK、密码、Token 写入 Dockerfile、脚本、配置或镜像环境变量。
-   - 完整环境变量契约与密钥隔离方案见 [PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)。
-   - `bio17` 启用 Tencent WSA MCP 搜索时，`entrypoint.bio17.sh` 会仅将搜索凭据写入 root 只读配置的 `.mcp.servers.web.environment`，随后从 OpenCode 主进程与 `envd` 进程中彻底 `unset`；生产/预发强烈推荐走控制面 `/search/v1/SearchPro` 代理 + 短效令牌，使沙箱内保持 **0 长期静态密钥**。
+   - 完整密钥隔离契约见 [docs/架构/沙箱密钥隔离.md](../../docs/架构/沙箱密钥隔离.md)。
+   - 生产 / 预发走控制面 `/search/v1/SearchPro`。现行镜像用沙箱已有的 `INNOSCALE_RELAY_API_KEY` 做请求头，不向沙箱注入长期 WSA 凭据或 `INNOSCALE_SEARCH_API_KEY`。
 
 6. **禁止将运行时文件写入 `/workspace` 或 `/data`**
    - `/workspace` 与 `/data/opencode` 在预发/线上由 COS/CFS/本地卷动态挂载，镜像构建期写入其中的文件会在挂载后被直接遮蔽。
@@ -258,18 +261,18 @@ bash deploy/opencode-bio/scripts/push.sh \
 
 ## 8. 预发 / 线上（AGS）接入清单
 
-推送完成并拿到不可变 `@sha256:...` 后，按以下清单切换预发/线上环境（完整变量定义、密钥托管与 Squid 出口白名单以 [PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md) 为准）：
+推送完成并拿到不可变 `@sha256:...` 后，按以下清单切换预发/线上环境（完整变量定义、密钥托管与 Squid 出口白名单以 [docs/架构/沙箱密钥隔离.md](../../docs/架构/沙箱密钥隔离.md) 为准）：
 
-1. **创建或更新 AGS 工具模板**
+1. **更新该环境已有的 AGS 工具模板**
    - 镜像填写刚推送验证的不可变 digest（强烈推荐按 `@sha256:...` 固定，防止 tag 漂移）：
      `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime@sha256:<pushed-digest>`
+   - 平行预发一个环境只认 `innoscale-opencode-2-4-3-<slug>`。换镜像改这个工具，不要新建工具。
    - AGS 工具模板保持 `INNOSCALE_ENVD=on`（49983 探针）、4C/8Gi 规格、COS 工作区挂载（`/data/opencode` 严禁挂 COS，留空或用 CFS）。
 2. **更新控制面配置**
-   - `SANDBOX_AGS_TOOL_NAME`：指向新建的 AGS 工具模板名（灰度验证通过后再切流量）。
-   - `SANDBOX_RUNTIME_IMAGE`：同步更新为对应镜像 tag 或 `@sha256:...`（用于控制面解析 pin 与端口）。
-   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用 229 个科研 skills（不传时镜像内默认为评测态 `bioeval`）。
+   - `SANDBOX_RUNTIME_IMAGE`：同步更新为对应镜像 tag 或 `@sha256:...`。CI 发布按该声明对齐工具镜像。
+   - `SANDBOX_DEFAULT_AGENT=bioresearch`：必须设为 `bioresearch` 以对终端用户启用科研 skills（不传时镜像内默认为评测态 `bioeval`）。
 3. **核对必需环境变量与密钥隔离**
-   - 模型中继：`SANDBOX_RELAY_BASE_URL` / `INNOSCALE_RELAY_BASE_URL`（须含 `/v1`）、短效 `INNOSCALE_RELAY_API_KEY`、`INNOSCALE_RELAY_MODEL`（默认输出上限已为 `32768`）。
-   - 联网搜索（推荐方案 1）：注入控制面内网搜索代理 `INNOSCALE_SEARCH_URL` 与短效 `INNOSCALE_SEARCH_API_KEY`（严禁将永久 `TENCENTCLOUD_SECRET_*` 或静态上游 API Key 直接透传进沙箱）。
-   - 代理与直连：`HTTP_PROXY` / `HTTPS_PROXY` 指向预发机 Squid，`NO_PROXY` 必须包含 `127.0.0.1,localhost,::1,<控制面内网IP>`。
-   - 全部控制面与沙箱变量清单、STS 过渡方案及 Squid 放行域名请查阅 [PRE-ENV-VARS.md](../../resource/bio-harness/PRE-ENV-VARS.md)。
+   - 模型中继：`SANDBOX_RELAY_BASE_URL` / `INNOSCALE_RELAY_BASE_URL`（须含 `/v1`）、短效 `INNOSCALE_RELAY_API_KEY`、`INNOSCALE_RELAY_MODEL`。
+   - 联网搜索：控制面下发 `INNOSCALE_SEARCH_URL`；沙箱用已有 Relay 短时令牌访问。严禁把 `WSA_*`、`TENCENTCLOUD_SECRET_*` 或 `INNOSCALE_SEARCH_API_KEY` 送进沙箱。
+   - 代理与直连：`HTTP_PROXY` / `HTTPS_PROXY` 指向本环境 Squid，`NO_PROXY` 必须包含 `127.0.0.1,localhost,::1,<控制面内网IP>`。
+   - 现行契约见 [docs/架构/沙箱密钥隔离.md](../../docs/架构/沙箱密钥隔离.md)。

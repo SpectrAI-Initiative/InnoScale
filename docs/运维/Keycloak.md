@@ -26,7 +26,7 @@
 2. `docker-up-local`：校验 daily 业务 MySQL + 上游 Keycloak discovery → 启 **应用 + gateway**。
 3. 打开 http://127.0.0.1:3000/login，地址栏应进入 `http://127.0.0.1:3000/auth/realms/...`，不应出现 Keycloak 公网 IP。
 
-daily redirect 仍为 `http://127.0.0.1:3000/api/auth/oidc/callback`。Daily 开启腾讯云 SES SMTP，验证及密码重置邮件由 `daily-测试邮箱` 发送。本地注册与取验证链接的完整步骤见 [开发说明](./开发说明.md) §7。
+daily redirect 仍为 `http://127.0.0.1:3000/api/auth/oidc/callback`。Daily 开启腾讯云 SES SMTP，验证及密码重置邮件由 `daily-测试邮箱` 发送。本地注册与取验证链接的完整步骤见 [开发说明](开发说明.md) §7。
 
 ## 线上应用怎么接
 

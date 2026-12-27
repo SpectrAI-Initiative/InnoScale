@@ -2,7 +2,7 @@
 
 InnoScale 的控制面：Agent 会话运行在 OpenCode 2.4.3 上时，由这里提供模型中转、会话绑定和 Gateway。独立 Fastify 进程，复用仓库 `src/lib` 里与传输无关的模块。
 
-OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在的翻译桥接已删除，原因见 `docs/开发说明.md` 的「Agent 运行时：OpenCode」一节。
+OpenCode 的事件不做翻译：需求文档要求原样转发。曾经存在的翻译桥接已删除，原因见 `docs/运维/开发说明.md` 的「Agent 运行时：OpenCode」一节。
 
 ## 结构
 
@@ -49,4 +49,4 @@ npm run dev                 # tsx watch，开发用
 | `OPENCODE_FORCE_DENY` | 否 | 逗号分隔的工具动作名，Gateway 把它们追加为每个 OpenCode 会话的拒绝规则，控制面自己建的第一个会话也带；默认不拒绝任何动作 |
 | `PORT` / `HOST` / `LOG_LEVEL` | 否 | 默认 `8787` / `0.0.0.0` / `info` |
 
-接口事实、启用步骤和已知限制见 `docs/开发说明.md` 的「Agent 运行时：OpenCode」一节。
+接口事实、启用步骤和已知限制见 `docs/运维/开发说明.md` 的「Agent 运行时：OpenCode」一节。

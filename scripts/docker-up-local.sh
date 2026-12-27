@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local entrypoint on Ubuntu.
-# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Stack (see docs/架构/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
 # Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
 # Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
@@ -322,7 +322,7 @@ if [[ -n "$agent_runtime" && "${agent_runtime,,}" != "opencode" ]]; then
   echo "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $agent_runtime" >&2
   exit 1
 fi
-echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构/架构.md)"
 echo "Agent runtime: opencode only"
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
