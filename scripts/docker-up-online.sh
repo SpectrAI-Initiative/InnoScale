@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Online Ubuntu VM. Stack: gateway → web (SPA) + api (Fastify) + opencode (docs/架构/架构.md).
+# Online Ubuntu VM. Stack: gateway → web (SPA) + api (Fastify) + opencode (docs/architecture/架构.md).
 # No Next/innoscale app container. PUBLISH_PORT defaults to 80.
 set -euo pipefail
 

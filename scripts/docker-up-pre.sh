@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pre / parallel-pre VM. Same stack as online — gateway → web (SPA) + api
 # (Fastify) — with OpenCode sessions in AGS sandboxes.
-# See docs/运维/开发说明.md「预发环境」and docs/运维/平行预发构建.md.
+# See docs/ops/开发说明.md「预发环境」and docs/ops/平行预发构建.md.
 #
 #   ./scripts/docker-up-pre.sh                 # slug=pre (pre.innoscale.cn)
 #   ./scripts/docker-up-pre.sh pre2            # parallel pre2.innoscale.cn

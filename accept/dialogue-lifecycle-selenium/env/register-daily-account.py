@@ -1,6 +1,6 @@
 """Register an acceptance account in the daily Keycloak, the runbook's way, without SSH.
 
-docs/运维/开发说明.md §7: daily Keycloak sends no real mail; the verification mail lands
+docs/ops/开发说明.md §7: daily Keycloak sends no real mail; the verification mail lands
 in Mailpit on the daily Keycloak CVM (loopback only). This script registers through
 the real page, reads that one mail through the TAT agent (read-only curl of
 Mailpit's API on the CVM), opens the link and sets the password.

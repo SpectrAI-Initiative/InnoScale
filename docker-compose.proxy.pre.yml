@@ -3,7 +3,7 @@
 # Sandboxes run in VPC mode with no route to the internet, so every outbound
 # request goes through here. Allow-listing and per-domain logging (including the
 # denials) are the reason this beats a NAT gateway or NetworkMode=PUBLIC — see
-# docs/运维/开发说明.md「沙箱出网走预发机上的正向代理」.
+# docs/ops/开发说明.md「沙箱出网走预发机上的正向代理」.
 #
 # Bound to the VM's private address only: the sandbox subnet reaches it, the
 # internet never does (the host security group also only opens 3128 to that

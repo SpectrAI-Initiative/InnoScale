@@ -5,7 +5,7 @@
  * Prints P50/P95/P99 only. It does not decide that a gate passed.
  * Reference targets: cold ensure → ready ≤ 60s; hot prompt accept ≤ 500ms,
  * excluding first token. The script only prints samples.
- * How to run: docs/运维/开发说明.md, section「性能采样（验收 §7）」.
+ * How to run: docs/ops/开发说明.md, section「性能采样（验收 §7）」.
  *
  *   ACCEPT_BASE_URL   default http://127.0.0.1:3000
  *   ACCEPT_COOKIE     Cookie header after login (required)

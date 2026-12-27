@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dialogue lifecycle Selenium acceptance against local Daily stack.
-# Spec: docs/验收/对话生命周期验收.md §3
+# Spec: docs/acceptance/对话生命周期验收.md §3
 set -euo pipefail
 cd "$(dirname "$0")"
 

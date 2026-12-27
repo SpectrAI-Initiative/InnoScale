@@ -64,7 +64,7 @@ def require_auth(cfg: AcceptConfig) -> AcceptConfig:
         pytest.skip(
             "未执行：缺少登录环境（"
             + " / ".join(cfg.missing_auth)
-            + "）。对照 docs/验收/对话生命周期验收.md §3：缺环境记未执行，不算功能失败。"
+            + "）。对照 docs/acceptance/对话生命周期验收.md §3：缺环境记未执行，不算功能失败。"
         )
     return cfg
 

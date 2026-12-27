@@ -31,7 +31,7 @@ export function resolveDatabaseUrl(
   if (url.protocol !== "mysql:") {
     throw new Error(
       "[db] DATABASE_URL must be a mysql:// connection string. SQLite file paths are no longer supported; " +
-        "see docs/运维/数据库.md for moving existing SQLite data to MySQL.",
+        "see docs/ops/数据库.md for moving existing SQLite data to MySQL.",
     );
   }
   if (!url.hostname || url.pathname.replace(/^\//, "") === "") {

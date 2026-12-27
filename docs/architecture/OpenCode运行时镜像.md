@@ -2,7 +2,7 @@
 
 本文说明现行两套 OpenCode 镜像、bio 运行时内部结构，以及沙箱依赖的外部服务。总拓扑见 [架构.md](架构.md)；密钥边界见 [沙箱密钥隔离.md](沙箱密钥隔离.md)。打包命令与 CCR 门禁仍以 [`deploy/opencode-bio/README.md`](../../deploy/opencode-bio/README.md) 为准。
 
-`resource/bio-harness/` 是构建输入和评测材料，不是沙箱现行文件的充分证明。增量构建只窄路径拷贝需要热修的文件。`cases/*/eval_only/` 含标准答案，禁止入镜；`.dockerignore` 已排除这些目录。
+镜像按需复制 `resource/bio-harness/` 中的文件。浏览器使用的官方 App 独立构建，见[界面与运行时](架构.md#2-界面运行时和工具)。
 
 ---
 
@@ -12,7 +12,7 @@
 |---|---|---|
 | 镜像 | `deploy/opencode/Dockerfile` 封装的 `ghcr.io/anomalyco/opencode:2.4.3` | `ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio*` |
 | 内容 | OpenCode 二进制 + `deploy/opencode/opencode.json` | pin 基座 + 科研软件 + harness + skills + 案例 `input/` |
-| 谁用 | compose 服务 `opencode`，`SANDBOX_MODE=off` 或冒烟 | Broker 按 AGS 工具拉起；本地 `remote` 也用密封配置里声明的 runtime 镜像 |
+| 谁用 | compose 服务 `opencode`，`SANDBOX_MODE=off` 或冒烟 | Broker 按 AGS 工具拉起；本地 Docker 使用启动脚本最终设置的 `SANDBOX_RUNTIME_IMAGE` |
 | 默认 agent | `build` | 不传 `INNOSCALE_DEFAULT_AGENT` 时是 `bioeval`（禁用 skill）；产品环境传 `bioresearch` |
 
 不要在 sidecar 薄封装上重装 bio 依赖。不要把 `resource/bio-harness/` 整目录拷进任何应用镜像。
@@ -74,7 +74,7 @@ skills   /opt/innoscale/skills
 | `tencent_search_mcp.py` | `web_search`。现行只走控制面 `/search/v1`，用沙箱已有的 `INNOSCALE_RELAY_API_KEY` |
 | 入口脚本 | 按环境渲染 `/etc/opencode` 配置；搜索凭据不进 OpenCode 主进程环境 |
 
-`v2.4.3-bio24-search` 在 bio24 上去掉了 `deepseek_search` MCP 与入口里的本地 deepseek 搜索分支，并把检索说明换成 [`deploy/opencode-bio/search-note-bio24.md`](../../deploy/opencode-bio/search-note-bio24.md)。模型应使用当轮工具列表里的 `web_search`，不要再找 `deepseek_search`。
+联网检索使用当轮工具列表中的 `web_search`，见[检索说明](../../deploy/opencode-bio/search-note-bio24.md)。
 
 产品环境必须设置 `SANDBOX_DEFAULT_AGENT=bioresearch`。否则入口按 `bioeval` 启动，skills 不可用。
 
@@ -82,33 +82,7 @@ skills   /opt/innoscale/skills
 
 ## 4. 外部依赖
 
-```mermaid
-flowchart TB
-  subgraph sandbox [AGS 沙箱]
-    OC[OpenCode]
-    H[harness / skills / bio_tools]
-    OC --- H
-  end
-
-  subgraph cp [本环境控制面 api]
-    Relay["/relay/v1"]
-    Search["/search/v1"]
-    Scp["/scp/v1"]
-  end
-
-  subgraph egress [本环境出网]
-    Squid[Squid :3128]
-  end
-
-  H -->|短时令牌| Relay
-  H -->|短时令牌| Search
-  H -->|短时令牌| Scp
-  H -->|HTTP_PROXY| Squid
-  Relay --> LLM[上游模型]
-  Search --> WSA[腾讯云 SearchPro]
-  Scp --> Hub[SCP Hub]
-  Squid --> Sites[白名单站点]
-```
+各代理的请求路径见[沙箱出站](架构.md#33-沙箱出站)。下表按故障现象核对镜像内的配置。
 
 | 依赖 | 沙箱侧配置 | 失败时常见表现 |
 |------|------------|----------------|
@@ -120,7 +94,7 @@ flowchart TB
 
 沙箱在 VPC 模式，默认没有公网路由。出网走本环境 Squid，CONNECT 只到 443，不解密 TLS。`NO_PROXY` 必须包含本环境控制面内网 IP，否则 Relay / Search / SCP 会被错误地交给 Squid。
 
-SCP 端点可用性见 [SCP-Hub可用性明细.md](../验收/SCP-Hub可用性明细.md)。Squid 放行名单见 `deploy/squid/allowed-domains.txt`。
+SCP 端点的历史采样与复测口径见 [SCP-Hub可用性明细.md](../acceptance/SCP-Hub可用性明细.md)。Squid 放行名单见 `deploy/squid/allowed-domains.txt`。
 
 ---
 
@@ -131,5 +105,3 @@ SCP 端点可用性见 [SCP-Hub可用性明细.md](../验收/SCP-Hub可用性明
 - 平行预发（pre2 / pre3）一个环境只认一个工具名 `innoscale-opencode-2-4-3-<slug>`。换镜像改这个工具的 `CustomConfiguration.Image`，不要另建工具：CAM 只授权这一只工具的 ARN。
 - 交付门禁：`deploy/opencode-bio/scripts/verify-image.py`。其中第 6 项扫描镜像内硬编码密钥和答案文件名。
 - `resource/bio-harness/cases/*/eval_only/` 含标准答案，只供评测侧阅读，禁止进入镜像。`.dockerignore` 排除这些目录。
-
-本地 sidecar 的 pin、官方 App 静态目录见 [开发说明.md](../运维/开发说明.md)「Agent 运行时：OpenCode」与 [OpenCode-App构建物交接.md](../交接/OpenCode-App构建物交接.md)。

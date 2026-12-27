@@ -1,7 +1,5 @@
 # InnoScale
 
-**发布入口** · [CI 工作台](https://ci.innoscale.cn/) · [预发流程](./docs/运维/开发说明.md#发布到预发) · [生产切流与回滚](./docs/运维/开发说明.md#线上部署)。本地环境仅供开发与验证，发布使用 CI 制品。
-
 <p align="center">
   <img src="site/logos/20260316-112548.png" alt="InnoScale Logo" width="200" />
 </p>
@@ -21,62 +19,47 @@
 </p>
 
 <p align="center">
-  <a href="#highlights">Highlights</a> · <a href="#using-InnoScale">How to use</a> · <a href="#get-started">Get started</a> · <a href="#community">Community</a>
+  <a href="#highlights">Highlights</a> · <a href="#using-InnoScale">How to use</a> · <a href="#get-started">Get started</a> · <a href="docs/README.md">Documentation</a> · <a href="#community">Community</a>
 </p>
 
-InnoScale turns a folder on your server into a research workspace. You read papers, ask questions of your own files, and carry selected work through to execution, without moving between a file browser, a note tool, a paper reader, and a job terminal.
-
-Answers stay attached to the documents you synced. Discussions follow a fixed set of roles. Skills can be reused across studies. High-risk execution steps stop for a person to approve them.
+InnoScale keeps project files, conversations, literature searches and research tasks in one workspace. Start a task, switch to another conversation, then return to check progress and review the results.
 
 <p align="center">
   <img src="public/innoscale-flow.png" alt="InnoScale Workflow" width="800" />
 </p>
 
-## Who it is for
-
-InnoScale is for researchers who want cited answers from their own materials, for engineers who keep code and data beside the papers they read, and for labs that prefer a workspace they host themselves.
-
 <a id="highlights"></a>
 
 ## Highlights
 
-- **Cited answers.** After a workspace is synced, questions are answered from the indexed files, with the sources shown.
-- **Paper study in one place.** Search ArXiv, PubMed, bioRxiv, and Semantic Scholar, then summarize a paper, discuss it, or turn the reading into research ideas.
-- **Structured discussion.** A paper review runs through a moderator, a skeptic, a librarian, a reproducer, and a scribe, so the record is easier to scan than a free-form chat.
-- **Reusable scientific skills.** Domain workflows, including drug discovery, genomics, and protein science, can be imported and used again from the agent panel.
-- **From reading to execution.** Deep Research carries a study through review points. Remote jobs can be submitted through Shell, Slurm, or `rjob`, and a high-risk step waits for approval.
-- **Separate sessions.** Different projects and tabs keep their own agent context.
-- **Self-hosted.** The workspace, index, and notes remain on the server you run. Conversation uses Tencent Cloud TokenHub DeepSeek V4.1 Flash and DeepSeek V4 Pro.
+- **Workspaces and conversations.** Organize files by project and keep a separate conversation history for each task.
+- **Literature and skills.** Open the library or skill catalog from your workspace. Available tools depend on the deployed runtime and connected services.
+- **Research tasks.** Start a research task from the sidebar, review its progress and bring follow-up questions back to the conversation.
+- **Hosts and usage.** Check running tasks, host capacity and settled usage. Synced history stays available after you release a host.
 
 <a id="using-InnoScale"></a>
 
 ## How to use it
 
-### Ask questions of your own files
-
-Create a workspace from a server folder. Sync it, then ask a question. The reply cites the indexed documents. You can also browse, edit, and upload files in that same workspace.
-
-### Study a paper
-
-Open Paper Study in the workspace. Search the literature, open a paper, and generate a summary. From there, start a multi-role discussion or save research ideas into notes.
-
-### Carry the work into execution
-
-Open Deep Research when a remote profile is configured. Review the proposed changes, approve the steps that need a person, submit the job, and read the result back in the workspace.
+1. Sign in, create or select a workspace and start a conversation.
+2. Choose the material to analyze and describe the result you need. Review tool requests before granting permission.
+3. Switch conversations in the sidebar. Return to the original conversation to inspect replies, tool output and generated files.
 
 <a id="get-started"></a>
 
 ## Get started
 
-When the service is running, open it in a browser, register, create a workspace, and click Sync.
+Start with the [documentation guide](docs/README.md) and [local setup](docs/ops/开发说明.md#从零开始本地开发) to prepare Docker, cloud access and credentials. Run `.\scripts\docker-up-local.ps1` on Windows or `./scripts/docker-up-local.sh` on macOS or Linux, then open the [local workspace](http://127.0.0.1:3000).
 
-Installation and deployment are described in [开发说明](docs/运维/开发说明.md). The online service is production. Changes go through pre first (`https://pre.innoscale.cn`, same stack sharing production databases, billing and COS, with isolated sandboxes); do not deploy to production until a change has been verified locally and on pre.
+The local stack connects to Daily MySQL, Keycloak and COS. Pre-production shares production data. Review the [environment boundaries](docs/ops/开发说明.md#环境对照) and [acceptance scenarios](docs/acceptance/对话生命周期验收.md) before releasing changes.
+
+[CI dashboard](https://ci.innoscale.cn/) · [Pre-production releases](docs/ops/开发说明.md#发布到预发) · [Production cutover and rollback](docs/ops/开发说明.md#线上部署)
 
 <a id="community"></a>
 
 ## Community
 
-Questions about installation and deployment belong in [开发说明](docs/运维/开发说明.md). Bugs and feature requests belong in [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues). For direct conversation, join the Feishu or WeChat group below.
+Bugs and feature requests belong in [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues). For direct conversation, join the Feishu or WeChat group below.
 
 <p align="center">
   <a href="#community">

@@ -1,5 +1,5 @@
 /**
- * Sandbox Broker contract. See docs/架构/架构.md §5.
+ * Sandbox Broker contract. See docs/architecture/架构.md §5.
  *
  * The control plane calls the broker in-process after the Billing gate. The
  * broker owns instance lifecycle and quota; it never proxies OpenCode traffic,
