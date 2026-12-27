@@ -3,9 +3,20 @@ import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { SandboxError, SandboxOwnershipError } from "./errors";
 
 export type SandboxQueueReason = "user_quota" | "platform_capacity";
-export type SandboxQueueStatus = "queued" | "dispatching" | "done" | "cancelled" | "failed";
+// "dispatching" is a legacy row. Its worker may already have sent a prompt,
+// so only the new, explicitly pre-submit "preparing" phase is safe to retry.
+export const CLAIMED_QUEUE_STATUSES = ["preparing", "submitting", "dispatching"] as const;
+export const ACTIVE_QUEUE_STATUSES: readonly SandboxQueueStatus[] = ["queued", ...CLAIMED_QUEUE_STATUSES];
+export type SandboxQueueStatus = "queued" | typeof CLAIMED_QUEUE_STATUSES[number] | "done" | "cancelled" | "failed";
+export type QueueOutcome =
+  | { status: "queued" | "done" | "cancelled" }
+  | { status: "failed"; failureCode: string; failureDetail: string };
 
-export const ACTIVE_QUEUE_STATUSES: readonly SandboxQueueStatus[] = ["queued", "dispatching"];
+export function canResolveClaim(claim: SandboxQueueRecord, outcome: QueueOutcome): boolean {
+  if (claim.status === "preparing") return outcome.status !== "done" || !claim.prompt?.trim();
+  if (claim.status === "submitting") return outcome.status === "done" || outcome.status === "failed";
+  return claim.status === "dispatching" && outcome.status === "failed";
+}
 export const DEFAULT_MAX_QUEUE_PER_USER = 10;
 
 export interface SandboxQueueRecord {
@@ -66,6 +77,7 @@ export function mergeQueuedPrompt(existing: string | null | undefined, incoming:
  */
 export interface SandboxQueueStore {
   readonly controlPlane: string;
+  getById(id: string): Promise<SandboxQueueRecord | null>;
   findActiveBySession(sessionId: string): Promise<SandboxQueueRecord | null>;
   listActiveForUser(userId: string): Promise<SandboxQueueRecord[]>;
   listActiveAll(): Promise<SandboxQueueRecord[]>;
@@ -77,13 +89,12 @@ export interface SandboxQueueStore {
     mode?: "append" | "replace",
     nowIso?: string,
   ): Promise<SandboxQueueRecord>;
-  cancel(userId: string, sessionId: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
+  cancel(userId: string, sessionId: string, nowIso?: string, queueId?: string): Promise<SandboxQueueRecord | null>;
   cancelBySession(sessionId: string, nowIso?: string): Promise<boolean>;
   cancelAllForUser(userId: string, nowIso?: string): Promise<number>;
+  beginSubmission(id: string, attempt: number, nowIso: string): Promise<boolean>;
   claim(id: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
-  requeue(id: string, nowIso?: string): Promise<SandboxQueueRecord | null>;
-  markDone(id: string, nowIso?: string): Promise<void>;
-  markFailed(id: string, failureCode: string, failureDetail?: string | null, nowIso?: string): Promise<void>;
+  resolveClaim(claim: SandboxQueueRecord, outcome: QueueOutcome, nowIso: string): Promise<boolean>;
   listStaleDispatching(staleBeforeIso: string): Promise<SandboxQueueRecord[]>;
   expireOldQueued(expiredBeforeIso: string, nowIso?: string): Promise<number>;
 }
@@ -100,6 +111,11 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
 
   private sortActive(items: SandboxQueueRecord[]): SandboxQueueRecord[] {
     return items.sort((a, b) => a.seq - b.seq).map((item) => ({ ...item }));
+  }
+
+  async getById(id: string): Promise<SandboxQueueRecord | null> {
+    const row = this.rows.get(id);
+    return row?.controlPlane === this.controlPlane ? { ...row } : null;
   }
 
   async findActiveBySession(sessionId: string): Promise<SandboxQueueRecord | null> {
@@ -204,13 +220,18 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
     userId: string,
     sessionId: string,
     nowIso = new Date().toISOString(),
+    queueId?: string,
   ): Promise<SandboxQueueRecord | null> {
     const existing = await this.findActiveBySession(sessionId);
     if (!existing || existing.userId !== userId) return null;
-    if (existing.status !== "queued") {
-      throw new SandboxError("Conversation is already starting", "queue_dispatching", 409);
+    if (queueId && queueId !== existing.id) return null;
+    if (existing.status !== "queued" && existing.status !== "preparing") {
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
     }
     const row = this.rows.get(existing.id)!;
+    if (row.status !== "queued" && row.status !== "preparing") {
+      throw new SandboxError("Prompt submission has started", "queue_submitting", 409);
+    }
     row.status = "cancelled";
     row.activeSessionKey = null;
     row.finishedAt = nowIso;
@@ -243,54 +264,41 @@ export class MemorySandboxQueueStore implements SandboxQueueStore {
     return count;
   }
 
+  async beginSubmission(id: string, attempt: number, nowIso: string): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || row.controlPlane !== this.controlPlane || row.status !== "preparing" || row.attempts !== attempt) return false;
+    row.status = "submitting";
+    row.dispatchedAt = row.updatedAt = nowIso;
+    return true;
+  }
+
   async claim(id: string, nowIso = new Date().toISOString()): Promise<SandboxQueueRecord | null> {
     const row = this.rows.get(id);
     if (!row || row.controlPlane !== this.controlPlane || row.status !== "queued") return null;
-    row.status = "dispatching";
+    row.status = "preparing";
     row.attempts += 1;
     row.dispatchedAt = nowIso;
     row.updatedAt = nowIso;
     return { ...row };
   }
 
-  async requeue(id: string, nowIso = new Date().toISOString()): Promise<SandboxQueueRecord | null> {
-    const row = this.rows.get(id);
-    if (!row || row.controlPlane !== this.controlPlane || row.status !== "dispatching") return null;
-    row.status = "queued";
-    row.updatedAt = nowIso;
-    return { ...row };
-  }
-
-  async markDone(id: string, nowIso = new Date().toISOString()): Promise<void> {
-    const row = this.rows.get(id);
-    if (!row || row.controlPlane !== this.controlPlane || !ACTIVE_QUEUE_STATUSES.includes(row.status)) return;
-    row.status = "done";
-    row.activeSessionKey = null;
-    row.finishedAt = nowIso;
-    row.updatedAt = nowIso;
-  }
-
-  async markFailed(
-    id: string,
-    failureCode: string,
-    failureDetail: string | null = null,
-    nowIso = new Date().toISOString(),
-  ): Promise<void> {
-    const row = this.rows.get(id);
-    if (!row || row.controlPlane !== this.controlPlane || !ACTIVE_QUEUE_STATUSES.includes(row.status)) return;
-    row.status = "failed";
-    row.failureCode = failureCode;
-    row.failureDetail = failureDetail;
-    row.activeSessionKey = null;
-    row.finishedAt = nowIso;
-    row.updatedAt = nowIso;
+  async resolveClaim(claim: SandboxQueueRecord, outcome: QueueOutcome, nowIso: string): Promise<boolean> {
+    const row = this.rows.get(claim.id);
+    if (!row || row.controlPlane !== this.controlPlane || claim.controlPlane !== this.controlPlane ||
+        row.status !== claim.status || row.attempts !== claim.attempts || !canResolveClaim(claim, outcome)) return false;
+    Object.assign(row, outcome, { updatedAt: nowIso });
+    if (outcome.status !== "queued") {
+      row.activeSessionKey = null;
+      row.finishedAt = nowIso;
+    }
+    return true;
   }
 
   async listStaleDispatching(staleBeforeIso: string): Promise<SandboxQueueRecord[]> {
     const cutoff = Date.parse(staleBeforeIso);
     const out: SandboxQueueRecord[] = [];
     for (const row of this.rows.values()) {
-      if (row.controlPlane !== this.controlPlane || row.status !== "dispatching") continue;
+      if (row.controlPlane !== this.controlPlane || !CLAIMED_QUEUE_STATUSES.some(status => status === row.status)) continue;
       const ts = Date.parse(row.dispatchedAt ?? row.updatedAt);
       if (Number.isFinite(ts) && ts < cutoff) out.push(row);
     }

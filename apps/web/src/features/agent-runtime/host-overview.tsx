@@ -23,7 +23,7 @@ import { HostOverviewContext, type HostOverviewValue, type HostReleaseEvent } fr
  * Subscribes to a single per-user SSE stream (`GET /api/sandbox/events`) so
  * host state changes and cross-tab releases arrive within ~50–200ms without
  * high-frequency polling. Falls back to low-frequency reconciliation polling
- * (30s while SSE is connected, or 3s/12s if SSE drops). A control plane without
+ * (3s while active, 30s idle with SSE, 12s idle without SSE). A control plane without
  * a broker answers 404: the store then reports `supported=false` and hides
  * every host surface.
  */
@@ -52,6 +52,7 @@ export function HostOverviewProvider({
   const [overview, setOverview] = useState<HostOverview | null>(null);
   const [version, setVersion] = useState(0);
   const [supported, setSupported] = useState(true);
+  const [subscriptionAttempt, setSubscriptionAttempt] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
   const [lastRelease, setLastRelease] = useState<HostReleaseEvent | null>(null);
   const [stoppingSessionIds, setStoppingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -59,6 +60,7 @@ export function HostOverviewProvider({
   const queuedRefresh = useRef<Promise<HostOverview | null> | null>(null);
   const supportedRef = useRef(true);
   const sseConnectedRef = useRef(false);
+  const streamRevision = useRef(0);
   const latestServerVersionRef = useRef<number | null>(null);
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const launchEpoch = useSyncExternalStore(subscribeBackgroundLaunches, getBackgroundLaunchEpoch);
@@ -79,6 +81,7 @@ export function HostOverviewProvider({
       latestServerVersionRef.current = next.version;
     }
 
+    if (fromSse) streamRevision.current += 1;
     const nextActiveIds = new Set(
       next.hosts.filter((host) => host.holdsSlot).map((host) => host.productSessionId),
     );
@@ -101,23 +104,27 @@ export function HostOverviewProvider({
   const runRefresh = useCallback(async (): Promise<HostOverview | null> => {
     if (!mounted.current || !supportedRef.current) return null;
     const startedAt = Date.now();
-    let run!: Promise<HostOverview | null>;
-    run = (async () => {
+    const revision = streamRevision.current;
+    const run: Promise<HostOverview | null> = (async () => {
       try {
         const next = await fetchOverview();
         if (!mounted.current) return null;
-        applyOverview(next, startedAt, false);
+        // An older GET must not undo a push, even with the same version
+        // (or after the process-local event counter resets on reconnect).
+        if (revision !== streamRevision.current) return null;
+        if (!applyOverview(next, startedAt, false)) return null;
         return next;
       } catch (error) {
+        if (!mounted.current || revision !== streamRevision.current) return null;
         if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
           supportedRef.current = false;
           setSupported(false);
         }
         return null;
-      } finally {
-        if (inflight.current === run) inflight.current = null;
       }
-    })();
+    })().finally(() => {
+      if (inflight.current === run) inflight.current = null;
+    });
     inflight.current = run;
     return run;
   }, [fetchOverview, applyOverview]);
@@ -152,6 +159,7 @@ export function HostOverviewProvider({
       return;
     }
     let closed = false;
+    let retryTimer: number | undefined;
     const source = new EventSource(SSE_EVENTS_URL, { withCredentials: true });
 
     const markConnected = () => {
@@ -162,7 +170,12 @@ export function HostOverviewProvider({
       }
     };
 
-    source.onopen = markConnected;
+    source.onopen = () => {
+      if (closed) return;
+      streamRevision.current += 1;
+      latestServerVersionRef.current = null;
+      markConnected();
+    };
 
     const onOverviewEvent = (event: MessageEvent) => {
       if (closed) return;
@@ -178,9 +191,18 @@ export function HostOverviewProvider({
     source.addEventListener("overview", onOverviewEvent as EventListener);
     source.onerror = () => {
       if (closed) return;
+      // The new process can restart its counter at zero before SSE reopens.
+      // Discard reads started before the disconnect, including late 404s.
+      streamRevision.current += 1;
+      latestServerVersionRef.current = null;
       if (sseConnectedRef.current) {
         sseConnectedRef.current = false;
         setSseConnected(false);
+      }
+      // CONNECTING is retried by the browser. A terminal failure needs a
+      // fresh subscription, at most once per slow polling interval.
+      if (source.readyState === EventSource.CLOSED && retryTimer === undefined) {
+        retryTimer = window.setTimeout(() => setSubscriptionAttempt(attempt => attempt + 1), SLOW_POLL_MS);
       }
       // Verify broker support on disconnect so 404/501 closes EventSource cleanly.
       void refresh();
@@ -188,12 +210,13 @@ export function HostOverviewProvider({
 
     return () => {
       closed = true;
+      window.clearTimeout(retryTimer);
       sseConnectedRef.current = false;
       setSseConnected(false);
       source.removeEventListener("overview", onOverviewEvent as EventListener);
       source.close();
     };
-  }, [poll, supported, applyOverview, refresh]);
+  }, [poll, supported, applyOverview, refresh, subscriptionAttempt]);
 
   useEffect(() => {
     if (!poll || !supported) return;
@@ -201,10 +224,9 @@ export function HostOverviewProvider({
       if (typeof document === "undefined" || document.visibilityState === "visible") void refresh();
     };
     const onFocusOrVisible = () => {
-      if (sseConnectedRef.current) return;
       tick();
     };
-    const intervalMs = sseConnected ? SSE_RECONCILE_POLL_MS : lively ? FAST_POLL_MS : SLOW_POLL_MS;
+    const intervalMs = lively ? FAST_POLL_MS : sseConnected ? SSE_RECONCILE_POLL_MS : SLOW_POLL_MS;
     const timer = window.setInterval(tick, intervalMs);
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
@@ -243,7 +265,12 @@ export function HostOverviewProvider({
   );
 
   const value = useMemo<HostOverviewValue>(() => {
-    const byId = new Map((overview?.hosts ?? []).map((host) => [host.productSessionId, host]));
+    // Prefer an active lease to a stale sleeping record for the same session.
+    const byId = new Map<string, HostOverview["hosts"][number]>();
+    for (const host of overview?.hosts ?? []) {
+      const previous = byId.get(host.productSessionId);
+      if (!previous || (!previous.holdsSlot && host.holdsSlot)) byId.set(host.productSessionId, host);
+    }
     const queueById = new Map((overview?.queue ?? []).map((item) => [item.productSessionId, item]));
     return {
       supported,

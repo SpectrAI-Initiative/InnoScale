@@ -365,7 +365,8 @@ describe("quota auto-resume", () => {
     });
 
     const continueFn = vi.fn<AgentRuntimeApi["continue"]>().mockResolvedValue(readyInfo());
-    const getFn = vi.fn<AgentRuntimeApi["get"]>(async () => (sessionReady ? readyInfo() : coldInfo()));
+    const attaching = Promise.withResolvers<AgentRuntimeInfo>();
+    const getFn = vi.fn<AgentRuntimeApi["get"]>(async () => (sessionReady ? attaching.promise : coldInfo()));
     const api: AgentRuntimeApi = {
       get: getFn,
       open: vi.fn().mockResolvedValue(coldInfo()),
@@ -405,6 +406,13 @@ describe("quota auto-resume", () => {
       await vi.advanceTimersByTimeAsync(3_100);
     });
 
+    expect(screen.getByTestId("cold-queued-prompt")).toHaveTextContent("服务端排队测试");
+    expect(screen.queryByText("取消排队")).toBeNull();
+    expect(screen.queryByTestId("cold-composer-input")).toBeNull();
+    await act(async () => {
+      attaching.resolve(readyInfo());
+      await vi.advanceTimersByTimeAsync(100);
+    });
     expect(screen.getByTestId("opencode-chat")).toBeInTheDocument();
     expect(continueFn).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/prompt"))).toBe(false);

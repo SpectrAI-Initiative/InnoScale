@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as ledger from "@/lib/billing/ledger";
 import { createSessionLauncher } from "../binding/session-launcher";
 import { createGatewayTurnRunner } from "../gateway/turn-runner";
 import { SandboxBroker } from "./broker";
@@ -36,9 +37,11 @@ describe("SandboxQueueDispatcher", () => {
 
   function setupHarness(options: {
     plane?: string;
+    promptAckTimeoutMs?: number;
     maxPerUser?: string;
     maxInstances?: string;
     existingSessions?: string[];
+    onQueueChange?: (userId: string | null, reason: string) => void;
     checkEligibility?: SandboxQueueDispatcher["deps"]["checkEligibility"];
   } = {}) {
     let clock = Date.parse("2026-12-25T00:00:00.000Z");
@@ -100,6 +103,7 @@ describe("SandboxQueueDispatcher", () => {
         await broker.markIdle(productSessionId);
       },
       settlePollMs: 5,
+      promptAckTimeoutMs: options.promptAckTimeoutMs,
     });
 
     const dispatcher = new SandboxQueueDispatcher({
@@ -114,6 +118,7 @@ describe("SandboxQueueDispatcher", () => {
       createTimeoutSec: config.createTimeoutSec,
       now: () => new Date(clock),
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      onQueueChange: options.onQueueChange,
       checkEligibility: options.checkEligibility,
       productSessionExists: memory.deps.productSessionExists,
       getSessionName: async ({ productSessionId }) => sessionNames.get(productSessionId) ?? null,
@@ -139,6 +144,63 @@ describe("SandboxQueueDispatcher", () => {
       },
     };
   }
+
+  it("cancels C during allocation after A releases a slot without dispatching or charging", async () => {
+    const h = setupHarness();
+    const input = { userId: "alice", workspaceId: "ws-a", workspacePath: "/w/a" };
+    for (const sessionId of ["a1", "a2"]) {
+      await h.broker.ensure({ ...input, sessionId });
+      await h.broker.markBusy(sessionId);
+    }
+    const { record } = await h.queueStore.enqueue({ ...input, ownerUserId: "alice", sessionId: "a3",
+      directory: "/w/a", prompt: "只回复 C26", reason: "user_quota" });
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.findActiveBySession("a3")).toMatchObject({ status: "queued" });
+    const boot = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const ensure = h.broker.ensure.bind(h.broker);
+    vi.spyOn(h.broker, "ensure").mockImplementationOnce(async (args) => {
+      const result = await ensure(args);
+      ready.resolve();
+      await boot.promise;
+      return result;
+    });
+    const busy = vi.spyOn(h.broker, "markBusy");
+    await h.broker.markIdle("a1");
+    h.dispatcher.kick();
+    await ready.promise;
+    const cancellation = await h.queueStore.cancel("alice", "a3").catch((error) => error.code);
+    boot.resolve();
+    await h.dispatcher.waitForIdle();
+    expect.soft(cancellation).toMatchObject({ id: record.id, status: "cancelled", prompt: "只回复 C26" });
+    expect.soft(busy).not.toHaveBeenCalledWith("a3");
+    expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("paused");
+  });
+
+  it.each(["idle", "busy", "requeued"])("handles a cancel at the gateway submission boundary (%s)", async (state) => {
+    const h = setupHarness();
+    const input = { userId: "alice", ownerUserId: "alice", workspaceId: "ws-a", sessionId: "a3",
+      directory: "/w/a", prompt: "C26", reason: "user_quota" as const };
+    const { record } = await h.queueStore.enqueue(input);
+    const submit = h.queueStore.beginSubmission.bind(h.queueStore);
+    vi.spyOn(h.queueStore, "beginSubmission").mockImplementationOnce(async (...args) => {
+      await h.queueStore.cancel("alice", "a3", undefined, record.id);
+      if (state === "busy") await h.broker.markBusy("a3");
+      if (state === "requeued") await h.queueStore.enqueue({ ...input, prompt: "replacement" });
+      return submit(...args);
+    });
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(h.queueStore.rows.get(record.id)?.status).toBe("cancelled");
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
+    const expected = state === "busy" ? "busy" : state === "idle" ? "paused" : "bound";
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe(expected);
+    if (state === "requeued") {
+      expect(await h.queueStore.findActiveBySession("a3")).toMatchObject({ prompt: "replacement" });
+    }
+  });
 
   it("leaves a queued job waiting when another environment holds the last slot", async () => {
     const h = setupHarness({ plane: "pre3", maxPerUser: "1" });
@@ -199,7 +261,7 @@ describe("SandboxQueueDispatcher", () => {
     expect(h.sessionNames.get("b3")).toBe("Bob queued pro…");
     const promptReqs = fake.requests.filter((r) => r.method === "POST" && r.path.endsWith("/prompt"));
     expect(promptReqs).toHaveLength(1);
-    expect(JSON.parse(promptReqs[0].body.toString("utf8"))).toEqual({ text: "Bob queued prompt" });
+    expect(JSON.parse(promptReqs[0].body.toString("utf8"))).toEqual({ id: bobQueue!.id.replace(/^sbq_/, "msg_"), text: "Bob queued prompt" });
   });
 
   it("prevents line-jumping on both user quota and platform capacity and delivers offline prompt + auto-title", async () => {
@@ -327,6 +389,249 @@ describe("SandboxQueueDispatcher", () => {
     expect(rows.find((r) => r.sessionId === "a3")).toMatchObject({ status: "failed", failureCode: "billing_rejected" });
     expect(rows.find((r) => r.sessionId === "a4")).toMatchObject({ status: "cancelled" });
     expect(fake.requests.filter((r) => r.path.endsWith("/prompt"))).toHaveLength(0);
+  });
+
+  const queuedC = {
+    userId: "alice", ownerUserId: "alice", workspaceId: "ws-a", sessionId: "a3",
+    directory: "/w/a", prompt: "C26", reason: "user_quota" as const,
+    nowIso: "2026-12-25T00:00:00.000Z",
+  };
+
+  it.each(["reset", 502, 503, 504] as const)("does not replay C when its receipt is lost (%s)", async failure => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const delivered: string[] = [];
+    const id = record.id.replace(/^sbq_/, "msg_");
+    let created = 0;
+    fake.intercept = (req, res) => {
+      if (req.method === "POST" && req.path === "/api/session/oc_1/prompt") {
+        delivered.push(JSON.parse(req.body.toString()).text);
+        created = Date.now();
+        fake.sessions[0].idle = created + 1;
+        if (failure === "reset") res.destroy();
+        else res.writeHead(failure).end();
+        return true;
+      }
+      if (req.method === "GET" && req.path === `/api/session/oc_1/message/${id}`) {
+        res.end(JSON.stringify({ data: { id, type: "user", text: delivered[0], time: { created: created - 60000 } } }));
+        return true;
+      }
+      return false;
+    };
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect.soft(delivered).toEqual(["C26"]);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 1 });
+    await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+  });
+
+  it("does not claim another simultaneous identical prompt when C never arrived", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        fake.sessions[0].tokens = { input: 11, output: 22 };
+        fake.sessions[0].idle = Date.now() + 2;
+        res.destroy();
+        return true;
+      }
+      if (req.path.includes("/message")) {
+        const other = { type: "user", id: "msg_other", text: "C26", time: { created: Date.now() } };
+        res.end(JSON.stringify({ data: req.path.endsWith("/message") ? [other] : other }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+      expect.soft(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", failureCode: "submission_unknown" });
+      expect(settle).not.toHaveBeenCalled();
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it("recovers a queued turn when the runtime saves it but never sends headers", async () => {
+    const h = setupHarness({ promptAckTimeoutMs: 150 });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    let created = 0;
+    let stalled = false;
+    let release: (() => void) | undefined;
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        created = Date.now();
+        fake.sessions[0].idle = created + 1;
+        release = () => res.destroy();
+        return true;
+      }
+      const id = record.id.replace(/^sbq_/, "msg_");
+      if (req.path.endsWith(`/message/${id}`)) {
+        res.writeHead(404).end();
+        return true;
+      }
+      if (req.path.endsWith("/inbox")) {
+        res.end(JSON.stringify({ data: [{ type: "user", sessionID: "oc_1", id, payload: { text: "C26" } }] }));
+        return true;
+      }
+      return false;
+    };
+    const watchdog = setTimeout(() => { stalled = true; release?.(); }, 2000);
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      expect(stalled).toBe(false);
+      expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+      expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done" });
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+    } finally {
+      clearTimeout(watchdog);
+      release?.();
+    }
+  });
+
+  it("settles exactly once when the accepted message becomes visible after a lost response", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const settle = vi.spyOn(ledger, "settleCompletedUsage").mockResolvedValue(undefined);
+    let reads = 0;
+    let created = 0;
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        created = Date.now();
+        fake.sessions[0].tokens = { input: 20, output: 30 };
+        fake.sessions[0].idle = created + 1;
+        res.destroy();
+        return true;
+      }
+      const id = record.id.replace(/^sbq_/, "msg_");
+      if (req.path.endsWith(`/message/${id}`)) {
+        if (++reads === 1) res.writeHead(404).end();
+        else res.end(JSON.stringify({ data: { id, type: "user", text: "C26", time: { created } } }));
+        return true;
+      }
+      return false;
+    };
+    try {
+      await h.dispatcher.tick();
+      await h.dispatcher.waitForIdle();
+      await vi.waitFor(async () => expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound"));
+      expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done" });
+      expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+      expect(reads).toBe(2);
+      expect(settle.mock.calls.map(([user, key, usage]) => [user, key, usage.tokens]))
+        .toEqual([["alice", "gateway-turn:oc_1:50", 50]]);
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it("rejects mismatched text and an inbox entry from a different session", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    const id = record.id.replace(/^sbq_/, "msg_");
+    let reads = 0;
+    fake.intercept = (req, res) => {
+      if (req.path.endsWith("/prompt")) {
+        res.destroy();
+        return true;
+      }
+      if (req.path.endsWith(`/message/${id}`)) {
+        if (++reads === 1) res.end(JSON.stringify({ data: { type: "user", id, text: "unrelated" } }));
+        else res.writeHead(404).end();
+        return true;
+      }
+      if (req.path.endsWith("/inbox")) {
+        res.end(JSON.stringify({ data: [{ type: "user", id, sessionID: "oc_2", payload: { text: "C26" } }] }));
+        return true;
+      }
+      return false;
+    };
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect.soft(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", failureCode: "submission_unknown" });
+    expect((await h.sandboxStore.findLiveBySession("a3"))?.status).toBe("bound");
+  });
+
+  it("recovers an unsent prompt on its own idle host even at full capacity", async () => {
+    const h = setupHarness({ maxPerUser: "1", maxInstances: "1" });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    await h.broker.ensure({ ...queuedC, workspacePath: "/w/a", fromQueue: true });
+    // The first dispatcher died after allocating the last slot, before submission.
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 2 });
+  });
+
+  it("waits for an existing running turn before retrying a recovered prompt", async () => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    await h.broker.ensure({ ...queuedC, workspacePath: "/w/a", fromQueue: true });
+    await h.broker.markBusy("a3");
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "queued", attempts: 1 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
+    await h.broker.markIdle("a3");
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+  });
+
+  it("ignores a timed-out worker's error while its replacement is preparing", async () => {
+    const blocked = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const onQueueChange = vi.fn();
+    const h = setupHarness({ onQueueChange, checkEligibility: async () => {
+      if (++calls === 1) {
+        first.resolve();
+        await blocked.promise;
+        throw new Error("old request failed");
+      }
+      second.resolve();
+      await release.promise;
+      return null;
+    } });
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.dispatcher.tick();
+    await first.promise;
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await second.promise;
+    blocked.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect.soft(await h.queueStore.findActiveBySession("a3")).toMatchObject({ attempts: 2 });
+    expect.soft(onQueueChange).not.toHaveBeenCalledWith("alice", "queue_failed");
+    release.resolve();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "done", attempts: 2 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(1);
+  });
+
+  it.each(["submitting", "dispatching"] as const)("never retries an ambiguous %s after a restart", async status => {
+    const h = setupHarness();
+    const { record } = await h.queueStore.enqueue(queuedC);
+    await h.queueStore.claim(record.id, queuedC.nowIso);
+    // Old releases used "dispatching" both before and after sending the request.
+    h.queueStore.rows.get(record.id)!.status = status;
+    const result = () => h.queueStore.cancel("alice", "a3", undefined, record.id);
+    await expect.soft(result()).rejects.toMatchObject({ code: "queue_submitting" });
+    h.advance(65_000);
+    await h.dispatcher.tick();
+    await h.dispatcher.waitForIdle();
+    expect(await h.queueStore.getById(record.id)).toMatchObject({ status: "failed", attempts: 1 });
+    expect(fake.requests.filter(r => r.path.endsWith("/prompt"))).toHaveLength(0);
   });
 
   it("recovers stale dispatching rows while preserving original seq", async () => {

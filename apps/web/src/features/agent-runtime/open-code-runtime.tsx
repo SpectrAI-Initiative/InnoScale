@@ -7,7 +7,7 @@ import { AGENT_RUNTIME_TIMEOUT_MS } from "@/api/opencode-runtime";
 import { useLocale, useTranslations } from "@/i18n";
 import { beginReauthentication } from "@/lib/auth/reauth";
 import { useAgentRuntimeContext } from "./agent-runtime-context";
-import { QUEUE_UPDATE_UNCONFIRMED } from "./background-launches";
+import { QUEUE_CANCELLED, QUEUE_UPDATE_UNCONFIRMED } from "./background-launches";
 import { BillingCard } from "./billing-card";
 import { isSupportedLocale, type AppLocale, type AppTheme } from "./opencode/bridge";
 import { ConnectionBanner } from "./connection-banner";
@@ -75,6 +75,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
     const draft = runtime.restoredDraft;
     if (!draft || draft.id === lastToastedDraftId.current) return;
     lastToastedDraftId.current = draft.id;
+    if (draft.message === QUEUE_CANCELLED) return;
     if (draft.message === QUEUE_UPDATE_UNCONFIRMED) {
       toast.error(locale === "zh"
         ? "未能确认追加消息已排队，已退回输入框。请核对队列后再发送。"
@@ -102,13 +103,25 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
   const appPin = runtime.appPin;
   const gatewayUrl = runtime.info?.gatewayBaseUrl ?? config.opencodeGatewayBaseUrl;
   const zh = locale === "zh";
+  const cancelWait = () => {
+    void runtime.cancelWaitForSlot().then((confirmed) => {
+      if (confirmed) toast.success(zh ? "已取消排队，消息未发送。" : "Queue cancelled. No message sent.");
+    }, (error: { status?: number }) => {
+      toast.error(error?.status === 409
+        ? (zh ? "消息已开始提交，无法取消排队。运行中可点击终止。" : "Submission started. Use Stop once running.")
+        : (zh ? "未确认取消，请核对对话状态，避免重复发送。" : "Cancellation unconfirmed. Check the conversation before resending."));
+    });
+  };
   const isStopping = Boolean(hosts.stoppingSessionIds?.has(sessionId));
   // Host state as the control plane last said for this conversation; the shared overview refines it.
   const answeredHost = runtime.info?.host?.state ?? null;
   const coldHost = hosts.hostOf(sessionId)?.state ??
     (hosts.overview && (answeredHost === "releasing" || answeredHost === "pausing") ? "none" : answeredHost ?? "none");
   const serverQueued = runtime.serverQueueItem;
-  const activeQueuedPrompt = serverQueued?.prompt ?? runtime.pendingPrompt;
+  const attachingPrompt = useNativeChat && !runtime.mounted &&
+    (runtime.status === "cold" || runtime.status === "resolving" || runtime.status === "quota_exceeded")
+    ? runtime.attachingPrompt : null;
+  const activeQueuedPrompt = serverQueued?.prompt ?? attachingPrompt ?? runtime.pendingPrompt;
   const pendingNote = activeQueuedPrompt
     ? (zh ? "你的消息会在主机就绪后自动发送。" : "Your message is sent as soon as the host is ready.")
     : undefined;
@@ -147,6 +160,23 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         action={retryAction()}
       />
     );
+  } else if (attachingPrompt) {
+    content = (
+      <ColdHistoryView
+        key={`${workspaceId}:${sessionId}`}
+        workspaceId={workspaceId}
+        sessionId={sessionId}
+        sessionName={sessionName}
+        storageScope={storageScope}
+        locale={locale}
+        hostState="starting"
+        queuedPrompt={attachingPrompt}
+        attaching
+        onSend={runtime.sendFromCold}
+        onWake={runtime.continueSession}
+        onOpenPreview={onOpenPreview}
+      />
+    );
   } else if (
     serverQueued &&
     !runtime.mounted &&
@@ -171,7 +201,14 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         onOpenPreview={onOpenPreview}
         footer={
           serverQueued.status === "dispatching" ? (
-            inlineStartingFooter
+            <>
+              {inlineStartingFooter}
+              {serverQueued.cancellable && (
+                <button type="button" className="quota-footer-btn" onClick={cancelWait}>
+                  {zh ? "取消排队" : "Cancel queue"}
+                </button>
+              )}
+            </>
           ) : (
             <QuotaCard
               quota={runtime.serverQuota}
@@ -180,7 +217,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
               onSelectSession={onSelectSession}
               onOpenElsewhere={onOpenElsewhere}
               onRetry={runtime.continueSession}
-              onCancelWait={runtime.cancelWaitForSlot}
+              onCancelWait={cancelWait}
               waiting={true}
               pendingPrompt={serverQueued.prompt}
               queuePosition={runtime.queuePosition}
@@ -275,6 +312,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
             onOpenPreview={onOpenPreview}
             onExecutingChange={onExecutingChange}
             onBindStop={onBindStop}
+            historyPreview={runtime.attachingPrompt}
             initialPrompt={runtime.pendingPrompt}
             onInitialPromptConsumed={runtime.consumePendingPrompt}
             restoredDraft={runtime.restoredDraft}
@@ -342,7 +380,7 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
                 onOpenElsewhere={onOpenElsewhere}
                 onRetry={runtime.continueSession}
                 onWait={runtime.waitForSlot}
-                onCancelWait={runtime.cancelWaitForSlot}
+                onCancelWait={cancelWait}
                 waiting={runtime.waitingForSlot}
                 pendingPrompt={runtime.pendingPrompt}
                 queuePosition={runtime.queuePosition}

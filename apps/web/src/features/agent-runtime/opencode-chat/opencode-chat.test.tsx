@@ -48,6 +48,53 @@ describe("OpencodeChat COS history preservation", () => {
     );
   }
 
+  it("shows a promoted prompt until history loads without posting it again", async () => {
+    const loaded = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("/message?") ? loaded.promise : jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <LocaleProvider>
+        <OpencodeChat serverUrl="/api/opencode" sessionId="oc_queue" productSessionId="prod-queue"
+          workspaceId="ws-1" locale="zh" onGatewaySignal={vi.fn()} historyPreview="queue-marker" />
+      </LocaleProvider>,
+    );
+    expect(screen.getByTestId("attaching-prompt")).toHaveTextContent("queue-marker");
+    await act(async () => {
+      loaded.resolve(jsonResponse({ data: [
+        { id: "msg_c", type: "user", text: "queue-marker", time: { created: Date.now() } },
+      ] }));
+    });
+    await waitFor(() => expect(screen.queryByTestId("attaching-prompt")).toBeNull());
+    expect(screen.getAllByText("queue-marker")).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/prompt"))).toBe(false);
+  });
+
+  it("renders v2 text fragments before polling, ignores another session and reconciles the full text", async () => {
+    let feed!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { feed = controller; } });
+    vi.stubGlobal("fetch", async (url: string) => url.endsWith("/event")
+      ? new Response(stream) : jsonResponse({ data: [], messages: [] }));
+    openHistory();
+    const write = async (type: string, payload: Record<string, unknown>) => act(async () => {
+      const data = { sessionID: "oc_lease", assistantMessageID: "a", ordinal: 0, ...payload };
+      const chunk = new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\r\n\r\n`);
+      feed.enqueue(chunk.slice(0, -1));
+      feed.enqueue(chunk.slice(-1));
+    });
+    await write("session.text.delta", { sessionID: "oc_elsewhere", delta: "wrong session" });
+    await write("session.reasoning.delta", { delta: "internal notes" });
+    await write("session.text.delta", { delta: "first" });
+    expect(screen.getByText("first")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "终止" })).toBeEnabled();
+    expect(screen.queryByText("wrong session")).toBeNull();
+    await write("session.text.delta", { delta: " second" });
+    expect(screen.getByText("first second")).toBeInTheDocument();
+    await write("session.text.ended", { text: "first second." });
+    expect(screen.getAllByText("first second.")).toHaveLength(1);
+    feed.close();
+  });
+
   it("does not overlap slow transcript reads and aborts the active read on unmount", async () => {
     vi.useFakeTimers();
     try {
@@ -455,6 +502,8 @@ describe("OpencodeChat COS history preservation", () => {
     fireEvent.change(screen.getByTestId("cold-composer-input"), { target: { value: "下一条" } });
     rerender(view("none"));
     await screen.findByText("停止前的部分正文");
+    expect(screen.getByRole("button", { name: "继续生成" })).toBeTruthy();
+    expect(document.querySelector(".oc-chat-followups")).toBeNull();
     expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
     expect((screen.getByTestId("cold-composer-input") as HTMLTextAreaElement).value).toBe("下一条");
     expect(detail).toHaveBeenCalledTimes(2);
@@ -484,11 +533,14 @@ describe("OpencodeChat COS history preservation", () => {
       </LocaleProvider>,
     );
     await screen.findByText("已完成的回答");
+    expect(screen.queryByText("正在生成回答…")).toBeNull();
+    expect(sessionStorage.getItem("innoscale:active-turn:ses_completed")).toBeNull();
     expect(document.querySelector(".oc-chat-stop")).toBeNull();
     expect(stop).toBeTypeOf("function");
     await act(async () => { await stop!(); });
     expect(screen.queryByTestId("oc-chat-interrupted-mark")).toBeNull();
     expect(screen.queryByText("已停止生成")).toBeNull();
+    expect(screen.getByRole("button", { name: "整理成表格" })).toBeTruthy();
   });
 
   it("persists interrupted terminal state instead of labeling aborted replies as 结论 (P0-2 / BUG-05)", async () => {
@@ -542,6 +594,8 @@ describe("OpencodeChat COS history preservation", () => {
       expect(screen.getByTestId("oc-chat-interrupted-mark")).toBeTruthy();
     });
     expect(screen.getByTestId("oc-chat-interrupted-mark").textContent).toContain("已停止生成");
+    expect(document.querySelector(".oc-chat-followups")).toBeNull();
+    expect(screen.getByRole("button", { name: "继续生成" })).toBeTruthy();
     expect(document.querySelector(".oc-chat-conclusion-mark")).toBeNull();
     expect(document.querySelector(".oc-chat-error")).toBeNull();
     expect(document.querySelector(".oc-chat-usage")).toBeNull();

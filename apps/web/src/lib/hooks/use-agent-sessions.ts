@@ -175,6 +175,7 @@ export function useAgentSessions(workspaceId: string) {
   const [failure, setFailure] = useState<{ workspaceId: string; message: string } | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const hydrateGen = useRef(0);
+  const refreshGen = useRef(0);
   const currentWorkspaceIdRef = useRef(workspaceId);
   currentWorkspaceIdRef.current = workspaceId;
   const mountedRef = useRef(true);
@@ -191,17 +192,24 @@ export function useAgentSessions(workspaceId: string) {
       targetWorkspaceId: string,
       nextSessions: AgentSession[],
       preferredActiveId: string,
-      isHydrated = true,
+      mode: "cache" | "created" | "sync" = "sync",
     ) => {
       const active = resolveAndCacheList(scope, targetWorkspaceId, nextSessions, preferredActiveId);
       // Background renames or late-resolving mutations from a previous workspace
       // update that workspace's cache only and never overwrite the currently viewed one.
       if (mountedRef.current && currentWorkspaceIdRef.current === targetWorkspaceId) {
-        setSnapshot({
-          workspaceId: targetWorkspaceId,
-          sessions: nextSessions,
-          activeSessionId: active,
-          hydrated: isHydrated,
+        // A promotion refresh, rename or deletion updates the rail, not the
+        // conversation selected in this tab. localStorage is shared across tabs.
+        ++refreshGen.current;
+        setSnapshot((prev) => {
+          const keepSelection = mode !== "created" && prev.workspaceId === targetWorkspaceId &&
+            prev.hydrated && nextSessions.some(session => session.id === prev.activeSessionId);
+          return {
+            workspaceId: targetWorkspaceId,
+            sessions: nextSessions,
+            activeSessionId: keepSelection ? prev.activeSessionId : active,
+            hydrated: mode !== "cache",
+          };
         });
       }
     },
@@ -224,7 +232,7 @@ export function useAgentSessions(workspaceId: string) {
           workspaceId,
           localSessions,
           readActiveId(scope, workspaceId) ?? localSessions[0].id,
-          false,
+          "cache",
         );
       }
       try {
@@ -307,7 +315,7 @@ export function useAgentSessions(workspaceId: string) {
     // POST /agent-sessions already persists activeSessionId in COS; sync the local cache first
     // so resolveAndCacheList selects the new session without triggering a redundant PATCH.
     if (scope) writeActiveId(scope, workspaceId, created.session.id);
-    applyForWorkspace(workspaceId, created.sessions, created.session.id);
+    applyForWorkspace(workspaceId, created.sessions, created.session.id, "created");
     return created.session;
   }, [scope, workspaceId, applyForWorkspace]);
 
@@ -337,9 +345,11 @@ export function useAgentSessions(workspaceId: string) {
 
   const refresh = useCallback(async () => {
     if (!ready || !scope) return;
+    const gen = ++refreshGen.current;
     try {
       const listed = await fetchAgentSessionList(workspaceId);
-      if (!mountedRef.current || currentWorkspaceIdRef.current !== workspaceId) return;
+      // A newer list or successful mutation supersedes this in-flight read.
+      if (gen !== refreshGen.current || !mountedRef.current || currentWorkspaceIdRef.current !== workspaceId) return;
       applyForWorkspace(workspaceId, listed.sessions, listed.activeSessionId);
     } catch {
       // Keep current list; polling or manual retry handles transient errors.

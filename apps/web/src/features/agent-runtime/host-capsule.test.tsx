@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRuntimeConfig } from "@/api/runtime-config";
 import type { AgentRuntimeApi } from "@/api/opencode-runtime";
+import { ApiError } from "@/api/http";
 import type { HostOverview } from "@/api/sandbox-hosts";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AgentRuntimeProvider } from "./agent-runtime-provider";
@@ -23,6 +24,18 @@ const OVERVIEW: HostOverview = {
 };
 
 describe("HostCapsule", () => {
+  it("does not let a sleeping record hide the current host in the rail", async () => {
+    const fetchOverview = async () => ({
+      ...OVERVIEW, hosts: [...OVERVIEW.hosts, { ...OVERVIEW.hosts[2], productSessionId: "ses-idle" }],
+    });
+    const view = renderHook(() => useHostOverview(), {
+      wrapper: ({ children }) => (
+        <HostOverviewProvider fetchOverview={fetchOverview} poll={false}>{children}</HostOverviewProvider>
+      ),
+    });
+    await waitFor(() => expect(view.result.current.stateOf("ses-idle")).toBe("idle"));
+  });
+
   it("shows remote quota holders without local actions", async () => {
     const remoteHosts = [{ ...OVERVIEW.hosts[0], environment: "prod", name: "Remote task" }];
     render(
@@ -363,6 +376,67 @@ describe("HostCapsule", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["closed", "reconnecting"] as const)("recovers the host list after a server restart (%s stream)", async (state) => {
+    class OverviewStream extends EventTarget {
+      static instances: OverviewStream[] = [];
+      static CLOSED = 2;
+      readyState = 1;
+      onopen?: () => void;
+      onerror?: () => void;
+      close = vi.fn();
+      constructor() {
+        super();
+        OverviewStream.instances.push(this);
+      }
+    }
+    vi.stubGlobal("EventSource", OverviewStream);
+    vi.useFakeTimers();
+    try {
+      const old = Promise.withResolvers<HostOverview>();
+      const fetchOverview = vi.fn()
+        .mockResolvedValueOnce({ ...OVERVIEW, version: 42 })
+        .mockReturnValueOnce(old.promise)
+        .mockResolvedValue({ hosts: [], activeCount: 0, limit: 2, version: 0 });
+      const view = renderHook(() => useHostOverview(), {
+        wrapper: ({ children }) => (
+          <HostOverviewProvider fetchOverview={fetchOverview}>{children}</HostOverviewProvider>
+        ),
+      });
+      const source = OverviewStream.instances[0];
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(view.result.current.stateOf("ses-run")).toBe("running");
+      const stale = view.result.current.refresh();
+      await act(async () => {
+        source.readyState = state === "closed" ? OverviewStream.CLOSED : 0;
+        source.onerror?.();
+        if (state === "closed") old.reject(new ApiError(404, "old process"));
+        else old.resolve({ ...OVERVIEW, version: 43 });
+        await stale;
+      });
+      expect(view.result.current.supported).toBe(true);
+      expect(view.result.current.stateOf("ses-run")).toBe("none");
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(OverviewStream.instances).toHaveLength(state === "closed" ? 2 : 1);
+      const current = OverviewStream.instances.at(-1)!;
+      act(() => {
+        current.onopen?.();
+        current.dispatchEvent(new MessageEvent("overview", { data: JSON.stringify({ ...OVERVIEW, version: 1 }) }));
+      });
+      expect(view.result.current.stateOf("ses-run")).toBe("running");
+      act(() => {
+        current.readyState = OverviewStream.CLOSED;
+        current.onerror?.();
+        view.unmount();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(OverviewStream.instances.at(-1)).toBe(current);
+      expect(current.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("syncs cross-tab release via SSE overview push, ignores stale versions, and unmounts OpencodeChat immediately", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -460,6 +534,16 @@ describe("HostCapsule", () => {
       MockEventSource.instances[0].emit("overview", { limit: 2, activeCount: 0, hosts: [], version: 2 });
     });
     expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("2/2");
+
+    // A restarted control plane starts its counter over. Accept its first
+    // snapshot instead of pinning the old host list until page reload.
+    await act(async () => {
+      MockEventSource.instances[0].onopen?.();
+      MockEventSource.instances[0].emit("overview", {
+        ...OVERVIEW, hosts: OVERVIEW.hosts.filter(h => h.productSessionId === "ses-run"), activeCount: 1, version: 1,
+      });
+    });
+    expect(screen.getByTestId("host-capsule-count")).toHaveTextContent("1/2");
 
     // Newer SSE frame moves ses-run to transitional `releasing` (holdsSlot: false).
     alive = false;

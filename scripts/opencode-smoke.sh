@@ -674,14 +674,31 @@ if run_gate 1; then
   sid="$(new_session /research)"
   [[ -n "$sid" ]] && ok "session created: $sid" || bad "session create"
   echo "$sid" > "$state/g1-session-id"
-  oc_dir /research POST "/api/session/$sid/prompt" -H 'content-type: application/json' \
-    -d '{"text":"Reply with exactly the word: smoke-ok","delivery":"queue"}' > "$state/g1-prompt.json"
+  # The queue uses one message ID per record. Exercise the pinned runtime's
+  # deduplication contract, without sending a second distinct prompt.
+  receipt="msg_$(node -e 'process.stdout.write(crypto.randomUUID().replaceAll("-", ""))')"
+  for attempt in 1 2; do
+    oc_dir /research POST "/api/session/$sid/prompt" -H 'content-type: application/json' \
+      -d "{\"id\":\"$receipt\",\"text\":\"Reply with exactly the word: smoke-ok\",\"delivery\":\"queue\"}" > "$state/g1-prompt.json"
+    if [[ "$(jget "$state/g1-prompt.json" data.id)" == "$receipt" ]]; then ok "prompt $attempt uses requested ID"
+    else bad "message ID not preserved"; fi
+  done
   info "prompt accepted: $(head -c 160 "$state/g1-prompt.json")"
   if wait_idle "$sid" 60; then ok "the turn finished (session is idle)"
   else bad "the turn did not finish within 120s"; "${compose[@]}" logs --tail 40 opencode | sed 's/^/      /'; fi
   oc_dir /research GET "/api/session/$sid/message?order=desc&limit=5" > "$state/g1-messages.json"
   got="$(assistant_text "$state/g1-messages.json" || true)"
   [[ "$got" == *"smoke-ok"* ]] && ok "assistant replied with the model's answer: \"$got\"" || { bad "assistant reply"; head -c 900 "$state/g1-messages.json" | sed 's/^/      /'; }
+  oc_dir /research GET "/api/session/$sid/message/$receipt" > "$state/g1-receipt.json"
+  if [[ "$(jget "$state/g1-receipt.json" data.id)" == "$receipt" && "$(jget "$state/g1-receipt.json" data.type)" == user ]]; then
+    ok "GET by message ID"
+  else bad "receipt not found"; fi
+  if node -e '
+    const data = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).data;
+    const users = data.filter(m => m.type === "user");
+    if (users.length !== 1 || users[0].id !== process.argv[2]) process.exit(1);
+  ' "$state/g1-messages.json" "$receipt"; then ok "one user message after same-ID replay"
+  else bad "replayed turn"; fi
   gate_done 1
 fi
 

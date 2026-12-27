@@ -55,6 +55,32 @@ async function buildApp(verifyToken?: (token: string) => Promise<boolean>) {
 }
 
 describe("model relay", () => {
+  it.each([
+    ["只回复 C26。", false],
+    ["请直接列出80种矿物，不使用工具。", false],
+    ["Reply only with OK26", false],
+    ["读取我指定的 qa26b.txt", true],
+    ["Search NASA APOD", true],
+  ])("scopes tools for %s", async (content, allowed) => {
+    const app = await buildApp();
+    try {
+      const response = await app.inject({
+        method: "POST", url: "/relay/v1/chat/completions",
+        headers: { authorization: "Bearer runtime-key", "content-type": "application/json" },
+        payload: { messages: [{ role: "system", content: "Original" }, { role: "user", content }],
+          tools: [{ type: "function", function: { name: "read" } }], tool_choice: "auto" },
+      });
+      expect(response.statusCode).toBe(200);
+      const forwarded = JSON.parse(captured.at(-1)!.body);
+      expect(forwarded.messages[0].content).toContain("Original");
+      expect(forwarded.messages[1].content).toBe(content);
+      expect(Boolean(forwarded.tools)).toBe(allowed);
+      expect(Boolean(forwarded.tool_choice)).toBe(allowed);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("reports only the search capabilities offered on this turn", () => {
     const tools = ["web_search", "webfetch", "private_tool"].map(name => ({
       type: "function", function: { name, description: "private" },
@@ -193,7 +219,8 @@ describe("model relay", () => {
     expect(captured).toHaveLength(1);
     const forwarded = JSON.parse(captured[0].body);
     expect(forwarded.model).toBe("deepseek-flash");
-    expect(forwarded.messages).toEqual([{ role: "user", content: "hi" }]);
+    expect(forwarded.messages.at(-1)).toEqual({ role: "user", content: "hi" });
+    expect(forwarded.messages[0].content).toContain("Do not explore directories");
     expect(forwarded.tools).toEqual([{ type: "function", function: { name: "read", parameters: {} } }]);
     expect(forwarded.stream).toBe(true);
     await app.close();
