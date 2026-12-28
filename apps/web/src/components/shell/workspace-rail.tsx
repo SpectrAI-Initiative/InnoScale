@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
@@ -14,12 +14,18 @@ import { useAuthUser } from "@/lib/hooks/use-auth";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
 import { trackButtonClick } from "@/lib/telemetry/client";
 import type { Workspace } from "@/types";
+import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
+import { HostDot } from "@/features/agent-runtime/host-capsule";
 import { SETTINGS_SECTIONS, type SettingsSection } from "./settings-nav";
 
 interface WorkspaceRailProps {
   workspaces: Workspace[];
   current: Workspace;
   sessions: AgentSession[];
+  sessionsHydrated?: boolean;
+  creatingSession?: boolean;
+  /** Host state of each conversation (运行中 / 排队中 / 待命中 / 已休眠 …), when the control plane has a broker. */
+  hostStateOf?: (sessionId: string) => DisplayHostState;
   activeSessionId: string;
   researchSessions: DeepResearchSession[];
   activeResearchId: string | null;
@@ -46,7 +52,7 @@ interface WorkspaceRailProps {
 
 export function WorkspaceRail({
   workspaces, current,
-  sessions, activeSessionId, researchSessions, activeResearchId,
+  sessions, sessionsHydrated = true, creatingSession = false, hostStateOf, activeSessionId, researchSessions, activeResearchId,
   researchActive, menuOpen, onToggleMenu, onCloseMenu, onBrand, onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace,
   onSelectSession, onRenameSession, onDeleteSession, onCreateSession, onSelectResearch,
   onCreateResearch, onRenameResearch, onDeleteResearch, onOpenSettings, settingsActive,
@@ -58,6 +64,7 @@ export function WorkspaceRail({
   const [menu, setMenu] = useState<RailMenu | null>(null);
   const [acctOpen, setAcctOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
+  const [scopeAnchor, setScopeAnchor] = useState<{ left: number; top: number } | null>(null);
   const [switchSubOpen, setSwitchSubOpen] = useState(false);
   const [scope, setScope] = useState<"personal" | "team">("personal");
   const [logoutPending, setLogoutPending] = useState(false);
@@ -132,7 +139,7 @@ export function WorkspaceRail({
         <span className="nm">InnoScale</span>
       </button>
 
-      <div className="pspace">
+      <div className={`pspace${scopeOpen ? " pspace-scope-open" : ""}`}>
         <div className="pspace-headrow">
           <span className="pspace-caption">项目空间</span>
           <div className="pspace-scope" ref={scopeRef}>
@@ -140,13 +147,23 @@ export function WorkspaceRail({
               type="button"
               className={`pspace-scope-btn${scopeOpen ? " on" : ""}`}
               aria-expanded={scopeOpen}
-              onClick={() => setScopeOpen((open) => !open)}
+              onClick={() => {
+                if (!scopeOpen) {
+                  const btn = scopeRef.current?.querySelector<HTMLElement>(".pspace-scope-btn");
+                  const r = btn?.getBoundingClientRect();
+                  if (r) setScopeAnchor({ left: Math.max(12, r.right - 204), top: r.bottom + 6 });
+                }
+                setScopeOpen((open) => !open);
+              }}
             >
               {scope === "personal" ? "个人" : "团队"}
               <ChevronDown className="pspace-scope-arw" />
             </button>
             {scopeOpen && (
-              <div className="sp-drop">
+              <div
+                className="sp-drop"
+                style={scopeAnchor ? ({ "--sp-left": `${scopeAnchor.left}px`, "--sp-top": `${scopeAnchor.top}px` } as CSSProperties) : undefined}
+              >
                 <div className="sp-drop-hd">空间类型</div>
                 <button
                   type="button"
@@ -258,15 +275,7 @@ export function WorkspaceRail({
             <div className="rail-section">
               <div className="rail-section-hd">
                 <span className="rail-section-title"><MessagesSquare />Agent</span>
-                <button
-                  type="button"
-                  className="rail-section-add"
-                  title="新建对话任务"
-                  aria-label="新建对话任务"
-                  data-track-id="session.agent.create"
-                  data-track-zone="rail"
-                  onClick={onCreateSession}
-                >
+                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" disabled={!sessionsHydrated || creatingSession} data-track-id="session.agent.create" data-track-zone="rail" onClick={onCreateSession}>
                   <Plus />
                 </button>
               </div>
@@ -283,6 +292,7 @@ export function WorkspaceRail({
                       onKeyDown={(event) => { if (event.key === "Enter") onSelectSession(session.id); }}>
                       <MessageSquareText className={`rail-item-ico${selected ? " cur" : ""}`} />
                       <span className="p21-tn">{session.name}</span>
+                      {hostStateOf && <HostDot state={hostStateOf(session.id)} className="rail-host-dot" />}
                       <button type="button" className="p21-more" data-act="menu" data-tip="更多" data-track-ignore="true"
                         onClick={(event) => { event.stopPropagation(); setMenu({ x: event.clientX, y: event.clientY, session, kind: "agent" }); }}
                         aria-label="任务更多操作">
@@ -408,7 +418,7 @@ export function WorkspaceRail({
       </div>
 
       {menu && (
-        <div className="p21-menu on" style={{ left: Math.min(menu.x, (typeof window !== "undefined" ? window.innerWidth : 9999) - 140), top: menu.y + 8 }}
+        <div className="p21-menu on" style={{ left: Math.max(12, menu.x - 148), top: Math.min(menu.y + 8, (typeof window !== "undefined" ? window.innerHeight : 9999) - 96) }}
           onClick={(event) => event.stopPropagation()} role="menu">
           <button type="button" className="p21-mi" role="menuitem" onClick={() => {
             if (menu.kind === "agent") onRenameSession(menu.session); else onRenameResearch(menu.session);

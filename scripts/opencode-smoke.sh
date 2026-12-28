@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test for the OpenCode runtime: proves the control plane can talk to a
-# real OpenCode 2.1.4 before any cloud dependency is involved.
+# real OpenCode 2.4.3 before any cloud dependency is involved.
 #
 # No MySQL, Keycloak or COS. Reads DEEPSEEK_API_KEY from .env.smoke (git-ignored)
 # and never prints it. Every raw sample is kept under .runtime/smoke/ so code can
@@ -33,9 +33,9 @@ base="http://127.0.0.1:${port}"
 relay="http://127.0.0.1:${relay_port}"
 gateway="$relay/api/opencode"         # OpenCode's /api/x is $gateway/api/x
 web_port=5173
-probe_pin=2.1.4                       # the probe page is published under the pin the runtime runs
+probe_pin=2.4.3                       # the probe page is published under the pin the runtime runs
 compose=(docker compose -p "$project" -f "$state/compose.yml")
-image="innoscale-smoke-opencode:2.1.4"
+image="innoscale-smoke-opencode:2.4.3"
 
 pass=0
 fail=0
@@ -386,12 +386,20 @@ runtime_call() {
   curl -sS --max-time 30 -o "$state/g5-answer.json" -w '%{http_code}' -X "$1" "$2" "${headers[@]}" "${@:3}"
 }
 
+# The sidecar reaches the host control plane as host.docker.internal. Docker
+# Desktop forwards that to the host's loopback; on a Linux engine it is the
+# bridge gateway, so a server bound to 127.0.0.1 refuses the sidecar. The relay
+# still requires RELAY_KEY on every call.
+if [[ "$(uname -s)" == "Linux" ]]; then relay_host="${SMOKE_RELAY_HOST:-0.0.0.0}"; else relay_host="${SMOKE_RELAY_HOST:-127.0.0.1}"; fi
+
 # build_runtime_image : pull the pinned upstream image through our thin Dockerfile.
+# The context is the repository root, like docker-compose.yml's opencode service
+# (the Dockerfile copies deploy/opencode/opencode.json by its repository path).
 # Non-zero when it failed; the output is in $state/build.out.
 build_runtime_image() {
   docker build -q -t "$image" \
-      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.1.4}" \
-      -f deploy/opencode/Dockerfile deploy/opencode > "$state/build.out" 2>&1
+      --build-arg OPENCODE_IMAGE="${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:2.4.3}" \
+      -f deploy/opencode/Dockerfile . > "$state/build.out" 2>&1
 }
 
 # write_compose : the smoke stack, only the sidecar, published on localhost so
@@ -475,7 +483,7 @@ start_relay() {
     DEEPSEEK_API_KEY="$(smoke_env DEEPSEEK_API_KEY)" \
     DEEPSEEK_BASE_URL="$(smoke_env DEEPSEEK_BASE_URL)" \
     RELAY_MODEL_MAP="$(smoke_env RELAY_MODEL_MAP)" \
-    PORT=$relay_port HOST=127.0.0.1 \
+    PORT=$relay_port HOST="$relay_host" \
     OPENCODE_BASE_URL="$base" \
     OPENCODE_PASSWORD="$(cat "$state/password")" \
     OPENCODE_FORCE_DENY=webfetch \
@@ -503,7 +511,7 @@ needs_stack() { [[ -f "$state/compose.yml" ]] || { say "Gate $1 needs the stack:
 # ── the browser run ──────────────────────────────────────────────────────────
 # install_probe : copy the probe page (apps/api/src/smoke/probe-app) to where the
 # frontend loads the official App from. It stands in for that build and speaks
-# OpenCode 2.1.4 through the Gateway the way the App has to.
+# OpenCode 2.4.3 through the Gateway the way the App has to.
 install_probe() {
   local source="$root/apps/api/src/smoke/probe-app"
   if [[ -d "$probe_dir" && -n "$(ls -A "$probe_dir")" ]]; then
@@ -538,11 +546,11 @@ if [[ "$gate" == "browser" ]]; then
   say "the runtime"
   if docker image inspect "$image" > /dev/null 2>&1; then ok "runtime image already built"
   else
-    say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
+    say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.4.3)"
     if build_runtime_image; then ok "runtime image built"
     else
       bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
-      info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
+      info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.4.3"
       exit 1
     fi
   fi
@@ -565,7 +573,7 @@ if [[ "$gate" == "browser" ]]; then
 
   say "Ready for the browser"
   info "Open   http://127.0.0.1:${web_port}/workspace/ws-smoke   (signed in as alice by the smoke control plane)"
-  info "Walk   docs/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
+  info "Walk   docs/ops/开发说明.md, 冒烟, 第 6 关:  cold session, 启动沙箱并继续对话, ready, probe page mounted,"
   info "       ask, streaming reply, allow one permission, answer, interrupt"
   info "Stop   Ctrl-C stops the frontend and the control plane; scripts/opencode-smoke.sh cleanup removes the stack"
   wait "$vite_pid" || true
@@ -611,11 +619,11 @@ say "Gate 1 — OpenCode alone: start, auth, provider, relay, real turn"
 # ═══════════════════════════════════════════════════════════════════════════
 if run_gate 1; then
   if [[ ! -f "$env_smoke" ]]; then say "Missing $env_smoke"; exit 1; fi
-  say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.1.4)"
+  say "building the runtime image (pulls ghcr.io/anomalyco/opencode:2.4.3)"
   if build_runtime_image; then ok "runtime image built"
   else
     bad "runtime image build (pull)"; tail -n 15 "$state/build.out" | sed 's/^/      /'
-    info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.1.4"
+    info "On a network error: start the proxy, or set OPENCODE_IMAGE=<mirror>/opencode:2.4.3"
     exit 1
   fi
 
@@ -640,9 +648,19 @@ if run_gate 1; then
   if grep -q '"innoscale"' "$state/g1-config.json"; then ok "the config was read: it lists the innoscale provider"
   else bad "config has no innoscale provider"; head -c 700 "$state/g1-config.json" | sed 's/^/      /'; info ""; fi
 
-  oc GET /api/model > "$state/g1-models.json"
+  # 2.4.3 loads providers per directory and lazily: ask for the workspace and
+  # give it a few seconds.
+  for _ in $(seq 1 15); do
+    oc GET "/api/model?directory=/research" > "$state/g1-models.json"
+    grep -q '"deepseek-v4.1-flash"' "$state/g1-models.json" && break
+    sleep 1
+  done
   if grep -q '"deepseek-v4.1-flash"' "$state/g1-models.json"; then ok "model list has deepseek-v4.1-flash"
   else bad "model list has no deepseek-v4.1-flash (provider block not accepted?)"; head -c 900 "$state/g1-models.json" | sed 's/^/      /'; info ""; fi
+  # Upstream ships a built-in "opencode" provider with free public models at
+  # opencode.ai; left on, an agent could call models around the relay and billing.
+  if grep -q '"providerID":"opencode"' "$state/g1-models.json"; then bad "the built-in opencode provider is enabled (models outside the relay)"
+  else ok "only the relay's provider is enabled (built-in opencode provider off)"; fi
 
   say "calling the model through the relay, the way the sidecar does"
   code="$(curl -s -o "$state/g1-relay.json" -w '%{http_code}' --max-time 90 \
@@ -656,14 +674,31 @@ if run_gate 1; then
   sid="$(new_session /research)"
   [[ -n "$sid" ]] && ok "session created: $sid" || bad "session create"
   echo "$sid" > "$state/g1-session-id"
-  oc_dir /research POST "/api/session/$sid/prompt" -H 'content-type: application/json' \
-    -d '{"text":"Reply with exactly the word: smoke-ok","delivery":"queue"}' > "$state/g1-prompt.json"
+  # The queue uses one message ID per record. Exercise the pinned runtime's
+  # deduplication contract, without sending a second distinct prompt.
+  receipt="msg_$(node -e 'process.stdout.write(crypto.randomUUID().replaceAll("-", ""))')"
+  for attempt in 1 2; do
+    oc_dir /research POST "/api/session/$sid/prompt" -H 'content-type: application/json' \
+      -d "{\"id\":\"$receipt\",\"text\":\"Reply with exactly the word: smoke-ok\",\"delivery\":\"queue\"}" > "$state/g1-prompt.json"
+    if [[ "$(jget "$state/g1-prompt.json" data.id)" == "$receipt" ]]; then ok "prompt $attempt uses requested ID"
+    else bad "message ID not preserved"; fi
+  done
   info "prompt accepted: $(head -c 160 "$state/g1-prompt.json")"
   if wait_idle "$sid" 60; then ok "the turn finished (session is idle)"
   else bad "the turn did not finish within 120s"; "${compose[@]}" logs --tail 40 opencode | sed 's/^/      /'; fi
   oc_dir /research GET "/api/session/$sid/message?order=desc&limit=5" > "$state/g1-messages.json"
   got="$(assistant_text "$state/g1-messages.json" || true)"
   [[ "$got" == *"smoke-ok"* ]] && ok "assistant replied with the model's answer: \"$got\"" || { bad "assistant reply"; head -c 900 "$state/g1-messages.json" | sed 's/^/      /'; }
+  oc_dir /research GET "/api/session/$sid/message/$receipt" > "$state/g1-receipt.json"
+  if [[ "$(jget "$state/g1-receipt.json" data.id)" == "$receipt" && "$(jget "$state/g1-receipt.json" data.type)" == user ]]; then
+    ok "GET by message ID"
+  else bad "receipt not found"; fi
+  if node -e '
+    const data = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).data;
+    const users = data.filter(m => m.type === "user");
+    if (users.length !== 1 || users[0].id !== process.argv[2]) process.exit(1);
+  ' "$state/g1-messages.json" "$receipt"; then ok "one user message after same-ID replay"
+  else bad "replayed turn"; fi
   gate_done 1
 fi
 
@@ -836,7 +871,7 @@ if run_gate 4; then
   say "through the Gateway to a real OpenCode"
   code="$(curl -sS --max-time 30 -o "$state/g4-info.json" -w '%{http_code}' "$gateway/api/info" \
     -H "Cookie: $alice" -H "x-innoscale-session: $product")"
-  if [[ "$code" == "200" ]] && [[ "$(jget "$state/g4-info.json" version)" == "2.1.4" ]]; then ok "GET /api/info: 200, version 2.1.4, with no password on the browser side"
+  if [[ "$code" == "200" ]] && [[ "$(jget "$state/g4-info.json" version)" == "2.4.3" ]]; then ok "GET /api/info: 200, version 2.4.3, with no password on the browser side"
   else bad "GET /api/info through the Gateway (HTTP $code)"; head -c 400 "$state/g4-info.json" | sed 's/^/      /'; fi
   if grep -q -F "$(cat "$state/password")" "$state/g4-info.json"; then bad "the runtime password leaked into a response"
   else ok "no response carries the runtime password"; fi

@@ -1,7 +1,9 @@
+import { lockScope, quotaPattern, sharesQuota } from "./store";
 import crypto from "crypto";
 import { and, asc, desc, eq, gte, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import type { Pool, RowDataPacket } from "mysql2/promise";
+import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { sandboxEvents, sandboxInstances } from "../../../../src/lib/db/schema";
 import { ACTIVE_STATUSES, LIVE_STATUSES } from "./types";
 import type {
@@ -32,6 +34,7 @@ function toRecord(row: Row): SandboxRecord {
     userId: row.userId,
     workspaceId: row.workspaceId,
     sessionId: row.sessionId,
+    controlPlane: row.controlPlane,
     provider: row.provider as ProviderName,
     providerRef: row.providerRef,
     tier: row.tier as SandboxTierId,
@@ -50,6 +53,7 @@ function toRecord(row: Row): SandboxRecord {
     readyAt: row.readyAt,
     releasedAt: row.releasedAt,
     releaseReason: row.releaseReason as ReleaseReason | null,
+    credentialKeyId: row.credentialKeyId ?? null,
   };
 }
 
@@ -66,9 +70,11 @@ function toRowPatch(patch: SandboxPatch): Partial<Row> {
 
 /** Authoritative store: MySQL tables sandbox_instances / sandbox_events. */
 export class MysqlSandboxStore implements SandboxStore {
+  readonly controlPlane: string;
   private readonly db: MySql2Database<typeof schema>;
 
-  constructor(private readonly pool: Pool) {
+  constructor(private readonly pool: Pool, controlPlane: string = readControlPlaneEnv()) {
+    this.controlPlane = controlPlane;
     this.db = drizzle(pool, { schema, mode: "default" });
   }
 
@@ -93,8 +99,34 @@ export class MysqlSandboxStore implements SandboxStore {
     }
   }
 
+  async withGlobalLock<T>(
+    name: string,
+    fn: () => Promise<T>,
+    timeoutSec = USER_LOCK_TIMEOUT_SECONDS,
+  ): Promise<T> {
+    const lockName = `innoscale_sbx_${lockScope(this.controlPlane, name)}_${name}`.slice(0, 64);
+    const connection = await this.pool.getConnection();
+    try {
+      const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, ?) AS acquired", [
+        lockName,
+        timeoutSec,
+      ]);
+      if (rows[0]?.acquired !== 1) {
+        throw new Error(`Timed out waiting for global sandbox lock (${name})`);
+      }
+      try {
+        return await fn();
+      } finally {
+        await connection.query("SELECT RELEASE_LOCK(?)", [lockName]);
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
   async tryGlobalLock<T>(name: string, fn: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
-    const lockName = `innoscale_sbx_${name}`.slice(0, 64);
+    // Include the control plane so pre and prod maintenance can run in parallel.
+    const lockName = `innoscale_sbx_${lockScope(this.controlPlane, name)}_${name}`.slice(0, 64);
     const connection = await this.pool.getConnection();
     try {
       const [rows] = await connection.query<RowDataPacket[]>("SELECT GET_LOCK(?, 0) AS acquired", [lockName]);
@@ -112,6 +144,7 @@ export class MysqlSandboxStore implements SandboxStore {
   async insert(record: SandboxRecord): Promise<void> {
     await this.db.insert(sandboxInstances).values({
       ...record,
+      controlPlane: this.controlPlane,
       memoryMib: record.memoryMiB,
       diskGib: record.diskGiB,
     });
@@ -120,13 +153,45 @@ export class MysqlSandboxStore implements SandboxStore {
   async update(id: string, patch: SandboxPatch): Promise<SandboxRecord | null> {
     const values = toRowPatch(patch);
     if (Object.keys(values).length > 0) {
-      await this.db.update(sandboxInstances).set(values).where(eq(sandboxInstances.id, id));
+      await this.db
+        .update(sandboxInstances)
+        .set(values)
+        .where(and(eq(sandboxInstances.id, id), eq(sandboxInstances.controlPlane, this.controlPlane)));
     }
     return this.get(id);
   }
 
+  async updateIfStatus(
+    id: string,
+    expectedStatuses: readonly SandboxStatus[],
+    patch: SandboxPatch,
+  ): Promise<SandboxRecord | null> {
+    if (expectedStatuses.length === 0) return null;
+    const values = toRowPatch(patch);
+    if (Object.keys(values).length === 0) {
+      const current = await this.get(id);
+      return current && expectedStatuses.includes(current.status) ? current : null;
+    }
+    const [result] = await this.db
+      .update(sandboxInstances)
+      .set(values)
+      .where(
+        and(
+          eq(sandboxInstances.id, id),
+          eq(sandboxInstances.controlPlane, this.controlPlane),
+          inArray(sandboxInstances.status, [...expectedStatuses]),
+        ),
+      );
+    if (result.affectedRows === 0) return null;
+    return this.get(id);
+  }
+
   async get(id: string): Promise<SandboxRecord | null> {
-    const rows = await this.db.select().from(sandboxInstances).where(eq(sandboxInstances.id, id)).limit(1);
+    const rows = await this.db
+      .select()
+      .from(sandboxInstances)
+      .where(and(eq(sandboxInstances.id, id), eq(sandboxInstances.controlPlane, this.controlPlane)))
+      .limit(1);
     return rows[0] ? toRecord(rows[0]) : null;
   }
 
@@ -134,17 +199,32 @@ export class MysqlSandboxStore implements SandboxStore {
     const rows = await this.db
       .select()
       .from(sandboxInstances)
-      .where(and(eq(sandboxInstances.sessionId, sessionId), inArray(sandboxInstances.status, [...LIVE_STATUSES])))
+      .where(
+        and(
+          eq(sandboxInstances.sessionId, sessionId),
+          eq(sandboxInstances.controlPlane, this.controlPlane),
+          inArray(sandboxInstances.status, [...LIVE_STATUSES]),
+        ),
+      )
       .orderBy(desc(sandboxInstances.createdAt))
       .limit(1);
     return rows[0] ? toRecord(rows[0]) : null;
   }
 
-  async listByUser(userId: string, statuses: readonly SandboxStatus[] = ACTIVE_STATUSES) {
+  async listByUser(userId: string, statuses: readonly SandboxStatus[] = ACTIVE_STATUSES, scope: "local" | "account" = "local") {
+    const sharedQuota = scope === "account" && sharesQuota(this.controlPlane);
     const rows = await this.db
       .select()
       .from(sandboxInstances)
-      .where(and(eq(sandboxInstances.userId, userId), inArray(sandboxInstances.status, [...statuses])))
+      .where(
+        and(
+          eq(sandboxInstances.userId, userId),
+          sharedQuota
+            ? sql`${sandboxInstances.controlPlane} REGEXP ${quotaPattern}`
+            : eq(sandboxInstances.controlPlane, this.controlPlane),
+          inArray(sandboxInstances.status, [...statuses]),
+        ),
+      )
       .orderBy(asc(sandboxInstances.createdAt));
     return rows.map(toRecord);
   }
@@ -153,13 +233,33 @@ export class MysqlSandboxStore implements SandboxStore {
     const rows = await this.db
       .select()
       .from(sandboxInstances)
-      .where(inArray(sandboxInstances.status, [...statuses]))
+      .where(
+        and(eq(sandboxInstances.controlPlane, this.controlPlane), inArray(sandboxInstances.status, [...statuses])),
+      )
       .orderBy(asc(sandboxInstances.createdAt));
     return rows.map(toRecord);
   }
 
+  async remoteSlotCounts(userIds: string[]) {
+    if (!sharesQuota(this.controlPlane) || !userIds.length) return new Map<string, number>();
+    const rows = await this.db
+      .select({ userId: sandboxInstances.userId, n: sql<number>`count(*)` })
+      .from(sandboxInstances)
+      .where(and(
+        inArray(sandboxInstances.userId, userIds),
+        inArray(sandboxInstances.status, [...ACTIVE_STATUSES]),
+        sql`${sandboxInstances.controlPlane} REGEXP ${quotaPattern}`,
+        sql`${sandboxInstances.controlPlane} <> ${this.controlPlane}`,
+      ))
+      .groupBy(sandboxInstances.userId);
+    return new Map(rows.map((row) => [row.userId, Number(row.n)]));
+  }
+
   async countByStatus(statuses: readonly SandboxStatus[], userId?: string): Promise<number> {
-    const conditions: SQL[] = [inArray(sandboxInstances.status, [...statuses])];
+    const conditions: SQL[] = [
+      eq(sandboxInstances.controlPlane, this.controlPlane),
+      inArray(sandboxInstances.status, [...statuses]),
+    ];
     if (userId !== undefined) conditions.push(eq(sandboxInstances.userId, userId));
     const rows = await this.db
       .select({ n: sql<number>`count(*)` })

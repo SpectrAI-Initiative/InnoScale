@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local entrypoint on Ubuntu.
-# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Stack (see docs/architecture/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
 # Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
 # Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
@@ -277,6 +277,30 @@ mkdir -p "$host_path"
 # prefix so the container app user can mkdir without EACCES on /api/settings.
 mkdir -p "$host_path/users"
 
+# Local acceptance runs agent sessions in Broker sandboxes on this Docker
+# engine, like docker-up-local.ps1. Online must not set these.
+# INNOSCALE_SANDBOX_IMAGE   runtime image (default: the compose-built sidecar image)
+# INNOSCALE_SANDBOX_CHECKPOINTS  off (default) | auto | cos
+# INNOSCALE_SANDBOX=keep    leave the SANDBOX_* lines of the env file alone (e.g. an
+#                           acceptance host that runs sandboxes on AGS)
+if [[ "${INNOSCALE_SANDBOX:-docker}" != "keep" && "$(read_env_value AGENT_RUNTIME || echo opencode)" == "opencode" ]]; then
+  workspace_abs="$(cd "$host_path" && pwd)"
+  set_env_value SANDBOX_MODE remote
+  set_env_value SANDBOX_PROVIDER docker
+  set_env_value SANDBOX_DOCKER_ALLOWED true
+  set_env_value SANDBOX_RUNTIME_IMAGE "${INNOSCALE_SANDBOX_IMAGE:-innoscale-opencode:latest}"
+  set_env_value SANDBOX_RUNTIME_PIN 2.4.3
+  set_env_value SANDBOX_RUNTIME_COMMAND "serve --hostname 0.0.0.0 --port 4096"
+  set_env_value SANDBOX_DOCKER_NETWORK innoscale_default
+  set_env_value SANDBOX_DOCKER_ENDPOINT network
+  set_env_value SANDBOX_DOCKER_ISOLATION off
+  set_env_value SANDBOX_DOCKER_PATH_MAP "/research=${workspace_abs}"
+  set_env_value SANDBOX_CHECKPOINTS "${INNOSCALE_SANDBOX_CHECKPOINTS:-off}"
+  set_env_value SANDBOX_RELAY_BASE_URL "http://api:8787/relay/v1"
+  set_env_value OPENCODE_RUNTIME_PIN 2.4.3
+  echo "==> sandbox provider: local docker ($(read_env_value SANDBOX_RUNTIME_IMAGE), pin 2.4.3)"
+fi
+
 echo "==> checking dependencies"
 assert_database_ready
 echo "==> checking cloud daily Keycloak"
@@ -297,17 +321,10 @@ if [[ -z "${INNOSCALE_PLATFORM:-}" ]]; then
   echo "==> INNOSCALE_PLATFORM=$INNOSCALE_PLATFORM (engine arch=${engine_arch:-unknown})"
 fi
 
-# Short names resolve to docker.io/library/...; some mirrors reject those lookups.
-# Prefer a localhost/ alias so BuildKit uses the local image without registry I/O.
-base_image="${BASE_IMAGE:-${INNOSCALE_BASE_IMAGE:-innoscale-base:24.04-node24.22.3}}"
-base_alias="${base_image#localhost/}"
-base_alias="localhost/${base_alias}"
-if ! docker image inspect "$base_image" >/dev/null 2>&1; then
-  echo "==> base image missing, building $base_image"
-  bash "$root/scripts/docker-build-base.sh"
-fi
-docker tag "$base_image" "$base_alias" >/dev/null
-export BASE_IMAGE="$base_alias"
+# Prefer CCR pull (then local build). ensure-base returns localhost/<tag> so
+# BuildKit does not mis-resolve bare innoscale-base:* via docker.io mirrors.
+base_image="$(bash "$root/scripts/docker-ensure-base.sh" | tail -n 1)"
+export BASE_IMAGE="$base_image"
 echo "==> using local build image BASE_IMAGE=$BASE_IMAGE"
 
 agent_runtime="$(read_env_value AGENT_RUNTIME || true)"
@@ -315,10 +332,12 @@ if [[ -n "$agent_runtime" && "${agent_runtime,,}" != "opencode" ]]; then
   echo "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $agent_runtime" >&2
   exit 1
 fi
-echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+echo "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/architecture/架构.md)"
 echo "Agent runtime: opencode only"
 
 compose_files=(-f docker-compose.yml -f docker-compose.local.yml -f docker-compose.gateway.local.yml)
+# INNOSCALE_EXTRA_COMPOSE: space-separated overlay files appended last.
+for extra in ${INNOSCALE_EXTRA_COMPOSE:-}; do compose_files+=(-f "$extra"); done
 if [[ "${INNOSCALE_LOCAL_HTTPS:-false}" == "true" ]]; then
   if [[ ! -s "$root/deploy/tls-local/fullchain.pem" ]]; then
     echo "Run 'bash scripts/local-tls.sh' before INNOSCALE_LOCAL_HTTPS=true." >&2

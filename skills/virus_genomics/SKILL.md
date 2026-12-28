@@ -13,10 +13,10 @@ Analyze virus genomics: NCBI virus dataset, annotation, taxonomy, and literature
 
 ## Tools Used
 
-- **`get_virus_dataset_report`** from `ncbi-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI`
-- **`get_virus_annotation_report`** from `ncbi-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI`
-- **`get_taxonomy`** from `ncbi-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI`
-- **`search_literature`** from `server-1` (sse) - `https://scp.intern-ai.org.cn/api/v1/mcp/1/VenusFactory`
+- **`get_virus_dataset_report`** from `ncbi-server` (streamable-http) - `SCP 9/Origene-NCBI`
+- **`get_virus_annotation_report`** from `ncbi-server` (streamable-http) - `SCP 9/Origene-NCBI`
+- **`get_taxonomy`** from `ncbi-server` (streamable-http) - `SCP 9/Origene-NCBI`
+- **`search_literature`** from `server-1` (sse) - `SCP 1/VenusFactory`
 
 ## Workflow
 
@@ -43,10 +43,9 @@ Analyze virus genomics: NCBI virus dataset, annotation, taxonomy, and literature
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -54,12 +53,12 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "ncbi-server": "https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI",
-    "server-1": "https://scp.intern-ai.org.cn/api/v1/mcp/1/VenusFactory"
+    "ncbi-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/9/Origene-NCBI",
+    "server-1": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/1/VenusFactory"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -80,8 +79,8 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["ncbi-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI", stack)
-        sessions["server-1"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/1/VenusFactory", stack)
+        sessions["ncbi-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/9/Origene-NCBI", stack)
+        sessions["server-1"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/1/VenusFactory", stack)
 
         # Execute workflow steps
         # Step 1: Get virus dataset report

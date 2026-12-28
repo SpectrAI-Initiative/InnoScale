@@ -39,7 +39,11 @@ function oidcCookie(value: string, secure: boolean, maxAge: number): OutboundCoo
     value,
     options: {
       httpOnly: true,
-      sameSite: "lax",
+      // Homepage login runs inside a same-origin iframe. Over HTTPS a Lax
+      // binding cookie can be dropped across the Keycloak redirect chain;
+      // None+Secure keeps the callback able to consume the transaction.
+      // Local HTTP stays Lax (None requires Secure). Ported from main 3c6964fd.
+      sameSite: secure ? "none" : "lax",
       path: "/api/auth/oidc",
       secure,
       maxAge,
@@ -49,6 +53,22 @@ function oidcCookie(value: string, secure: boolean, maxAge: number): OutboundCoo
 
 function unavailable(): OidcResult {
   return { kind: "redirect", location: "/login?oidc_unavailable=1", cookies: [] };
+}
+
+/**
+ * A failure inside the homepage login dialog (an iframe) must break out of it;
+ * otherwise the login card renders a second login card nested in it.
+ */
+function oidcErrorResult(iframe: boolean): OidcResult {
+  if (!iframe) return { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+  const nonce = randomValue();
+  return {
+    kind: "html",
+    body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace("/?account=login"); } catch { location.replace("/login?oidc_error=1"); }</script>`,
+    contentType: "text/html; charset=utf-8",
+    contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+    cookies: [],
+  };
 }
 
 /**
@@ -82,14 +102,40 @@ export async function startOidcExchange(searchParams: URLSearchParams): Promise<
     if (isKeycloakMode() && searchParams.get("action") === "register") {
       target.pathname = target.pathname.replace(/\/auth$/, "/registrations");
     }
-    return {
-      kind: "redirect",
-      location: target.toString(),
-      cookies: [oidcCookie(binding, config.redirectUri.startsWith("https:"), TRANSACTION_SECONDS)],
-    };
+    const cookies = [oidcCookie(binding, config.redirectUri.startsWith("https:"), TRANSACTION_SECONDS)];
+    if (isEmbeddedLogin(tx.returnTo) && new URL(config.redirectUri).origin !== target.origin) {
+      return topLevelRedirect(target.toString(), cookies);
+    }
+    return { kind: "redirect", location: target.toString(), cookies };
   } catch {
     return unavailable();
   }
+}
+
+/** The homepage login dialog frames /login?embedded=1, which starts here. */
+function isEmbeddedLogin(returnTo: string): boolean {
+  const destination = new URL(returnTo, "http://app.invalid");
+  return destination.pathname === "/login" && destination.searchParams.get("embedded") === "1";
+}
+
+/**
+ * The login dialog frames the identity provider's page, which works only when
+ * that page is served from this site's origin (same-origin /auth). A provider
+ * on another origin refuses to be framed (Keycloak sends frame-ancestors
+ * 'self'), and the dialog would show a blocked frame: pre.innoscale.cn signs in
+ * against https://innoscale.cn/auth. Then the whole window goes to the login
+ * page instead; the callback finishes in the top-level page as usual.
+ */
+function topLevelRedirect(location: string, cookies: OidcResult["cookies"]): OidcResult {
+  const nonce = randomValue();
+  const target = JSON.stringify(location).replace(/</g, "\\u003c");
+  return {
+    kind: "html",
+    body: `<!doctype html><meta charset="utf-8"><script nonce="${nonce}">try { window.top.location.replace(${target}); } catch { location.replace(${target}); }</script>`,
+    contentType: "text/html; charset=utf-8",
+    contentSecurityPolicy: `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'self'`,
+    cookies,
+  };
 }
 
 function loginCompletion(
@@ -177,7 +223,7 @@ export async function callbackOidcExchange(input: {
     result = { ...completion, cookies: [...sessionCookies, ...completion.cookies] };
   } catch {
     // Fixed public message: never echo tokens, codes, provider errors or account existence.
-    result = { kind: "redirect", location: "/login?oidc_error=1", cookies: [] };
+    result = oidcErrorResult(input.iframe);
   }
   return { ...result, cookies: [...result.cookies, oidcCookie("", secure, 0)] };
 }

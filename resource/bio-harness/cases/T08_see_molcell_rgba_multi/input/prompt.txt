@@ -1,0 +1,25 @@
+You are an intelligent assistant. Please read the question and images
+carefully, and provide the correct answer.
+
+Please answer the following question. If it is a choice question, it may
+be either single-choice or multiple-choice.
+
+[Question text]:
+DRG由于$\ce{O_2}^{\bullet-}$累积受损。图为细胞内靶分子水平与定位的差异。推断下列错误的是？
+
+[Options]:
+A. 损伤导致外膜融合蛋白降解，胞质内游离受体减少从而阻断了管网延伸。
+B. 给药后具有特定靶向序列的$GTP$水解酶向线粒体转位，协同加速了病理形态的清除代谢。
+C. 假手术组的内膜重塑因子在细胞核周缘呈现出高强度的实心点状聚集。
+D. 药物抑制了胞质内均一弥散分布的分裂因子的过度表达，并逆转了中空环状信号的缺失。
+
+Please first provide the analysis process, and then provide the final
+answer. Strictly output the following JSON format, and do not include
+Markdown formatting:
+{
+  "analysis": "your analysis process",
+  "answer": "final answer"
+}
+
+All original image inputs, in order:
+images/01-257ff164-1157-436a-92a8-0499328f2d6b.png

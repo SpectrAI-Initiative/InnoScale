@@ -1,5 +1,5 @@
 ﻿# Local entrypoint on Windows.
-# Stack (see docs/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
+# Stack (see docs/architecture/架构.md): gateway → web (SPA) + api (Fastify) + opencode sidecar.
 # Cloud daily MySQL + daily Keycloak. No Next/innoscale app container.
 # Browser: http://127.0.0.1:3000  (/ → web, /api → api, /auth → Keycloak).
 # Does NOT start host MySQL, Compose MySQL, or local Keycloak.
@@ -324,13 +324,20 @@ if ($wantedRuntime -eq "opencode") {
     $workspaceRoot = Join-Path $Root $workspaceRoot
   }
   $workspaceRoot = ((Resolve-Path $workspaceRoot).Path) -replace '\\', '/'
+  # Keep a runtime image already chosen for this machine (bio15's entrypoint
+  # rejects a `serve` command). INNOSCALE_SANDBOX_IMAGE still overrides it.
+  $sandboxImage = "innoscale-opencode:latest"
+  if ($env:INNOSCALE_SANDBOX_IMAGE) { $sandboxImage = $env:INNOSCALE_SANDBOX_IMAGE }
+  elseif ($sandboxMap["SANDBOX_RUNTIME_IMAGE"]) { $sandboxImage = $sandboxMap["SANDBOX_RUNTIME_IMAGE"] }
+  $sandboxCommand = "serve --hostname 0.0.0.0 --port 4096"
+  if ($sandboxImage -match "opencode-runtime") { $sandboxCommand = "" }
   $sandboxWanted = [ordered]@{
     SANDBOX_MODE = "remote"
     SANDBOX_PROVIDER = "docker"
     SANDBOX_DOCKER_ALLOWED = "true"
-    SANDBOX_RUNTIME_IMAGE = "innoscale-opencode:latest"
-    SANDBOX_RUNTIME_PIN = "2.1.4"
-    SANDBOX_RUNTIME_COMMAND = "serve --hostname 0.0.0.0 --port 4096"
+    SANDBOX_RUNTIME_IMAGE = $sandboxImage
+    SANDBOX_RUNTIME_PIN = "2.4.3"
+    SANDBOX_RUNTIME_COMMAND = $sandboxCommand
     SANDBOX_DOCKER_NETWORK = "innoscale_default"
     SANDBOX_DOCKER_ENDPOINT = "network"
     SANDBOX_DOCKER_ISOLATION = "off"
@@ -386,38 +393,19 @@ if ([string]::IsNullOrWhiteSpace($env:INNOSCALE_PLATFORM)) {
   Write-Host "==> INNOSCALE_PLATFORM=$($env:INNOSCALE_PLATFORM) (engine arch=$engineArch)"
 }
 
-# Short names like innoscale-base resolve to docker.io/library/... and some
-# registry mirrors reject them. Keep the canonical local tag, then also publish
-# a localhost/ alias so BuildKit uses the local image without a registry lookup.
-function Resolve-LocalBuildImage([string]$Canonical) {
-  $alias = if ($Canonical.StartsWith("localhost/")) { $Canonical } else { "localhost/$Canonical" }
-  $exists = docker image inspect $Canonical 2>$null
-  if (-not $exists) {
-    $exists = docker image inspect $alias 2>$null
-    if ($exists) {
-      docker tag $alias $Canonical | Out-Null
-    }
-  }
-  return @{ Canonical = $Canonical; Alias = $alias }
-}
-
-$BaseImage = if ($env:BASE_IMAGE) { $env:BASE_IMAGE } elseif ($env:INNOSCALE_BASE_IMAGE) { $env:INNOSCALE_BASE_IMAGE } else { "innoscale-base:24.04-node24.22.3" }
-$baseRef = Resolve-LocalBuildImage $BaseImage
-$baseExists = docker image inspect $baseRef.Canonical 2>$null
-if (-not $baseExists) {
-  Write-Host "==> base image missing, building $($baseRef.Canonical)"
-  & (Join-Path $PSScriptRoot "docker-build-base.ps1")
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-docker tag $baseRef.Canonical $baseRef.Alias | Out-Null
-$env:BASE_IMAGE = $baseRef.Alias
+# Prefer CCR pull (then local build). ensure-base returns localhost/<tag> so
+# BuildKit does not mis-resolve bare innoscale-base:* via docker.io mirrors.
+$ensureOut = & (Join-Path $PSScriptRoot "docker-ensure-base.ps1")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$BaseImage = ($ensureOut | Select-Object -Last 1).ToString().Trim()
+$env:BASE_IMAGE = $BaseImage
 Write-Host "==> using local build image BASE_IMAGE=$($env:BASE_IMAGE)"
 
 $agentRuntime = Read-EnvMap $EnvFile
 if ($agentRuntime["AGENT_RUNTIME"] -and $agentRuntime["AGENT_RUNTIME"] -ne "opencode") {
   throw "AGENT_RUNTIME must be opencode (legacy was removed in I7), got: $($agentRuntime['AGENT_RUNTIME'])"
 }
-Write-Host "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/架构.md)"
+Write-Host "Topology: L1 gateway → L2a web + L2b api | L3 opencode | L4 cloud daily (docs/architecture/架构.md)"
 Write-Host "Agent runtime: opencode only"
 
 $composeFiles = @(

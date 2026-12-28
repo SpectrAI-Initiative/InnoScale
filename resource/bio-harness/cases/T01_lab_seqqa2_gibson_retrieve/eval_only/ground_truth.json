@@ -1,0 +1,28 @@
+{
+  "case_id": "T01_lab_seqqa2_gibson_retrieve",
+  "official_key": "labbench2/seqqa2/retrieve/c06714b7-879d-4cac-b087-3757dd7f7464",
+  "bench": "labbench2",
+  "tag": "seqqa2",
+  "mode": "retrieve",
+  "type": "gibson_primers",
+  "expected_output": "TGAATTCGAGCTCGGTACCCATGGCTTTTATACAAGAAAT,GTCGACTCTAGAGGATCCCCTTAATTCATACCTCCTATAA",
+  "metadata": {
+    "id": "c06714b7-879d-4cac-b087-3757dd7f7464",
+    "tag": "seqqa2",
+    "type": "gibson_primers",
+    "sources": [],
+    "validator_params": {
+      "genbank_path": "GCF_040556925.1_genomic.gbff",
+      "gene": "atpG",
+      "vector_path": "pUC19.fasta",
+      "enzyme": "SmaI",
+      "overlap": 20
+    },
+    "answer_regex": "(?P<forward>[ATGCatgc]+),(?P<reverse>[ATGCatgc]+)",
+    "validator_files_dir": "eval_only/validator_files"
+  },
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

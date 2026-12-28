@@ -1,0 +1,213 @@
+/*
+ * settings-replica.css — pixel replica of the live innoscale.cn settings UI.
+ *
+ * Loaded LAST (see main.tsx) so it wins over the local branch's accumulated
+ * `!important` overrides. Measured from a 2x production screenshot at a
+ * 1436 CSS-px viewport:
+ *
+ *   nav rail    x 0..228   bg #F3F5F1   selected = white pill + #4B5CF5 text
+ *   main pane   x 228..    bg #F6F7F4
+ *   sheet/cards x 449..1236 (786px wide) white #FFF, radius ~10, hairline border
+ *
+ * Scoped to `.app.app-settings` only: chat / skills / library are untouched.
+ */
+
+/* ------------------------------------------------------------ shell ----- */
+.app.app-settings .st-view {
+  display: flex !important;
+  background: #f6f7f4 !important;
+  min-height: 0 !important;
+}
+
+/* ------------------------------------------------------------ nav rail -- */
+.app.app-settings .st-nav {
+  width: 228px !important;
+  min-width: 228px !important;
+  flex: 0 0 228px !important;
+  background: #f3f5f1 !important;
+  border-right: 0 !important;
+  padding: 20px 12px !important;
+  box-sizing: border-box !important;
+}
+
+.app.app-settings .st-navhd {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 0 6px 14px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  color: #27272a !important;
+}
+.app.app-settings .st-navhd .st-navttl {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #27272a !important;
+}
+.app.app-settings .st-navhd .st-backbtn svg {
+  width: 15px !important;
+  height: 15px !important;
+  color: #27272a !important;
+}
+
+/* Tab rows: live screenshot shows ~34px pitch, 13px text, 6px icon gap. */
+.app.app-settings .st-navitem {
+  height: 34px !important;
+  padding: 0 10px !important;
+  gap: 8px !important;
+  border-radius: 8px !important;
+  font-size: 13px !important;
+  font-weight: 450 !important;
+  color: #3d423b !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.app.app-settings .st-navitem svg {
+  width: 15px !important;
+  height: 15px !important;
+  flex: 0 0 15px !important;
+  color: #6f746d !important;
+}
+.app.app-settings .st-navitem:hover {
+  background: rgba(255, 255, 255, 0.55) !important;
+}
+
+/* Selected tab: WHITE pill with a soft shadow, blue #4B5CF5 icon + text. */
+.app.app-settings .st-navitem.on {
+  background: #ffffff !important;
+  color: #4b5cf5 !important;
+  font-weight: 600 !important;
+  box-shadow: 0 1px 3px rgba(24, 30, 22, 0.07) !important;
+}
+.app.app-settings .st-navitem.on svg { color: #4b5cf5 !important; }
+
+/* ------------------------------------------------------ content pane ---- */
+.app.app-settings .st-mainin {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  background: #f6f7f4 !important;
+  padding: 64px 24px 48px 44px !important;
+}
+
+/* Single column, 786px wide, optically centered like the live screenshot. */
+.app.app-settings .st-sheet,
+.app.app-settings .st-sheet.wide {
+  width: 100% !important;
+  max-width: 786px !important;
+  margin: 0 auto !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+}
+
+/* ------------------------------------------------- page head / titles --- */
+.app.app-settings .st-phead {
+  gap: 3px !important;
+  padding-bottom: 16px !important;
+  margin-bottom: 14px !important;
+  border-bottom: 0 !important;
+}
+.app.app-settings .st-ptitle {
+  font-size: 17px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em !important;
+  line-height: 1.35 !important;
+  color: #1c1e1b !important;
+}
+.app.app-settings .st-psub {
+  margin-top: 3px !important;
+  font-size: 12px !important;
+  color: #6f746d !important;
+}
+
+/* ------------------------------------------------------ cards ----------- */
+.app.app-settings .st-gen-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px !important;
+}
+.app.app-settings .st-gen-card,
+.app.app-settings .st-acct-combo,
+.app.app-settings .cs-panel {
+  border: 1px solid #e7e9e2 !important;
+  border-radius: 10px !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(24, 30, 22, 0.025) !important;
+}
+.app.app-settings .st-gen-card { padding: 16px 16px !important; }
+.app.app-settings .st-gen-card h3 {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #1c1e1b !important;
+  margin: 0 !important;
+}
+.app.app-settings .st-gen-ctl { font-size: 12.5px !important; color: #3d423c !important; }
+.app.app-settings .st-gen-desc { font-size: 11.5px !important; color: #8f938e !important; }
+
+/* 主题/语言 segmented control (production st-theme-seg). */
+.app.app-settings .st-theme-seg {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  padding: 3px !important;
+  border: 1px solid #e3e5de !important;
+  border-radius: 9px !important;
+  background: #f4f5f2 !important;
+}
+.app.app-settings .st-theme-seg-btn {
+  height: 28px !important;
+  min-width: 60px !important;
+  padding: 0 11px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #3d423c !important;
+  font: inherit !important;
+  font-size: 12px !important;
+  cursor: pointer !important;
+  transition: background .15s, color .15s !important;
+}
+.app.app-settings .st-theme-seg-btn:hover { background: #eceee9 !important; color: #1c1e1b !important; }
+.app.app-settings .st-theme-seg-btn.on {
+  background: #ffffff !important;
+  color: #4f5bd5 !important;
+  font-weight: 650 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09) !important;
+}
+html.dark .app.app-settings .st-theme-seg { background: #141713 !important; border-color: #2e332d !important; }
+html.dark .app.app-settings .st-theme-seg-btn { color: #c9cdc6 !important; }
+html.dark .app.app-settings .st-theme-seg-btn.on { background: #1a1e19 !important; color: #9aa3ff !important; box-shadow: 0 1px 3px rgba(0,0,0,.5) !important; }
+
+/* --------------------------------------------------- account card rows -- */
+.app.app-settings .st-profile-card { overflow: visible !important; }
+.app.app-settings .ac-row {
+  min-height: 46px !important;
+  padding: 10px 16px !important;
+  font-size: 12.5px !important;
+  border-bottom: 1px solid #eef0eb !important;
+}
+.app.app-settings .ac-k { color: #6b7069 !important; font-size: 12.5px !important; }
+.app.app-settings .ac-v { color: #1c1e1b !important; font-size: 12.5px !important; }
+.app.app-settings .st-profile-hero { min-height: 90px !important; padding: 10px 16px !important; }
+
+/* --------------------------------------------------------- footer ------- */
+.app.app-settings .st-foot {
+  border-top: 0 !important;
+  padding-top: 18px !important;
+  margin-top: 22px !important;
+  font-size: 11px !important;
+  color: #969a92 !important;
+}
+
+/* -------------------------------------------------------- responsive ---- */
+@media (max-width: 980px) {
+  .app.app-settings .st-nav { width: 180px !important; min-width: 180px !important; flex-basis: 180px !important; }
+  .app.app-settings .st-mainin { padding: 28px 16px 32px !important; }
+  .app.app-settings .st-sheet,
+  .app.app-settings .st-sheet.wide { max-width: 100% !important; }
+}

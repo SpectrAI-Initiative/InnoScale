@@ -1,3 +1,6 @@
+"use client";
+
+import { formatReplyUsage, readReplyUsage } from "@/lib/billing/reply-usage-types";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +44,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
   const [compilingPdf, setCompilingPdf] = useState(false);
 
   const finalReport = getLatestFinalReportArtifact(artifacts);
+  const billingUsage = formatReplyUsage(readReplyUsage(finalReport?.provenance));
   const { reportText, citationCoverage } = resolveFinalReportPresentation(finalReport, artifacts);
 
   const handleSaveToWorkspace = async () => {
@@ -53,13 +57,13 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
       });
       if (!res.ok) {
         const data = await res.json();
-        throw new Error(data.error || "Failed to save");
+        throw new Error(data.error || "保存失败");
       }
       const data = await res.json();
       setSavedPath(data.filePath);
-      toast.success(`Report saved to ${data.filename}`);
+      toast.success(`报告已保存至 ${data.filename}`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to save report");
+      toast.error(err instanceof Error ? err.message : "保存报告失败");
     } finally {
       setSaving(false);
     }
@@ -69,10 +73,10 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
     try {
       await navigator.clipboard.writeText(reportText);
       setCopied(true);
-      toast.success("Report copied to clipboard");
+      toast.success("报告已复制到剪贴板");
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error("Failed to copy to clipboard");
+      toast.error("复制到剪贴板失败");
     }
   };
 
@@ -85,7 +89,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
       );
       if (!res.ok) {
         const data = await res.json();
-        throw new Error(data.error || "Failed to generate LaTeX");
+        throw new Error(data.error || "生成 LaTeX 失败");
       }
       const data = await res.json();
 
@@ -110,10 +114,10 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
       }
 
       toast.success(
-        `LaTeX exported (${data.wordCount} words, ${data.bibEntryCount} references, ${latexConference.replace("_", " ").toUpperCase()})`,
+        `LaTeX 已导出（${data.wordCount} 词，${data.bibEntryCount} 条参考文献，${latexConference.replace("_", " ").toUpperCase()}）`,
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to export LaTeX");
+      toast.error(err instanceof Error ? err.message : "导出 LaTeX 失败");
     } finally {
       setExportingLatex(false);
     }
@@ -139,7 +143,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
         anchor.download = `${session.title.replace(/[^a-zA-Z0-9\u4e00-\u9fff]/g, "_").slice(0, 40)}.pdf`;
         anchor.click();
         URL.revokeObjectURL(url);
-        toast.success("PDF compiled and downloaded");
+        toast.success("PDF 已编译并下载");
       } else {
         // Server returned JSON — built-in compiler could not produce a PDF, fall back to .tex download
         const data = await res.json();
@@ -166,14 +170,14 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
           URL.revokeObjectURL(bibUrl);
         }
 
-        const hint = data.hint || "Install XeLaTeX, LuaLaTeX, or BasicTeX.";
+        const hint = data.hint || "请安装 XeLaTeX、LuaLaTeX 或 BasicTeX。";
         toast.warning(
-          `LaTeX compiler could not finish — .tex + .bib downloaded. ${hint}`,
+          `LaTeX 编译器未能完成 — 已下载 .tex 与 .bib 文件。${hint}`,
           { duration: 8000 },
         );
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "PDF compilation failed — download .tex and compile locally");
+      toast.error(err instanceof Error ? err.message : "PDF 编译失败 — 请下载 .tex 文件并在本地编译");
     } finally {
       setCompilingPdf(false);
     }
@@ -184,14 +188,14 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
       <div className="flex flex-col h-full">
         <div className="flex items-center gap-2 px-4 py-3 border-b border-border/50">
           <CheckCircle className="h-4 w-4 text-green-500" />
-          <span className="text-sm font-medium">Research Completed</span>
+          <span className="text-sm font-medium">研究完成</span>
         </div>
         <div className="flex-1 flex items-center justify-center p-8">
           <div className="text-center space-y-3 text-muted-foreground">
             <FileText className="h-10 w-10 mx-auto opacity-50" />
-            <p className="text-sm">No final report artifact found.</p>
+            <p className="text-sm">未找到最终报告产物。</p>
             <p className="text-xs">
-              Try clicking on nodes in the workflow graph to view individual artifacts.
+              可尝试点击研究路线中的节点，查看各项产物。
             </p>
           </div>
         </div>
@@ -206,7 +210,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
         <CheckCircle className="h-4 w-4 text-green-500 shrink-0" />
         <span className="text-sm font-semibold flex-1 truncate">{session.title}</span>
         <Badge variant="secondary" className="text-[10px] shrink-0">
-          Final Report
+          最终报告
         </Badge>
       </div>
 
@@ -227,7 +231,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
             ) : (
               <Download className="h-3 w-3" />
             )}
-            {savedPath ? "Saved" : "Save"}
+            {savedPath ? "已保存" : "保存"}
           </Button>
 
           <Button
@@ -241,7 +245,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            {copied ? "Copied" : "Copy"}
+            {copied ? "已复制" : "复制"}
           </Button>
 
           <div className="w-px h-4 bg-border" />
@@ -270,7 +274,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
             ) : (
               <FileDown className="h-3 w-3" />
             )}
-            Export LaTeX
+            导出 LaTeX
           </Button>
 
           <Button
@@ -285,7 +289,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
             ) : (
               <FileText className="h-3 w-3" />
             )}
-            Compile PDF
+            编译 PDF
           </Button>
 
           {savedPath && (
@@ -300,23 +304,23 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
         <div className="px-4 py-2 border-b border-border/50 bg-blue-50/40 dark:bg-blue-950/20">
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <Badge variant="outline" className="text-[10px]">
-              Citations {citationCoverage.citedCitationCount}/{citationCoverage.availableCitationCount}
+              引用 {citationCoverage.citedCitationCount}/{citationCoverage.availableCitationCount}
             </Badge>
             <Badge
               variant="outline"
               className={citationCoverage.meetsCoverage ? "text-green-600 border-green-300" : "text-amber-600 border-amber-300"}
             >
-              Target {citationCoverage.minimumRequiredCitationCount}
+              目标 {citationCoverage.minimumRequiredCitationCount}
             </Badge>
             <Badge
               variant="outline"
               className={citationCoverage.hasReferencesSection ? "text-green-600 border-green-300" : "text-red-600 border-red-300"}
             >
-              {citationCoverage.hasReferencesSection ? "References present" : "References missing"}
+              {citationCoverage.hasReferencesSection ? "包含参考文献" : "缺少参考文献"}
             </Badge>
             {citationCoverage.revisedForCoverage && (
               <Badge variant="secondary" className="text-[10px]">
-                Coverage revised
+                引用覆盖率已修正
               </Badge>
             )}
           </div>
@@ -328,6 +332,7 @@ export function FinalReportView({ session, artifacts }: FinalReportViewProps) {
         <div className="px-6 py-5 max-w-none">
           <article className="prose prose-sm dark:prose-invert max-w-none prose-headings:scroll-mt-4 prose-h1:text-xl prose-h2:text-lg prose-h3:text-base prose-p:leading-relaxed prose-li:leading-relaxed">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{reportText}</ReactMarkdown>
+            {billingUsage && <p className="mt-3 text-right text-xs text-muted-foreground">{billingUsage}</p>}
           </article>
         </div>
       </ScrollArea>

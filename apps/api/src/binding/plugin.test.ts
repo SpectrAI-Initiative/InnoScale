@@ -3,6 +3,7 @@ import type { AuthContext } from "@/types/auth";
 import { buildApp, type AppOptions } from "../app";
 import { loadConfig } from "../config";
 import { createMemoryDeps, cookieFor, type MemoryWorkspace } from "../testing/memory-deps";
+import { keepsOpenCodeSessionIds } from "./plugin";
 
 const originalAuthMode = process.env.AUTH_MODE;
 
@@ -45,11 +46,26 @@ const runtime = {
   baseUrl: "http://opencode:4096",
   password: "runtime-password",
   sandboxId: "static-sidecar",
-  pin: "2.1.4",
+  pin: "2.4.3",
   forceDeny: [] as string[],
 };
 
 const gateway = { path: "/api/opencode", sessionHeader: "x-innoscale-session" };
+
+describe("keepsOpenCodeSessionIds", () => {
+  it("keeps ids for restore, resume, and degraded-with-checkpoint", () => {
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "restored", checkpointId: "cp_1" })).toBe(true);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "resumed" })).toBe(true);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded", checkpointId: "cp_partial" })).toBe(true);
+  });
+
+  it("clears ids for fresh or degraded without a checkpoint", () => {
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "fresh" })).toBe(false);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded", checkpointId: null })).toBe(false);
+    expect(keepsOpenCodeSessionIds({ runtimeStatus: "degraded" })).toBe(false);
+    expect(keepsOpenCodeSessionIds(undefined)).toBe(false);
+  });
+});
 
 describe("session binding", () => {
   let workspaces: MemoryWorkspace[];
@@ -139,7 +155,7 @@ describe("session binding", () => {
       productSessionId: "ses_chat1",
       workspaceId: "ws-alice",
       state: "pending",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       sandboxId: "static-sidecar",
       opencodeSessionIds: [],
       gateway,
@@ -152,7 +168,7 @@ describe("session binding", () => {
       runtime: "opencode",
       directory: "/research/users/alice/workspace",
       sandboxId: "static-sidecar",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       state: "pending",
       l2CheckpointKey: null,
     });
@@ -214,13 +230,14 @@ describe("session binding", () => {
     memory.runtimeSessions.rows.set("ses_chat2", {
       id: "row-2",
       productSessionId: "ses_chat2",
+      controlPlane: "test",
       workspaceId: "ws-bob",
       ownerUserId: "bob",
       runtime: "opencode",
       directory: "/research/users/bob/workspace",
       sandboxId: "static-sidecar",
       opencodeSessionIds: [],
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
       l2CheckpointKey: null,
       state: "pending",
     });

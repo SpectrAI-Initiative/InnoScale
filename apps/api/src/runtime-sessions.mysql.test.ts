@@ -31,7 +31,7 @@ describeMysql("runtime session store (MySQL)", () => {
     runtime: "opencode",
     directory: "/research/users/user-a/workspace",
     sandboxId: "static-sidecar",
-    runtimePin: "2.1.4",
+    runtimePin: "2.4.3",
   };
 
   it("keeps one binding per product session and refreshes the workspace fields on rebind", async () => {
@@ -106,5 +106,29 @@ describeMysql("runtime session store (MySQL)", () => {
     await expect(
       store.updateSessionIds("row_missing", (ids) => [...ids, "ses_x"]),
     ).rejects.toThrow(/does not exist/);
+  });
+
+  it("keeps separate bindings for the same product session on different control planes", async () => {
+    const { createMysqlRuntimeSessions } = await import("./runtime-sessions");
+    const prod = createMysqlRuntimeSessions("prod");
+    const pre = createMysqlRuntimeSessions("pre");
+    const shared = { ...values, productSessionId: "ses_shared_planes" };
+
+    const prodRow = await prod.bind({ ...shared, sandboxId: "sbx_prod" });
+    const preRow = await pre.bind({ ...shared, sandboxId: "sbx_pre" });
+
+    expect(prodRow.id).not.toBe(preRow.id);
+    expect(await prod.findByProductSessionId("ses_shared_planes")).toMatchObject({
+      sandboxId: "sbx_prod",
+      controlPlane: "prod",
+    });
+    expect(await pre.findByProductSessionId("ses_shared_planes")).toMatchObject({
+      sandboxId: "sbx_pre",
+      controlPlane: "pre",
+    });
+
+    await pre.deleteByProductSessionId("ses_shared_planes");
+    expect(await pre.findByProductSessionId("ses_shared_planes")).toBeNull();
+    expect(await prod.findByProductSessionId("ses_shared_planes")).toMatchObject({ id: prodRow.id });
   });
 });

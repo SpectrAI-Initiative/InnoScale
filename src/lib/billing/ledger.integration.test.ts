@@ -37,14 +37,14 @@ describeMysql("billing transactions", () => {
     ]);
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
     const id = results[0].status === "fulfilled" ? "r1" : "r2";
+    await ledger.commit("billing-u1", id, 20001); // round(20001/20000*10)/10 = 1.0
     await ledger.commit("billing-u1", id, 20001);
-    await ledger.commit("billing-u1", id, 20001);
-    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 4, reservedCredits: 0 });
     await expect(ledger.commit("billing-u2", id, 1)).rejects.toThrow();
     await ledger.reserve("billing-u1", "r3", 3);
     await ledger.refund("billing-u1", "r3");
     await ledger.refund("billing-u1", "r3");
-    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 3, reservedCredits: 0 });
+    expect(await ledger.getUsage("billing-u1")).toMatchObject({ balanceCredits: 4, reservedCredits: 0 });
   });
   it("attributes a multi-call reply to its owner and totals actual ledger charges once", async () => {
     const { createAgentReplyMeter, loadAgentReplyUsage } = await import("./agent-reply-usage");
@@ -63,16 +63,16 @@ describeMysql("billing transactions", () => {
       meter.started(id);
     }
     await expect(ledger.reserve("billing-u1", "reply-call-1", 1, { ...scope, agentSessionId: "different" })).rejects.toThrow("Reservation conflict");
-    await ledger.commit("billing-u1", "reply-call-1", 10000);
-    meter.settled("reply-call-1", 10000, 1);
+    await ledger.commit("billing-u1", "reply-call-1", 10000); // 10000 tokens -> 0.5
+    meter.settled("reply-call-1", 10000, 0.5);
     const load = (user = "billing-u1", workspace = "workspace", session = "session") =>
       loadAgentReplyUsage(user, workspace, session, messages);
-    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending", tokens: 10000, credits: 1 } });
-    expect(meter.usage()).toEqual({ status: "pending", tokens: 10000, credits: 1 });
+    expect((await load())[0].metadata).toEqual({ other: true, billingUsage: { status: "pending", tokens: 10000, credits: 0.5 } });
+    expect(meter.usage()).toEqual({ status: "pending", tokens: 10000, credits: 0.5 });
     await ledger.commit("billing-u1", "reply-call-2", 10000);
     await ledger.commit("billing-u1", "reply-call-2", 10000);
-    meter.settled("reply-call-2", 10000, 1);
-    expect(meter.usage()).toEqual({ status: "settled", tokens: 20000, credits: 2 });
+    meter.settled("reply-call-2", 10000, 0.5);
+    expect(meter.usage()).toEqual({ status: "settled", tokens: 20000, credits: 1 });
     const restored = await load();
     expect(restored[0].metadata).toEqual({ other: true, billingUsage: meter.usage() });
     expect(restored[1].metadata).toBeUndefined();
@@ -113,7 +113,7 @@ describeMysql("billing transactions", () => {
     await ledger.reconcileReservation(input);
     await ledger.reconcileReservation(input);
     expect(await ledger.getUsage(user)).toMatchObject({
-      balanceCredits: before.balanceCredits - 2, reservedCredits: before.reservedCredits,
+      balanceCredits: before.balanceCredits - 1, reservedCredits: before.reservedCredits,
     });
   });
   it("grants once per Shanghai month and stops after deadline", async () => {
@@ -148,10 +148,13 @@ describeMysql("billing transactions", () => {
     expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
     await ledger.openUsage(user, "no-hold-call");
     expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: 1, reservedCredits: 0 });
-    await ledger.commit(user, "no-hold-call", 20001);
+    // Under one-decimal pricing 20,001 tokens cost 1.0. Use 40,001 to
+    // keep this first settlement strictly above the starting balance.
+    await ledger.commit(user, "no-hold-call", 40001);
+    expect((await ledger.getUsage(user)).balanceCredits).toBe(-1);
     await ledger.openUsage(user, "no-hold-final-step");
     await ledger.commit(user, "no-hold-final-step", 1);
-    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -2, availableCredits: -2, reservedCredits: 0 });
+    expect(await ledger.getUsage(user)).toMatchObject({ balanceCredits: -1.1, availableCredits: -1.1, reservedCredits: 0 });
     const claims = await Promise.all([ledger.consumeAgentContinuation(user, "run"), ledger.consumeAgentContinuation(user, "run")]);
     expect(claims.sort()).toEqual([false, true]);
   });
@@ -166,13 +169,15 @@ describeMysql("billing transactions", () => {
     ]);
     const now = new Date("2026-12-01T00:00:00Z");
     const usage = await usageView("billing-u3", "period", undefined, now);
-    expect(usage.usedCredits).toBe(2);
+    // Legacy integer ledger deltas above remain unchanged. The display
+    // recovers the exact one-decimal amounts from authoritative token counts.
+    expect(usage.usedCredits).toBe(1.5);
     expect(usage.usedTokens).toBe(30000);
     expect(usage.ledger.map(row => row.id)).toEqual(["qa-dec-first"]);
-    expect(usage.trend).toEqual([{ label: "12-01", credits: 2, tokens: 30000 }]);
+    expect(usage.trend).toEqual([{ label: "12-01", credits: 1.5, tokens: 30000 }]);
     const lastWeek = await usageView("billing-u3", "7d", undefined, now);
-    expect(lastWeek.trend).toContainEqual({ label: "11-30", credits: 4, tokens: 70000 });
-    expect(lastWeek.usedCredits).toBe(2);
+    expect(lastWeek.trend).toContainEqual({ label: "11-30", credits: 3.5, tokens: 70000 });
+    expect(lastWeek.usedCredits).toBe(1.5);
     const subscription = await subscriptionView("billing-u3", now);
     expect(subscription).not.toHaveProperty("accessKey");
     expect(subscription.plan.code).toBe("free");

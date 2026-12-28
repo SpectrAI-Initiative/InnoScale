@@ -23,7 +23,7 @@ function getHfApiUrl(): string {
 }
 
 /** Request timeout in milliseconds. Allow extra time for proxied environments. */
-const TIMEOUT_MS = 25_000;
+const TIMEOUT_MS = 30_000;
 
 /** Maximum number of retry attempts for transient network errors. */
 const MAX_RETRIES = 1;

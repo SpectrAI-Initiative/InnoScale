@@ -14,6 +14,7 @@ import { useLocaleSwitch } from "@/i18n/locale-context";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AgentRuntimeProvider } from "./agent-runtime-provider";
 import { AgentRuntimeView } from "./agent-runtime-view";
+import { clearAllBackgroundLaunches } from "./background-launches";
 import { GATEWAY_FAILURE_THRESHOLD } from "./runtime-reducer";
 import type { LoadedOpenCodeApp, OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
@@ -24,6 +25,7 @@ vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: theme.resolved
 
 afterEach(() => {
   cleanup();
+  clearAllBackgroundLaunches();
   vi.unstubAllGlobals();
   theme.resolved = undefined;
   // The locale lives in a cookie, which outlives a test.
@@ -48,6 +50,7 @@ function ready(patch: Partial<AgentRuntimeInfo> = {}): AgentRuntimeInfo {
     state: "ready",
     progress: null,
     error: null,
+    restoreNotice: null,
     billing: null,
     ...patch,
   };
@@ -91,6 +94,7 @@ const GATEWAY_ABSOLUTE = new URL("/api/opencode", document.baseURI).href;
 const pageLoader: OpenCodeAppLoader = vi.fn().mockResolvedValue({ format: "iframe", pinId: "v2.4.2", version: null, src: PAGE_SRC });
 
 function renderView(options: {
+  useNativeChat?: boolean;
   config?: AgentRuntimeConfig;
   api?: AgentRuntimeApi;
   loader?: OpenCodeAppLoader;
@@ -111,6 +115,7 @@ function renderView(options: {
         >
           {options.children}
           <AgentRuntimeView
+            useNativeChat={options.useNativeChat ?? false}
             workspaceId="ws-1"
             sessionId={options.sessionId ?? "ses-1"}
             onSelectSession={options.onSelectSession}
@@ -172,7 +177,7 @@ describe("AgentRuntimeView in opencode mode", () => {
     expect(slot).toHaveAttribute("data-runtime-pin", "v2.4.2");
     expect(slot).toHaveAttribute("data-app-pin", "v2.4.2");
     expect(screen.getByTestId("agent-runtime-bar")).toHaveTextContent("OpenCode · pin v2.4.2");
-    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("沙箱运行中");
+    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("主机运行中");
   });
 
   it("hands the App the shell's dark mode and language, and updates them without remounting", async () => {
@@ -247,6 +252,7 @@ describe("AgentRuntimeView in opencode mode", () => {
   });
 
   it("does not start a sandbox for a cold session until the user asks", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ messages: [] })));
     const pending = deferred<AgentRuntimeInfo>();
     const api = runtimeApi({
       open: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
@@ -255,19 +261,21 @@ describe("AgentRuntimeView in opencode mode", () => {
     const app = mockApp("v2.4.2");
     renderView({ api, loader: loaderFor(app) });
 
-    expect(await screen.findByText("这个会话当前没有运行中的沙箱")).toBeInTheDocument();
+    const composer = await screen.findByTestId("cold-composer-input");
+    expect(await screen.findByText("今天想推进哪项研究？")).toBeInTheDocument();
     expect(api.continue).not.toHaveBeenCalled();
     expect(document.getElementById("opencode-slot")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
-    expect(await screen.findByText("正在启动沙箱…")).toBeInTheDocument();
+    fireEvent.change(composer, { target: { value: "hello" } });
+    fireEvent.click(screen.getByTestId("cold-send-btn"));
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
     expect(api.continue).toHaveBeenCalledWith("ws-1", "ses-1", expect.any(Object));
 
     await act(async () => pending.resolve(ready()));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
   });
 
-  it("shows the control plane's progress while a sandbox starts", async () => {
+  it("hides sandbox implementation details while a conversation is being created", async () => {
     const pending = deferred<AgentRuntimeInfo>();
     const open = vi.fn((_workspaceId: string, _sessionId: string, options: { onProgress?: (info: AgentRuntimeInfo) => void }) => {
       options.onProgress?.(ready({ state: "starting", opencodeSessionId: null, progress: "creating sandbox" }));
@@ -275,15 +283,35 @@ describe("AgentRuntimeView in opencode mode", () => {
     });
     renderView({ api: runtimeApi({ open }) });
 
-    expect(await screen.findByText("正在启动沙箱…")).toBeInTheDocument();
-    expect(screen.getByText("creating sandbox")).toBeInTheDocument();
+    expect(await screen.findByText("正在创建对话，请稍候")).toBeInTheDocument();
+    expect(screen.queryByText("creating sandbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/已等待/)).not.toBeInTheDocument();
 
     await act(async () => pending.resolve(ready()));
     await screen.findByTestId("opencode-slot");
   });
 
+  it("names a quota refusal as busy hosts in the bottom footer and retries with continue, not open", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const api = runtimeApi({
+      open: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
+      continue: vi.fn().mockRejectedValue(refusal("quota_exceeded")),
+    });
+    renderView({ api });
+
+    const footer = await screen.findByTestId("quota-footer");
+    expect(footer).toHaveTextContent("2 台主机都在忙");
+    expect(screen.queryByTestId("agent-runtime-card")).toBeNull();
+    expect(screen.getByTestId("cold-history")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "排队等待空位" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(api.continue).toHaveBeenCalledTimes(1));
+  });
+
   it.each([
-    ["quota_exceeded", "已达到并发上限"],
     ["forbidden", "无权访问这个会话的运行环境"],
     ["not_found", "控制面的 Agent 运行时接口尚未就绪"],
     ["timeout", "等待沙箱就绪超时"],
@@ -396,7 +424,7 @@ describe("AgentRuntimeView in opencode mode", () => {
       <MemoryRouter>
         <LocaleProvider>
           <AgentRuntimeProvider config={OPENCODE} runtimeApi={api} appLoader={loader}>
-            <AgentRuntimeView workspaceId="ws-1" sessionId="ses-2" />
+            <AgentRuntimeView useNativeChat={false} workspaceId="ws-1" sessionId="ses-2" />
           </AgentRuntimeProvider>
         </LocaleProvider>
       </MemoryRouter>,
@@ -471,6 +499,36 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(api.get).toHaveBeenCalledWith("ws-1", "ses-1", expect.anything());
   });
 
+  it("says an administrator suspended the billing account, without arrears or a top-up link", async () => {
+    const suspendedByAdmin: AgentBillingInfo = {
+      status: "suspended",
+      reason: "account_suspended",
+      balance: null,
+      currency: null,
+      since: "2026-12-11T02:00:00.000Z",
+      retainedUntil: null,
+      rechargeUrl: "/workspace/ws-1?view=settings",
+    };
+    const api = runtimeApi({
+      get: vi.fn().mockRejectedValue(
+        new AgentRuntimeError("billing_rejected", "计费账户已停用", 402, "/runtime", { billing: suspendedByAdmin }),
+      ),
+    });
+    gatewayResponse(402, { error: "suspended", code: "billing_rejected" });
+    await mountApp(api);
+    await throughGateway();
+
+    const card = await screen.findByTestId("agent-runtime-card");
+    expect(card).toHaveTextContent("计费账户已停用，无法启动 Agent 会话");
+    expect(card).toHaveTextContent("管理员停用了你的计费账户");
+    expect(card).toHaveTextContent("停用时间");
+    expect(card).not.toHaveTextContent("已欠费");
+    expect(screen.queryByRole("link", { name: "前往充值" })).toBeNull();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+    expect(screen.getByTestId("agent-runtime-billing")).toHaveTextContent("计费已停用");
+    expect(document.getElementById("opencode-slot")).toBeNull();
+  });
+
   it("starts the sandbox again when the user settled Billing", async () => {
     const api = runtimeApi({ get: vi.fn().mockRejectedValue(arrears()), continue: vi.fn().mockResolvedValue(ready()) });
     gatewayResponse(402);
@@ -497,6 +555,9 @@ describe("AgentRuntimeView while the App is mounted", () => {
   });
 
   it("shows a sandbox recycled mid-conversation as such, then restores it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      messages: [{ id: "prior", role: "user", parts: [{ type: "text", text: "previous message" }] }],
+    })));
     const api = runtimeApi({
       get: vi.fn().mockResolvedValue(ready({ state: "cold", opencodeSessionId: null })),
       continue: vi.fn().mockResolvedValue(ready()),
@@ -505,12 +566,33 @@ describe("AgentRuntimeView while the App is mounted", () => {
     // A recycled sandbox fails no App request; a periodic check is what notices it.
     await act(async () => { window.dispatchEvent(new Event("online")); });
 
-    expect(await screen.findByText(/对话进行中沙箱被回收了/)).toBeInTheDocument();
+    expect(await screen.findByText("previous message")).toBeInTheDocument();
     expect(document.getElementById("opencode-slot")).toBeNull();
-    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("沙箱已回收");
+    expect(screen.getByTestId("agent-runtime-state")).toHaveTextContent("主机已回收");
 
-    fireEvent.click(screen.getByRole("button", { name: "启动沙箱并继续对话" }));
+    fireEvent.click(screen.getByTestId("cold-wake-btn"));
     expect(await screen.findByTestId("opencode-slot")).toHaveTextContent("app v2.4.2");
+  });
+
+  it("tells the user when the sandbox was started without the state of its last checkpoint, until they dismiss it", async () => {
+    const notice = "Restoring the checkpoint failed: the snapshot is not ACTIVE";
+    const api = runtimeApi({ get: vi.fn().mockResolvedValue(ready({ restoreNotice: notice })) });
+    await mountApp(api);
+    // The periodic check keeps reporting it: the notice is the sandbox's, not one answer's.
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+
+    const banner = await screen.findByTestId("agent-restore-notice");
+    expect(banner).toHaveTextContent("上次的运行状态没有完整恢复");
+    expect(banner).toHaveTextContent(notice);
+    expect(document.getElementById("opencode-slot")).toHaveTextContent("app v2.4.2");
+
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(screen.queryByTestId("agent-restore-notice")).toBeNull();
+
+    // A different reason is shown again.
+    vi.mocked(api.get).mockResolvedValue(ready({ restoreNotice: "2 workspace files from the checkpoint are missing" }));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(await screen.findByTestId("agent-restore-notice")).toHaveTextContent("2 workspace files");
   });
 
   it("keeps the App mounted while the control plane cannot be reached, and says so after a few tries", async () => {
@@ -660,7 +742,11 @@ describe("AgentRuntimeView while the App is mounted", () => {
     expect(loader).toHaveBeenCalledWith("v2.5.0");
   });
 
-  it("lists the sessions that hold the sandboxes on a quota refusal and switches to one", async () => {
+  it("lists the sessions that hold the sandboxes in the expandable quota footer and switches to one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
     const onSelectSession = vi.fn();
     const api = runtimeApi({
       open: vi.fn().mockRejectedValue(
@@ -674,9 +760,25 @@ describe("AgentRuntimeView while the App is mounted", () => {
     });
     renderView({ api, onSelectSession });
 
-    const card = await screen.findByTestId("agent-runtime-card");
-    expect(card).toHaveTextContent("正在运行的会话（上限 2 个）");
+    await screen.findByTestId("quota-footer");
+    fireEvent.click(screen.getByTestId("quota-toggle-holders"));
+    const panel = await screen.findByTestId("quota-holders-panel");
+    expect(panel).toHaveTextContent("正在推理的会话（上限 2 个）");
     fireEvent.click(screen.getByRole("button", { name: "切换到 Agent 2" }));
     expect(onSelectSession).toHaveBeenCalledWith("ses-b");
+  });
+
+  it("renders native chat without fetching legacy @opencode/app manifest when appLoader would fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const api = runtimeApi({ open: vi.fn().mockResolvedValue(ready({ runtimePin: "2.4.3" })) });
+    const loader = vi.fn().mockRejectedValue(new OpenCodeAppError("not_found", "manifest missing"));
+    renderView({ api, loader, useNativeChat: true });
+
+    expect(await screen.findByTestId("opencode-chat")).toBeInTheDocument();
+    expect(loader).not.toHaveBeenCalled();
+    expect(screen.queryByText("官方 OpenCode 界面的构建物尚未发布")).toBeNull();
   });
 });

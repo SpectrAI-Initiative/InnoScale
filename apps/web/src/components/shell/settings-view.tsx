@@ -8,7 +8,9 @@ import { useAuthUser } from "@/lib/hooks/use-auth";
 import { useFontSize } from "@/lib/hooks/use-font-size";
 import { FONT_OPTIONS, useFontFamily } from "@/lib/hooks/use-font-family";
 import { logoutThroughIdentityProvider } from "@/lib/auth/logout-client";
-import { ConversationStyleSettings, SubscriptionSettings, UsageSettings } from "./settings-extras";
+import { AccountSettings } from "./account-settings";
+import { ConversationStyleSettings } from "./settings-extras";
+import { SubscriptionSettings, UsageSettings } from "./billing-settings";
 import { SETTINGS_SECTIONS, SUPPORT_EMAIL, type SettingsSection } from "./settings-nav";
 
 /** account rows read a timestamp; a missing one stays a quiet dash */
@@ -77,29 +79,14 @@ export function SettingsView({
       <div className="st-mainin">
         <div className="st-sheet">
           {/* 账号与安全 —— demo 的单张白卡只读行 */}
-          {section === "account" && (
-            <section id="st-panel-account" className="st-on">
-              <div className="st-phead">
-                <h1 className="st-ptitle">账号与安全</h1>
-                <p className="st-psub">登录邮箱与账号管理</p>
-              </div>
-              <div className="st-acct-combo">
-                <div className="ac-row"><span className="ac-k">账号</span><span className="ac-v">{user?.email}</span></div>
-                <div className="ac-row"><span className="ac-k">昵称</span><span className="ac-v ac-nick">{user?.name}<ChevronRight /></span></div>
-                <div className="ac-row"><span className="ac-k">用户 ID</span><span className="ac-v ac-mono">{user?.id}</span></div>
-                <div className="ac-row"><span className="ac-k">最近登录</span><span className="ac-v ac-dim">{formatTime(user?.lastLoginAt)}</span></div>
-                <div className="ac-row"><span className="ac-k">注册时间</span><span className="ac-v ac-dim">{formatTime(user?.createdAt)}</span></div>
-                <div className="ac-row ac-action ac-logout" role="button" tabIndex={0} onClick={() => void logout()} aria-disabled={pending}><LogOut />退出登录</div>
-              </div>
-            </section>
-          )}
+          {section === "account" && <AccountSettings />}
 
           {/* 通用 —— demo 的三张卡片，从上到下 */}
           {section === "general" && <GeneralSettings />}
 
           {section === "style" && <ConversationStyleSettings />}
-          {section === "subscription" && <SubscriptionSettings />}
-          {section === "usage" && <UsageSettings />}
+          {section === "subscription" && <SubscriptionSettings userId={user?.id} />}
+          {section === "usage" && <UsageSettings key={user?.id} userId={user?.id} />}
 
           {section === "support" && SUPPORT_EMAIL && (
             <section>
@@ -108,18 +95,6 @@ export function SettingsView({
             </section>
           )}
 
-          {/* footer closes the column so the page never ends in a void */}
-          <div className="st-foot">
-            <span>Innoscale {import.meta.env.VITE_APP_VERSION || "内测版"}</span>
-            <span className="dot" />
-            <span>偏好设置会保存在当前浏览器</span>
-            {SUPPORT_EMAIL ? (
-              <>
-                <span className="dot" />
-                <a href={`mailto:${SUPPORT_EMAIL}`}>反馈问题</a>
-              </>
-            ) : null}
-          </div>
         </div>
       </div>
     </div>
@@ -129,7 +104,7 @@ export function SettingsView({
 function GeneralSettings() {
   const t = useTranslations("shell");
   const { theme, setTheme } = useTheme();
-  const { setLocale } = useLocaleSwitch();
+  const { locale, setLocale } = useLocaleSwitch();
   const { fontSize, increase, decrease, reset } = useFontSize();
   const { fontFamily, setFontFamily, reset: resetFont } = useFontFamily();
 
@@ -143,16 +118,36 @@ function GeneralSettings() {
           <p className="st-gen-desc">选择界面的明暗风格</p>
           <div className="st-gen-ctl">
             <span>外观</span>
-            <select className="st-gen-sel" value={theme ?? "system"} onChange={(e) => setTheme(e.target.value)}>
-              <option value="system">跟随系统</option>
-              <option value="light">亮色</option>
-              <option value="dark">暗色</option>
-            </select>
+            <div className="st-theme-seg" role="group" aria-label="主题外观">
+              {(["system", "light", "dark"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`st-theme-seg-btn${(theme ?? "system") === value ? " on" : ""}`}
+                  aria-pressed={(theme ?? "system") === value}
+                  onClick={() => setTheme(value)}
+                >
+                  {value === "system" ? "跟随系统" : value === "light" ? "亮色" : "暗色"}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="st-gen-ctl" style={{ marginTop: 12 }}>
             <span>语言</span>
-            <button className="st-langbtn" type="button" onClick={() => setLocale("zh")}>简体中文</button>
-            <button className="st-langbtn" type="button" onClick={() => setLocale("en")}>English</button>
+            <div className="st-theme-seg" role="group" aria-label="界面语言">
+              <button
+                type="button"
+                className={`st-theme-seg-btn${locale === "zh" ? " on" : ""}`}
+                aria-pressed={locale === "zh"}
+                onClick={() => setLocale("zh")}
+              >简体中文</button>
+              <button
+                type="button"
+                className={`st-theme-seg-btn${locale === "en" ? " on" : ""}`}
+                aria-pressed={locale === "en"}
+                onClick={() => setLocale("en")}
+              >English</button>
+            </div>
           </div>
         </div>
 

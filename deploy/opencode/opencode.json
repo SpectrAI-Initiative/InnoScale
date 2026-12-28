@@ -4,6 +4,8 @@
   "default_agent": "build",
   "update": "disable",
   "share": "disabled",
+  "enabled_providers": ["innoscale"],
+  "disabled_providers": ["opencode"],
   "providers": {
     "innoscale": {
       "name": "InnoScale",

@@ -14,9 +14,9 @@ it("rounds the sum of all paper stages once and commits one labeled ledger opera
     expect(getPaperUsage("another-user")).toBeUndefined();
     return Promise.all([settle(), settle()]);
   });
-  expect(credits).toEqual([1, 1]);
+  expect(credits).toEqual([0.6, 0.6]); // round(12000 / 2000)/10 = 0.6
   expect(settleCompletedUsage).toHaveBeenCalledExactlyOnceWith(
-    "user", expect.stringMatching(/^paper:/), { tokens: 12000, credits: 1 }, signal, "文献库 · 研究构思",
+    "user", expect.stringMatching(/^paper:/), { tokens: 12000, credits: 0.6 }, signal, "文献库 · 研究构思",
   );
 });
 

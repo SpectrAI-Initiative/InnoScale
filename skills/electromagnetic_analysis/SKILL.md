@@ -13,10 +13,10 @@ Analyze EM fields: vacuum permittivity, total charge, radiation pressure, and ph
 
 ## Tools Used
 
-- **`calculate_vacuum_permittivity`** from `server-21` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/21/Electrical_Engineering_and_Circuit_Calculations`
-- **`calculate_total_charge`** from `server-21` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/21/Electrical_Engineering_and_Circuit_Calculations`
-- **`calculate_radiation_pressure`** from `server-23` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/23/Optics_and_Electromagnetics`
-- **`calculate_total_power`** from `server-23` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/23/Optics_and_Electromagnetics`
+- **`calculate_vacuum_permittivity`** from `server-21` (streamable-http) - `SCP 21/Electrical_Engineering_and_Circuit_Calculations`
+- **`calculate_total_charge`** from `server-21` (streamable-http) - `SCP 21/Electrical_Engineering_and_Circuit_Calculations`
+- **`calculate_radiation_pressure`** from `server-23` (streamable-http) - `SCP 23/Optics_and_Electromagnetics`
+- **`calculate_total_power`** from `server-23` (streamable-http) - `SCP 23/Optics_and_Electromagnetics`
 
 ## Workflow
 
@@ -46,10 +46,9 @@ Analyze EM fields: vacuum permittivity, total charge, radiation pressure, and ph
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -57,12 +56,12 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "server-21": "https://scp.intern-ai.org.cn/api/v1/mcp/21/Electrical_Engineering_and_Circuit_Calculations",
-    "server-23": "https://scp.intern-ai.org.cn/api/v1/mcp/23/Optics_and_Electromagnetics"
+    "server-21": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/21/Electrical_Engineering_and_Circuit_Calculations",
+    "server-23": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/23/Optics_and_Electromagnetics"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -83,8 +82,8 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["server-21"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/21/Electrical_Engineering_and_Circuit_Calculations", stack)
-        sessions["server-23"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/23/Optics_and_Electromagnetics", stack)
+        sessions["server-21"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/21/Electrical_Engineering_and_Circuit_Calculations", stack)
+        sessions["server-23"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/23/Optics_and_Electromagnetics", stack)
 
         # Execute workflow steps
         # Step 1: Calculate vacuum permittivity

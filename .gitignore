@@ -76,7 +76,9 @@ batch-test-logs/
 
 # TLS private material and local cloud credentials
 /deploy/tls/
+/deploy/tls-download/
 /deploy/tls-local/
+/deploy/tls-pre/
 SecretKey.csv
 
 /deploy/keycloak/runtime/
@@ -85,8 +87,11 @@ SecretKey.csv
 
 # 本地验证脚本/临时产物目录（不入库）
 /workspace/
+/ags-cold-start-*/
 
-# OpenCode upstream + App static builds (GB-scale / binary; rebuild locally — docs/开发说明.md)
+# OpenCode upstream + App static builds (GB-scale / binary; rebuild locally — docs/ops/开发说明.md)
 /resource/opencode/upstream/
 /resource/opencode/dist-app/
 /public/opencode-app/
+__pycache__/
+*.py[cod]

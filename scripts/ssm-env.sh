@@ -10,7 +10,7 @@ input_file="${2:-}"
 output_file="${3:-}"
 secret_name="${4:-}"
 region="${SSM_REGION:-ap-shanghai}"
-secret_names=" AUTH_OIDC_CLIENT_SECRET AUTH_SECRET COS_BUCKET COS_SECRET_ID COS_SECRET_KEY CLS_TOPIC_ID CLS_SECRET_ID CLS_SECRET_KEY DATABASE_URL BILLING_DATABASE_URL DEEPSEEK_API_KEY TOKENHUB_SECRET_ID TOKENHUB_SECRET_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN OPENCODE_PASSWORD RELAY_KEY SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY "
+secret_names=" AUTH_OIDC_CLIENT_SECRET TENCENTCLOUD_SECRET_ID TENCENTCLOUD_SECRET_KEY AUTH_SECRET COS_BUCKET COS_SECRET_ID COS_SECRET_KEY CLS_TOPIC_ID CLS_SECRET_ID CLS_SECRET_KEY DATABASE_URL BILLING_DATABASE_URL DEEPSEEK_API_KEY TOKENHUB_SECRET_ID TOKENHUB_SECRET_KEY EMBEDDING_API_KEY GITHUB_TOKEN HF_TOKEN OPENCODE_PASSWORD RELAY_KEY SCP_HUB_API_KEY FEISHU_APP_SECRET FEISHU_VERIFICATION_TOKEN FEISHU_PUSH_SECRET WECHAT_CORP_SECRET WECHAT_TOKEN WECHAT_ENCODING_AES_KEY SSH_OPS_PRIVATE_KEY "
 
 if [[ "$command_name" != "publish" && "$command_name" != "materialize" ]]; then
   echo "usage: $0 publish|materialize INPUT OUTPUT [SECRET_NAME]" >&2
@@ -103,7 +103,7 @@ if [[ "$command_name" == "materialize" ]]; then
   version="v1"
   secret_name=""
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     [[ "$line" =~ ^#\ ssm-region=(.+)$ ]] && region="${BASH_REMATCH[1]}"
     [[ "$line" =~ ^#\ ssm-secret=(.+)$ ]] && secret_name="${BASH_REMATCH[1]}"
     [[ "$line" =~ ^#\ ssm-version=(.+)$ ]] && version="${BASH_REMATCH[1]}"
@@ -113,7 +113,7 @@ if [[ "$command_name" == "materialize" ]]; then
   secret_string="$(json_field "$response" SecretString)"
   opened=0
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       name="${BASH_REMATCH[1]}"
       value="${BASH_REMATCH[2]}"
@@ -137,7 +137,7 @@ json="{"
 first=1
 published=0
 while IFS= read -r line || [[ -n "$line" ]]; do
-  line="${line%$'\r'}"
+  line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
   [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
   name="${BASH_REMATCH[1]}"
   value="${BASH_REMATCH[2]}"
@@ -160,7 +160,7 @@ fi
 {
   printf '# ssm-region=%s\n# ssm-secret=%s\n# ssm-version=%s\n' "$region" "$secret_name" "$version"
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
+    line="${line%$'\r'}"; line="${line#$'\xef\xbb\xbf'}"  # Windows CRLF and BOM
     [[ "$line" =~ ^#\ ssm-(region|secret|version)= ]] && continue
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       name="${BASH_REMATCH[1]}"

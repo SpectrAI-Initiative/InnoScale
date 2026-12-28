@@ -13,9 +13,9 @@ Check interactions between multiple drugs using FDA interaction data, PubChem co
 
 ## Tools Used
 
-- **`get_drug_interactions_by_drug_name`** from `fda-drug-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/14/Origene-FDADrug`
-- **`get_compound_by_name`** from `pubchem-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/8/Origene-PubChem`
-- **`get_target_by_name`** from `chembl-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/4/Origene-ChEMBL`
+- **`get_drug_interactions_by_drug_name`** from `fda-drug-server` (streamable-http) - `SCP 14/Origene-FDADrug`
+- **`get_compound_by_name`** from `pubchem-server` (streamable-http) - `SCP 8/Origene-PubChem`
+- **`get_target_by_name`** from `chembl-server` (streamable-http) - `SCP 4/Origene-ChEMBL`
 
 ## Workflow
 
@@ -40,10 +40,9 @@ Check interactions between multiple drugs using FDA interaction data, PubChem co
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -51,13 +50,13 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "fda-drug-server": "https://scp.intern-ai.org.cn/api/v1/mcp/14/Origene-FDADrug",
-    "pubchem-server": "https://scp.intern-ai.org.cn/api/v1/mcp/8/Origene-PubChem",
-    "chembl-server": "https://scp.intern-ai.org.cn/api/v1/mcp/4/Origene-ChEMBL"
+    "fda-drug-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/14/Origene-FDADrug",
+    "pubchem-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/8/Origene-PubChem",
+    "chembl-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/4/Origene-ChEMBL"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -78,9 +77,9 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["fda-drug-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/14/Origene-FDADrug", stack)
-        sessions["pubchem-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/8/Origene-PubChem", stack)
-        sessions["chembl-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/4/Origene-ChEMBL", stack)
+        sessions["fda-drug-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/14/Origene-FDADrug", stack)
+        sessions["pubchem-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/8/Origene-PubChem", stack)
+        sessions["chembl-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/4/Origene-ChEMBL", stack)
 
         # Execute workflow steps
         # Step 1: Get interactions for drug A

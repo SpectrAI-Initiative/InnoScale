@@ -1,0 +1,62 @@
+# v2.4.3-bio16: the bio research image plus ADMET-AI installed locally.
+#
+# The previous bio image is built outside this repository, so this adds a layer
+# on top of it instead of rebuilding it. Nothing already in the base image is
+# upgraded: the packages present there are written to a constraint file first.
+#
+#   docker build -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio16 deploy/opencode-bio
+#
+# Sources are mirrors inside China: PyPI through TUNA, the CPU build of torch
+# through Aliyun (the PyPI build of torch brings the CUDA runtime, several GB).
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio15
+FROM ${BASE_IMAGE}
+
+USER root
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG TORCH_WHEELS=https://mirrors.aliyun.com/pytorch-wheels/cpu/
+ENV VENV=/opt/innoscale/bio-python/venv
+ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
+
+COPY --chmod=0644 bio16-requirements.txt /tmp/bio16-requirements.txt
+RUN set -eu; \
+    "$VENV/bin/pip" freeze > /tmp/bio16-installed.txt; \
+    "$VENV/bin/pip" install --no-cache-dir --index-url "$PIP_INDEX_URL" --find-links "$TORCH_WHEELS" \
+      --constraint /tmp/bio16-installed.txt --requirement /tmp/bio16-requirements.txt; \
+    "$VENV/bin/pip" check; \
+    "$VENV/bin/python" -m compileall -q "$SITE_PACKAGES/admet_ai" "$SITE_PACKAGES/chemprop" "$SITE_PACKAGES/torch"; \
+    rm -f /tmp/bio16-requirements.txt /tmp/bio16-installed.txt
+
+# One command for ADMET predictions, on the PATH the sandbox already uses.
+COPY --chmod=0755 innoscale-admet $VENV/bin/innoscale-admet
+
+# The models ship inside the admet_ai wheel. The check runs as the user the
+# sandbox runs as, because that is who has to be able to load them.
+COPY --chmod=0755 check_admet.py /tmp/bio16-check-admet.py
+RUN set -eu; su -s /bin/sh opencode -c '"$VENV/bin/python" /tmp/bio16-check-admet.py'; rm -f /tmp/bio16-check-admet.py
+
+# The research method that the image carries tells the agent to read its task
+# from ./solver-prompt.txt, which only evaluation runs write. In a conversation
+# the user's message is the task.
+COPY --chmod=0755 patch_harness.py /tmp/bio16-patch-harness.py
+RUN set -eu; python3 /tmp/bio16-patch-harness.py /opt/innoscale/bio-harness/AGENTS.md; rm -f /tmp/bio16-patch-harness.py
+
+# The bundled skills call an MCP client function that mcp 2.x renamed.
+COPY --chmod=0644 innoscale_mcp_compat.py $SITE_PACKAGES/innoscale_mcp_compat.py
+RUN set -eu; echo "import innoscale_mcp_compat" > "$SITE_PACKAGES/zz-innoscale-mcp-compat.pth"
+
+# Only the skills this image changes are copied; the rest stay as the base image has them.
+# Directories need the search bit, or the sandbox user cannot open the skills inside them.
+COPY skills/ /opt/innoscale/skills/
+COPY --chmod=0644 update_skills.py /tmp/bio16-update-skills.py
+COPY --chmod=0755 check_skills.sh /tmp/bio16-check-skills.sh
+RUN set -eu; \
+    find /opt/innoscale/skills -type d -exec chmod 0755 {} +; \
+    find /opt/innoscale/skills -type f -exec chmod 0644 {} +; \
+    python3 /tmp/bio16-update-skills.py /opt/innoscale/skills; \
+    rm -f /tmp/bio16-update-skills.py; \
+    ! grep -rlE "sk-[0-9a-f]{8}" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report; \
+    su -s /bin/sh opencode -c /tmp/bio16-check-skills.sh; \
+    rm -f /tmp/bio16-check-skills.sh
+
+LABEL ai.innoscale.opencode.bio-tag=v2.4.3-bio16 \
+      ai.innoscale.opencode.bio-adds=admet_ai-2.0.1,torch-2.15.0+cpu

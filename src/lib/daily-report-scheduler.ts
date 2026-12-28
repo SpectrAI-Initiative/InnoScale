@@ -2,9 +2,9 @@
  * Server-side daily report scheduler.
  *
  * Uses setTimeout chain to fire at midnight and generate daily reports
- * for all workspaces. Initialized once from instrumentation.ts.
+ * for all workspaces. Call `startDailyReportScheduler()` once from process startup.
  *
- * Uses globalThis singleton pattern (same as Feishu WSClient) to survive HMR.
+ * Uses globalThis singleton pattern (same as Feishu WSClient) to survive hot reload.
  */
 
 const globalForScheduler = globalThis as unknown as {

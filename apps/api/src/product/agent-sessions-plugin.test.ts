@@ -83,7 +83,7 @@ describe("DELETE agent session", () => {
         baseUrl: "http://127.0.0.1:4096",
         password: "test",
         sandboxId: "static-sidecar",
-        pin: "2.1.4",
+        pin: "2.4.3",
         forceDeny: [],
       },
     });
@@ -94,7 +94,7 @@ describe("DELETE agent session", () => {
       runtime: "opencode",
       directory: "/research/alice",
       sandboxId: "sbx-1",
-      runtimePin: "2.1.4",
+      runtimePin: "2.4.3",
     });
     await memory.runtimeSessions.updateSessionIds(memory.runtimeSessions.rows.get("ses_drop")!.id, () => ["ses_oc"]);
     memory.deps.sandboxBroker = { release } as unknown as SandboxBroker;

@@ -129,6 +129,16 @@ class BrowserApi:
         body = {"force": True} if force else {}
         return self.post(f"/api/sandbox/sessions/{session_id}/release", body)
 
+    def release_all_sandboxes(self) -> int:
+        """Force-release every live sandbox of the signed-in account; returns how many."""
+        got = self.get("/api/sandbox/me")
+        if not got.ok:
+            return 0
+        live = [s for s in ((got.body or {}).get("sandboxes") or []) if s.get("status") in ("creating", "bound", "busy", "paused")]
+        for sandbox in live:
+            self.release(sandbox["sessionId"], force=True)
+        return len(live)
+
     def gateway_prompt(self, product_session_id: str, opencode_session_id: str, text: str) -> ApiResult:
         """Send one queued prompt through the Gateway (browser never sees sandbox URL)."""
         # Browser → Gateway: OpenCode's /api/x is exposed as /api/opencode/api/x

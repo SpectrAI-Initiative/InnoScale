@@ -13,10 +13,10 @@ Convert between energy units and analyze: MeV to Joules, scientific notation, an
 
 ## Tools Used
 
-- **`convert_energy_MeV_to_J`** from `server-22` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/22/Thermal_Fluid_Dynamics`
-- **`convert_to_scientific_notation`** from `server-26` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/26/Data_processing_and_statistical_analysis`
-- **`format_scientific_notation`** from `server-26` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/26/Data_processing_and_statistical_analysis`
-- **`calculate_absolute_error`** from `server-26` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/26/Data_processing_and_statistical_analysis`
+- **`convert_energy_MeV_to_J`** from `server-22` (streamable-http) - `SCP 22/Thermal_Fluid_Dynamics`
+- **`convert_to_scientific_notation`** from `server-26` (streamable-http) - `SCP 26/Data_processing_and_statistical_analysis`
+- **`format_scientific_notation`** from `server-26` (streamable-http) - `SCP 26/Data_processing_and_statistical_analysis`
+- **`calculate_absolute_error`** from `server-26` (streamable-http) - `SCP 26/Data_processing_and_statistical_analysis`
 
 ## Workflow
 
@@ -43,10 +43,9 @@ Convert between energy units and analyze: MeV to Joules, scientific notation, an
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -54,12 +53,12 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "server-22": "https://scp.intern-ai.org.cn/api/v1/mcp/22/Thermal_Fluid_Dynamics",
-    "server-26": "https://scp.intern-ai.org.cn/api/v1/mcp/26/Data_processing_and_statistical_analysis"
+    "server-22": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/22/Thermal_Fluid_Dynamics",
+    "server-26": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/26/Data_processing_and_statistical_analysis"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -80,8 +79,8 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["server-22"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/22/Thermal_Fluid_Dynamics", stack)
-        sessions["server-26"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/26/Data_processing_and_statistical_analysis", stack)
+        sessions["server-22"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/22/Thermal_Fluid_Dynamics", stack)
+        sessions["server-26"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/26/Data_processing_and_statistical_analysis", stack)
 
         # Execute workflow steps
         # Step 1: Convert MeV to Joules

@@ -57,7 +57,11 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
         if (!deferred) await (context?.source ? commit(userId, id, tokens, context.source) : commit(userId, id, tokens));
         if (paper) paper.tokens += tokens;
         reply?.settled(id, tokens, tokensToCredits(tokens));
-        if (!deferred) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+        // Record display usage even when settlement is deferred to the end of a
+        // research run. The recorder is a no-op outside withResearchUsage (e.g.
+        // normal agent turns), so this only affects Deep Research. The final
+        // credit amount is derived from the summed tokens, not summed ceils.
+        recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
         return result;
       } catch (error) {
         if (!deferred) await releaseUnverifiedReservation(userId, id);
@@ -102,7 +106,7 @@ export function meteredModel(model: LanguageModelV3, explicitUserId?: string) {
               if (!deferred) await (context?.source ? commit(userId, id, tokens, context.source) : commit(userId, id, tokens));
               if (paper) paper.tokens += tokens;
               reply?.settled(id, tokens, tokensToCredits(tokens));
-              if (!deferred) recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
+              recordResearchSettlement(userId, tokens, tokensToCredits(tokens));
               finished = true;
             }
             controller.enqueue(chunk);

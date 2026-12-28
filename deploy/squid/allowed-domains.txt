@@ -1,0 +1,79 @@
+# 预发沙箱允许访问的域名。前导点表示连子域一起放行（squid dstdomain 语法）。
+# 这份名单是从 resource/bio-harness/bio_tools.py 里实际出现的 URL 抠出来的，
+# 不是拍脑袋列的。要加站点就往下加，然后 docker kill -s HUP innoscale-proxy。
+#
+# 被拒的请求会在 access.log 里留下 TCP_DENIED 和目标域名——缺哪个看日志就知道，
+# 不用猜。opencode 自带 websearch 的 provider（tinyfish）域名未知，就是这么找出来的。
+
+# —— 文献 / 检索 ——
+.ncbi.nlm.nih.gov
+.europepmc.org
+.ebi.ac.uk
+.openalex.org
+.crossref.org
+.unpaywall.org
+.semanticscholar.org
+.biorxiv.org
+.doi.org
+
+# —— 序列 / 结构 / 通路数据库 ——
+.uniprot.org
+.ensembl.org
+.ensemblgenomes.org
+.rcsb.org
+.kegg.jp
+.genome.jp
+.string-db.org
+.reactome.org
+.proteinatlas.org
+.encodeproject.org
+.regulomedb.org
+.gtexportal.org
+.opentargets.org
+.broadinstitute.org
+myvariant.info
+.jaspar.elixir.no
+.cziscience.com
+.humancellatlas.org
+.ucsc.edu
+.cngb.org
+.genomics.cn
+.wenglab.org
+
+# —— 专利 ——
+# patents.google.com 保留在名单里，但实测经代理不可用：v2.4.3-bio14 与 bio15 两轮
+# 共 16 次 CONNECT 全部 TCP_TUNNEL/503，零字节。TCP_TUNNEL/503 是 squid 放行了却
+# 连不上源站 —— 即本机出口到 Google 不通，不是 Google 拒绝我们，所以换镜像或改
+# AGENTS.md 都救不了。真正能用的是 surechembl.org 与 data.epo.org。
+patents.google.com
+patentimages.storage.googleapis.com
+storage.googleapis.com
+.patentsview.org
+.epo.org
+.surechembl.org
+# bio15 实测被拒，补上后 2026-12-17 实测：developer.uspto.gov 与 ppubs.uspto.gov
+# 为 TCP_TUNNEL/200；pdfpiw / patft 这两个旧主机是 TCP_TUNNEL/503（USPTO 2022 年
+# 已下线 patft），和 patents.google.com 同属源站连不上，不是白名单问题。
+.uspto.gov
+.freepatentsonline.com
+
+# —— 出版商 / 全文与图表资源 ——
+.elifesciences.org
+.plos.org
+.springer.com
+.springernature.com
+.els-cdn.com
+# els-cdn（图表 CDN）本来就放行，但 bio15 里 api.elsevier.com 被拒 9 次、
+# www.sciencedirect.com 被拒 3 次 —— 同一家出版社 CDN 通而正文入口不通。
+.elsevier.com
+.sciencedirect.com
+# bio15 里被拒 14 次，文献题高频来源。放行后 2026-12-17 实测 TCP_TUNNEL/200，但
+# cell.com 与 sciencedirect.com 的源站自己回 403（Cloudflare 反爬）——
+# 白名单是通了，拿不拿得到正文是另一回事。
+.cell.com
+
+# —— 工具 ——
+.addgene.org
+.snapgene.com
+github.com
+raw.githubusercontent.com

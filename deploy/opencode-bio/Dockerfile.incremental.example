@@ -1,0 +1,116 @@
+# innoscale-opencode-runtime:v2.4.3-bio18+ incremental build template
+#
+# Use this template for day-to-day incremental bio runtime iterations on top of
+# the latest verified bio runtime image (default: v2.4.3-bio17). It reuses all
+# base layers bit-for-bit and obeys every InnoScale CCR / security invariant:
+#
+#   1. Every compressed OCI layer MUST stay < 150 MiB (CCR rejects ~200 MiB blobs with 502).
+#   2. Never modify /usr/local/bin/opencode (pin SHA256 is verified below).
+#   3. Always constrain pip installs with existing venv versions (`pip freeze > installed.txt`)
+#      and NEVER `chown -R` /opt/innoscale/bio-python/venv (rewriting it duplicates ~320 MiB).
+#   4. Never bake files into /workspace or /data (both are runtime volume mount points).
+#   5. Never bake secrets/credentials or grading answers into the image.
+#   6. Always run final verification checks as `opencode` (uid 1000).
+#
+# Example build:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.incremental.example \
+#     --build-arg BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17 \
+#     --build-arg BIO_TAG=v2.4.3-bio18 \
+#     -t innoscale-opencode-runtime:v2.4.3-bio18 \
+#     deploy/opencode-bio
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio17
+ARG BIO_TAG=v2.4.3-bio18
+
+# ---------------------------------------------------------------------------
+# Optional staging stage: split large Python wheels (> 120 MiB compressed)
+# into two balanced COPY layers so no single layer approaches CCR's 200 MiB cap.
+# Uncomment if installing a heavy native/ML library (similar to torch/lib in bio17).
+# ---------------------------------------------------------------------------
+# FROM ${BASE_IMAGE} AS heavy-pkg-stage
+# USER root
+# ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+# ENV VENV=/opt/innoscale/bio-python/venv
+# ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
+# RUN set -eu; \
+#     "$VENV/bin/pip" freeze > /tmp/base-installed.txt; \
+#     "$VENV/bin/pip" install --no-cache-dir --no-deps --no-compile \
+#       --index-url "$PIP_INDEX_URL" \
+#       --constraint /tmp/base-installed.txt \
+#       --root /stage-pkg \
+#       "example-heavy-pkg==1.0.0"; \
+#     mkdir -p /stage-pkg-lib; \
+#     mv "/stage-pkg${SITE_PACKAGES}/example_heavy_pkg/lib" /stage-pkg-lib/lib; \
+#     chmod -R a+rX /stage-pkg /stage-pkg-lib; \
+#     rm -f /tmp/base-installed.txt
+
+# ---------------------------------------------------------------------------
+# Final runtime stage
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+
+USER root
+ARG BIO_TAG=v2.4.3-bio18
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG CRAN_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/CRAN/
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+ENV VENV=/opt/innoscale/bio-python/venv
+ENV SITE_PACKAGES=$VENV/lib/python3.12/site-packages
+
+# 1. (Optional) Add new CLI / scientific apt packages in dedicated layers (< 150 MiB compressed each).
+#    NEVER install docker.io / docker-cli inside the sandbox image.
+# RUN DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+#   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+#        iqtree \
+#        cd-hit \
+#   && apt-get clean \
+#   && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+# 2. (Optional) Add new Python packages into /opt/innoscale/bio-python/venv.
+#    Always freeze existing packages into a constraint file first so base packages
+#    (numpy, scipy, biopython, rdkit, admet_ai, torch, etc.) are never silently upgraded.
+#    Pre-compile .pyc bytecode because /opt/innoscale is read-only for uid 1000 at runtime.
+# RUN set -eu; \
+#     "$VENV/bin/pip" freeze > /tmp/installed.txt; \
+#     "$VENV/bin/pip" install --no-cache-dir \
+#       --index-url "$PIP_INDEX_URL" \
+#       --constraint /tmp/installed.txt \
+#       "anndata==0.11.4" \
+#       "scanpy==1.11.1"; \
+#     "$VENV/bin/pip" check; \
+#     "$VENV/bin/python" -m compileall -q "$SITE_PACKAGES/anndata" "$SITE_PACKAGES/scanpy"; \
+#     rm -f /tmp/installed.txt
+
+# 3. (Optional) Install R packages into the system R library (kept root-owned, world-readable).
+# RUN set -eu; \
+#     Rscript -e "options(repos = c(CRAN = '${CRAN_MIRROR}')); install.packages(c('ggplot2', 'data.table'), Ncpus = 2)" \
+#   && rm -rf /tmp/Rtmp*
+
+# 4. (Optional) Hotfix harness files, skills, or entrypoint with strict root-owned permissions.
+#    Use --chmod=0644 for data/scripts invoked via interpreter, and --chmod=0755 for executables.
+#    NEVER place runtime files under /workspace or /data.
+# COPY --chown=root:root --chmod=0644 path/to/bio_tools.py /opt/innoscale/bio-harness/bio_tools.py
+# COPY --chown=root:root --chmod=0644 path/to/SKILL.md /opt/innoscale/skills/my-skill/SKILL.md
+# COPY --chown=root:root --chmod=0755 path/to/entrypoint.sh /usr/local/bin/innoscale-opencode-entrypoint
+
+# 5. Mandatory build-time verification:
+#    - Pin OpenCode binary SHA256 unchanged
+#    - Zero world-writable files under /opt/innoscale
+#    - Verify syntax & runtime imports/tools as the unprivileged runtime user `opencode` (uid 1000)
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    bash -n /usr/local/bin/innoscale-opencode-entrypoint; \
+    "$VENV/bin/python" -m py_compile \
+      /opt/innoscale/bio-harness/bio_tools.py \
+      /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    for p in /opt/innoscale/bio-harness/plugins/*/index.js; do node --check "$p"; done; \
+    [ -z "$(find /opt/innoscale \( -type f -o -type d \) \( -user 1000 -o -perm -0002 \) -print -quit)" ] \
+      || { echo "FAIL: writable path found under /opt/innoscale" >&2; exit 1; }; \
+    ! command -v docker >/dev/null 2>&1 \
+      || { echo "FAIL: docker binary must not be present in sandbox image" >&2; exit 1; }; \
+    su -s /bin/sh opencode -c '"$VENV/bin/python" -c "import Bio, pydna, rdkit, admet_ai, torch; print(\"opencode uid=\" + str(__import__(\"os\").getuid()) + \" imports ok\")"'
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="incremental-example-on-bio17"

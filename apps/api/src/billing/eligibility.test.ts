@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
-import { billingRefusalBody, checkBillingEligibility } from "./eligibility";
+import { billingRefusalBody, checkBillingEligibility, suspendedRefusalBody } from "./eligibility";
 
 const ensurePeriodFreeGrant = vi.fn();
 const getUsage = vi.fn();
@@ -99,5 +99,37 @@ describe("billingRefusalBody", () => {
         rechargeUrl: "/workspace/abc?view=settings",
       },
     });
+  });
+
+});
+
+describe("a suspended billing account", () => {
+  beforeEach(() => {
+    process.env.BILLING_ENFORCEMENT_ENABLED = "true";
+    ensurePeriodFreeGrant.mockReset().mockResolvedValue(undefined);
+    ensureModelApiKeyForUser.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("is refused with 402 billing_rejected whatever its balance, and says it is suspended", async () => {
+    getUsage.mockReset().mockResolvedValue({
+      balanceCredits: 5000, availableCredits: 5000,
+      suspendedAt: "2026-12-11T02:00:00.000Z", suspendedReason: "abuse",
+    });
+    const refusal = await checkBillingEligibility({ auth, workspaceId: "ws-1", productSessionId: "ses-1" });
+    expect(refusal).toEqual({
+      status: 402,
+      body: suspendedRefusalBody({ suspendedAt: "2026-12-11T02:00:00.000Z", workspaceId: "ws-1" }),
+    });
+    const body = refusal!.body as { code: string; billing: Record<string, unknown> };
+    expect(body.code).toBe("billing_rejected");
+    expect(body.billing).toMatchObject({ status: "suspended", reason: "account_suspended", since: "2026-12-11T02:00:00.000Z" });
+    // The reason an administrator typed is for administrators; the user is not shown it.
+    expect(JSON.stringify(body)).not.toContain("abuse");
+    expect(ensureModelApiKeyForUser).not.toHaveBeenCalled();
+  });
+
+  it("is not refused once resumed", async () => {
+    getUsage.mockReset().mockResolvedValue({ balanceCredits: 50, availableCredits: 50, suspendedAt: null, suspendedReason: null });
+    await expect(checkBillingEligibility({ auth, workspaceId: "ws-1", productSessionId: "ses-1" })).resolves.toBeNull();
   });
 });

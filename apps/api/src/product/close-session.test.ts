@@ -7,6 +7,7 @@ function binding(productSessionId: string): RuntimeSession {
   return {
     id: "bind-1",
     productSessionId,
+    controlPlane: "test",
     workspaceId: "ws-1",
     ownerUserId: "alice",
     runtime: "opencode",
@@ -22,6 +23,7 @@ function binding(productSessionId: string): RuntimeSession {
 function store() {
   const rows = new Map<string, RuntimeSession>([["ses_drop", binding("ses_drop")]]);
   return {
+    controlPlane: "test",
     rows,
     async findByProductSessionId(id: string) {
       return rows.get(id) ?? null;
@@ -39,6 +41,50 @@ function store() {
 }
 
 describe("closeProductSession", () => {
+  it("frees the checkpoint of a session whose sandbox was already released", async () => {
+    const sessions = store();
+    const forgetSessionCheckpoint = vi.fn(async () => undefined);
+    const release = vi.fn(async () => {
+      throw new SandboxNotFoundError("gone");
+    });
+
+    await expect(
+      closeProductSession({
+        userId: "alice",
+        sessionId: "ses_drop",
+        broker: { release, forgetSessionCheckpoint },
+        runtimeSessions: sessions,
+      }),
+    ).resolves.toBeNull();
+
+    expect(forgetSessionCheckpoint).toHaveBeenCalledWith({
+      userId: "alice",
+      workspaceId: "ws-1",
+      sessionId: "ses_drop",
+    });
+    expect(sessions.rows.has("ses_drop")).toBe(false);
+  });
+
+  it("still closes the session when freeing the orphaned checkpoint throws", async () => {
+    const sessions = store();
+    const release = vi.fn(async () => {
+      throw new SandboxNotFoundError("gone");
+    });
+    const forgetSessionCheckpoint = vi.fn(async () => {
+      throw new Error("ags down");
+    });
+
+    await expect(
+      closeProductSession({
+        userId: "alice",
+        sessionId: "ses_drop",
+        broker: { release, forgetSessionCheckpoint },
+        runtimeSessions: sessions,
+      }),
+    ).resolves.toBeNull();
+    expect(sessions.rows.has("ses_drop")).toBe(false);
+  });
+
   it("releases with session_closed and drops the binding", async () => {
     const sessions = store();
     const release = vi.fn(async () => ({ status: "terminated" }));
@@ -101,5 +147,22 @@ describe("closeProductSession", () => {
       }),
     ).resolves.toBeNull();
     expect(sessions.rows.has("ses_drop")).toBe(false);
+  });
+
+  it("cancels any active queue item for the closed session before releasing", async () => {
+    const sessions = store();
+    const cancelBySession = vi.fn(async () => true);
+    const release = vi.fn(async () => ({ status: "terminated" }));
+    await expect(
+      closeProductSession({
+        userId: "alice",
+        sessionId: "ses_drop",
+        broker: { release },
+        runtimeSessions: sessions,
+        queueStore: { cancelBySession },
+      }),
+    ).resolves.toBeNull();
+    expect(cancelBySession).toHaveBeenCalledWith("ses_drop");
+    expect(release).toHaveBeenCalled();
   });
 });

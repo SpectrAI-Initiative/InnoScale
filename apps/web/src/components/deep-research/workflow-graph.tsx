@@ -1,3 +1,5 @@
+"use client";
+
 import { useMemo } from "react";
 import type { DeepResearchNode } from "@/lib/deep-research/types";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +30,52 @@ import {
 interface WorkflowGraphProps {
   nodes: DeepResearchNode[];
   onNodeSelect: (nodeId: string) => void;
+}
+
+// 界面展示用的中文化映射，不改变后端数据里的枚举字面量。
+const UI_LABEL_ZH: Record<string, string> = {
+  // 节点状态
+  pending: "待处理",
+  queued: "排队中",
+  running: "执行中",
+  completed: "已完成",
+  failed: "失败",
+  skipped: "已跳过",
+  awaiting_approval: "等待批准",
+  awaiting_user_confirmation: "等待确认",
+  superseded: "已被取代",
+  // 节点类型
+  intake: "需求接收",
+  plan: "规划",
+  evidence_gather: "证据检索",
+  evidence_extract: "证据提取",
+  summarize: "摘要整理",
+  synthesize: "综合归纳",
+  review: "审核",
+  audit: "审计",
+  validation_plan: "验证计划",
+  resource_request: "资源申请",
+  execute: "执行",
+  monitor: "监控",
+  result_collect: "结果收集",
+  result_compare: "结果对比",
+  approve: "批准",
+  final_report: "最终报告",
+  // 角色名称
+  Researcher: "研究员",
+  "Main Brain": "研究员",
+  Reviewer: "结果与证据分析师",
+  Synthesizer: "结果与证据分析师",
+  "Literature Intelligence Analyst": "文献情报分析师",
+  "Experiment Architecture Designer": "实验架构设计师",
+  "Research Software Engineer": "研究软件工程师",
+  "Experiment Operations Engineer": "实验运维工程师",
+  "Results and Evidence Analyst": "结果与证据分析师",
+  "Research Asset Reuse Specialist": "研究资产复用专家",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
 }
 
 const NODE_ICONS: Record<string, React.ElementType> = {
@@ -110,7 +158,7 @@ export function WorkflowGraph({ nodes, onNodeSelect }: WorkflowGraphProps) {
   if (roadmap.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        No roadmap items yet. Start the research to see the execution trail.
+        暂无研究进展。启动研究后即可查看执行轨迹。
       </div>
     );
   }
@@ -121,14 +169,13 @@ export function WorkflowGraph({ nodes, onNodeSelect }: WorkflowGraphProps) {
         <div className="rounded-xl border border-border/60 bg-muted/20 px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <div className="text-sm font-semibold">Roadmap</div>
+              <div className="text-sm font-semibold">研究进展</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                A GitLens-style execution trail for this auto research session. Select any node to inspect its messages,
-                artifacts, and execution history.
+                本次自动研究会话的执行轨迹。点击任意节点，可查看其消息、产物和执行历史。
               </p>
             </div>
             <Badge variant="outline" className="text-[10px]">
-              {roadmap.length} node{roadmap.length === 1 ? "" : "s"}
+              {roadmap.length} 个节点
             </Badge>
           </div>
         </div>
@@ -163,7 +210,7 @@ function RoadmapRow({
   const { node, dependsLabels, childCount, createdLabel } = item;
   const Icon = NODE_ICONS[node.nodeType] || Brain;
   const styles = STATUS_STYLES[node.status] ?? STATUS_STYLES.pending;
-  const assignedRoleLabel = getStructuredRoleDisplayName(node.assignedRole, node.nodeType);
+  const assignedRoleLabel = zhLabel(getStructuredRoleDisplayName(node.assignedRole, node.nodeType));
 
   return (
     <button
@@ -185,11 +232,11 @@ function RoadmapRow({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className={`truncate text-sm font-semibold ${node.status === "superseded" ? "line-through text-muted-foreground" : ""}`}>
-                {getNodeDisplayLabel(node.label)}
+              <span className={`min-w-0 break-words leading-snug text-sm font-semibold ${node.status === "superseded" ? "line-through text-muted-foreground" : ""}`}>
+                {zhLabel(getNodeDisplayLabel(node.label))}
               </span>
               <Badge variant="outline" className={`text-[10px] ${styles.badge}`}>
-                {node.status.replaceAll("_", " ")}
+                {zhLabel(node.status)}
               </Badge>
             </div>
 
@@ -201,42 +248,42 @@ function RoadmapRow({
                 {node.id.slice(0, 8)}
               </Badge>
               <Badge variant="outline" className="text-[10px]">
-                {node.nodeType.replaceAll("_", " ")}
+                {zhLabel(node.nodeType)}
               </Badge>
-              {node.assignedModel && (
-                <span className="text-[10px] text-muted-foreground font-mono">
-                  {node.assignedModel}
-                </span>
-              )}
+                  {node.assignedModel && (
+                    <span className="max-w-full break-all text-[10px] text-muted-foreground font-mono">
+                      {node.assignedModel}
+                    </span>
+                  )}
             </div>
 
             <div className="mt-3 grid gap-2 text-xs text-muted-foreground md:grid-cols-3">
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
-                  Trigger
+                  触发方式
                 </div>
-                <div className="truncate">{createdLabel}</div>
+                <div className="break-words leading-relaxed">{createdLabel}</div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
-                  Depends On
+                  前置依赖
                 </div>
-                <div className="truncate">
-                  {dependsLabels.length > 0 ? dependsLabels.join(", ") : "Root node"}
+                <div className="break-words leading-relaxed">
+                  {dependsLabels.length > 0 ? dependsLabels.join("、") : "根节点"}
                 </div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-foreground/70">
-                  Downstream
+                  下游
                 </div>
-                <div>{childCount} linked node{childCount === 1 ? "" : "s"}</div>
+                <div>{childCount} 个关联节点</div>
               </div>
             </div>
           </div>
 
           <div className="hidden shrink-0 items-center gap-1 text-[10px] text-muted-foreground md:flex">
             <Send className="h-3 w-3" />
-            <span className="group-hover:text-foreground">Open details</span>
+            <span className="group-hover:text-foreground">查看详情</span>
           </div>
         </div>
       </div>
@@ -265,7 +312,7 @@ function buildRoadmapItems(nodes: DeepResearchNode[]): RoadmapItem[] {
       dependsLabels: node.dependsOn
         .map((depId) => nodeMap.get(depId))
         .filter((dep): dep is DeepResearchNode => Boolean(dep))
-        .map((dep) => getNodeDisplayLabel(dep.label)),
+        .map((dep) => zhLabel(getNodeDisplayLabel(dep.label))),
       childCount: childCountMap.get(node.id) ?? 0,
       createdLabel: formatCreatedAt(node.createdAt),
     }));

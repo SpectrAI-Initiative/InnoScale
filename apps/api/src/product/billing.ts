@@ -1,4 +1,4 @@
-import { ensurePeriodFreeGrant, getUsage } from "@/lib/billing/ledger";
+import { assertNotSuspended, ensurePeriodFreeGrant, getUsage } from "@/lib/billing/ledger";
 import { activeBillingUserId, billingEnforced, withBillingUser } from "@/lib/billing/model";
 import { withPaperUsage } from "@/lib/billing/paper-usage";
 import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
@@ -13,7 +13,9 @@ export async function withProductBilling<T>(userId: string, work: () => Promise<
     return await withBillingUser(userId, () => work());
   }
   await ensurePeriodFreeGrant(userId);
-  if ((await getUsage(userId)).availableCredits <= 0) {
+  const usage = await getUsage(userId);
+  assertNotSuspended(usage);
+  if (usage.availableCredits <= 0) {
     throw new InsufficientCreditsError();
   }
   return await withBillingUser(userId, () => work());

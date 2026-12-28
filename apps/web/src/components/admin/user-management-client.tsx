@@ -1,6 +1,7 @@
 import useSWR from "swr";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -17,8 +18,13 @@ export function UserManagementClient() {
     "/api/admin/users",
     fetcher,
   );
+  const { data: billing, mutate: mutateBilling } = useSWR<{
+    suspensions: Array<{ userId: string; suspendedAt: string; suspendedReason: string | null }>;
+  }>("/api/admin/billing/suspensions", fetcher);
   const [error, setError] = useState("");
+  const confirm = useConfirmDialog();
   const singleAdmin = data?.singleAdmin ?? false;
+  const suspensions = new Map((billing?.suspensions ?? []).map((row) => [row.userId, row]));
 
   async function request(path: string, init: RequestInit) {
     const res = await fetch(path, {
@@ -49,10 +55,38 @@ export function UserManagementClient() {
     }
   }
 
-  async function deleteUser(userId: string) {
-    if (!window.confirm("Delete this user and transfer their data to your admin account?")) {
-      return;
+  /**
+   * A suspended billing account cannot use compute whatever its balance; its
+   * running sandboxes are stopped (after a checkpoint) when it is suspended.
+   */
+  async function setBillingSuspended(userId: string, suspended: boolean) {
+    let reason = "";
+    if (suspended) {
+      reason = window.prompt("Reason for suspending billing (kept in the billing ledger, not shown to the user):")?.trim() ?? "";
+      if (!reason) return;
     }
+    setError("");
+    try {
+      await request("/api/admin/billing/suspension", {
+        method: "PATCH",
+        body: JSON.stringify({ userId, suspended, reason }),
+      });
+      mutateBilling();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update billing");
+    }
+  }
+
+  async function deleteUser(userId: string) {
+    const ok = await confirm.ask({
+      title: "Delete user",
+      description: `Delete ${userId} and transfer all of their data to your admin account?`,
+      details: ["The user's workspaces, sessions and billing history move to your account.", "This action cannot be undone."],
+      confirmLabel: "Delete user",
+      cancelLabel: "Cancel",
+      tone: "destructive",
+    });
+    if (!ok) return;
     setError("");
     try {
       await request("/api/admin/users", {
@@ -102,6 +136,7 @@ export function UserManagementClient() {
                     <th className="py-2 pr-4 font-medium">User</th>
                     <th className="py-2 pr-4 font-medium">Role</th>
                     <th className="py-2 pr-4 font-medium">Active</th>
+                    <th className="py-2 pr-4 font-medium">Billing</th>
                     <th className="py-2 pr-4 font-medium">Last login</th>
                     <th className="py-2 text-right font-medium">Actions</th>
                   </tr>
@@ -142,6 +177,28 @@ export function UserManagementClient() {
                           </Badge>
                         </div>
                       </td>
+                      <td className="py-3 pr-4">
+                        {(() => {
+                          const suspension = suspensions.get(user.id);
+                          return (
+                            <div className="flex items-center gap-2">
+                              <Badge
+                                variant={suspension ? "outline" : "secondary"}
+                                title={suspension ? `${new Date(suspension.suspendedAt).toLocaleString()} · ${suspension.suspendedReason ?? ""}` : undefined}
+                              >
+                                {suspension ? "Suspended" : "Active"}
+                              </Badge>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setBillingSuspended(user.id, !suspension)}
+                              >
+                                {suspension ? "Resume billing" : "Suspend billing"}
+                              </Button>
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td className="py-3 pr-4 text-muted-foreground">
                         {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "Never"}
                       </td>
@@ -163,6 +220,7 @@ export function UserManagementClient() {
           </CardContent>
         </Card>
       </main>
+      <ConfirmDialog state={confirm.state} onClose={confirm.close} />
     </div>
   );
 }

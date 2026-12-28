@@ -43,11 +43,13 @@ record(
   `runtime config anon ${runtimeConfigAnon.status}`,
 );
 
-const usageAnon = await get(`${base}/api/billing/usage`);
-record("#6-anon", usageAnon.status === 401 || usageAnon.status === 403, `usage anon ${usageAnon.status}`);
+// The Next-era /api/billing/usage route went away with the cutover (e49ae1df); any
+// signed-in product route answers the same question: no session, no user data.
+const usageAnon = await get(`${base}/api/workspaces`);
+record("#6-anon", usageAnon.status === 401 || usageAnon.status === 403, `workspaces anon ${usageAnon.status}`);
 
-const usageIsk = await get(`${base}/api/billing/usage`, { authorization: "Bearer isk_accept_probe" });
-record("#6-isk", usageIsk.status === 401 || usageIsk.status === 403, `usage isk_ ${usageIsk.status}`);
+const usageIsk = await get(`${base}/api/workspaces`, { authorization: "Bearer isk_accept_probe" });
+record("#6-isk", usageIsk.status === 401 || usageIsk.status === 403, `workspaces isk_ ${usageIsk.status}`);
 
 const settingsAnon = await get(`${base}/api/settings`);
 record("S04", settingsAnon.status === 401, `settings anon ${settingsAnon.status}`);

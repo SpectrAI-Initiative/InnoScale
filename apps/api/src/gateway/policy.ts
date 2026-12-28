@@ -1,6 +1,10 @@
 /**
  * Route policy of the Gateway, as pure functions of the method and the
- * normalised upstream path. Everything here is about OpenCode 2.1.4's routes.
+ * normalised upstream path. Everything here is about OpenCode 2.4.3's routes.
+ *
+ * The route list of a pin comes from its binary (`strings opencode | grep
+ * '"/api/'`); on a pin change, diff it against the previous pin and decide
+ * every new route here. Unknown routes pass, so a missed one is open.
  */
 
 export type RouteDecision =
@@ -37,6 +41,27 @@ const DENIED_PREFIXES = [
   "/api/pty",
   "/api/experimental/persistent-pty",
   "/api/rpc",
+  // New in 2.4.3. A tunnel from the runtime's browser out, linking other
+  // machines, syncing a cloud "space", and push devices all reach outside the
+  // sandbox or register external endpoints; none is part of the product.
+  "/api/experimental/browser",
+  "/api/experimental/machine",
+  "/api/experimental/space",
+  "/api/experimental/push",
+];
+
+/**
+ * Refused for every write method; reads stay allowed so the App can show the
+ * state. New in 2.4.3: automations run agent turns outside a user's turn (and
+ * outside billing), flags switch runtime features, generate/* calls models
+ * outside a session, and v2 instructions/skills change the agent's prompt.
+ */
+const DENIED_WRITE_PREFIXES = [
+  "/api/experimental/automation",
+  "/api/experimental/flag",
+  "/api/experimental/generate",
+  "/api/v2/instructions",
+  "/api/v2/skills",
 ];
 
 /** Refused for one method; reading is allowed where the route has a read side. */
@@ -101,8 +126,8 @@ export function encodePath(path: string): string {
 }
 
 export function classifyRequest(method: string, upstreamPath: string): RouteDecision {
-  // The runtime matches its routes without regard to case (verified on 2.1.4:
-  // GET /api/INFO answers like /api/info), so every rule is judged on the
+  // The runtime matches its routes without regard to case (verified on 2.1.4
+  // and 2.4.3: GET /api/SESSION answers like /api/session), so every rule is judged on the
   // lower-cased route. Session ids keep their case: they are captured below
   // from the path as it came.
   const route = upstreamPath.toLowerCase();
@@ -114,6 +139,9 @@ export function classifyRequest(method: string, upstreamPath: string): RouteDeci
     isWrite(method) &&
     DENIED_METHOD_AND_PREFIX.some(([denied, prefix]) => method === denied && matchesPrefix(route, prefix))
   ) {
+    return { kind: "denied" };
+  }
+  if (isWrite(method) && DENIED_WRITE_PREFIXES.some((prefix) => matchesPrefix(route, prefix))) {
     return { kind: "denied" };
   }
   if (isWrite(method) && matchesPrefix(route, MCP_PREFIX)) {

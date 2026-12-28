@@ -61,7 +61,7 @@ async function main() {
     },
   });
 
-  const app = await buildApp({ config, deps });
+  const app = await buildApp({ config, deps, withProduct: false });
   await registerSmokePages(app, { authenticate: deps.authenticate, users, tokens, workspaces, productSessions });
   await app.listen({ host: config.HOST, port: config.PORT });
   app.log.info(`smoke control plane ready: relay and gateway for ${config.OPENCODE_BASE_URL}`);

@@ -1,0 +1,25 @@
+You are an intelligent assistant. Please read the question and images
+carefully, and provide the correct answer.
+
+Please answer the following question. If it is a choice question, it may
+be either single-choice or multiple-choice.
+
+[Question text]:
+基于受体三种门控状态的冷冻电镜侧视组图，推断配体空间占据与结构特征下列错误的是？
+
+[Options]:
+A. 结合配体的脱敏态跨膜段，展现出比开放态更为显著的螺旋扭曲与构象收紧。
+B. 绿色的拮抗剂主要结合于受体亚基间的二聚化界面以维持孔道的稳定闭合。
+C. 门控是由深蓝色分子进入$D1$与$D2$结构域深处裂口所产生的物理位移牵引导致的。
+D. 激活态的复合物除了在结合域内侧裂隙包裹配体外，二聚体外围接触面上同样附着了调节分子。
+
+Please first provide the analysis process, and then provide the final
+answer. Strictly output the following JSON format, and do not include
+Markdown formatting:
+{
+  "analysis": "your analysis process",
+  "answer": "final answer"
+}
+
+All original image inputs, in order:
+images/01-75b5965d-6258-4500-8442-2c7a1495ebed.png

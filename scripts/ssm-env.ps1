@@ -27,6 +27,8 @@ $SecretNames = @{
   DEEPSEEK_API_KEY = $true
   TOKENHUB_SECRET_ID = $true
   TOKENHUB_SECRET_KEY = $true
+  TENCENTCLOUD_SECRET_ID = $true
+  TENCENTCLOUD_SECRET_KEY = $true
   EMBEDDING_API_KEY = $true
   GITHUB_TOKEN = $true
   HF_TOKEN = $true
@@ -39,6 +41,7 @@ $SecretNames = @{
   WECHAT_CORP_SECRET = $true
   WECHAT_TOKEN = $true
   WECHAT_ENCODING_AES_KEY = $true
+  SSH_OPS_PRIVATE_KEY = $true
 }
 
 function Resolve-RepoPath([string]$Path) {

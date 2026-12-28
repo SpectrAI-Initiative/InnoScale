@@ -4,9 +4,6 @@
 @import "katex/dist/katex.min.css";
 @import "highlight.js/styles/github-dark-dimmed.min.css";
 
-/* Static assets are not Tailwind sources; the bundled 3Dmol viewer would only add noise. */
-@source not "../../public";
-
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -836,6 +833,19 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+  /* 首帧兜底：主题脚本执行前（或 JS 未就绪时）按系统偏好给底色，避免白屏闪一下 */
+  html:not(.light) {
+    background-color: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not(.light) {
+      background-color: #0d1117;
+      color-scheme: dark;
+    }
+    html:not(.light) body {
+      background-color: #0d1117;
+    }
   }
 }
 

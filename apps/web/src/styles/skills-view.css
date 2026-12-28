@@ -1,0 +1,151 @@
+/* 技能库新版样式，从 main 分支 innoscale-entry.css 移植 */
+
+/* ---------------------------------------------- skill library ---------- */
+/* 技能库按「科研技能 / 通用技能」分组，左侧学科导航 + 右侧技能卡片。 */
+.app .mid .viewbody .sklib {
+  display: flex !important; flex-direction: column; height: 100%; min-height: 0;
+  box-sizing: border-box; padding: 18px 24px 0 !important;
+  background: var(--is-canvas, #f6f7f4) !important; color: var(--is-ink, #1c1e1b) !important;
+  font-family: inherit !important;
+}
+.app .mid .viewbody .sklib-top {
+  display: flex !important; align-items: center; gap: 16px; flex-wrap: wrap;
+  margin: 0 0 14px !important; padding: 0 !important; background: transparent !important;
+}
+.app .mid .viewbody .sklib-tabs {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  border: 1px solid var(--is-line, #e3e5df); border-radius: 10px; background: var(--is-paper, #fff) !important;
+}
+.app .mid .viewbody .sklib-tab {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--is-muted, #6b7069);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.app .mid .viewbody .sklib-tab span { font-size: 11px; font-weight: 500; color: var(--is-faint, #6f746d); }
+.app .mid .viewbody .sklib-tab:hover { color: var(--is-ink, #1c1e1b); }
+.app .mid .viewbody .sklib-tab.on { background: var(--is-accent-soft, #eef0ff); color: var(--is-accent-ink, #3b46b8); }
+.app .mid .viewbody .sklib-tab.on span { color: inherit; }
+.app .mid .viewbody .sklib-search {
+  display: flex; align-items: center; gap: 8px; margin-left: auto;
+  height: 34px; min-width: 236px; padding: 0 12px; box-sizing: border-box;
+  border: 1px solid var(--is-line, #e3e5df); border-radius: 9px;
+  background: var(--is-paper, #fff) !important;
+}
+.app .mid .viewbody .sklib-search svg { width: 14px; height: 14px; color: var(--is-faint, #6f746d); flex: none; }
+.app .mid .viewbody .sklib-search input {
+  width: 100%; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: var(--is-ink, #1c1e1b); font: inherit; font-size: 12.5px;
+}
+.app .mid .viewbody .sklib-search input::placeholder { color: var(--is-faint, #6f746d); }
+.app .mid .viewbody .sklib-body {
+  display: grid !important; grid-template-columns: 198px minmax(0, 1fr); gap: 18px;
+  flex: 1; min-height: 0; padding: 0 !important; background: transparent !important;
+}
+.app .mid .viewbody .sklib-side {
+  min-height: 0; overflow-y: auto; padding: 0 12px 12px 0;
+  border-right: 1px solid var(--is-line, #e3e5df); background: transparent !important;
+}
+.app .mid .viewbody .sklib-side-title {
+  padding: 4px 9px 6px; color: var(--is-faint, #6f746d); font-size: 10.5px;
+  font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+}
+.app .mid .viewbody .sklib-side-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px;
+  padding: 0 9px; box-sizing: border-box; border: 0; border-radius: 7px;
+  background: transparent; color: var(--is-muted, #6b7069);
+  font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+}
+.app .mid .viewbody .sklib-side-item svg { width: 14px; height: 14px; flex: none; }
+.app .mid .viewbody .sklib-side-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app .mid .viewbody .sklib-side-item b { font-size: 11px; font-weight: 600; color: var(--is-faint, #6f746d); }
+.app .mid .viewbody .sklib-side-item:hover { background: var(--is-line-soft, #eef0eb); color: var(--is-ink, #1c1e1b); }
+.app .mid .viewbody .sklib-side-item.on { background: var(--is-accent-soft, #eef0ff); color: var(--is-accent-ink, #3b46b8); font-weight: 650; }
+.app .mid .viewbody .sklib-side-item.on b { color: inherit; }
+.app .mid .viewbody .sklib-side-divider { height: 1px; margin: 10px 4px; background: var(--is-line, #e3e5df); }
+.app .mid .viewbody .sklib-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: transparent !important; }
+.app .mid .viewbody .sklib-crumb {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 12px !important;
+  color: var(--is-faint, #6f746d); font-size: 12px;
+}
+.app .mid .viewbody .sklib-crumb i { font-style: normal; color: var(--is-line, #e3e5df); }
+.app .mid .viewbody .sklib-crumb strong { color: var(--is-ink, #1c1e1b); font-size: 13px; }
+.app .mid .viewbody .sklib-count { margin-left: auto; }
+.app .mid .viewbody .sklib-grid {
+  display: grid !important; grid-template-columns: repeat(auto-fill, minmax(242px, 1fr));
+  gap: 12px; align-content: start; flex: 1; min-height: 0; overflow-y: auto;
+  padding: 0 4px 8px 0 !important; background: transparent !important;
+}
+.app .mid .viewbody .sklib-card {
+  display: flex; flex-direction: column; box-sizing: border-box; min-height: 156px;
+  padding: 13px 14px; border: 1px solid var(--is-line, #e3e5df); border-radius: 11px;
+  background: var(--is-paper, #fff) !important; box-shadow: var(--is-sh-1, none);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.app .mid .viewbody .sklib-card:hover { border-color: var(--is-accent-line, #d9ddfb); box-shadow: var(--is-sh-2, none); }
+.app .mid .viewbody .sklib-card.off { opacity: .64; }
+.app .mid .viewbody .sklib-cardhd { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.app .mid .viewbody .sklib-cardico {
+  width: 26px; height: 26px; flex: none; display: grid; place-items: center;
+  border-radius: 7px; background: var(--is-accent-soft, #eef0ff); color: var(--is-accent, #4f5bd5);
+}
+.app .mid .viewbody .sklib-cardico svg { width: 14px; height: 14px; }
+.app .mid .viewbody .sklib-cardname {
+  min-width: 0; color: var(--is-ink, #1c1e1b); font-size: 13px; font-weight: 650;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.app .mid .viewbody .sklib-cardslug {
+  margin: 6px 0 0 35px; color: var(--is-faint, #6f746d); font-family: var(--ib-mono, monospace);
+  font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.app .mid .viewbody .sklib-carddesc {
+  margin-top: 9px; max-height: 64px; overflow-y: auto; padding-right: 4px;
+  color: var(--is-ink-2, #3d423c); font-size: 11.5px; line-height: 1.6;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.app .mid .viewbody .sklib-carddesc::-webkit-scrollbar { width: 5px; }
+.app .mid .viewbody .sklib-carddesc::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--is-line, #e3e5df); }
+.app .mid .viewbody .sklib-cardft { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 10px; }
+.app .mid .viewbody .sklib-cat {
+  padding: 2px 7px; border: 1px solid var(--is-line, #e3e5df); border-radius: 5px;
+  color: var(--is-muted, #6b7069); font-size: 10px; white-space: nowrap;
+}
+.app .mid .viewbody .sklib-aibtn {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: auto;
+  height: 25px; padding: 0 7px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--is-muted, #6b7069); font: inherit; font-size: 11px; cursor: pointer;
+}
+.app .mid .viewbody .sklib-aibtn svg { width: 12px; height: 12px; }
+.app .mid .viewbody .sklib-aibtn:hover { background: var(--is-line-soft, #f4f5fa); color: var(--is-ink, #1c1e1b); }
+.app .mid .viewbody .sklib-aibtn:disabled { opacity: .55; cursor: wait; }
+.app .mid .viewbody .sklib-toggle {
+  height: 25px; padding: 0 9px; border: 1px solid var(--is-line, #e3e5df);
+  border-radius: 6px; background: transparent; color: var(--is-muted, #6b7069);
+  font: inherit; font-size: 11px; cursor: pointer;
+}
+.app .mid .viewbody .sklib-toggle.on { border-color: #bfe3ce; color: #1a7f43; background: #f4fbf6; }
+.app .mid .viewbody .sklib-toggle:disabled { opacity: .5; cursor: default; }
+.app .mid .viewbody .sklib-empty { padding: 52px 12px; color: var(--is-muted, #6b7069); font-size: 13px; text-align: center; }
+.app .mid .viewbody .sklib-empty span { display: block; margin-top: 6px; color: var(--is-faint, #6f746d); font-size: 11.5px; }
+.app .mid .viewbody .sklib-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 0 14px; color: var(--is-faint, #6f746d); font-size: 11.5px;
+}
+.app .mid .viewbody .sklib-pager { display: flex; align-items: center; gap: 4px; }
+.app .mid .viewbody .sklib-page-slot { display: inline-flex; align-items: center; gap: 4px; }
+.app .mid .viewbody .sklib-page-slot i { padding: 0 2px; font-style: normal; }
+.app .mid .viewbody .sklib-pager button {
+  min-width: 26px; height: 26px; padding: 0 6px; border: 1px solid var(--is-line, #e3e5df);
+  border-radius: 6px; background: transparent; color: var(--is-muted, #6b7069);
+  font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.app .mid .viewbody .sklib-pager button.on { border-color: var(--is-accent); background: var(--is-accent); color: #fff; }
+.app .mid .viewbody .sklib-pager button:disabled { opacity: .4; cursor: default; }
+html.dark .app .mid .viewbody .sklib-toggle.on { border-color: #35624a; color: #7dd3a3; background: #1b2c22; }
+html.dark .app .mid .viewbody .sklib-pager button.on { color: #111410; }
+
+@media (max-width: 760px) {
+  .app .mid .viewbody .sklib { padding-inline: 12px !important; }
+  .app .mid .viewbody .sklib-body { grid-template-columns: minmax(95px, 32%) minmax(0, 1fr); gap: 8px; }
+  .app .mid .viewbody .sklib-grid { grid-template-columns: minmax(0, 1fr); }
+  .app .mid .viewbody .sklib-cardft { flex-wrap: wrap; }
+}

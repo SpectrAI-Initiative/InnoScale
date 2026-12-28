@@ -1,6 +1,6 @@
 /**
- * Relay failures are embedded in model text as JSON. This parser has no
- * Next.js types, so the control plane can use it without loading `next/server`.
+ * Relay failures are embedded in model text as JSON. Pure parser, safe for
+ * the Fastify control plane and any other caller.
  */
 export function relayErrorFromText(text: string): string | null {
   try {

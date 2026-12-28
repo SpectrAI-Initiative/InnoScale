@@ -6,6 +6,8 @@ async function main() {
   const config = loadConfig();
   const { runMigrations } = await import("@/lib/db/migrate");
   await runMigrations();
+  const { assertBillingSchema } = await import("@/lib/billing/database");
+  await assertBillingSchema();
   const { createProductionDeps } = await import("./deps");
   const deps: AppDeps = await createProductionDeps(config);
   const { buildApp } = await import("./app");
@@ -17,6 +19,11 @@ async function main() {
       onError: (error) => app.log.error({ err: error }, "sandbox maintenance failed"),
     });
     app.addHook("onClose", () => maintenance.stop());
+  }
+
+  if (deps.sandboxQueueDispatcher) {
+    deps.sandboxQueueDispatcher.start();
+    app.addHook("onClose", () => deps.sandboxQueueDispatcher!.stop());
   }
 
   app.addHook("onClose", async () => {

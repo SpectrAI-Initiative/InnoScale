@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Host dev loop for the current architecture: Vite SPA (apps/web) and
- * Fastify control plane (apps/api). Does not start Next.js.
+ * Host dev loop: Vite SPA (apps/web) + Fastify control plane (apps/api).
  *
  * The product stack (gateway, Keycloak, cloud MySQL) still starts with
  * scripts/docker-up-local.ps1 or scripts/docker-up-local.sh.

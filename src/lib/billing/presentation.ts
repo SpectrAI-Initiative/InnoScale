@@ -1,8 +1,9 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { billingDb as db } from "./database";
 import { billingAccounts, billingLedger } from "@/lib/db/schema";
-import { billingPeriodId, PERIOD_TIME_ZONE, TOKENS_PER_CREDIT } from "./credits";
+import { billingPeriodId, PERIOD_TIME_ZONE, tokensToCredits, TOKENS_PER_CREDIT } from "./credits";
 import { freeGrantPolicy } from "./config";
+import { enrichLedgerAttribution } from "./attribution";
 
 export type TrendRange = "7d" | "30d" | "period";
 
@@ -14,6 +15,20 @@ const monthStart = (period: string) => Date.parse(period + "-01T00:00:00Z");
 function nextMonth(start: number) {
   const date = new Date(start);
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
+/**
+ * Legacy rows were written while the dedicated billing instance still used
+ * bigint credit columns, so 0.6 became 1 and 0.4 became 0. Token counts were
+ * always exact. Prefer the one-decimal amount recomputed from tokens and only
+ * fall back to the stored value for non-model rows without tokens.
+ */
+function usageCredits(row: { tokens: number | null; deltaCredits: number }): number {
+  const stored = Math.max(0, Math.round(Math.abs(Number(row.deltaCredits ?? 0)) * 10) / 10);
+  if (row.tokens !== null && row.tokens !== undefined && row.tokens > 0) {
+    return tokensToCredits(row.tokens);
+  }
+  return stored;
 }
 
 function billingPolicy(now: Date) {
@@ -72,7 +87,14 @@ export async function usageView(userId: string, range: TrendRange, requestedPeri
     db.select().from(billingAccounts).where(eq(billingAccounts.userId, userId)),
     db.select({
       day, kind: billingLedger.kind,
-      credits: sql<number>`coalesce(sum(${billingLedger.deltaCredits}), 0)`.mapWith(Number),
+      // Recompute usage credits from exact tokens at read time, so a legacy
+      // bigint row can never make the summary or trend show whole numbers.
+      credits: sql<number>`coalesce(sum(case
+        when ${billingLedger.kind} = 'usage' then
+          case when ${billingLedger.tokens} > 0
+            then -greatest(0.1, round(${billingLedger.tokens} / 2000, 0) / 10)
+            else ${billingLedger.deltaCredits} end
+        else ${billingLedger.deltaCredits} end), 0)`.mapWith(Number),
       tokens: sql<number>`coalesce(sum(${billingLedger.tokens}), 0)`.mapWith(Number),
     }).from(billingLedger).where(within(Math.min(from, start), Math.max(to, periodEnd))).groupBy(day, billingLedger.kind),
     db.select({
@@ -100,12 +122,18 @@ export async function usageView(userId: string, range: TrendRange, requestedPeri
   const reservedCredits = account?.reservedCredits ?? 0;
   const availableCredits = balanceCredits;
   const totalCredits = balanceCredits + usedCredits;
+  // Resolve raw `opencode:<sid>` reasons to conversation names at read time,
+  // so historical rows are labelled without a backfill and the gateway is untouched.
+  const enriched = (await enrichLedgerAttribution(rows)).map((row) =>
+    row.kind === "usage"
+      ? { ...row, deltaCredits: -usageCredits({ tokens: row.tokens, deltaCredits: row.deltaCredits }) }
+      : row);
   return {
     ...policy, period, accountStatus: availableCredits > 0 ? "active" : "exhausted",
     balanceCredits, reservedCredits, availableCredits, balanceTokens: availableCredits * TOKENS_PER_CREDIT,
     totalCredits, grantedCredits, manualTopupCredits, usedCredits, usedTokens,
     usedPercent: period === policy.period && totalCredits ? Math.round(usedCredits / totalCredits * 100) : null,
-    trendUnit: "credit" as const, trend: [...trend.values()], ledger: rows.slice(0, 50), ledgerTruncated: rows.length > 50,
+    trendUnit: "credit" as const, trend: [...trend.values()], ledger: enriched.slice(0, 50), ledgerTruncated: enriched.length > 50,
     contact: contact(), dataSource: "live" as const, updatedAt: now.toISOString(),
   };
 }

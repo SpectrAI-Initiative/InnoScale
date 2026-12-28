@@ -27,11 +27,15 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
         driver.get(cfg.base_url + "/")
     elif cfg.has_password_login:
         _login_via_keycloak_iframe(driver, cfg, timeout=timeout)
+    elif _env_wait_login():
+        # Headed accept: operator finishes Keycloak in the Selenium window.
+        _wait_manual_login(driver, timeout=max(timeout, float(_env("ACCEPT_WAIT_LOGIN_S", "300") or "300")))
     else:
-        raise RuntimeError("No ACCEPT_EMAIL/PASSWORD or ACCEPT_COOKIE")
+        raise RuntimeError("No ACCEPT_EMAIL/PASSWORD or ACCEPT_COOKIE (or ACCEPT_WAIT_LOGIN=1)")
 
     _dismiss_onboarding(driver)
     _complete_nickname_if_needed(driver, timeout=30)
+    _create_first_workspace_if_needed(driver, timeout=60)
     _wait_workspace(driver, cfg, timeout=timeout)
 
     api = BrowserApi(driver)
@@ -39,10 +43,51 @@ def ensure_logged_in(driver: WebDriver, cfg: AcceptConfig, timeout: float = 90) 
     if me.status != 200:
         raise RuntimeError(f"login failed: /api/auth/me → HTTP {me.status} {me.text[:200]}")
     user = (me.body or {}).get("user") or {}
-    log.info("logged in as %s", user.get("email") or "?")
+    # Do not log email — opaque id is enough for the accept trail.
+    log.info("logged in as id=%s", user.get("id") or "?")
     if user.get("id"):
         _mark_onboarding_skipped_for_user(driver, str(user["id"]))
         _dismiss_onboarding(driver)
+
+
+def _env(name: str, default: str = "") -> str:
+    import os
+
+    return (os.environ.get(name) or default).strip()
+
+
+def _env_wait_login() -> bool:
+    return _env("ACCEPT_WAIT_LOGIN").lower() in {"1", "true", "yes", "on"}
+
+
+def _wait_manual_login(driver: WebDriver, timeout: float) -> None:
+    """Poll /api/auth/me until the operator finishes interactive login."""
+    api = BrowserApi(driver)
+    deadline = time.time() + timeout
+    msg = f"ACCEPT_WAIT_LOGIN: finish sign-in in the Selenium window (timeout={int(timeout)}s)"
+    log.info(msg)
+    print(msg, flush=True)
+    while time.time() < deadline:
+        try:
+            if api.me().status == 200:
+                print("ACCEPT_WAIT_LOGIN: session ready", flush=True)
+                return
+        except Exception:  # noqa: BLE001 — keep polling through transient nav
+            pass
+        time.sleep(2)
+    raise RuntimeError(f"manual login timed out after {int(timeout)}s")
+
+
+def cookie_header_from_driver(driver: WebDriver) -> str:
+    """Build an ACCEPT_COOKIE header from the live Selenium jar (session cookies)."""
+    wanted = ("INNOSCALE_session", "INNOSCALE_session_sig")
+    parts = []
+    for c in driver.get_cookies():
+        if c.get("name") in wanted:
+            parts.append(f"{c['name']}={c['value']}")
+    if len(parts) < 2:
+        raise RuntimeError("Selenium jar missing INNOSCALE_session / INNOSCALE_session_sig")
+    return "; ".join(parts)
 
 
 def _inject_cookies(driver: WebDriver, cfg: AcceptConfig) -> None:
@@ -73,8 +118,13 @@ def _login_via_keycloak_iframe(driver: WebDriver, cfg: AcceptConfig, timeout: fl
     )
     login_btn.click()
 
-    iframe = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "dialog.gld-native iframe, iframe[title='InnoScale 账号']")))
-    driver.switch_to.frame(iframe)
+    # Same-origin /auth: the form is in the dialog's iframe. A login page on
+    # another origin (pre.innoscale.cn → https://innoscale.cn/auth) cannot be
+    # framed, so the whole window goes there instead.
+    wait.until(lambda d: _login_form_frame(d) is not None)
+    frame = _login_form_frame(driver)
+    if frame is not False:
+        driver.switch_to.frame(frame)
 
     # Username step (browser-idf: auth-username-form first)
     username = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "#username")))
@@ -97,6 +147,24 @@ def _login_via_keycloak_iframe(driver: WebDriver, cfg: AcceptConfig, timeout: fl
     )
 
 
+def _login_form_frame(driver: WebDriver):
+    """The dialog iframe holding the login form, False when the top-level page is the form, None while neither."""
+    driver.switch_to.default_content()
+    if driver.find_elements(By.CSS_SELECTOR, "#username"):
+        return False
+    for iframe in driver.find_elements(By.CSS_SELECTOR, "dialog.gld-native iframe, iframe[title='InnoScale 账号']"):
+        try:
+            driver.switch_to.frame(iframe)
+            found = bool(driver.find_elements(By.CSS_SELECTOR, "#username"))
+        except Exception:  # noqa: BLE001 — the frame may be navigating away
+            found = False
+        finally:
+            driver.switch_to.default_content()
+        if found:
+            return iframe
+    return None
+
+
 def _has_signed_in_rail(driver: WebDriver) -> bool:
     try:
         return bool(driver.find_elements(By.CSS_SELECTOR, "button.railacct:not(.guest-login-chip)"))
@@ -115,7 +183,30 @@ def _complete_nickname_if_needed(driver: WebDriver, timeout: float = 20) -> None
     name_input.clear()
     name_input.send_keys(f"accept-{int(time.time()) % 100000}")
     form.submit()
-    WebDriverWait(driver, timeout).until(lambda d: "/workspace/" in d.current_url or _has_signed_in_rail(d))
+    WebDriverWait(driver, timeout).until(
+        lambda d: "/workspace/" in d.current_url or _has_signed_in_rail(d) or _first_workspace_form(d)
+    )
+
+
+def _first_workspace_form(driver: WebDriver):
+    found = driver.find_elements(By.CSS_SELECTOR, "main.ib-onboard form")
+    return found[0] if found else None
+
+
+def _create_first_workspace_if_needed(driver: WebDriver, timeout: float = 60) -> None:
+    """A brand-new account lands on 「创建你的工作空间」 (welcome-screen.tsx) before any workspace exists."""
+    try:
+        form = WebDriverWait(driver, 3).until(lambda d: _first_workspace_form(d))
+    except TimeoutException:
+        return
+    name = form.find_element(By.CSS_SELECTOR, "input[name='name']")
+    name.clear()
+    name.send_keys(f"accept-{int(time.time()) % 100000}")
+    button = form.find_element(By.CSS_SELECTOR, "button[type='submit']")
+    WebDriverWait(driver, 15).until(lambda d: button.is_enabled())
+    button.click()
+    WebDriverWait(driver, timeout).until(lambda d: "/workspace/" in d.current_url)
+    log.info("created the account's first workspace through the welcome screen")
 
 
 def _mark_onboarding_skipped_for_user(driver: WebDriver, user_id: str) -> None:

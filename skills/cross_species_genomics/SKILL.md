@@ -13,10 +13,10 @@ Compare genomes across species: Ensembl compara, alignment, gene trees, and NCBI
 
 ## Tools Used
 
-- **`get_info_compara_species_sets`** from `ensembl-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/12/Origene-Ensembl`
-- **`get_alignment_region`** from `ensembl-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/12/Origene-Ensembl`
-- **`get_genetree_member_symbol`** from `ensembl-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/12/Origene-Ensembl`
-- **`get_taxonomy`** from `ncbi-server` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI`
+- **`get_info_compara_species_sets`** from `ensembl-server` (streamable-http) - `SCP 12/Origene-Ensembl`
+- **`get_alignment_region`** from `ensembl-server` (streamable-http) - `SCP 12/Origene-Ensembl`
+- **`get_genetree_member_symbol`** from `ensembl-server` (streamable-http) - `SCP 12/Origene-Ensembl`
+- **`get_taxonomy`** from `ncbi-server` (streamable-http) - `SCP 9/Origene-NCBI`
 
 ## Workflow
 
@@ -44,10 +44,9 @@ Compare genomes across species: Ensembl compara, alignment, gene trees, and NCBI
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -55,12 +54,12 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "ensembl-server": "https://scp.intern-ai.org.cn/api/v1/mcp/12/Origene-Ensembl",
-    "ncbi-server": "https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI"
+    "ensembl-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/12/Origene-Ensembl",
+    "ncbi-server": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/9/Origene-NCBI"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -81,8 +80,8 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["ensembl-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/12/Origene-Ensembl", stack)
-        sessions["ncbi-server"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/9/Origene-NCBI", stack)
+        sessions["ensembl-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/12/Origene-Ensembl", stack)
+        sessions["ncbi-server"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/9/Origene-NCBI", stack)
 
         # Execute workflow steps
         # Step 1: Get compara species sets

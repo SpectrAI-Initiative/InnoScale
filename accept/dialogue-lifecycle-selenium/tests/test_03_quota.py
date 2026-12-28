@@ -1,4 +1,9 @@
-"""双会话配额：两台活跃 → 第三台 429 且卡片可切换 → 释一再生效。"""
+"""双会话配额：两台活跃且不串盘 → 第三台 429 且卡片可切换 → 释一再生效。
+
+不串盘：两台是两个独立沙箱。A 在本机盘（/tmp）写的文件 B 看不到，B 的运行时里也没有 A 的
+OpenCode 会话。同一工作区的 /workspace 目录按产品设计由两条会话共享（工作区就是项目目录），
+本用例只记录，不当作串盘。
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,11 @@ import time
 
 import pytest
 from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
 
 from conftest import record
 from lib.api_client import BrowserApi, clip
+from lib.pages.probe_app import ProbeApp, shell_outputs
 from lib.pages.rail import RailPage
 from lib.pages.runtime import RuntimePage
 from config import AcceptConfig
@@ -58,6 +65,34 @@ def test_third_session_hits_quota_card_then_release_frees_slot(
         ready = api.runtime_get(workspace_id, hot_ids[-1])
         record(evidence, f"hot session[{index}]", id=hot_ids[-1], runtime=ready.body)
 
+    # 两台不串盘
+    assert len(set(hot_ids)) == 2
+    oc = {sid: api.runtime_get(workspace_id, sid).body["opencodeSessionId"] for sid in hot_ids}
+    marker = f"accept-local-{int(time.time())}"
+    rail.select_agent_session_by_index(0)
+    runtime.wait_present()
+    app = ProbeApp(driver)
+    app.wait_mounted()
+    app.run(f"Use your shell tool to run exactly: echo {marker} > /tmp/accept-local.txt && echo {marker} > accept-shared.txt && cat /tmp/accept-local.txt -- then reply done.")
+    a_out = shell_outputs(api, hot_ids[0], oc[hot_ids[0]])
+    rail.select_agent_session_by_index(1)
+    runtime.wait_present()
+    app = ProbeApp(driver)
+    app.wait_mounted()
+    app.run("Use your shell tool to run exactly: cat /tmp/accept-local.txt 2>&1; ls /tmp; cat accept-shared.txt 2>&1 -- then reply done.")
+    b_out = shell_outputs(api, hot_ids[1], oc[hot_ids[1]])
+    from tests.test_20_gates import gateway
+
+    b_sessions = gateway(api, "GET", "/api/opencode/api/session", hot_ids[1])
+    b_ids = [x.get("id") for x in (b_sessions["body"] or {}).get("data") or []]
+    local_seen = marker in (b_out[-1][1].split("\n")[0] if b_out else "")
+    record(evidence, "no shared disk", marker=marker, a=a_out[-1:], b=b_out[-1:], bRuntimeSessions=b_ids,
+           sharedWorkspaceFileVisible=bool(b_out) and marker in b_out[-1][1])
+    assert a_out and marker in a_out[-1][1], "A wrote its file"
+    assert b_out, "B ran its command"
+    assert "No such file" in b_out[-1][1].split("\n")[0] and not local_seen, f"B must not see A's local disk: {b_out[-1]}"
+    assert oc[hot_ids[0]] not in b_ids and oc[hot_ids[1]] in b_ids, "B's runtime holds only its own OpenCode session"
+
     # Third session should hit quota
     rail.select_agent_session_by_index(2)
     time.sleep(0.8)
@@ -91,14 +126,16 @@ def test_third_session_hits_quota_card_then_release_frees_slot(
     time.sleep(0.8)
     runtime.wait_present()
     if runtime.status() in {"cold", "quota_exceeded"}:
-        # quota card has retry; cold has continue
-        buttons = driver.find_elements(
-            By.XPATH,
-            "//button[contains(.,'启动沙箱并继续对话') or contains(.,'重试') or contains(.,'Retry') or contains(.,'继续')]",
-        )
-        if buttons:
+        # The quota card's 重试 only looks again (use-agent-runtime.ts retry → open): with a slot
+        # free it lands on the cold card, and starting stays the user's explicit 继续 click.
+        if runtime.status() == "quota_exceeded":
+            buttons = driver.find_elements(By.XPATH, "//button[contains(.,'重试') or contains(.,'Retry')]")
+            assert buttons, "quota card has no retry button"
             buttons[0].click()
-        else:
+            # 重试 passes through resolving before it lands; decide only once it has.
+            WebDriverWait(driver, 30).until(lambda d: runtime.status() not in {"quota_exceeded", "resolving", ""})
+            record(evidence, "quota retry after free slot", uiStatus=runtime.status())
+        if runtime.status() == "cold":
             runtime.click_continue()
         settled = runtime.wait_ready(timeout=cfg.cold_ready_timeout_s)
         record(evidence, "third after free slot", uiStatus=settled)

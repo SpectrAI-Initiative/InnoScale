@@ -57,7 +57,7 @@ mock-app/
 
 外壳传进来的 `productSessionId` 会作为 `x-innoscale-session` 请求头跟着每一个请求发出去，和真实构建物要做的一样（`SESSION_HEADER`，`src/contract.ts`）。mock Gateway 从地址里取会话，不读这个请求头，所以这一条在 mock 模式下看不出来。
 
-**仿真界面说的是 OpenCode 1.x 的接口**（`/global/health`、`/global/event`、`parts`、`/abort`），2.1.4 里已经换成 `/api/...` 和另一套事件。它只配 mock Gateway 用，接不到真实的 Gateway 上。
+仿真界面只与开发服务器的 mock Gateway 配套，使用的接口子集与真实 OpenCode 不同。挂载条件见 [Web 模块说明](../README.md#本地-mock)。
 
 ## 检查
 

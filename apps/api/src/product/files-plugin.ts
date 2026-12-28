@@ -1,4 +1,5 @@
 import path from "node:path";
+import { promises as fs } from "node:fs";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { checkWorkspacePathsAccess } from "@/lib/auth/workspace-access";
 import { resolveProvisioningPath } from "@/lib/auth/workspace-roots";
@@ -7,13 +8,17 @@ import {
   listDirectory,
   readFile,
   readFileBuffer,
+  validatePath,
   writeFile,
 } from "@/lib/files/filesystem";
+import { CosPreconditionError } from "@/lib/storage/cos-client";
+import { pptxToPdf } from "./pptx-preview";
 import type { AuthContext } from "@/types/auth";
 import {
   exceptionStatus,
   objectBody,
   requireUser,
+  requireWorkspace,
   sendError,
   type ProductRouteOptions,
 } from "./http";
@@ -63,6 +68,44 @@ async function provisioningPath(auth: AuthContext, target: string): Promise<stri
  * path to sit inside a workspace the caller already owns.
  */
 export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, options) => {
+  // Store small UTF-8 CSVs on the persistent workspace mount. The browser
+  // supplies a basename only. Never follow or replace an existing file.
+  app.post<{ Params: { workspaceId: string } }>(
+    "/api/workspaces/:workspaceId/files/csv",
+    async (request, reply) => {
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const workspace = await requireWorkspace(auth, request.params.workspaceId, reply);
+      if (!workspace) return;
+      const { name, content } = objectBody(request);
+      if (typeof name !== "string" || !/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]*\.csv$/iu.test(name)
+          || Buffer.byteLength(name) > 255 || typeof content !== "string" || content.includes("\0")) {
+        return sendError(reply, 400, "Invalid CSV");
+      }
+      if (Buffer.byteLength(content) > 256 * 1024) return sendError(reply, 413, "CSV too large");
+      try {
+        const target = validatePath(path.join(workspace.folderPath, name));
+        const check = await checkWorkspacePathsAccess(auth, [target]);
+        if (!check.ok) return sendError(reply, 403, "Path access denied");
+        if (options.uploadWorkspaceCsv) {
+          try {
+            await options.uploadWorkspaceCsv(workspace.folderPath, name, content);
+          } catch (error) {
+            if (error instanceof CosPreconditionError) return sendError(reply, 409, "File already exists");
+            return sendError(reply, 503, "Workspace upload unavailable");
+          }
+        } else {
+          await fs.writeFile(target, content, { flag: "wx" });
+        }
+        return reply.code(201).send({ name });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return sendError(reply, 409, "File already exists");
+        const failure = exceptionStatus(error, "Failed to upload CSV");
+        return sendError(reply, failure.status, failure.error);
+      }
+    },
+  );
+
   app.get("/api/files/browse", async (request, reply) => {
     try {
       const dirPath = queryPath(request);
@@ -112,14 +155,54 @@ export const filesPlugin: FastifyPluginAsync<ProductRouteOptions> = async (app, 
       const buffer = await readFileBuffer(filePath);
       const ext = path.extname(filePath).slice(1).toLowerCase();
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
+      // download=1 forces a save-as download with a safe, quoted filename.
+      // Otherwise the file is served inline for in-app preview.
+      const wantsDownload = (request.query as { download?: string } | undefined)?.download === "1";
+      const disposition = wantsDownload
+        ? `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(filePath))}`
+        : "inline";
       return reply
         .code(200)
         .header("Content-Type", contentType)
-        .header("Content-Disposition", "inline")
+        .header("Content-Disposition", disposition)
         .header("Content-Length", buffer.length.toString())
         .send(buffer);
     } catch (error) {
       const failure = exceptionStatus(error, "Failed to read file");
+      return sendError(reply, failure.status, failure.error);
+    }
+  });
+
+  // Convert an agent-generated .pptx to PDF for the browser preview panel.
+  // The converted PDF is cached server-side (keyed by source path + mtime), so
+  // only the first open pays the LibreOffice conversion cost.
+  app.get("/api/files/pdf-preview", async (request, reply) => {
+    try {
+      const filePath = queryPath(request);
+      if (!filePath) return sendError(reply, 400, "Missing path parameter");
+      if (!filePath.toLowerCase().endsWith(".pptx")) {
+        return sendError(reply, 400, "Only .pptx files can be converted");
+      }
+
+      const auth = await requireUser(options, request, reply);
+      if (!auth) return;
+      const check = await checkWorkspacePathsAccess(auth, [filePath]);
+      if (!check.ok) return sendError(reply, 403, "Path access denied");
+
+      // Convert to a server-side cached PDF, then read it directly. The cache
+      // lives in /tmp (outside workspace roots), so bypass the workspace
+      // validator here — the path came from pptxToPdf, not from the client.
+      const pdfPath = await pptxToPdf(filePath);
+      const buffer = await fs.readFile(pdfPath);
+      return reply
+        .code(200)
+        .header("Content-Type", "application/pdf")
+        .header("Content-Disposition", "inline")
+        .header("Cache-Control", "private, max-age=3600")
+        .header("Content-Length", buffer.length.toString())
+        .send(buffer);
+    } catch (error) {
+      const failure = exceptionStatus(error, "Failed to convert presentation to PDF");
       return sendError(reply, failure.status, failure.error);
     }
   });

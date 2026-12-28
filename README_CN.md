@@ -19,62 +19,47 @@
 </p>
 
 <p align="center">
-  <a href="#highlights">产品亮点</a> · <a href="#using-InnoScale">如何使用</a> · <a href="#get-started">开始使用</a> · <a href="#community">社区</a>
+  <a href="#highlights">产品亮点</a> · <a href="#using-InnoScale">如何使用</a> · <a href="#get-started">开始使用</a> · <a href="docs/README.md">开发文档</a> · <a href="#community">社区</a>
 </p>
 
-InnoScale 把服务器上的文件夹变成研究工作区。论文研读、针对自有文件的提问，以及后续的执行，都在同一处完成，不必在文件浏览、笔记、论文阅读和任务终端之间来回切换。
-
-回答附带所依据的文档。讨论按固定角色进行。技能可以在不同研究中复用。高风险的执行步骤会停下来，等待人工确认。
+在 InnoScale 中，可以围绕同一个工作区的文件开展多段对话，检索文献、调用科研工具，并在任务运行时切换到其他对话。回到原会话后可以查看进度和已同步的结果。
 
 <p align="center">
   <img src="public/innoscale-flow.png" alt="InnoScale 工作流" width="800" />
 </p>
 
-## 适用对象
-
-InnoScale 面向希望从自有材料中获得有依据回答的研究人员，面向把代码、数据与论文放在一起阅读的工程师，也面向希望自行托管研究环境的实验室。
-
 <a id="highlights"></a>
 
 ## 产品亮点
 
-- **有依据的回答。** 工作区完成同步后，提问会基于已索引的文件作答，并给出出处。
-- **论文研读集中在一处。** 可检索 ArXiv、PubMed、bioRxiv 与 Semantic Scholar，随后生成摘要、展开讨论，或把阅读转为研究设想。
-- **结构化讨论。** 论文评审依次由主持人、质疑者、文献专家、复现者与记录员完成，记录比自由对话更便于查阅。
-- **可复用的科学技能。** 药物发现、基因组学、蛋白质科学等领域的工作流可以导入，并在智能体面板中再次使用。
-- **从阅读走向执行。** Deep Research 会在检查点暂停。远程任务可通过 Shell、Slurm 或 `rjob` 提交，高风险步骤须经人工批准。
-- **会话彼此独立。** 不同项目和标签保留各自的智能体上下文。
-- **自行托管。** 工作区、索引和笔记保留在您运行的服务器上。对话使用腾讯云 TokenHub 上的 DeepSeek V4.1 Flash 与 DeepSeek V4 Pro。
+- **工作区与对话**。按项目整理文件和会话，同一工作区下的多段对话分别保留上下文。
+- **文献与技能**。从工作区进入文献库或技能库，查找材料和可用工具。工具可用性取决于部署的运行时和外部服务。
+- **研究任务**。在侧栏创建研究任务，查看过程和结果，返回对话继续追问。
+- **主机与用量**。查看运行中的任务、主机名额和已结算用量。释放空闲主机后仍可阅读已同步的历史。
 
 <a id="using-InnoScale"></a>
 
 ## 如何使用
 
-### 针对自有文件提问
-
-用服务器上的文件夹建立一个工作区，完成同步后直接提问。回答会引用已索引的文档。同一工作区中也可以浏览、编辑和上传文件。
-
-### 研读论文
-
-在工作区中打开论文研读。检索文献，打开论文，生成摘要。此后可以开始多角色讨论，或把研究设想保存到笔记。
-
-### 把工作推进到执行
-
-在已经配置远程环境时打开 Deep Research。审阅准备作出的修改，批准需要人工确认的步骤，提交任务，再回到工作区查看结果。
+1. 登录后创建或选择工作区，打开一条新对话。
+2. 选择需要分析的材料，说明问题和预期结果。遇到工具审批时，先核对请求内容再决定是否允许。
+3. 从侧栏切到另一条对话，再回到原会话查看回复、工具输出和生成的文件。
 
 <a id="get-started"></a>
 
 ## 开始使用
 
-本地执行 `.\scripts\docker-up-local.ps1` 或 `./scripts/docker-up-local.sh`。本机只跑应用容器；业务 MySQL 与 Keycloak 在腾讯云 daily。脚本会先校验二者可达，再构建启动。浏览器打开后经身份服务登录，建立工作区，然后点击同步。
+首次开发请从[文档导航](docs/README.md)进入，按[本地开发](docs/ops/开发说明.md#从零开始本地开发)准备 Docker、云服务访问权限和密钥。Windows 运行 `.\scripts\docker-up-local.ps1`，macOS 或 Linux 运行 `./scripts/docker-up-local.sh`，然后打开 [本地工作台](http://127.0.0.1:3000)。
 
-安装、部署与架构图见 [开发说明](docs/开发说明.md)、[用户与部署说明](docs/用户与部署说明.md)。没有预发环境；线上即生产。未经本地验证的变更，不应部署到线上。
+本地应用连接 Daily 的 MySQL、Keycloak 和 COS。预发与生产共享业务数据，发布前请查看[环境对照](docs/ops/开发说明.md#环境对照)和[验收步骤](docs/acceptance/对话生命周期验收.md)。
+
+[CI 工作台](https://ci.innoscale.cn/) · [预发流程](docs/ops/开发说明.md#发布到预发) · [生产切流与回滚](docs/ops/开发说明.md#线上部署)
 
 <a id="community"></a>
 
 ## 社区
 
-安装与部署方面的问题见 [开发说明](docs/开发说明.md)。缺陷与功能建议请提交到 [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues)。如需直接交流，可加入下方飞书或微信群。
+缺陷与功能建议请提交到 [GitHub Issues](https://github.com/SpectrAI-Initiative/InnoScale/issues)。如需直接交流，可加入下方飞书或微信群。
 
 <p align="center">
   <a href="#community">

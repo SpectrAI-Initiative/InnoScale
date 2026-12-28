@@ -61,14 +61,19 @@ function artifactSummary(
 
 export const RESEARCHER_ROLE_ID = "researcher" as const;
 
-export const META_WORKER_ROLE_IDS = [
+/** 当前启用的 6 个角色。执行运维已并入 research_software_engineer。 */
+export const ACTIVE_MODEL_ROLES = [
+  "researcher",
   "literature_intelligence_analyst",
   "experiment_architecture_designer",
   "research_software_engineer",
-  "experiment_operations_engineer",
   "results_and_evidence_analyst",
   "research_asset_reuse_specialist",
 ] as const satisfies readonly ModelRole[];
+
+export const META_WORKER_ROLE_IDS = ACTIVE_MODEL_ROLES.filter(
+  (roleId) => roleId !== "researcher",
+) as readonly Exclude<(typeof ACTIVE_MODEL_ROLES)[number], "researcher">[];
 
 export const STRUCTURED_ROLE_DEFINITIONS: StructuredRoleDefinition[] = [
   {

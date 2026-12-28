@@ -1,0 +1,47 @@
+# innoscale-opencode-runtime:v2.4.3-bio18
+#
+# What distinguishes bio18 from bio17 is not this layer: it is that the whole
+# chain below it was rebuilt from the v2.4.3 pin with a clean skill library.
+# bio15 and bio17 as published COPY an older skills/ tree in which 145 SKILL.md
+# files carry a SCP Hub API key in their own source, so the key is in those
+# images' layers and stays extractable from anything derived from them. Rebuilt
+# from this repository's skills/, the key never enters any layer: every skill
+# reaches the Hub through the control plane's proxy (INNOSCALE_SCP_BASE_URL)
+# with the sandbox's own short-lived token.
+#
+# This layer itself adds one diagnostic. Build it on a bio17 built from THIS
+# tree, never on the published bio17.
+#
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio18 \
+#     --build-arg BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio17-clean \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio18 \
+#     deploy/opencode-bio
+
+ARG BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio17-clean
+ARG BIO_TAG=v2.4.3-bio18
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+# Re-measures which SCP Hub servers answer, from inside a sandbox, through the
+# proxy -- so the UNAVAILABLE set in update_skills.py can be re-tuned without
+# anybody holding a Hub credential. Read-only to the sandbox user.
+COPY --chown=root:root --chmod=0755 probe_scp.py /opt/innoscale/bin/probe_scp.py
+
+# The pin's binary is never touched, the diagnostic parses, and no credential
+# came back into the skills. The last check runs as uid 1000, which is who the
+# sandbox runs the model's shell as.
+RUN set -eu; \
+    chmod 0755 /opt/innoscale/bin; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    "/opt/innoscale/bio-python/venv/bin/python" -m py_compile /opt/innoscale/bin/probe_scp.py; \
+    rm -rf /opt/innoscale/bin/__pycache__; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp"

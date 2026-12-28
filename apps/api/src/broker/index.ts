@@ -1,5 +1,7 @@
 import type { Pool } from "mysql2/promise";
+import { readControlPlaneEnv } from "../../../../src/lib/control-plane-env";
 import { readCosConfig } from "../../../../src/lib/storage/cos-config";
+import { putObjectBytes } from "../../../../src/lib/storage/cos-client";
 import { CosBlobStore } from "./checkpoint/blob-store";
 import { RuntimeCheckpoints, type SessionDescription } from "./checkpoint/runtime-checkpoints";
 import { SandboxBroker, type BrokerDeps } from "./broker";
@@ -7,7 +9,7 @@ import { readBrokerConfig, type BrokerConfig, type EnvSource } from "./config";
 import { SandboxConfigError } from "./errors";
 import { MysqlSandboxStore } from "./mysql-store";
 import { DockerSandboxProvider } from "./providers/docker";
-import { AgsSandboxProvider } from "./providers/ags";
+import { AgsSandboxProvider, agsSubPath, workspaceObjectKey } from "./providers/ags";
 import type { CheckpointHooks, SandboxProvider, SandboxRecord } from "./types";
 
 export * from "./types";
@@ -24,6 +26,23 @@ export { RuntimeCheckpoints, type CheckpointManifest, type SessionDescription } 
 export { CosBlobStore, MemoryBlobStore, type BlobStore } from "./checkpoint/blob-store";
 export { startBrokerMaintenance, type MaintenanceHandle, type MaintenanceOptions } from "./maintenance";
 
+/** Only Docker shares the API filesystem. Use the actual AGS mount, never a local shadow copy. */
+export function createAgsCsvWriter(config: BrokerConfig["ags"], env: EnvSource = process.env) {
+  const cos = readCosConfig(env);
+  return async (folder: string, name: string, content: string) => {
+    const storage = config.workspaceStorage;
+    if (!cos || !storage || !("cos" in storage)) {
+      throw new SandboxConfigError("CSV upload needs a configured AGS COS workspace mount");
+    }
+    const subPath = agsSubPath(config.pathMap, folder);
+    const key = workspaceObjectKey(storage.cos.bucketPath, subPath, name);
+    await putObjectBytes(
+      { ...cos, bucket: storage.cos.bucketName, region: config.region },
+      key, Buffer.from(content, "utf8"), "text/csv; charset=utf-8", { createOnly: true },
+    );
+  };
+}
+
 export function createProvider(config: BrokerConfig, env: EnvSource = process.env): SandboxProvider {
   switch (config.provider) {
     case "docker":
@@ -38,7 +57,18 @@ export function createProvider(config: BrokerConfig, env: EnvSource = process.en
       if (config.ags.pathMap.length === 0) {
         throw new SandboxConfigError("SANDBOX_PROVIDER=ags needs SANDBOX_AGS_PATH_MAP (workspace path → SubPath in the workspace mount)");
       }
-      return new AgsSandboxProvider({ config: config.ags, credentials: { secretId, secretKey } });
+      const cos = readCosConfig(env);
+      return new AgsSandboxProvider({
+        config: config.ags,
+        controlPlane: readControlPlaneEnv(env),
+        credentials: { secretId, secretKey },
+        // The control plane's COS credentials create each session's workspace
+        // prefix; the CAM user needs PutObject on the workspace bucket path.
+        prepareWorkspace: cos
+          ? (bucketName, markerKey) =>
+              putObjectBytes({ ...cos, bucket: bucketName, region: config.ags.region }, markerKey, Buffer.alloc(0)).then(() => undefined)
+          : undefined,
+      });
     }
     case "cvm":
       throw new SandboxConfigError("SANDBOX_PROVIDER=cvm is not implemented; it is the fallback if AGS falls short");
@@ -96,7 +126,7 @@ export function createBrokerFromEnv(
   return new SandboxBroker({
     ...rest,
     config,
-    store: new MysqlSandboxStore(pool),
+    store: new MysqlSandboxStore(pool, readControlPlaneEnv(env)),
     provider,
     checkpoints: config.mode === "off" ? undefined : createCheckpoints(config, provider, env, describeSession),
   });

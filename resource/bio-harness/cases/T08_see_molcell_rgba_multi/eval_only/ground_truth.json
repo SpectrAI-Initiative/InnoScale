@@ -1,0 +1,21 @@
+{
+  "case_id": "T08_see_molcell_rgba_multi",
+  "official_key": "see/18b6af20-3bdc-4a05-bc15-00648d7e4010",
+  "bench": "see",
+  "id": "18b6af20-3bdc-4a05-bc15-00648d7e4010",
+  "subject_tags": [
+    "分子生物学",
+    "细胞生物学"
+  ],
+  "answer": "ABC",
+  "options": [
+    "A. 损伤导致外膜融合蛋白降解，胞质内游离受体减少从而阻断了管网延伸。",
+    "B. 给药后具有特定靶向序列的$GTP$水解酶向线粒体转位，协同加速了病理形态的清除代谢。",
+    "C. 假手术组的内膜重塑因子在细胞核周缘呈现出高强度的实心点状聚集。",
+    "D. 药物抑制了胞质内均一弥散分布的分裂因子的过度表达，并逆转了中空环状信号的缺失。"
+  ],
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

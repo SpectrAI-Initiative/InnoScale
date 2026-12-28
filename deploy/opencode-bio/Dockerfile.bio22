@@ -1,0 +1,59 @@
+# innoscale-opencode-runtime:v2.4.3-bio22
+#
+# Built directly on top of v2.4.3-bio21 (preserving 100% of bio21's clean skill
+# library, probe_scp, search relay-credential header auth, and undeclared-count
+# detector/switch).
+#
+# What bio22 adds (verified by controlled conversation-mode A/B on T07..T10):
+#   * Native per-session conversation-mode 5-step sequential blind option review
+#     (`conversationSeqOptions: true`, kill-switch `BIOAGENT_CONV_SEQ_OPTIONS=0`).
+#   * Closes the structural gap noted in bio21 (13f04e2): instead of injecting a
+#     soft note alone, proposition MCQs arriving in ordinary conversations (with
+#     or without `[Options]:`, no `solver-prompt.txt`, no `BIOAGENT_SEQ_OPTIONS=1`)
+#     automatically run all 5 steps (one-at-a-time reveal, withheld selection
+#     instruction, `option_verdicts.md` evidence defense, mechanical letter
+#     assembly, mandatory blind verifier handoff + 3-layer blind isolation)
+#     without touching `budget-guard` or stored user history.
+#   * Measured impact on T07..T10 in true conversation mode: 0/4 -> 3/4 PASS
+#     (overall 10-case benchmark 6/10 -> 9/10), with 0/11 false triggers on
+#     non-MCQ cases (T01..T06, SC01..SC05).
+#
+# Build from repository root:
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio22 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio22 \
+#     .
+
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21
+ARG BIO_TAG=v2.4.3-bio22
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+COPY --chown=root:root --chmod=0644 resource/bio-harness/plugins/seq-options/index.js /opt/innoscale/bio-harness/plugins/seq-options/index.js
+COPY --chown=root:root --chmod=0644 resource/bio-harness/harness-config.json /opt/innoscale/bio-harness/harness-config.json
+COPY --chown=root:root --chmod=0644 resource/bio-harness/tests/test_plugins.mjs /opt/innoscale/bio-harness/tests/test_plugins.mjs
+
+# Re-verify every bio21 invariant plus bio22's conversationSeqOptions config & exports.
+RUN set -eu; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    grep -q "extractConversationMCQ" "$seq"; \
+    grep -q "BIOAGENT_CONV_SEQ_OPTIONS" "$seq"; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.conversationSeqOptions' /opt/innoscale/bio-harness/harness-config.json)" = "true" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF,conversation-seq-options"

@@ -1,6 +1,6 @@
 import type { AgentReplyMeter } from "./types";
 
-/** Minimal request/response shapes so this contract is not tied to Next.js. */
+/** Minimal request/response shapes for transport-agnostic billing gates. */
 export type BillingHttpRequest = { headers: Headers };
 export type BillingHttpResponse = { status: number };
 

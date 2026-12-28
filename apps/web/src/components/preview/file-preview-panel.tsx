@@ -1,4 +1,9 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
 import { useTranslations } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -40,7 +45,8 @@ function getFileType(filePath: string) {
   // Special filenames without extensions
   if (filename === "dockerfile" || filename === "makefile") return "code" as const;
   if (ext === "pdf") return "pdf" as const;
-  if (ext === "md" || ext === "markdown") return "text" as const;
+  if (ext === "pptx" || ext === "ppt") return "pptx" as const;
+  if (ext === "md" || ext === "markdown") return "markdown" as const;
   if ((MOL_EXTS as readonly string[]).includes(ext)) return "mol" as const;
   if ((CAD_EXTS as readonly string[]).includes(ext)) return "cad" as const;
   if ((IMAGE_EXTS as readonly string[]).includes(ext)) return "image" as const;
@@ -50,20 +56,11 @@ function getFileType(filePath: string) {
 }
 
 function ImagePreview({ filePath }: { filePath: string }) {
-  const t = useTranslations("files");
   const rawUrl = `/api/files/raw?path=${encodeURIComponent(filePath)}`;
   const fileName = getFileName(filePath);
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-end gap-2 px-3 py-2">
-        <a href={rawUrl} download={fileName}>
-          <Button variant="outline" size="sm">
-            <FileDown className="mr-2 h-4 w-4" />
-            {t("downloadFile")}
-          </Button>
-        </a>
-      </div>
       <div className="flex flex-1 items-center justify-center overflow-auto p-4">
         <img
           src={rawUrl}
@@ -75,9 +72,17 @@ function ImagePreview({ filePath }: { filePath: string }) {
   );
 }
 
-function TextPreview({ filePath }: { filePath: string }) {
+function TextPreview({ filePath, markdown = false }: { filePath: string; markdown?: boolean }) {
   const { content, loading, saving, modified, handleSave, updateContent } =
     useFileContent({ filePath });
+  // Markdown files open as a readable, rendered document by default; users can
+  // still switch to the raw source to edit. Plain text always opens as source.
+  const [mode, setMode] = useState<"preview" | "source">(markdown ? "preview" : "source");
+
+  // Reset to preview when navigating to a different markdown file.
+  useEffect(() => {
+    setMode(markdown ? "preview" : "source");
+  }, [filePath, markdown]);
 
   if (loading) {
     return (
@@ -89,20 +94,43 @@ function TextPreview({ filePath }: { filePath: string }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-end gap-2 border-b px-3 py-1.5">
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
+        {markdown ? (
+          <div className="flex items-center gap-1 rounded-md bg-muted p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setMode("preview")}
+              className={`rounded px-2 py-0.5 ${mode === "preview" ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+            >预览</button>
+            <button
+              type="button"
+              onClick={() => setMode("source")}
+              className={`rounded px-2 py-0.5 ${mode === "source" ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+            >源码</button>
+          </div>
+        ) : <span />}
         <SaveStatus saving={saving} modified={modified} />
       </div>
-      <Textarea
-        className="flex-1 resize-none rounded-none border-0 font-mono text-sm focus-visible:ring-0"
-        value={content}
-        onChange={(e) => updateContent(e.target.value)}
-        onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-            e.preventDefault();
-            handleSave();
-          }
-        }}
-      />
+      {markdown && mode === "preview" ? (
+        <div className="fp-md-preview flex-1 overflow-auto px-6 py-4">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[rehypeKatex, rehypeHighlight]}
+          >{content}</ReactMarkdown>
+        </div>
+      ) : (
+        <Textarea
+          className="flex-1 resize-none rounded-none border-0 font-mono text-sm focus-visible:ring-0"
+          value={content}
+          onChange={(e) => updateContent(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+              e.preventDefault();
+              handleSave();
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -123,6 +151,84 @@ function UnsupportedPreview({ filePath }: { filePath: string }) {
           {t("downloadFile")}
         </Button>
       </a>
+    </div>
+  );
+}
+
+function PptxPreview({ filePath }: { filePath: string }) {
+  const t = useTranslations("files");
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const fileName = getFileName(filePath);
+  const rawUrl = `/api/files/raw?path=${encodeURIComponent(filePath)}`;
+  const previewUrl = `/api/files/pdf-preview?path=${encodeURIComponent(filePath)}`;
+
+  // Fetch the converted PDF ourselves so the loading state tracks the actual
+  // conversion (LibreOffice can take a few seconds), not the iframe's onLoad,
+  // which fires inconsistently for PDF documents across browsers.
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setLoading(true);
+    setError(false);
+    fetch(previewUrl)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`convert failed: ${res.status}`);
+        return res.blob();
+      })
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPdfUrl(objectUrl);
+        setLoading(false);
+      })
+      .catch(() => { if (!cancelled) { setError(true); setLoading(false); } });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [previewUrl]);
+
+  if (error) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 text-muted-foreground">
+        <AlertCircle className="h-8 w-8" />
+        <p className="text-sm">{t("pdfPreviewFailed")}</p>
+        <a href={rawUrl} download={fileName}>
+          <Button variant="outline" size="sm">
+            <FileDown className="mr-2 h-4 w-4" />
+            {t("downloadFile")}
+          </Button>
+        </a>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col gap-2 pt-4">
+      {loading && (
+        <div className="flex items-center justify-end gap-2">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {t("convertingPreview")}
+          </span>
+        </div>
+      )}
+      <div className="relative flex-1">
+        {loading && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center rounded border bg-background/80">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        )}
+        {pdfUrl && (
+          <iframe
+            src={pdfUrl}
+            className="h-full w-full rounded border"
+            title={fileName}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -181,6 +287,8 @@ export function FilePreviewPanel({ filePath, onClose, onStudyPaper }: FilePrevie
           </div>
         ) : fileType === "pdf" ? (
           <PdfViewer filePath={filePath} />
+        ) : fileType === "pptx" ? (
+          <PptxPreview filePath={filePath} />
         ) : fileType === "mol" ? (
           <MolViewer filePath={filePath} />
         ) : fileType === "cad" ? (
@@ -193,6 +301,8 @@ export function FilePreviewPanel({ filePath, onClose, onStudyPaper }: FilePrevie
           <Suspense fallback={<LazyViewerFallback />}>
             <CodePreview filePath={filePath} />
           </Suspense>
+        ) : fileType === "markdown" ? (
+          <TextPreview filePath={filePath} markdown />
         ) : fileType === "text" ? (
           <TextPreview filePath={filePath} />
         ) : (

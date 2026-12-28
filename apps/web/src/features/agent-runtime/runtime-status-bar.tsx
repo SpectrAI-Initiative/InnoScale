@@ -83,7 +83,7 @@ export function RuntimeStatusBar({
       )}
       {billing && (
         <span className="rounded-full bg-destructive/10 px-2 leading-4 text-destructive" data-testid="agent-runtime-billing">
-          {t("billingBadge")}
+          {billing.reason === "account_suspended" ? t("billingAccountSuspendedBadge") : t("billingBadge")}
         </span>
       )}
       {warning && (

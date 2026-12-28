@@ -60,7 +60,13 @@ export function basicAuth(password: string): string {
 export function send(target: URL, method: string, headers: Headers, body?: Buffer): http.ClientRequest {
   const transport = target.protocol === "https:" ? https : http;
   const outgoing = body ? { ...headers, "content-length": String(body.length) } : headers;
-  const request = transport.request(target, { method, headers: outgoing });
+  // Disable Node's default keep-alive pool for plain HTTP sandbox traffic so
+  // recycled container IPs never hit stale sockets (`ECONNRESET` / socket hang up).
+  const request = transport.request(target, {
+    method,
+    headers: outgoing,
+    agent: target.protocol === "http:" ? false : undefined,
+  });
   request.end(body);
   return request;
 }

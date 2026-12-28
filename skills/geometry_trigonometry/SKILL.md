@@ -13,10 +13,10 @@ Solve geometry problems: calculate area, height from sine, angle in degrees, and
 
 ## Tools Used
 
-- **`calculate_area`** from `server-25` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations`
-- **`calculate_height_from_length_and_sine`** from `server-25` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations`
-- **`calculate_phi_deg`** from `server-25` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations`
-- **`calculate_increase_factor`** from `server-25` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations`
+- **`calculate_area`** from `server-25` (streamable-http) - `SCP 25/Geometry_and_mathematical_calculations`
+- **`calculate_height_from_length_and_sine`** from `server-25` (streamable-http) - `SCP 25/Geometry_and_mathematical_calculations`
+- **`calculate_phi_deg`** from `server-25` (streamable-http) - `SCP 25/Geometry_and_mathematical_calculations`
+- **`calculate_increase_factor`** from `server-25` (streamable-http) - `SCP 25/Geometry_and_mathematical_calculations`
 
 ## Workflow
 
@@ -44,10 +44,9 @@ Solve geometry problems: calculate area, height from sine, angle in degrees, and
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -55,11 +54,11 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "server-25": "https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations"
+    "server-25": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/25/Geometry_and_mathematical_calculations"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -80,7 +79,7 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["server-25"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/25/Geometry_and_mathematical_calculations", stack)
+        sessions["server-25"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/25/Geometry_and_mathematical_calculations", stack)
 
         # Execute workflow steps
         # Step 1: Calculate area

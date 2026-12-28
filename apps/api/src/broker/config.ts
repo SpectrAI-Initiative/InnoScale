@@ -7,6 +7,8 @@ export const FREE_PERIOD_MAX_PER_USER = 2;
 
 export type SandboxMode = "off" | "remote";
 
+export type DockerSnapshotMode = "off" | "mock_ok" | "fail_auth" | "fail_quota";
+
 export interface DockerProviderConfig {
   /** Docker network the runtime containers join. */
   network: string;
@@ -23,6 +25,8 @@ export interface DockerProviderConfig {
    * (tests and laptops without root); sandboxes can still reach internal networks.
    */
   isolation: "required" | "off";
+  /** Local AGS snapshot simulation mode for fault-injection testing. */
+  snapshotMode?: DockerSnapshotMode;
 }
 
 export type AgsStorageConfig =
@@ -32,6 +36,8 @@ export type AgsStorageConfig =
 export interface AgsConfig {
   region: string;
   toolName: string;
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  controlPlane: string;
   domain: string;
   instanceTimeout: string;
   workspaceMount: string;
@@ -52,6 +58,8 @@ export interface BrokerConfig {
   maxPerUser: number;
   maxInstances: number;
   idleTtlSec: number;
+  /** Second-level TTL: how long a `paused` sandbox is kept before it is released for good. */
+  pausedTtlSec: number;
   checkpointIntervalSec: number;
   createTimeoutSec: number;
   runtime: RuntimeImage;
@@ -74,6 +82,9 @@ const envSchema = z.object({
   SANDBOX_MAX_PER_USER: int(FREE_PERIOD_MAX_PER_USER, 1),
   SANDBOX_MAX_INSTANCES: int(20, 1),
   SANDBOX_IDLE_TTL_SEC: int(1800, 60),
+  // 24h: long enough to resume the next working day, short enough that a week of
+  // abandoned sessions cannot wedge the AGS snapshot quota (10 per account).
+  SANDBOX_PAUSED_TTL_SEC: int(86_400, 300),
   SANDBOX_CHECKPOINT_INTERVAL_SEC: int(0, 0),
   SANDBOX_CHECKPOINTS: z.enum(["auto", "cos", "off"]).optional().default("auto"),
   SANDBOX_RUNTIME_STATE_PATHS: z.string().trim().optional().default(""),
@@ -87,11 +98,15 @@ const envSchema = z.object({
   SANDBOX_BREAKER_MIN_SAMPLES: int(20, 1),
   SANDBOX_BREAKER_COOLDOWN_SEC: int(60, 1),
   SANDBOX_DOCKER_ALLOWED: bool,
+  SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER: bool,
   SANDBOX_DOCKER_NETWORK: z.string().trim().optional().default("innoscale-sandbox"),
   SANDBOX_DOCKER_ENDPOINT: z.enum(["network", "published"]).optional().default("network"),
   SANDBOX_DOCKER_PATH_MAP: z.string().trim().optional().default(""),
   SANDBOX_DOCKER_DISK_QUOTA: bool,
   SANDBOX_DOCKER_ISOLATION: z.enum(["required", "off"]).optional().default("required"),
+  /** Namespaces this control plane's sandboxes on a shared Tencent account. */
+  CONTROL_PLANE_ENV: z.string().trim().optional().default("prod"),
+  SANDBOX_DOCKER_SNAPSHOT_MODE: z.enum(["off", "mock_ok", "fail_auth", "fail_quota"]).optional().default("off"),
   SANDBOX_AGS_REGION: z.string().trim().optional().default("ap-shanghai"),
   SANDBOX_AGS_TOOL_NAME: z.string().trim().optional().default(""),
   SANDBOX_AGS_DOMAIN: z.string().trim().optional(),
@@ -120,6 +135,22 @@ function parsePathMap(raw: string, name = "SANDBOX_DOCKER_PATH_MAP"): Array<{ fr
     const host = to!.replace(/\\/g, "/").replace(/\/+$/, "");
     return { from: from.replace(/\/+$/, ""), to: host };
   });
+}
+
+/**
+ * /data/opencode holds OpenCode's SQLite database, which chmods its file at
+ * start. A COS mount (virtiofs) refuses chmod (EPERM) and the runtime never
+ * answers; SQLite on object storage cannot lock reliably either. Measured on
+ * AGS with v2.4.3, 2026-12-10. Keep the data directory on the sandbox disk
+ * (checkpoints carry it) or put it on CFS.
+ */
+function dataStorageOrNone(storage: AgsStorageConfig | undefined): AgsStorageConfig | undefined {
+  if (storage && "cos" in storage) {
+    throw new SandboxConfigError(
+      "SANDBOX_AGS_DATA_STORAGE cannot be COS: OpenCode's SQLite under /data/opencode cannot chmod on a COS mount and the runtime never starts. Leave it unset (checkpoints carry the data directory) or use CFS",
+    );
+  }
+  return storage;
 }
 
 function parseAgsStorage(raw: string | undefined, name: string): AgsStorageConfig | undefined {
@@ -157,7 +188,11 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       'SANDBOX_MODE=local_exec is not supported; use SANDBOX_MODE=remote with SANDBOX_PROVIDER=docker for local work',
     );
   }
-  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER) {
+  const allowCustomPerUser =
+    e.SANDBOX_PROVIDER === "docker" &&
+    e.SANDBOX_DOCKER_ALLOWED &&
+    e.SANDBOX_DOCKER_ALLOW_CUSTOM_PER_USER;
+  if (e.SANDBOX_MAX_PER_USER > FREE_PERIOD_MAX_PER_USER && !allowCustomPerUser) {
     throw new SandboxConfigError(
       `SANDBOX_MAX_PER_USER cannot exceed ${FREE_PERIOD_MAX_PER_USER} during the free period`,
     );
@@ -194,6 +229,7 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
     maxPerUser: e.SANDBOX_MAX_PER_USER,
     maxInstances: e.SANDBOX_MAX_INSTANCES,
     idleTtlSec: e.SANDBOX_IDLE_TTL_SEC,
+    pausedTtlSec: e.SANDBOX_PAUSED_TTL_SEC,
     checkpointIntervalSec: e.SANDBOX_CHECKPOINT_INTERVAL_SEC,
     createTimeoutSec: e.SANDBOX_CREATE_TIMEOUT_SEC,
     runtime: {
@@ -217,16 +253,18 @@ export function readBrokerConfig(env: EnvSource = process.env): BrokerConfig {
       pathMap: parsePathMap(e.SANDBOX_DOCKER_PATH_MAP),
       enforceDiskQuota: e.SANDBOX_DOCKER_DISK_QUOTA,
       isolation: e.SANDBOX_DOCKER_ISOLATION,
+      snapshotMode: e.SANDBOX_DOCKER_SNAPSHOT_MODE,
     },
     ags: {
       region: e.SANDBOX_AGS_REGION,
       toolName: e.SANDBOX_AGS_TOOL_NAME,
+      controlPlane: e.CONTROL_PLANE_ENV,
       domain: e.SANDBOX_AGS_DOMAIN || `${e.SANDBOX_AGS_REGION}.tencentags.com`,
       instanceTimeout: e.SANDBOX_AGS_INSTANCE_TIMEOUT,
       workspaceMount: e.SANDBOX_AGS_WORKSPACE_MOUNT,
       pathMap: parsePathMap(e.SANDBOX_AGS_PATH_MAP, "SANDBOX_AGS_PATH_MAP"),
       workspaceStorage: parseAgsStorage(e.SANDBOX_AGS_WORKSPACE_STORAGE, "SANDBOX_AGS_WORKSPACE_STORAGE"),
-      dataStorage: parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE"),
+      dataStorage: dataStorageOrNone(parseAgsStorage(e.SANDBOX_AGS_DATA_STORAGE, "SANDBOX_AGS_DATA_STORAGE")),
     },
   };
 }
@@ -242,17 +280,35 @@ export function pinFromImage(image: string | undefined): string | null {
  * Sandbox 需求 §5.7 / OpenCode 需求 §2.3: no long-lived platform secrets in a
  * sandbox. Short-lived relay credentials must use the INNOSCALE_RELAY_ prefix.
  */
+/**
+ * A platform credential, by the shape of its name. The sandbox runs the model's
+ * shell as the same uid as the agent, so anything here is readable by whatever
+ * the model decides to run; the only credentials allowed in are short-lived and
+ * bound to one sandbox.
+ *
+ * These are three patterns rather than one because a name can be credential-
+ * shaped in three different ways, and the end-anchored form alone let real ones
+ * through: TENCENT_WSA_SECRET_KEY and TENCENT_WSA_SECRET_ID are permanent CAM
+ * credentials, and both passed when only /SECRET$/ was checked.
+ */
+const SECRET_SHAPED = /(KEY|SECRET|PASSWORD|PASSWD|TOKEN|CREDENTIALS?|_PAT|_AK|_SK)$/;
+const SECRET_SUBSTRING = /(SECRET|CREDENTIAL|PRIVATE_KEY|APIKEY)/;
+const SECRET_PREFIX = /^(TENCENT|COS_|AUTH_|DATABASE_|AWS_|GITHUB_)/;
+
 export function assertRuntimeEnvAllowed(env: Record<string, string> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env ?? {})) {
     if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
       throw new SandboxConfigError(`Invalid runtime env name "${key}"`);
     }
-    const secretLike = /(API_KEY|SECRET|PASSWORD|TOKEN|PRIVATE_KEY)$/.test(key) || /^(TENCENTCLOUD_|COS_|AUTH_|DATABASE_)/.test(key);
+    const secretLike = SECRET_SHAPED.test(key) || SECRET_SUBSTRING.test(key) || SECRET_PREFIX.test(key);
     // The sandbox's own basic-auth password. The control plane generates it and
     // the Gateway presents it; it is not a platform credential.
     const sandboxOwnPassword = key === "OPENCODE_PASSWORD" || key === "OPENCODE_SERVER_PASSWORD";
-    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword) {
+    // A public key is non-secret by construction; the Ed25519 runtime ticket
+    // design hands the sandbox one so it can verify what the control plane signs.
+    const publicKey = /_PUBLIC_KEY$/.test(key);
+    if (secretLike && !key.startsWith("INNOSCALE_RELAY_") && !sandboxOwnPassword && !publicKey) {
       throw new SandboxConfigError(
         `Runtime env "${key}" looks like a platform secret; only short-lived INNOSCALE_RELAY_* credentials may enter a sandbox`,
       );

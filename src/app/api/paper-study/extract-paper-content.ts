@@ -1,5 +1,6 @@
 import { validatePath } from "@/lib/files/filesystem";
 import type { PaperContentPart } from "@/lib/files/pdf-image-extractor";
+import type { RemotePaperContent } from "@/lib/paper-study/remote-paper-fetcher";
 import type { PaperArticleRef } from "./article-ref";
 
 // Re-export for convenience
@@ -72,4 +73,43 @@ export async function extractPaperFullText(
     .join("\n\n");
 
   return text.length > 0 ? text.slice(0, maxChars) : undefined;
+}
+
+/**
+ * Extract full paper content including figures (from main branch).
+ * Returns both text and figure information for richer context.
+ * Used by the summarize-full endpoint for single-paper summaries.
+ */
+export async function extractPaperFullContent(
+  article: PaperArticleRef,
+  maxChars: number = 30_000,
+): Promise<RemotePaperContent> {
+  if (article.source === "local") {
+    try {
+      const { extractText, isSupportedFile, normalizeText } = await import(
+        "@/lib/files/text-extractor"
+      );
+      const filePath = validatePath(article.url);
+      if (!isSupportedFile(filePath)) {
+        return { fullText: "", figures: [], source: "none" };
+      }
+      const rawText = await extractText(filePath);
+      if (!rawText || rawText.trim().length < 50) {
+        return { fullText: "", figures: [], source: "none" };
+      }
+      const text = normalizeText(rawText).slice(0, maxChars);
+      return { fullText: text, figures: [], source: "pdf" };
+    } catch {
+      return { fullText: "", figures: [], source: "none" };
+    }
+  }
+
+  try {
+    const { fetchRemotePaperContent } = await import(
+      "@/lib/paper-study/remote-paper-fetcher"
+    );
+    return await fetchRemotePaperContent(article, maxChars);
+  } catch {
+    return { fullText: "", figures: [], source: "none" };
+  }
 }

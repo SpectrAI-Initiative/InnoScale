@@ -8,6 +8,7 @@ import type {
 } from "@/lib/runtime/billing-contract/types";
 import { InsufficientCreditsError } from "@/lib/runtime/billing-contract/types";
 import {
+  assertNotSuspended,
   consumeAgentContinuation,
   ensurePeriodFreeGrant,
   getUsage,
@@ -30,10 +31,14 @@ export function createRuntimeBilling(): {
     isEnforced: billingEnforced,
     ensurePeriodGrant: ensurePeriodFreeGrant,
     async assertAdmissible(userId) {
-      if ((await getUsage(userId)).balanceCredits <= 0) throw new InsufficientCreditsError();
+      const usage = await getUsage(userId);
+      assertNotSuspended(usage);
+      if (usage.balanceCredits <= 0) throw new InsufficientCreditsError();
     },
     async assertAvailable(userId) {
-      if ((await getUsage(userId)).availableCredits <= 0) throw new InsufficientCreditsError();
+      const usage = await getUsage(userId);
+      assertNotSuspended(usage);
+      if (usage.availableCredits <= 0) throw new InsufficientCreditsError();
     },
     runWithUser: withBillingUser,
     async guardRequest() {

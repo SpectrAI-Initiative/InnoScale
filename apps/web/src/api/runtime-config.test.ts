@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./http";
 import {
   RUNTIME_CONFIG_PATH,
   buildRuntimeConfig,
+  getAgentRuntimeConfig,
   loadRuntimeConfig,
   mergeRuntimeConfig,
+  resetAgentRuntimeConfigForTests,
 } from "./runtime-config";
 
 describe("buildRuntimeConfig", () => {
@@ -91,5 +93,38 @@ describe("loadRuntimeConfig", () => {
     const config = await loadRuntimeConfig(request);
     expect(config.source).toBe("build");
     expect(config.warning).toContain("Control plane restarting");
+  });
+});
+
+describe("getAgentRuntimeConfig", () => {
+  afterEach(() => {
+    resetAgentRuntimeConfigForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it("retries after an initial 401 once the user signs in", async () => {
+    let signedIn = false;
+    const fetchMock = vi.fn(async () => {
+      if (!signedIn) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ agentRuntime: "opencode", activePin: "v2.4.3" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const beforeLogin = await getAgentRuntimeConfig();
+    expect(beforeLogin.source).toBe("build");
+    expect(beforeLogin.warning).toBeTruthy();
+
+    signedIn = true;
+    const afterLogin = await getAgentRuntimeConfig();
+    expect(afterLogin.source).toBe("control-plane");
+    expect(afterLogin.activePin).toBe("v2.4.3");
   });
 });

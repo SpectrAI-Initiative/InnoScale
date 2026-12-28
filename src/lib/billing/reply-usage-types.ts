@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+import { isCreditAmount } from "./credits";
 import { isEmptyAssistantMessage } from "@/lib/agent/sanitize-agent-messages";
 import {
   isAgentContinuation,
@@ -14,7 +15,7 @@ export function readReplyUsage(metadata: unknown): ReplyUsage | undefined {
   if (!usage || typeof usage !== "object" || !("status" in usage)) return;
   if ((usage.status === "settled" || usage.status === "pending") && "tokens" in usage && "credits" in usage
     && typeof usage.tokens === "number" && Number.isSafeInteger(usage.tokens) && usage.tokens >= 0
-    && typeof usage.credits === "number" && Number.isSafeInteger(usage.credits) && usage.credits >= 0) {
+    && isCreditAmount(usage.credits) && usage.credits >= 0) {
     return { status: usage.status, tokens: usage.tokens, credits: usage.credits };
   }
   if (usage.status === "pending") return { status: "pending" };
@@ -32,7 +33,7 @@ export function withReplyUsage(message: UIMessage, usage?: ReplyUsage): UIMessag
 
 
 export function formatReplyUsage(usage: ReplyUsage | undefined): string | undefined {
-  return usage?.credits === undefined ? undefined : `已消耗 ${usage.credits.toLocaleString()} 算力`;
+  return usage?.credits === undefined ? undefined : `已消耗 ${usage.credits.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 算力`;
 }
 
 /** A new user message starts a turn; internal continuations extend it. */

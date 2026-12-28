@@ -1,0 +1,23 @@
+{
+  "case_id": "T04_lab_protocolqa2_pdf_file",
+  "official_key": "labbench2/protocolqa2/file/dd9452aa-00a4-4ba0-af07-20521a40c087",
+  "bench": "labbench2",
+  "tag": "protocolqa2",
+  "mode": "file",
+  "type": "",
+  "expected_output": "In step 7b on day 6, the cells were centrifuged 50 x g, which is too low to pellet. Centrifuge at 500 x g instead.",
+  "metadata": {
+    "id": "dd9452aa-00a4-4ba0-af07-20521a40c087",
+    "tag": "protocolqa2",
+    "type": "",
+    "sources": [
+      "https://prod-shared-star-protocols.s3.amazonaws.com/protocols/2501.pdf"
+    ],
+    "validator_params": {},
+    "answer_regex": ""
+  },
+  "showcase_files": {
+    "v65_pass": "v65_answer.md",
+    "v0_fail": "v0_baseline_answer.md"
+  }
+}

@@ -1,0 +1,10 @@
+# AGS acceptance host only: AGS sandboxes (VPC mode, same VPC) call the control
+# plane's LLM Relay on the host's private address. Bound to that address only,
+# never 0.0.0.0; the VPC security group further limits it to the sandbox subnet.
+#   INNOSCALE_SANDBOX=keep \
+#   INNOSCALE_EXTRA_COMPOSE=accept/dialogue-lifecycle-selenium/env/docker-compose.accept-ags.yml \
+#   ACCEPT_RELAY_BIND=10.88.1.5 bash scripts/docker-up-local.sh
+services:
+  api:
+    ports:
+      - "${ACCEPT_RELAY_BIND:?set ACCEPT_RELAY_BIND to the host private IP}:8787:8787"

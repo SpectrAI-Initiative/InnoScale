@@ -1,0 +1,11 @@
+Calculate the repeat density of the provided sequence.
+
+Files:
+
+## sequence.fasta
+
+>dna_sequence
+ACACACACGTGTGTGT
+
+
+Provide your final answer as a single numeric value surrounded by XML tags like this: <answer>YOUR_NUMERIC_VALUE</answer>

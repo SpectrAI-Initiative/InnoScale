@@ -1,28 +1,14 @@
 # Keycloak deployment files
 
-Runtime identity is the Tencent Cloud Keycloak stack (daily / prod CVMs). The
-application no longer starts Keycloak or identity MySQL locally. Browsers reach
-Keycloak through the app Nginx gateway at same-origin `/auth` (upstream Keycloak
-stays on `:8280` root paths; `KC_HOSTNAME` includes the `/auth` frontend path).
-See `docs/keycloak-local.md` and the architecture diagrams in
-`docs/开发说明.md` / `docs/用户与部署说明.md`.
+[Identity operations](../../docs/ops/Keycloak.md) · [User and workspace isolation](../../docs/architecture/用户与数据隔离.md)
 
-These files remain as reference / offline salvage only:
+Daily and production run separate cloud Keycloak services. Pre-production uses the production realm. Application settings use `AUTH_OIDC_*`. Keep `KC_DB_*` in the identity service.
 
-- `compose.identity.yml`: Keycloak + Mailpit; database is external
-- `compose.yml`: legacy local stack
-- `init.py` / `smoke.py`: realm helpers for a salvage stack
-- `themes/innoscale`: login theme used on the cloud CVMs
-- `runtime/`: generated private data; excluded from Git and Docker contexts
-
-App env uses `AUTH_OIDC_*` only. Do not put `KC_DB_*` into
-`config/secrets/docker.*.env`.
+The login theme lives in [themes/innoscale](themes/innoscale/) and the registration provider in [providers/registration-resume](providers/registration-resume/). Local product startup connects to Daily. Generated `runtime/` files are private.
 
 ## Email-first signup and the handoff theme
 
-Deploy the application and the `innoscale/login` theme as a pair. The app
-uses full-page OIDC redirects into the same-origin `/auth` Keycloak UI (no
-iframe). Keep cross-origin framing blocked and leave Direct Access Grants off.
+Check the application callback and the `innoscale/login` theme together. Each has its own deployment process. Keep cross-origin framing blocked and leave Direct Access Grants off.
 
 1. In Daily, export the realm User Profile configuration from
    `GET /admin/realms/innoscale/users/profile` and keep the original for rollback.
@@ -38,7 +24,7 @@ iframe). Keep cross-origin framing blocked and leave Direct Access Grants off.
 4. Use a fresh Daily test email. Open `/register` or the homepage login
    control, submit the email on the Keycloak page, follow the verification
    link, set a password, then set a display nickname in the application.
-   Nicknames are not part of OneID credentials and may repeat.
+   Nicknames are not part of Keycloak credentials and may repeat.
 
 To roll back, restore the previous theme and the saved User Profile document.
 Do not replace or reimport the realm database to apply these settings.

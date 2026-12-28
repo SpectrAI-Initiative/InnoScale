@@ -1,4 +1,7 @@
+"use client";
+
 import { useState, useRef, useEffect, memo } from "react";
+import { extractPendingQuestions, messageNeedsUserAnswer } from "@/lib/deep-research/awaiting-answer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,6 +21,10 @@ import {
   getLatestFinalReportArtifact,
   resolveFinalReportPresentation,
 } from "@/lib/deep-research/final-report";
+import { CreditLimitNotice } from "@/components/shell/credit-limit-notice";
+import { scopeKey, useStorageScope } from "@/lib/hooks/use-storage-scope";
+import { formatReplyUsage, readReplyUsage } from "@/lib/billing/reply-usage-types";
+import { MessageActionBar } from "@/components/shell/message-action-bar";
 import type {
   DeepResearchMessage,
   DeepResearchSession,
@@ -27,12 +34,82 @@ import type {
   CheckpointPackage,
 } from "@/lib/deep-research/types";
 
+// 仅用于界面展示的英文标签 -> 中文映射，不改变后端枚举值本身。
+const UI_LABEL_ZH: Record<string, string> = {
+  // 会话/节点状态
+  pending: "待处理",
+  queued: "排队中",
+  running: "执行中",
+  completed: "已完成",
+  failed: "失败",
+  skipped: "已跳过",
+  awaiting_approval: "等待批准",
+  awaiting_user_confirmation: "等待确认",
+  awaiting_confirmation: "等待确认",
+  superseded: "已被取代",
+  cancelled: "已取消",
+  stopped_by_user: "已由用户停止",
+  // 会话状态
+  intake: "待完善",
+  planning: "规划中",
+  planning_in_progress: "规划中",
+  literature_in_progress: "文献检索中",
+  literature_blocked: "文献检索受阻",
+  awaiting_additional_literature: "待补充文献",
+  awaiting_resource: "等待资源",
+  validation_planning_in_progress: "验证规划中",
+  execution_prepared: "待执行",
+  execution_in_progress: "执行中",
+  reviewing: "复核中",
+  final_report_generated: "报告已生成",
+  // 角色名称
+  Researcher: "研究员",
+  "Main Brain": "研究员",
+  Reviewer: "结果与证据分析师",
+  Synthesizer: "结果与证据分析师",
+  "Literature Intelligence Analyst": "文献情报分析师",
+  "Experiment Architecture Designer": "实验架构设计师",
+  "Research Software Engineer": "研究软件工程师",
+  "Experiment Operations Engineer": "实验运维工程师",
+  "Results and Evidence Analyst": "结果与证据分析师",
+  "Research Asset Reuse Specialist": "研究资产复用专家",
+  // 产物类型
+  research_brief: "研究简报",
+  evidence_card: "证据卡片",
+  structured_summary: "结构化摘要",
+  literature_round_summary: "文献轮次摘要",
+  reviewer_packet: "审核数据包",
+  review_assessment: "审核评估",
+  main_brain_audit: "研究员审计",
+  provisional_conclusion: "临时结论",
+  validation_plan: "验证计划",
+  execution_manifest: "执行清单",
+  execution_plan: "执行计划",
+  step_result: "步骤结果",
+  experiment_result: "实验结果",
+  memory_profile: "记忆档案",
+  memory_snapshot: "记忆快照",
+  memory_index: "记忆索引",
+  final_report: "最终报告",
+  task_graph: "任务图",
+  checkpoint: "检查点",
+  task_board: "任务看板",
+  collaboration_packet: "协作数据包",
+  role_specification: "角色规格",
+  protocol_graph: "协议图",
+  json: "JSON 数据",
+};
+
+function zhLabel(value: string): string {
+  return UI_LABEL_ZH[value] ?? value;
+}
+
 interface ResearchChatProps {
   session: DeepResearchSession;
   messages: DeepResearchMessage[];
   nodes: DeepResearchNode[];
   artifacts: DeepResearchArtifact[];
-  onSendMessage: (content: string) => Promise<void>;
+  onSendMessage: (content: string, onCreditLimit: () => void) => Promise<boolean>;
   onApprove: (nodeId: string, approved: boolean, feedback?: string) => Promise<void>;
   onConfirm: (nodeId: string, outcome: ConfirmationOutcome, feedback?: string) => Promise<void>;
 }
@@ -48,9 +125,29 @@ export const ResearchChat = memo(function ResearchChat({
 }: ResearchChatProps) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<{ key: string; content: string } | null>(null);
+  const { scope, ready } = useStorageScope();
+  const pendingKey = ready && scope ? scopeKey(scope, `research-credit-retry:${session.id}`) : null;
+  const pendingContent = pending && pending.key === pendingKey ? pending.content : null;
+  useEffect(() => {
+    if (!pendingKey) return;
+    try {
+      const content = localStorage.getItem(pendingKey);
+      if (content) setPending({ key: pendingKey, content });
+    } catch { /* Storage may be disabled. */ }
+  }, [pendingKey]);
+  const updatePending = (content: string | null) => {
+    if (!pendingKey) return;
+    setPending(content ? { key: pendingKey, content } : null);
+    try {
+      if (content) localStorage.setItem(pendingKey, content);
+      else localStorage.removeItem(pendingKey);
+    } catch { /* The visible conversation still retains the message. */ }
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const awaitingApprovalNodes = nodes.filter((n) => n.status === "awaiting_approval");
+  const completedStepCount = nodes.filter((n) => n.status === "completed").length;
   const isRunning = isActiveSessionStatus(session.status);
   const isAwaitingConfirmation = isAwaitingConfirmationSessionStatus(session.status);
   const isCompleted = isCompletedSessionStatus(session.status);
@@ -58,7 +155,7 @@ export const ResearchChat = memo(function ResearchChat({
   const isCancelled = session.status === "cancelled";
   const isStopped = session.status === "stopped_by_user";
   const isTerminal = isTerminalSessionStatus(session.status);
-  const assistantLabel = getStructuredRoleDisplayName(RESEARCHER_ROLE_ID);
+  const assistantLabel = zhLabel(getStructuredRoleDisplayName(RESEARCHER_ROLE_ID));
 
   // Get the pending checkpoint data
   const pendingCheckpoint = isAwaitingConfirmation && session.pendingCheckpointId
@@ -68,22 +165,48 @@ export const ResearchChat = memo(function ResearchChat({
 
   // Get the final report artifact (for completed sessions)
   const finalReportArtifact = getLatestFinalReportArtifact(artifacts);
+  const reportUsage = formatReplyUsage(readReplyUsage(finalReportArtifact?.provenance));
   const { citationCoverage: finalReportCitationCoverage } = resolveFinalReportPresentation(finalReportArtifact, artifacts);
   const visibleMessages = messages.filter((message) => !isNodeDetailOnlyMessage(message));
 
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [visibleMessages.length, isAwaitingConfirmation, isCompleted]);
+  const lastMessage = visibleMessages.at(-1);
+  const questions = isRunning && !isAwaitingConfirmation && lastMessage &&
+    lastMessage.role === "main_brain" && messageNeedsUserAnswer(lastMessage.content)
+    ? extractPendingQuestions(lastMessage.content) : [];
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottom = useRef(true);
 
-  const handleSend = async () => {
-    const content = input.trim();
-    if (!content || sending) return;
+  useEffect(() => {
+    const viewport = scrollRef.current?.querySelector<HTMLDivElement>('[data-slot="scroll-area-viewport"]');
+    if (!viewport) return;
+    viewportRef.current = viewport;
+    const onScroll = () => {
+      pinnedToBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (viewport && pinnedToBottom.current) viewport.scrollTop = viewport.scrollHeight;
+  }, [visibleMessages.length, lastMessage?.content, pendingContent, isAwaitingConfirmation, isCompleted]);
+
+  const handleSend = async (retry = false) => {
+    const content = retry ? pendingContent : input.trim();
+    if (!content || sending || !pendingKey || (!retry && pendingContent)) return;
     setSending(true);
-    setInput("");
+    const submitted = input;
+    let blocked = false;
     try {
-      await onSendMessage(content);
+      const saved = await onSendMessage(content, () => {
+        blocked = true;
+        updatePending(content);
+      });
+      if (saved && retry) updatePending(null);
+      if ((saved || blocked) && !retry) {
+        setInput(current => current === submitted ? "" : current);
+      }
     } finally {
       setSending(false);
     }
@@ -131,7 +254,7 @@ export const ResearchChat = memo(function ResearchChat({
           }
           className="text-[10px]"
         >
-          {session.status.replace(/_/g, " ")}
+          {zhLabel(session.status)}
         </Badge>
       </div>
 
@@ -158,7 +281,7 @@ export const ResearchChat = memo(function ResearchChat({
                 )}
                 <div className="max-w-[85%] space-y-1">
                   <div
-                    className={`rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
+                    className={`dr-msg-body rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
                       msg.role === "user"
                         ? "bg-primary text-primary-foreground"
                         : "bg-muted"
@@ -171,16 +294,24 @@ export const ResearchChat = memo(function ResearchChat({
                     <div className="flex flex-wrap gap-1 px-1">
                       {relatedNode && (
                         <Badge variant="outline" className="text-[9px]">
-                          {getNodeDisplayLabel(relatedNode.label).slice(0, 30)}{getNodeDisplayLabel(relatedNode.label).length > 30 ? "..." : ""}
+                          {zhLabel(getNodeDisplayLabel(relatedNode.label)).slice(0, 30)}{zhLabel(getNodeDisplayLabel(relatedNode.label)).length > 30 ? "..." : ""}
                         </Badge>
                       )}
                       {relatedArts.map(a => (
                         <Badge key={a.id} variant="outline" className="text-[9px]">
-                          {a.artifactType}
+                          {zhLabel(a.artifactType)}
                         </Badge>
                       ))}
                     </div>
                   )}
+                  {msg.role !== "user" && msg.content ? (
+                    <MessageActionBar text={msg.content} createdAt={msg.createdAt}
+                      feedbackTarget={msg.role === "main_brain"
+                        ? { source: "research", workspaceId: session.workspaceId, sessionId: session.id, replyId: msg.id }
+                        : undefined}
+                      billingUsage={readReplyUsage(msg.metadata) ?? (msg.metadata?.interfaceOnly === true
+                        ? { status: "settled", credits: 0, tokens: 0 } : undefined)} />
+                  ) : null}
                 </div>
                 {msg.role === "user" && (
                   <div className="shrink-0 h-6 w-6 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center">
@@ -191,11 +322,37 @@ export const ResearchChat = memo(function ResearchChat({
             );
           })}
 
-          {/* Running indicator */}
+          {questions.length > 0 && !pendingContent && (
+            <aside className="rounded-lg border border-border bg-muted p-3 text-sm">
+              <p className="mb-2 font-medium">研究员的问题</p>
+              <ul className="list-disc space-y-1 pl-5">
+                {questions.map((question, index) => <li key={index}>{question}</li>)}
+              </ul>
+            </aside>
+          )}
+          {pendingContent && (
+            <div className="flex justify-end gap-2">
+              <div className="max-w-[85%] min-w-0 space-y-2">
+                <div className="whitespace-pre-wrap break-words rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">{pendingContent}</div>
+                <CreditLimitNotice onRetry={!sending && !isTerminal ? () => void handleSend(true) : undefined} />
+              </div>
+              <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900">
+                <User className="size-3.5 text-blue-600 dark:text-blue-300" />
+              </div>
+            </div>
+          )}
+
+          {/* Running indicator：给出明确进度与预期，避免用户误以为卡死。 */}
           {isRunning && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>Processing...</span>
+            <div className="dr-running-hint">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              <div>
+                <div className="dr-running-title">研究正在推进…</div>
+                <div className="dr-running-sub">
+                  {completedStepCount > 0 ? `已完成 ${completedStepCount} 步；` : ""}
+                  首次运行通常需要 30–60 秒，结果出来后会在这里展示并等待你确认。
+                </div>
+              </div>
             </div>
           )}
 
@@ -214,11 +371,11 @@ export const ResearchChat = memo(function ResearchChat({
               <div className="flex items-center gap-2">
                 <div className="h-2 w-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
                 <span className="text-sm font-semibold text-amber-900 dark:text-amber-100">
-                  Awaiting your decision
+                  等待你的决定
                 </span>
               </div>
               <p className="text-xs text-muted-foreground">
-                The session is paused and waiting for your input. You can continue and let the Researcher choose the next workflow, or stop the research.
+                当前研究任务已暂停，等待你的输入。你可以继续，让研究员选择下一步工作流，或停止研究。
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -227,7 +384,7 @@ export const ResearchChat = memo(function ResearchChat({
                   onClick={() => handleFallbackResume("confirmed")}
                 >
                   <PlayCircle className="h-3.5 w-3.5" />
-                  Continue
+                  继续
                 </Button>
                 <Button
                   size="sm"
@@ -236,7 +393,7 @@ export const ResearchChat = memo(function ResearchChat({
                   onClick={() => handleFallbackResume("revision_requested")}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Revise
+                  修改
                 </Button>
                 <Button
                   size="sm"
@@ -245,7 +402,7 @@ export const ResearchChat = memo(function ResearchChat({
                   onClick={() => handleFallbackResume("stopped")}
                 >
                   <Square className="h-3.5 w-3.5" />
-                  Stop
+                  停止
                 </Button>
               </div>
             </div>
@@ -258,15 +415,15 @@ export const ResearchChat = memo(function ResearchChat({
                 <CheckCircle className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />
                 <div className="min-w-0">
                   <span className="text-sm font-medium text-green-800 dark:text-green-200">
-                    Research completed
+                    研究完成
                   </span>
                   {finalReportCitationCoverage && (
                     <div className="mt-1 text-[11px] text-green-700 dark:text-green-300">
-                      Citations {finalReportCitationCoverage.citedCitationCount}/{finalReportCitationCoverage.availableCitationCount}
+                      引用 {finalReportCitationCoverage.citedCitationCount}/{finalReportCitationCoverage.availableCitationCount}
                       {" · "}
-                      target {finalReportCitationCoverage.minimumRequiredCitationCount}
+                      目标 {finalReportCitationCoverage.minimumRequiredCitationCount}
                       {" · "}
-                      {finalReportCitationCoverage.hasReferencesSection ? "references present" : "references missing"}
+                      {finalReportCitationCoverage.hasReferencesSection ? "包含参考文献" : "缺少参考文献"}
                     </div>
                   )}
                 </div>
@@ -275,16 +432,17 @@ export const ResearchChat = memo(function ResearchChat({
               {finalReportArtifact ? (
                 <div className="border rounded-lg p-4 bg-background">
                   <ArtifactViewer artifact={finalReportArtifact} />
+                  {reportUsage && <p className="mt-3 text-right text-xs text-muted-foreground">{reportUsage}</p>}
                 </div>
               ) : (
                 <div className="text-xs text-muted-foreground p-3 bg-muted rounded-lg">
                   <div className="flex items-center gap-2 mb-2">
                     <FileText className="h-3.5 w-3.5" />
-                    <span className="font-medium">No final report artifact found.</span>
+                    <span className="font-medium">未找到最终报告产物。</span>
                   </div>
                   <p>
-                    You can view all research artifacts by opening nodes from the Roadmap tab.
-                    Look for nodes of type &quot;final_report&quot; or &quot;synthesize&quot; to find the research conclusions.
+                    你可以在「研究路线」标签页中打开节点，查看所有研究产物。
+                    寻找类型为 &quot;final_report&quot; 或 &quot;synthesize&quot; 的节点，即可找到研究结论。
                   </p>
                 </div>
               )}
@@ -296,7 +454,7 @@ export const ResearchChat = memo(function ResearchChat({
             <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-950/50 rounded-lg border border-red-200 dark:border-red-800">
               <XCircle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" />
               <div className="text-sm">
-                <span className="font-medium text-red-800 dark:text-red-200">Research failed</span>
+                <span className="font-medium text-red-800 dark:text-red-200">研究失败</span>
                 {session.error && (
                   <p className="text-xs text-red-600 dark:text-red-400 mt-1">{session.error}</p>
                 )}
@@ -309,7 +467,7 @@ export const ResearchChat = memo(function ResearchChat({
             <div className="flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
               <XCircle className="h-4 w-4 text-gray-500 shrink-0" />
               <span className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                Research was cancelled
+                研究已取消
               </span>
             </div>
           )}
@@ -319,7 +477,7 @@ export const ResearchChat = memo(function ResearchChat({
             <div className="flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
               <XCircle className="h-4 w-4 text-gray-500 shrink-0" />
               <span className="text-sm font-medium text-gray-600 dark:text-gray-400">
-                Research was stopped by user
+                研究已被用户停止
               </span>
             </div>
           )}
@@ -330,11 +488,11 @@ export const ResearchChat = memo(function ResearchChat({
       {awaitingApprovalNodes.length > 0 && (
         <div className="px-3 py-2 border-t border-border/50 bg-yellow-50 dark:bg-yellow-950 space-y-2">
           <div className="text-xs font-medium text-yellow-800 dark:text-yellow-200">
-            Approval Required
+            需要批准
           </div>
           {awaitingApprovalNodes.map((node) => (
             <div key={node.id} className="flex items-center gap-2">
-              <span className="text-xs flex-1 truncate">{getNodeDisplayLabel(node.label)}</span>
+              <span className="text-xs flex-1 truncate">{zhLabel(getNodeDisplayLabel(node.label))}</span>
               <Button
                 size="sm"
                 variant="outline"
@@ -342,7 +500,7 @@ export const ResearchChat = memo(function ResearchChat({
                 onClick={() => onApprove(node.id, true)}
               >
                 <CheckCircle className="h-3 w-3 mr-1" />
-                Approve
+                批准
               </Button>
               <Button
                 size="sm"
@@ -351,7 +509,7 @@ export const ResearchChat = memo(function ResearchChat({
                 onClick={() => onApprove(node.id, false)}
               >
                 <XCircle className="h-3 w-3 mr-1" />
-                Reject
+                拒绝
               </Button>
             </div>
           ))}
@@ -364,16 +522,17 @@ export const ResearchChat = memo(function ResearchChat({
           <div className="flex gap-2">
             <Textarea
               value={input}
+              disabled={Boolean(pendingContent)}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={`Message the ${assistantLabel}...`}
+              placeholder={`给${assistantLabel}发送消息…`}
               className="min-h-[40px] max-h-[120px] resize-none text-sm"
               rows={1}
             />
             <Button
               size="icon"
-              onClick={handleSend}
-              disabled={!input.trim() || sending}
+              onClick={() => void handleSend()}
+              disabled={!input.trim() || sending || Boolean(pendingContent) || !pendingKey}
               className="shrink-0 h-10 w-10"
             >
               <Send className="h-4 w-4" />

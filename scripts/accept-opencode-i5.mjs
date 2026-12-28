@@ -4,7 +4,7 @@
  *
  * Prints SKIP and exits 0 when ACCEPT_COOKIE, WORKSPACE_ID, or SESSION_ID is
  * missing. It does not decide H02 (another browser) or H03 (checkpoint restore).
- * How to run: docs/开发说明.md, section「对话回显（COS L1）」.
+ * How to run: docs/ops/开发说明.md, section「对话回显（COS L1）」.
  *
  *   ACCEPT_BASE_URL      default http://127.0.0.1:3000
  *   ACCEPT_COOKIE        Cookie header after login (required)

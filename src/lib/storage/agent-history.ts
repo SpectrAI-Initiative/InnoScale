@@ -1,8 +1,8 @@
 import { nanoid } from "nanoid";
 import type { UIMessage } from "ai";
 import { mergeMessageLists, sanitizeStoredMessages } from "@/lib/agent/sanitize-agent-messages";
-import { MAX_STORED_AGENT_SESSION_NAME } from "@/lib/agent/session-title";
 import { stripFilePartsForStorage } from "@/lib/ai/message-attachments";
+import { getPool } from "@/lib/db";
 import {
   CosPreconditionError,
   deleteObject,
@@ -11,46 +11,45 @@ import {
   type CosObject,
 } from "./cos-client";
 import { requireCosConfig, type CosConfig } from "./cos-config";
+import {
+  AgentHistoryRequestError,
+  assertHistoryId,
+  HISTORY_ID_RE,
+  historyOwnerId,
+  indexIsMigratable,
+  isAgentHistoryRequestError,
+  nextAgentName,
+  parseOpenCodeSnapshot,
+  trimAgentSessionName,
+  type AgentHistoryIndex,
+  type AgentHistoryStore,
+  type AgentSessionMeta,
+  type AgentSessionRecord,
+  type CosSessionBodyStore,
+  type OpenCodeTranscriptSnapshot,
+} from "./agent-history-types";
+import {
+  createMysqlAgentHistoryStore,
+  getMysqlAgentSessionDirectory,
+} from "./mysql-agent-sessions";
 
-export const HISTORY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+export {
+  AgentHistoryRequestError,
+  assertHistoryId,
+  HISTORY_ID_RE,
+  historyOwnerId,
+  indexIsMigratable,
+  isAgentHistoryRequestError,
+  nextAgentName,
+  parseOpenCodeSnapshot,
+  type AgentHistoryIndex,
+  type AgentHistoryStore,
+  type AgentSessionMeta,
+  type AgentSessionRecord,
+  type OpenCodeTranscriptSnapshot,
+};
+
 const INDEX_RETRIES = 8;
-const ANONYMOUS_OWNER = "anonymous";
-
-export type AgentSessionMeta = {
-  id: string;
-  name: string;
-  createdAt: string;
-  updatedAt: string;
-  messageCount: number;
-};
-
-export type AgentHistoryIndex = {
-  version: 1;
-  sessions: AgentSessionMeta[];
-  activeSessionId: string;
-};
-
-/**
- * OpenCode message list copied into COS before the sandbox disappears.
- * `messages` are the runtime's own objects (each tagged with `opencodeSessionId`
- * when the payload is an object). Old UIMessage history stays on `messages`
- * of the session record and is not rewritten into this shape.
- */
-export type OpenCodeTranscriptSnapshot = {
-  version: 1;
-  format: "opencode";
-  syncedAt: string;
-  messages: unknown[];
-  /** Set when a later page or runtime session was not fetched. */
-  truncated?: boolean;
-};
-
-export type AgentSessionRecord = {
-  version: 1;
-  session: AgentSessionMeta;
-  messages: UIMessage[];
-  opencode?: OpenCodeTranscriptSnapshot;
-};
 
 export type CosOps = {
   getObject: typeof getObject;
@@ -58,55 +57,14 @@ export type CosOps = {
   deleteObject: typeof deleteObject;
 };
 
-export type AgentHistoryStore = ReturnType<typeof createAgentHistoryStore>;
-
 const defaultCos: CosOps = { getObject, putObject, deleteObject };
+// Tencent Cloud COS ignores conditional PUT headers (If-None-Match / If-Match),
+// so serialize per-workspace index mutations at module scope so concurrent
+// HTTP requests (which each construct a store via getAgentHistoryStore) never
+// overwrite index.json with a stale list.
+const workspaceIndexLocks = new Map<string, Promise<unknown>>();
 
-export function historyOwnerId(workspace: { ownerUserId: string | null }): string {
-  const owner = workspace.ownerUserId?.trim() ?? "";
-  return owner || ANONYMOUS_OWNER;
-}
-
-export function assertHistoryId(value: string, label: string): string {
-  if (!HISTORY_ID_RE.test(value)) {
-    throw new AgentHistoryRequestError(`Invalid ${label}`);
-  }
-  return value;
-}
-
-export class AgentHistoryRequestError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AgentHistoryRequestError";
-  }
-}
-
-export function nextAgentName(sessions: AgentSessionMeta[]): string {
-  let hasBase = false;
-  let max = 0;
-  for (const session of sessions) {
-    // 新命名从「新对话」开始，兼容历史「任务N」但不再延续其序号。
-    if (session.name === "新对话") {
-      hasBase = true;
-      continue;
-    }
-    const match = session.name.match(/^新对话(\d+)$/);
-    if (match) max = Math.max(max, Number.parseInt(match[1], 10));
-  }
-  if (!hasBase) return "新对话";
-  return `新对话${max + 1}`;
-}
-
-export function indexIsMigratable(index: AgentHistoryIndex | null): boolean {
-  if (!index || index.sessions.length === 0) return true;
-  return index.sessions.every((session) => (session.messageCount ?? 0) === 0);
-}
-
-function trimName(name: string | undefined, fallback: string): string {
-  const trimmed = name?.trim() ?? "";
-  if (!trimmed) return fallback;
-  return trimmed.slice(0, MAX_STORED_AGENT_SESSION_NAME);
-}
+const trimName = trimAgentSessionName;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -143,22 +101,6 @@ function parseIndex(body: string | null): AgentHistoryIndex | null {
   }
 }
 
-export function parseOpenCodeSnapshot(value: unknown): OpenCodeTranscriptSnapshot | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const snapshot = value as Partial<OpenCodeTranscriptSnapshot>;
-  if (snapshot.version !== 1 || snapshot.format !== "opencode" || !Array.isArray(snapshot.messages)) {
-    return undefined;
-  }
-  if (typeof snapshot.syncedAt !== "string" || snapshot.syncedAt.length === 0) return undefined;
-  return {
-    version: 1,
-    format: "opencode",
-    syncedAt: snapshot.syncedAt,
-    messages: snapshot.messages,
-    ...(snapshot.truncated === true ? { truncated: true } : {}),
-  };
-}
-
 function parseRecord(body: string | null): AgentSessionRecord | null {
   if (!body) return null;
   try {
@@ -186,12 +128,64 @@ function parseRecord(body: string | null): AgentSessionRecord | null {
   }
 }
 
+function openCodeMessageId(item: unknown): string | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const obj = item as Record<string, unknown>;
+  const info = obj.info && typeof obj.info === "object" && !Array.isArray(obj.info)
+    ? (obj.info as Record<string, unknown>)
+    : null;
+  const candidate = obj.id ?? obj.messageID ?? info?.id ?? info?.messageID;
+  return typeof candidate === "string" && candidate.length > 0 ? candidate : null;
+}
+
+function mergeOpenCodeMessages(existing: unknown[], incoming: unknown[]): unknown[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+
+  const incomingIds = new Set<string>();
+  const incomingSerialized = new Set<string>();
+  for (const item of incoming) {
+    const id = openCodeMessageId(item);
+    if (id) incomingIds.add(id);
+    else incomingSerialized.add(JSON.stringify(item));
+  }
+
+  const retained = existing.filter((item) => {
+    const id = openCodeMessageId(item);
+    if (id) return !incomingIds.has(id);
+    return !incomingSerialized.has(JSON.stringify(item));
+  });
+  return [...retained, ...incoming];
+}
+
 export function createAgentHistoryStore(options: {
   config: CosConfig;
   cos?: CosOps;
 }) {
   const config = options.config;
   const cos = options.cos ?? defaultCos;
+
+  async function withIndexLock<T>(
+    ownerUserId: string,
+    workspaceId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const owner = assertHistoryId(ownerUserId, "owner");
+    const workspace = assertHistoryId(workspaceId, "workspace");
+    const lockKey = `${config.bucket}:${config.keyPrefix}:${owner}:${workspace}`;
+    const previous = workspaceIndexLocks.get(lockKey) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    workspaceIndexLocks.set(lockKey, settled);
+    try {
+      return await run;
+    } finally {
+      if (workspaceIndexLocks.get(lockKey) === settled) workspaceIndexLocks.delete(lockKey);
+    }
+  }
 
   const objectPrefix = (ownerUserId: string, workspaceId: string) =>
     `${config.keyPrefix}/${assertHistoryId(ownerUserId, "owner")}/${assertHistoryId(workspaceId, "workspace")}`;
@@ -241,38 +235,40 @@ export function createAgentHistoryStore(options: {
     workspaceId: string,
     mutate: (index: AgentHistoryIndex) => Promise<T> | T,
   ): Promise<{ index: AgentHistoryIndex; result: T }> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
-      const { index: loaded, etag } = await readIndex(ownerUserId, workspaceId);
-      const index = loaded ?? emptyIndex();
-      const result = await mutate(index);
-      if (index.sessions.length === 0) {
-        const created = makeSessionMeta(nanoid(), "新对话");
-        index.sessions = [created];
-        index.activeSessionId = created.id;
-        await writeSessionRecord(ownerUserId, workspaceId, {
-          version: 1,
-          session: created,
-          messages: [],
-        }, null);
-      }
-      if (!index.sessions.some((session) => session.id === index.activeSessionId)) {
-        index.activeSessionId = index.sessions[0].id;
-      }
-      try {
-        await writeIndex(ownerUserId, workspaceId, index, etag);
-        return { index, result };
-      } catch (error) {
-        if (error instanceof CosPreconditionError) {
-          lastError = error;
-          continue;
+    return withIndexLock(ownerUserId, workspaceId, async () => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
+        const { index: loaded, etag } = await readIndex(ownerUserId, workspaceId);
+        const index = loaded ?? emptyIndex();
+        const result = await mutate(index);
+        if (index.sessions.length === 0) {
+          const created = makeSessionMeta(nanoid(), "新对话");
+          index.sessions = [created];
+          index.activeSessionId = created.id;
+          await writeSessionRecord(ownerUserId, workspaceId, {
+            version: 1,
+            session: created,
+            messages: [],
+          }, null);
         }
-        throw error;
+        if (!index.sessions.some((session) => session.id === index.activeSessionId)) {
+          index.activeSessionId = index.sessions[0].id;
+        }
+        try {
+          await writeIndex(ownerUserId, workspaceId, index, etag);
+          return { index, result };
+        } catch (error) {
+          if (error instanceof CosPreconditionError) {
+            lastError = error;
+            continue;
+          }
+          throw error;
+        }
       }
-    }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("Failed to update agent session index");
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("Failed to update agent session index");
+    });
   }
 
   function makeSessionMeta(id: string, name: string, createdAt = nowIso()): AgentSessionMeta {
@@ -354,13 +350,107 @@ export function createAgentHistoryStore(options: {
     ownerUserId: string,
     workspaceId: string,
   ): Promise<AgentHistoryIndex> {
-    const { index } = await mutateIndex(ownerUserId, workspaceId, (current) => current);
-    return index;
+    const { index } = await readIndex(ownerUserId, workspaceId);
+    if (index && index.sessions.length > 0 && index.sessions.some((s) => s.id === index.activeSessionId)) {
+      return index;
+    }
+    const { index: created } = await mutateIndex(ownerUserId, workspaceId, (current) => current);
+    return created;
   }
 
   return {
     indexKey,
     sessionKey,
+    async readLegacyIndex(ownerUserId: string, workspaceId: string): Promise<AgentHistoryIndex | null> {
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      return index;
+    },
+    readSessionBody: readSessionRecord,
+    async writeSessionMessagesDirect(
+      ownerUserId: string,
+      workspaceId: string,
+      meta: AgentSessionMeta,
+      messages: UIMessage[],
+      putOptions?: { etag?: string | null; replace?: boolean },
+    ) {
+      const id = assertHistoryId(meta.id, "session");
+      const sanitized = stripFilePartsForStorage(sanitizeStoredMessages(messages));
+      const { record: current, etag: currentEtag } = await readSessionRecord(ownerUserId, workspaceId, id);
+      return writeSessionRecord(
+        ownerUserId,
+        workspaceId,
+        {
+          version: 1,
+          session: current?.session ?? meta,
+          messages: sanitized,
+          ...(current?.opencode ? { opencode: current.opencode } : {}),
+        },
+        putOptions?.etag ?? currentEtag,
+        { replace: putOptions?.replace },
+      );
+    },
+    async writeOpenCodeSnapshotDirect(
+      ownerUserId: string,
+      workspaceId: string,
+      meta: AgentSessionMeta,
+      snapshot: OpenCodeTranscriptSnapshot,
+    ) {
+      const id = assertHistoryId(meta.id, "session");
+      const parsed = parseOpenCodeSnapshot(snapshot);
+      if (!parsed) throw new AgentHistoryRequestError("Invalid OpenCode snapshot");
+      const key = sessionKey(ownerUserId, workspaceId, id);
+      let written = false;
+      let mergedSnapshot: OpenCodeTranscriptSnapshot = parsed;
+      let messageCount = parsed.messages.length;
+      for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
+        const current = await readObject(key);
+        let messages: unknown[] = [];
+        let sessionMeta: AgentSessionMeta = meta;
+        let existingOpencode: OpenCodeTranscriptSnapshot | undefined;
+        if (current) {
+          try {
+            const existing = JSON.parse(current.body) as Partial<AgentSessionRecord>;
+            if (Array.isArray(existing.messages)) messages = existing.messages;
+            if (existing.session && existing.session.id === id) {
+              sessionMeta = { ...meta, ...existing.session, id };
+            }
+            existingOpencode = parseOpenCodeSnapshot(existing.opencode);
+          } catch {
+            messages = [];
+          }
+        }
+        mergedSnapshot = {
+          ...parsed,
+          messages: mergeOpenCodeMessages(existingOpencode?.messages ?? [], parsed.messages),
+        };
+        messageCount = Math.max(messages.length, mergedSnapshot.messages.length);
+        const body = JSON.stringify({
+          version: 1,
+          session: {
+            ...sessionMeta,
+            messageCount,
+            updatedAt: mergedSnapshot.syncedAt,
+          },
+          messages,
+          opencode: mergedSnapshot,
+        });
+        try {
+          if (current?.etag) await writeObject(key, body, { ifMatch: current.etag });
+          else await writeObject(key, body, { ifNoneMatch: "*" });
+          written = true;
+          break;
+        } catch (error) {
+          if (error instanceof CosPreconditionError) continue;
+          throw error;
+        }
+      }
+      if (!written) throw new Error("Failed to write OpenCode transcript snapshot");
+      return { mergedSnapshot, messageCount };
+    },
+    async deleteSessionBody(ownerUserId: string, workspaceId: string, sessionId: string) {
+      const id = assertHistoryId(sessionId, "session");
+      await cos.deleteObject(config, sessionKey(ownerUserId, workspaceId, id));
+    },
     async listSessions(ownerUserId: string, workspaceId: string) {
       const index = await ensureDefault(ownerUserId, workspaceId);
       return {
@@ -368,6 +458,15 @@ export function createAgentHistoryStore(options: {
         activeSessionId: index.activeSessionId,
         migratable: indexIsMigratable(index),
       };
+    },
+    /**
+     * Read-only session index lookup: never creates or rewrites the index.
+     * Used by read paths such as billing attribution where a side effect is
+     * unacceptable.
+     */
+    async peekSessions(ownerUserId: string, workspaceId: string): Promise<AgentSessionMeta[]> {
+      const { index } = await readIndex(ownerUserId, workspaceId);
+      return index?.sessions ?? [];
     },
     async createSession(ownerUserId: string, workspaceId: string, name?: string) {
       const created = makeSessionMeta(nanoid(), "pending");
@@ -519,10 +618,12 @@ export function createAgentHistoryStore(options: {
 
       const key = sessionKey(ownerUserId, workspaceId, id);
       let written = false;
+      let mergedSnapshot: OpenCodeTranscriptSnapshot = parsed;
       for (let attempt = 0; attempt < INDEX_RETRIES; attempt += 1) {
         const current = await readObject(key);
         let messages: unknown[] = [];
         let sessionMeta: AgentSessionMeta = meta;
+        let existingOpencode: OpenCodeTranscriptSnapshot | undefined;
         if (current) {
           try {
             const existing = JSON.parse(current.body) as Partial<AgentSessionRecord>;
@@ -530,19 +631,24 @@ export function createAgentHistoryStore(options: {
             if (existing.session && existing.session.id === id) {
               sessionMeta = { ...meta, ...existing.session, id };
             }
+            existingOpencode = parseOpenCodeSnapshot(existing.opencode);
           } catch {
             messages = [];
           }
         }
+        mergedSnapshot = {
+          ...parsed,
+          messages: mergeOpenCodeMessages(existingOpencode?.messages ?? [], parsed.messages),
+        };
         const body = JSON.stringify({
           version: 1,
           session: {
             ...sessionMeta,
-            messageCount: Math.max(messages.length, parsed.messages.length),
-            updatedAt: parsed.syncedAt,
+            messageCount: Math.max(messages.length, mergedSnapshot.messages.length),
+            updatedAt: mergedSnapshot.syncedAt,
           },
           messages,
-          opencode: parsed,
+          opencode: mergedSnapshot,
         });
         try {
           if (current?.etag) await writeObject(key, body, { ifMatch: current.etag });
@@ -559,8 +665,8 @@ export function createAgentHistoryStore(options: {
       await mutateIndex(ownerUserId, workspaceId, (latest) => {
         const session = latest.sessions.find((item) => item.id === id);
         if (!session) return;
-        session.messageCount = Math.max(session.messageCount, parsed.messages.length);
-        session.updatedAt = parsed.syncedAt;
+        session.messageCount = Math.max(session.messageCount, mergedSnapshot.messages.length);
+        session.updatedAt = mergedSnapshot.syncedAt;
       });
     },
     async migrateIfEmpty(
@@ -602,31 +708,50 @@ export function createAgentHistoryStore(options: {
         const index = await ensureDefault(ownerUserId, workspaceId);
         return { migrated: false, sessions: index.sessions, activeSessionId: index.activeSessionId };
       }
+      // Merged, never replaced: a session with no messages yet is still a session (created in another
+      // tab or browser, maybe already bound to a sandbox), and an upload from a stale browser cache must
+      // not delete it. Only local sessions with messages are uploaded: added when the server lacks them,
+      // or filling an empty server copy of the same id.
+      let changed = false;
       await mutateIndex(ownerUserId, workspaceId, async (current) => {
-        current.sessions = prepared.map((item) => item.meta);
-        const requested = incoming.activeSessionId;
-        current.activeSessionId = current.sessions.some((session) => session.id === requested)
-          ? requested!
-          : current.sessions[0].id;
+        const known = new Map(current.sessions.map((session) => [session.id, session]));
         for (const item of prepared) {
+          // An empty cached entry carries nothing to keep, and adding it back could revive a session
+          // deleted elsewhere.
+          if (item.messages.length === 0) continue;
+          const existing = known.get(item.meta.id);
+          if (existing && (existing.messageCount ?? 0) > 0) continue;
+          if (existing) current.sessions = current.sessions.filter((session) => session.id !== item.meta.id);
+          current.sessions.push(item.meta);
+          changed = true;
           await writeSessionRecord(ownerUserId, workspaceId, {
             version: 1,
             session: item.meta,
             messages: item.messages,
           }, null, { replace: true });
         }
+        const requested = incoming.activeSessionId;
+        if (changed && current.sessions.some((session) => session.id === requested)) current.activeSessionId = requested!;
+        if (!current.sessions.some((session) => session.id === current.activeSessionId)) {
+          current.activeSessionId = current.sessions[0]?.id ?? "";
+        }
       });
       const { index } = await readIndex(ownerUserId, workspaceId);
       const latest = index ?? emptyIndex();
-      return { migrated: true, sessions: latest.sessions, activeSessionId: latest.activeSessionId };
+      return { migrated: changed, sessions: latest.sessions, activeSessionId: latest.activeSessionId };
     },
   };
 }
 
 export function getAgentHistoryStore(): AgentHistoryStore {
-  return createAgentHistoryStore({ config: requireCosConfig() });
-}
-
-export function isAgentHistoryRequestError(error: unknown): error is AgentHistoryRequestError {
-  return error instanceof AgentHistoryRequestError;
+  const cosStore: CosSessionBodyStore & AgentHistoryStore = createAgentHistoryStore({
+    config: requireCosConfig(),
+  });
+  if (process.env.AGENT_SESSIONS_MYSQL !== "0" && process.env.DATABASE_URL?.trim()) {
+    return createMysqlAgentHistoryStore({
+      directory: getMysqlAgentSessionDirectory(getPool()),
+      cosStore,
+    });
+  }
+  return cosStore;
 }

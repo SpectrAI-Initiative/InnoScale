@@ -45,7 +45,7 @@ describe("the control plane's answers, from the file both sides share", () => {
       agentRuntime: "opencode",
       opencodeGatewayBaseUrl: "/api/opencode",
       opencodeAppBaseUrl: "/opencode-app",
-      activePin: "2.1.4",
+      activePin: "2.4.3",
       source: "control-plane",
       warning: null,
     });
@@ -65,8 +65,23 @@ describe("the control plane's answers, from the file both sides share", () => {
     expect(info.state).toBe("ready");
     expect(info.opencodeSessionId).toBe("ses_runtime_example");
     expect(info.runtimePin).toBe(fixture.config.activePin);
-    // Upstream 2.1.4 reads the Gateway's base as an absolute URL.
+    // Upstream 2.4.3 reads the Gateway's base as an absolute URL.
     expect(absoluteServerUrl(info.gatewayBaseUrl)).toBe(new URL("/api/opencode", document.baseURI).href);
+  });
+
+  it("parses optional L1 context-bridging fields without changing fixture defaults", () => {
+    const info = parseAgentRuntimeInfo(
+      {
+        ...fixture.ready,
+        runtimeStatus: "rebuilt",
+        contextBridged: true,
+        restoreNotes: ["l1_history_bridged"],
+      },
+      PATH,
+    );
+    expect(info.runtimeStatus).toBe("rebuilt");
+    expect(info.contextBridged).toBe(true);
+    expect(info.restoreNotes).toEqual(["l1_history_bridged"]);
   });
 
   describe("a refusal, read through the real client on `continue`", () => {
@@ -78,6 +93,7 @@ describe("the control plane's answers, from the file both sides share", () => {
       ["unauthorized", "unauthorized", true],
       ["historyUnavailable", "failed", false],
       ["runtimeUnavailable", "failed", false],
+      ["sessionImportFailed", "failed", false],
     ];
 
     for (const [name, code, decision] of cases) {

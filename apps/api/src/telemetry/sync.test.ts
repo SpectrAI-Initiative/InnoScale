@@ -15,6 +15,7 @@ import type { TelemetryEvent } from "./types";
 function makeBinding(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
   return {
     id: "bind_1",
+    controlPlane: "prod",
     productSessionId: "prod_ses_1",
     workspaceId: "ws_1",
     ownerUserId: "user_1",

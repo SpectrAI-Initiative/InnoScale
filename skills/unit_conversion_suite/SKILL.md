@@ -13,11 +13,11 @@ Convert units across domains: length mm to m, radius m to cm, dimensions to mete
 
 ## Tools Used
 
-- **`convert_length_mm_to_m`** from `server-27` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion`
-- **`convert_radius_m_to_cm`** from `server-27` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion`
-- **`convert_dimensions_to_meters`** from `server-27` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion`
-- **`convert_nm_to_um`** from `server-27` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion`
-- **`convert_volume_to_cm3`** from `server-27` (streamable-http) - `https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion`
+- **`convert_length_mm_to_m`** from `server-27` (streamable-http) - `SCP 27/Physical_Quantities_Conversion`
+- **`convert_radius_m_to_cm`** from `server-27` (streamable-http) - `SCP 27/Physical_Quantities_Conversion`
+- **`convert_dimensions_to_meters`** from `server-27` (streamable-http) - `SCP 27/Physical_Quantities_Conversion`
+- **`convert_nm_to_um`** from `server-27` (streamable-http) - `SCP 27/Physical_Quantities_Conversion`
+- **`convert_volume_to_cm3`** from `server-27` (streamable-http) - `SCP 27/Physical_Quantities_Conversion`
 
 ## Workflow
 
@@ -47,10 +47,9 @@ Convert units across domains: length mm to m, radius m to cm, dimensions to mete
 
 ## Usage Example
 
-> **Note:** Replace `sk-b04409a1-b32b-4511-9aeb-22980abdc05c` with your own SCP Hub API Key. You can obtain one from the [SCP Platform](https://scphub.intern-ai.org.cn).
-
 ```python
 import asyncio
+import os
 import json
 from contextlib import AsyncExitStack
 from mcp import ClientSession
@@ -58,11 +57,11 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.client.sse import sse_client
 
 SERVERS = {
-    "server-27": "https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion"
+    "server-27": os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/27/Physical_Quantities_Conversion"
 }
 
 async def connect(url, stack):
-    transport = streamablehttp_client(url=url, headers={"SCP-HUB-API-KEY": "sk-b04409a1-b32b-4511-9aeb-22980abdc05c"})
+    transport = streamablehttp_client(url=url, headers={"Authorization": "Bearer " + (os.environ.get("INNOSCALE_RELAY_API_KEY") or os.environ["INNOSCALE_RELAY_KEY"])})
     read, write, _ = await stack.enter_async_context(transport)
     ctx = ClientSession(read, write)
     session = await stack.enter_async_context(ctx)
@@ -83,7 +82,7 @@ async def main():
     async with AsyncExitStack() as stack:
         # Connect to required servers
         sessions = {}
-        sessions["server-27"] = await connect("https://scp.intern-ai.org.cn/api/v1/mcp/27/Physical_Quantities_Conversion", stack)
+        sessions["server-27"] = await connect(os.environ["INNOSCALE_SCP_BASE_URL"] + "/mcp/27/Physical_Quantities_Conversion", stack)
 
         # Execute workflow steps
         # Step 1: Convert mm to m

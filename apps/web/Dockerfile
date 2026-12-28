@@ -1,8 +1,10 @@
-# syntax=docker.1ms.run/docker/dockerfile:1.7
+# syntax=docker.io/docker/dockerfile:1.7
 # SPA shell (apps/web) + official OpenCode App static builds.
 # Built from the repository root:
 #   docker build -f apps/web/Dockerfile -t innoscale-web .
 # Builder uses the shared Node base; runner is nginx only.
+# Prefer DOCKER_BUILDKIT=1. The npm cache mount needs BuildKit; if a mirror
+# rate-limits the syntax image, pin/pull docker.io/docker/dockerfile:1.7 first.
 ARG BASE_IMAGE=innoscale-base:24.04-node24.22.3
 ARG NGINX_IMAGE=nginx:stable-alpine
 

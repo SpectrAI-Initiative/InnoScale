@@ -24,8 +24,10 @@ describe("metered model", () => {
       const capture = async (value: unknown) => value;
       expect(await persistResearchUsage("another-research", capture)).toBeUndefined();
       await expect(persistResearchUsage("research-1", async () => { throw new Error("write failed"); })).rejects.toThrow("write failed");
+      // Two 20001-token calls settle once from the summed tokens:
+      // round(40002 / 2000)/10 = 2.0, not two per-call charges.
       expect(await persistResearchUsage("research-1", capture)).toEqual({
-        status: "settled", tokens: 40002, credits: 4,
+        status: "settled", tokens: 40002, credits: 2,
       });
       expect(await persistResearchUsage("research-1", capture)).toBeUndefined();
     }));
@@ -75,7 +77,7 @@ describe("metered model", () => {
       expect(openUsage).toHaveBeenCalledWith("u1", expect.any(String), attribution);
       expect(commit).toHaveBeenCalledOnce();
     }
-    expect(final).toMatchObject({ id: "reply", metadata: { billingUsage: { status: "settled", tokens: 20001, credits: 2 } } });
+    expect(final).toMatchObject({ id: "reply", metadata: { billingUsage: { status: "settled", tokens: 20001, credits: 1 } } });
   });
   it("cancels the source and releases a hold when streaming is cancelled", async () => {
     const model = fakeModel();
@@ -93,12 +95,12 @@ describe("metered model", () => {
   it("totals all model replies across internal continuations in one user turn", () => {
     const totals = getAgentTurnTotals([
       { id: "ask", role: "user", parts: [] },
-      { id: "a1", role: "assistant", parts: [{ type: "text", text: "working" }], metadata: { billingUsage: { status: "settled", tokens: 10000, credits: 1 } } },
+      { id: "a1", role: "assistant", parts: [{ type: "text", text: "working" }], metadata: { billingUsage: { status: "settled", tokens: 10000, credits: 0.5 } } },
       { id: "continue", role: "user", parts: [], metadata: { autoContinuation: true } },
-      { id: "a2", role: "assistant", parts: [{ type: "text", text: "final answer" }], metadata: { billingUsage: { status: "pending", tokens: 20000, credits: 2 } } },
+      { id: "a2", role: "assistant", parts: [{ type: "text", text: "final answer" }], metadata: { billingUsage: { status: "pending", tokens: 20000, credits: 1 } } },
       { id: "next", role: "user", parts: [] },
     ]);
-    expect([...totals]).toEqual([["a2", { status: "pending", tokens: 30000, credits: 3 }]]);
+    expect([...totals]).toEqual([["a2", { status: "pending", tokens: 30000, credits: 1.5 }]]);
   });
   it("does not invoke provider when the usage record cannot be written", async () => {
     vi.mocked(openUsage).mockRejectedValueOnce(new Error("Usage record unavailable"));

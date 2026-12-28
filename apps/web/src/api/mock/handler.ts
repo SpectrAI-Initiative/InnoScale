@@ -175,6 +175,8 @@ export function createMockApi(options: MockOptions = {}) {
   const armed = new Set<string>();
   /** Product sessions whose sandbox is up, which is what lets the Gateway forward to them. */
   const running = new Set<string>();
+  /** Product sessions the user put to sleep from the host drawer (已休眠). */
+  const sleeping = new Set<string>();
   /** Timers the running scenario has not fired yet, so a switch can cancel them. */
   const storyTimers = new Set<unknown>();
   let activeScenario = scenarioOf();
@@ -237,8 +239,8 @@ export function createMockApi(options: MockOptions = {}) {
       quota: {
         limit: 2,
         active: [
-          { productSessionId: "ses_demo_1", name: "Agent 1" },
-          { productSessionId: "ses_demo_2", name: "Agent 2" },
+          { productSessionId: "ses_demo_1", name: "Agent 1", state: "running", lastActiveAt: new Date(now() - 3 * 60 * 1000).toISOString() },
+          { productSessionId: "ses_demo_2", name: "Agent 2", state: "running", lastActiveAt: new Date(now() - 40 * 1000).toISOString() },
         ],
       },
     };
@@ -353,7 +355,33 @@ export function createMockApi(options: MockOptions = {}) {
   function startSandbox(sessionId: string): void {
     continued.add(sessionId);
     coldSessions.delete(sessionId);
+    sleeping.delete(sessionId);
     startingUntil.set(sessionId, now() + MOCK_TIMING.startMs);
+  }
+
+  /** The host overview the shell polls: every live host and how many slots they hold. */
+  function hostOverview(): Record<string, unknown> {
+    const hosts: Array<Record<string, unknown>> = [];
+    const at = new Date(now()).toISOString();
+    for (const id of startingUntil.keys()) hosts.push({ productSessionId: id, workspaceId: MOCK_WORKSPACE.id, state: "starting", lastActiveAt: at, readyAt: null, holdsSlot: true });
+    for (const id of running) {
+      if (startingUntil.has(id) || isCold(id)) continue;
+      hosts.push({ productSessionId: id, workspaceId: MOCK_WORKSPACE.id, state: "idle", lastActiveAt: at, readyAt: at, holdsSlot: true });
+    }
+    for (const id of sleeping) hosts.push({ productSessionId: id, workspaceId: MOCK_WORKSPACE.id, state: "sleeping", lastActiveAt: at, readyAt: null, holdsSlot: false });
+    return { limit: 2, activeCount: hosts.filter((host) => host.holdsSlot).length, hosts };
+  }
+
+  /** 休眠 (keep) or 释放 (forget): either way the host stops and the conversation turns cold. */
+  function stopHost(sessionId: string, keep: boolean): MockResponse {
+    running.delete(sessionId);
+    startingUntil.delete(sessionId);
+    continued.delete(sessionId);
+    coldSessions.add(sessionId);
+    if (keep) sleeping.add(sessionId);
+    else sleeping.delete(sessionId);
+    gateway.stopAll();
+    return json(200, { sandboxId: `sbx_${sessionId}`, status: keep ? "paused" : "terminated", checkpointId: null });
   }
 
   /** "ready" unless the sandbox is still being prepared or was never started. */
@@ -372,7 +400,13 @@ export function createMockApi(options: MockOptions = {}) {
 
   function currentRuntime(sessionId: string): MockResponse {
     const state = runtimeState(sessionId);
-    if (state === "cold") return json(200, runtimeBody(sessionId, { state: "cold", opencodeSessionId: null }));
+    if (state === "cold") {
+      return json(200, runtimeBody(sessionId, {
+        state: "cold",
+        opencodeSessionId: null,
+        host: { state: sleeping.has(sessionId) ? "sleeping" : "none", lastActiveAt: null },
+      }));
+    }
     if (state === "restoring") {
       return json(200, runtimeBody(sessionId, { state: "restoring", opencodeSessionId: null, progress: "正在从云端历史恢复会话…" }));
     }
@@ -552,6 +586,9 @@ export function createMockApi(options: MockOptions = {}) {
         activePin: MOCK_RUNTIME_PIN,
       })),
     compile("GET", `${collection}/:sessionId/runtime`, (params) => runtimeGet(params.sessionId)),
+    compile("GET", "/api/sandbox/overview", () => json(200, hostOverview())),
+    compile("POST", "/api/sandbox/sessions/:sessionId/pause", (params) => stopHost(params.sessionId, true)),
+    compile("POST", "/api/sandbox/sessions/:sessionId/release", (params) => stopHost(params.sessionId, false)),
     compile("POST", `${collection}/:sessionId/runtime`, (params, request) => {
       const intent = (request.body ?? {}) as { intent?: string };
       return runtimePost(params.sessionId, intent.intent);

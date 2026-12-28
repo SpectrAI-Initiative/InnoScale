@@ -1,0 +1,68 @@
+# innoscale-opencode-runtime:v2.4.3-bio21
+#
+# Two harness fixes over bio18, both measured rather than reasoned:
+#
+#   * The selection rule now fires on the questions it was written for. On
+#     bio18 it fired on none of them: T07..T10 each carry four or five options
+#     and ask "判断下列...的是", which names no number, so neither cue matched
+#     and the model answered as though one letter were wanted. The rule it arms
+#     asks for a verdict per option and says nothing about how many letters to
+#     expect -- T07's key is one letter and T08/T10 are three, with identical
+#     phrasing, so predicting the count is what would break T07.
+#
+#   * web_search can authenticate. The search client took its gateway header
+#     from INNOSCALE_SEARCH_API_KEY, a name the control plane's sandbox gate
+#     refuses for ending in _API_KEY, so the read was always empty and the
+#     request reached the proxy with no credential. It now falls back to
+#     INNOSCALE_RELAY_API_KEY, which the sandbox does carry. The control plane
+#     can then stop putting that credential in the URL
+#     (SEARCH_ALLOW_URL_CREDENTIAL=0), where a request log would record it.
+#
+# Like bio18 this layer adds only a diagnostic; what distinguishes the image is
+# the chain below it, rebuilt from the v2.4.3 pin with a clean skill library.
+# Build it on a bio17 built from THIS tree, never on the published bio17.
+#
+#   DOCKER_BUILDKIT=1 docker build \
+#     -f deploy/opencode-bio/Dockerfile.bio21 \
+#     --build-arg BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio21-chain \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio21 \
+#     deploy/opencode-bio
+
+ARG BASE_IMAGE=innoscale-opencode-runtime:v2.4.3-bio21-chain
+ARG BIO_TAG=v2.4.3-bio21
+
+FROM ${BASE_IMAGE}
+ARG BIO_TAG
+ARG EXPECTED_BINARY_SHA256=7c057926209cb716e8cacc015db449a4df43d81410b24fd54fcbab6f23efa109
+
+USER root
+
+# Re-measures which SCP Hub servers answer, from inside a sandbox, through the
+# proxy -- so the UNAVAILABLE set in update_skills.py can be re-tuned without
+# anybody holding a Hub credential. Read-only to the sandbox user.
+COPY --chown=root:root --chmod=0755 probe_scp.py /opt/innoscale/bin/probe_scp.py
+
+# The pin's binary is never touched, the diagnostic parses, no credential came
+# back into the skills, and the two fixes this image exists for are present:
+# the search client can read the credential a sandbox actually has, and the
+# selection rule arms on a question that states no count. The last check runs
+# as uid 1000, which is who the sandbox runs the model's shell as.
+RUN set -eu; \
+    chmod 0755 /opt/innoscale/bin; \
+    echo "${EXPECTED_BINARY_SHA256}  /usr/local/bin/opencode" | sha256sum -c -; \
+    "/opt/innoscale/bio-python/venv/bin/python" -m py_compile /opt/innoscale/bin/probe_scp.py; \
+    rm -rf /opt/innoscale/bin/__pycache__; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/bin/probe_scp.py'; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /opt/innoscale/bio-harness/tencent_search_mcp.py; \
+    grep -q "INNOSCALE_RELAY_API_KEY" /usr/local/bin/innoscale-opencode-entrypoint; \
+    seq=/opt/innoscale/bio-harness/plugins/seq-options/index.js; \
+    grep -q "countUndeclared" "$seq"; \
+    grep -q "UNDECLARED_COUNT_NOTE" "$seq"; \
+    ! sed -n '/export const UNDECLARED_COUNT_NOTE/,/^$/p' "$seq" | grep -qi "more than one"; \
+    grep -q "undeclaredCountNote && countUndeclared(userText)" "$seq"; \
+    grep -q "BIOAGENT_UNDECLARED_COUNT" "$seq"; \
+    [ "$(jq -r '.plugins[] | select(.package|test("seq-options")) | .options.undeclaredCountNote' /opt/innoscale/bio-harness/harness-config.json)" = "false" ]
+
+LABEL ai.innoscale.opencode.bio-tag="${BIO_TAG}" \
+      ai.innoscale.opencode.bio-adds="clean-skill-library,probe_scp,search-relay-credential,search-header-auth,undeclared-count-rule-OFF"

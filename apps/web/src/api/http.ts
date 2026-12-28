@@ -31,16 +31,33 @@ interface ApiRequestInit {
 
 type ErrorBody = { error?: unknown; code?: unknown; message?: unknown };
 
+/** Status phrases that hide the server's real explanation. */
+const GENERIC_ERROR_TEXT = new Set([
+  "Internal Server Error",
+  "Internal error",
+  "Bad Gateway",
+  "Service Unavailable",
+  "Gateway Timeout",
+]);
+
 function errorCode(body: unknown): string | undefined {
   return typeof body === "object" && body !== null && "code" in body && typeof body.code === "string"
     ? body.code
     : undefined;
 }
 
+function errorText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
 function errorMessage(body: unknown, status: number, path: string): string {
   if (typeof body === "object" && body !== null) {
-    const candidate = (body as ErrorBody).error ?? (body as ErrorBody).message;
-    if (typeof candidate === "string" && candidate.trim()) return candidate;
+    const record = body as ErrorBody;
+    const error = errorText(record.error);
+    const message = errorText(record.message);
+    const specific = [error, message].find((text) => text && !GENERIC_ERROR_TEXT.has(text));
+    if (specific) return specific;
+    if (error || message) return error || message;
   }
   return `Request failed: ${path} ${status}`;
 }

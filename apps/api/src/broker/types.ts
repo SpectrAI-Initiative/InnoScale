@@ -1,6 +1,5 @@
 /**
- * Sandbox Broker contract (InnoScale-OpenCode-Runtime改造需求 §4.5 / §6.4,
- * InnoScale-Sandbox弹性扩容需求 §3 / §8).
+ * Sandbox Broker contract. See docs/architecture/架构.md §5.
  *
  * The control plane calls the broker in-process after the Billing gate. The
  * broker owns instance lifecycle and quota; it never proxies OpenCode traffic,
@@ -29,26 +28,45 @@ export type SandboxStatus =
   | "creating"
   | "bound"
   | "busy"
+  | "pausing"
+  | "releasing"
   | "paused"
   | "terminated"
   | "failed";
 
 export const ACTIVE_STATUSES: readonly SandboxStatus[] = ["creating", "bound", "busy"];
-export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused"];
+export const LIVE_STATUSES: readonly SandboxStatus[] = [...ACTIVE_STATUSES, "paused", "pausing", "releasing"];
 
 export type ReleaseReason =
   | "user"
   | "idle_ttl"
+  /**
+   * A paused sandbox nobody came back for. `idle_ttl` only pauses; without a
+   * second, longer TTL on `paused` the instance and its AGS snapshot sit in the
+   * account's quota forever. This reason is terminal: the checkpoint is freed.
+   */
+  | "paused_ttl"
   | "admin_reclaim"
   | "session_closed"
   | "orphan"
-  | "crash";
+  | "crash"
+  /** The sandbox's relay token expired or the platform keys were rotated. */
+  | "credentials_expired"
+  /** An administrator suspended the user's billing account. */
+  | "billing_suspended"
+  /**
+   * Another session of the same user needed a quota slot. Only idle (`bound`)
+   * sandboxes are yielded; busy / creating ones are never preempted.
+   */
+  | "quota_yield";
 
 export interface SandboxRecord {
   id: string;
   userId: string;
   workspaceId: string;
   sessionId: string;
+  /** Control plane that owns this row (`CONTROL_PLANE_ENV`); isolates pre vs prod. */
+  controlPlane: string;
   provider: ProviderName;
   providerRef: string | null;
   tier: SandboxTierId;
@@ -67,6 +85,12 @@ export interface SandboxRecord {
   readyAt: string | null;
   releasedAt: string | null;
   releaseReason: ReleaseReason | null;
+  /**
+   * Generation of the platform keys this sandbox's credentials were derived
+   * from (see broker/credentials.ts). null: created before per-sandbox
+   * credentials, or without any.
+   */
+  credentialKeyId?: string | null;
 }
 
 export type SandboxEventType =
@@ -105,7 +129,7 @@ export interface SandboxEvent {
 export interface EnsureInput {
   userId: string;
   workspaceId: string;
-  /** Product session id (control-plane mapping key). One active sandbox per session. */
+  /** Product session id (control-plane mapping key). One active sandbox per session per control plane. */
   sessionId: string;
   /**
    * Workspace folder as stored on the workspace row (e.g. /research/u1/proj).
@@ -118,6 +142,11 @@ export interface EnsureInput {
    * platform secrets are refused — see assertRuntimeEnvAllowed.
    */
   runtimeEnv?: Record<string, string>;
+  /**
+   * Set by SandboxQueueDispatcher when promoting a queued conversation so the
+   * anti-line-jumping guard allows this call to claim the slot.
+   */
+  fromQueue?: boolean;
 }
 
 export interface EnsureResult {
@@ -187,9 +216,13 @@ export interface ProviderInstance {
 }
 
 export interface LiveProviderInstance {
+  /** Explicit ownership, absent on legacy AGS instances and local providers. */
+  controlPlane?: string;
   providerRef: string;
   sandboxId: string | null;
   running: boolean;
+  /** Optional ISO creation timestamp used by reconcile to guard freshly spawning containers. */
+  createdAt?: string;
 }
 
 export interface SandboxProvider {
@@ -205,7 +238,7 @@ export interface SandboxProvider {
   pause?(providerRef: string): Promise<void>;
   resume?(providerRef: string, runtime: RuntimeImage): Promise<ProviderInstance>;
   /** Auth headers for the runtime endpoint (AGS tokens); absent means none needed. */
-  accessHeaders?(providerRef: string): Promise<Record<string, string>>;
+  accessHeaders?(providerRef: string, options?: { forceRefresh?: boolean }): Promise<Record<string, string>>;
   /**
    * Basic-auth password this instance was started with. The process password
    * can change later; the instance keeps the one it was given. Absent when
@@ -230,8 +263,30 @@ export interface SandboxProvider {
    * the broker keeps checkpoints off until this is not false.
    */
   supportsRestore?: boolean;
-  /** Snapshot the provider state for restore (AGS); absent means no provider-native state. */
+  /**
+   * Snapshot the provider state for restore (AGS). Absent means no provider-native
+   * state. Resolves null when a snapshot cannot be taken without exceeding the
+   * account quota — the caller keeps the previous handle and still reclaims.
+   */
   snapshotState?(providerRef: string): Promise<unknown>;
+  /**
+   * Free a provider state that a newer checkpoint replaced. AGS snapshots
+   * count against a small per-account quota (10), so a superseded one must go.
+   */
+  dropState?(state: unknown): Promise<void>;
+  /**
+   * Whether a restore handle that an older checkpoint stored can still be
+   * started from. Absent means the provider cannot tell. A handle is not
+   * usable after `create({ restoreState })` returned from it (AGS turns the
+   * snapshot into the instance), or after quota reclaim deleted it.
+   */
+  stateAvailable?(state: unknown): Promise<boolean>;
+  /**
+   * Delete oldest provider snapshots until the account is below its cap.
+   * AGS allows 10; a create that lands on the cap fails with
+   * LimitExceeded.SandboxSnapshot and then blocks reclaim.
+   */
+  reclaimSnapshots?(): Promise<void>;
 }
 
 /* ---------- checkpoint (L2) ---------- */
@@ -239,6 +294,12 @@ export interface SandboxProvider {
 export interface CheckpointContext {
   record: SandboxRecord;
   reason: "pre_reclaim" | "user" | "periodic" | "crash_best_effort";
+  /**
+   * false: write the COS checkpoint but do not take a provider snapshot.
+   * Pause keeps the instance disk, so an AGS snapshot would only spend the
+   * account quota. Default true.
+   */
+  providerSnapshot?: boolean;
 }
 
 export interface CheckpointTarget {
@@ -273,4 +334,19 @@ export interface CheckpointHooks {
   load?(target: CheckpointTarget): Promise<LoadedCheckpoint | null>;
   /** After the new sandbox is ready: is the restored working state usable? */
   verify?(ctx: { record: SandboxRecord; checkpoint: LoadedCheckpoint }): Promise<RestoreCheck>;
+  /**
+   * The session is gone for good: free whatever its newest checkpoint still
+   * holds. `dropState` only runs when a *newer* checkpoint supersedes an older
+   * one, so the checkpoint taken by the final release would otherwise keep its
+   * AGS snapshot forever — and those count against a per-account quota of 10.
+   * Best effort: the release already succeeded by the time this runs.
+   */
+  forget?(target: CheckpointTarget): Promise<void>;
+  /**
+   * The running sandbox was started from `checkpoint`'s provider state, which
+   * the provider consumed. The checkpoint's stored copy must not be handed out
+   * again: a later checkpoint that takes no new snapshot keeps the previous
+   * handle, and would otherwise store one that no longer exists.
+   */
+  consume?(checkpoint: LoadedCheckpoint): Promise<void>;
 }

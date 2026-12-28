@@ -8,6 +8,7 @@ import type {
   RuntimeSession,
   RuntimeSessionStore,
   RuntimeSessionValues,
+  BindOptions,
 } from "../runtime-sessions";
 
 export interface MemoryWorkspace {
@@ -25,6 +26,8 @@ export interface MemoryDepsOptions {
   runtime: RuntimeTarget;
   /** What Billing and the Broker would answer; absent means nothing is refused. */
   eligibility?: AppDeps["checkEligibility"];
+  /** COS transcripts, keyed `ownerUserId/workspaceId/productSessionId`. */
+  transcripts?: Record<string, { sessionId: string; messages: unknown[] }>;
 }
 
 /**
@@ -36,15 +39,17 @@ export interface MemoryDepsOptions {
 export function createMemoryDeps(options: MemoryDepsOptions) {
   const productSessions = new Set(options.productSessions ?? []);
 
+  const controlPlane = "test";
   const runtimeSessions: RuntimeSessionStore & { rows: Map<string, RuntimeSession> } = {
+    controlPlane,
     rows: new Map(),
     async findByProductSessionId(productSessionId) {
       const row = this.rows.get(productSessionId);
       return row ? { ...row, opencodeSessionIds: [...row.opencodeSessionIds] } : null;
     },
-    async bind(values: RuntimeSessionValues) {
+    async bind(values: RuntimeSessionValues, options: BindOptions = {}) {
       const existing = this.rows.get(values.productSessionId);
-      const sandboxMoved = Boolean(existing && existing.sandboxId !== values.sandboxId);
+      const sandboxMoved = Boolean(existing && existing.sandboxId !== values.sandboxId && !options.keepSessionIds);
       const row: RuntimeSession = existing
         ? {
             ...existing,
@@ -56,6 +61,7 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
           }
         : {
             ...values,
+            controlPlane,
             id: nanoid(),
             opencodeSessionIds: [],
             l2CheckpointKey: null,
@@ -98,6 +104,9 @@ export function createMemoryDeps(options: MemoryDepsOptions) {
       return productSessions.has(
         `${input.ownerUserId}/${input.workspaceId}/${input.productSessionId}`,
       );
+    },
+    async loadOpenCodeTranscript(input) {
+      return options.transcripts?.[`${input.ownerUserId}/${input.workspaceId}/${input.productSessionId}`] ?? null;
     },
     runtime: options.runtime,
     checkEligibility: options.eligibility,

@@ -29,7 +29,7 @@ export function MolViewer({ filePath }: MolViewerProps) {
   );
   const [molData, setMolData] = useState<string | null>(null);
 
-  // Loads 3Dmol once per page during idle time, like next/script's lazyOnload did.
+  // Loads 3Dmol once per page during idle time (lazyOnload-style).
   useEffect(() => {
     if (scriptLoaded) return;
     let cancelled = false;

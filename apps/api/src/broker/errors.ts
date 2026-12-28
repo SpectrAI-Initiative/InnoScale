@@ -23,7 +23,11 @@ export class SandboxQuotaExceededError extends SandboxError {
 
 /** Platform-wide instance cap reached; not the user's fault. */
 export class SandboxCapacityError extends SandboxError {
-  constructor(message = "No sandbox capacity is available right now. Try again shortly.") {
+  constructor(
+    message = "No sandbox capacity is available right now. Try again shortly.",
+    readonly limit?: number,
+    readonly active?: number,
+  ) {
     super(message, "sandbox_capacity", 503);
   }
 }
@@ -68,6 +72,23 @@ export class SandboxCheckpointError extends SandboxError {
 export class SandboxConfigError extends SandboxError {
   constructor(message: string) {
     super(message, "sandbox_config_error", 500);
+  }
+}
+
+/**
+ * The session's host is asleep (`paused`). Only an explicit `continue`
+ * (sending a message / "唤醒") may resume it; the Gateway never wakes it.
+ */
+export class SandboxPausedError extends SandboxError {
+  constructor() {
+    super("This conversation's host is asleep. Send a message to wake it.", "sandbox_paused", 409);
+  }
+}
+
+/** The session has no live host any more; `continue` starts or restores one. */
+export class SandboxStoppedError extends SandboxError {
+  constructor() {
+    super("This conversation's host was released. Send a message to start it again.", "sandbox_stopped", 410);
   }
 }
 

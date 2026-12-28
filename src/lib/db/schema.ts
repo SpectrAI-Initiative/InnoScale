@@ -4,11 +4,13 @@ import {
   longtext,
   int,
   bigint,
+  decimal,
   boolean,
   customType,
   uniqueIndex,
   index,
   foreignKey,
+  primaryKey,
 } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 
@@ -26,6 +28,8 @@ import { sql } from "drizzle-orm";
 const id = (name: string) => varchar(name, { length: 191 });
 /** Timestamp-like strings: ISO 8601 or "YYYY-MM-DD HH:MM:SS" (UTC). */
 const ts = (name: string) => varchar(name, { length: 40 });
+/** Credit amounts: one decimal place, mapped to JS number (never string). */
+const credit = (name: string) => decimal(name, { precision: 14, scale: 1, mode: "number" });
 /** UTC now in SQLite datetime('now') format. Requires MySQL 8.0.13+. */
 const NOW_UTC = sql`(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%d %H:%i:%s'))`;
 
@@ -656,6 +660,8 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   id: id("id").primaryKey(),
   // `AgentSessionMeta.id` of the InnoScale agent session in Agent History (COS).
   productSessionId: id("product_session_id").notNull(),
+  // Which control plane owns this binding when pre and prod share one database.
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
   workspaceId: id("workspace_id").notNull(),
   // Owner of the product session's history (the workspace owner), not the caller.
   ownerUserId: id("owner_user_id").notNull(),
@@ -677,7 +683,7 @@ export const agentRuntimeSessions = mysqlTable("agent_runtime_sessions", {
   createdAt: ts("created_at").notNull().default(NOW_UTC),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 }, (table) => [
-  uniqueIndex("agent_runtime_sessions_product_uq").on(table.productSessionId)
+  uniqueIndex("agent_runtime_sessions_product_plane_uq").on(table.productSessionId, table.controlPlane),
 ]);
 
 // ============================================================
@@ -716,6 +722,8 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
   workspaceId: id("workspace_id").notNull(),
   /** Product agent session id (control-plane session mapping key). */
   sessionId: id("session_id").notNull(),
+  /** Which control plane owns this row when pre and prod share one database. */
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
   provider: varchar("provider", { length: 32 }).notNull(),
   providerRef: varchar("provider_ref", { length: 191 }),
   tier: varchar("tier", { length: 32 }).notNull(),
@@ -734,9 +742,12 @@ export const sandboxInstances = mysqlTable("sandbox_instances", {
   readyAt: ts("ready_at"),
   releasedAt: ts("released_at"),
   releaseReason: varchar("release_reason", { length: 32 }),
+  /** Generation of the platform keys the sandbox's own credentials derive from. */
+  credentialKeyId: varchar("credential_key_id", { length: 32 }),
 }, (table) => [
   index("sandbox_instances_user_status_idx").on(table.userId, table.status),
   index("sandbox_instances_session_status_idx").on(table.sessionId, table.status),
+  index("sandbox_instances_session_plane_status_idx").on(table.sessionId, table.controlPlane, table.status),
   index("sandbox_instances_status_active_idx").on(table.status, table.lastActiveAt),
 ]);
 
@@ -757,11 +768,82 @@ export const sandboxEvents = mysqlTable("sandbox_events", {
   index("sandbox_events_created_idx").on(table.createdAt),
 ]);
 
+/**
+ * Shared control-plane FIFO queue for conversations waiting on either per-user
+ * quota (2) or platform concurrency (20). `activeSessionKey` holds
+ * `${controlPlane}:${sessionId}` while queued/dispatching and NULL in terminal
+ * states so MySQL UNIQUE prevents double-queueing while keeping audit rows.
+ */
+export const sandboxQueue = mysqlTable("sandbox_queue", {
+  seq: bigint("seq", { mode: "number" }).autoincrement().primaryKey(),
+  id: id("id").notNull(),
+  controlPlane: varchar("control_plane", { length: 32 }).notNull().default("prod"),
+  userId: id("user_id").notNull(),
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  sessionId: id("session_id").notNull(),
+  directory: varchar("directory", { length: 768 }).notNull(),
+  prompt: longtext("prompt"),
+  reason: varchar("reason", { length: 32 }).notNull(),
+  status: varchar("status", { length: 32 }).notNull(),
+  activeSessionKey: varchar("active_session_key", { length: 255 }),
+  attempts: int("attempts").notNull().default(0),
+  failureCode: varchar("failure_code", { length: 64 }),
+  failureDetail: longtext("failure_detail"),
+  dispatchedAt: ts("dispatched_at"),
+  finishedAt: ts("finished_at"),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("sandbox_queue_id_uq").on(table.id),
+  uniqueIndex("sandbox_queue_active_session_uq").on(table.activeSessionKey),
+  index("sandbox_queue_plane_status_seq_idx").on(table.controlPlane, table.status, table.seq),
+  index("sandbox_queue_user_plane_status_idx").on(table.userId, table.controlPlane, table.status),
+  index("sandbox_queue_session_plane_idx").on(table.sessionId, table.controlPlane),
+]);
+
+/**
+ * Authoritative workspace-level directory state for Agent sessions. Replaces
+ * high-latency COS index.json reads/writes with MySQL while message bodies
+ * continue to live in COS (`sessions/<id>.json`).
+ */
+export const agentSessionWorkspaces = mysqlTable("agent_session_workspaces", {
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  activeSessionId: id("active_session_id").notNull().default(""),
+  cosImported: boolean("cos_imported").notNull().default(false),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "agent_session_workspaces_pk", columns: [table.ownerUserId, table.workspaceId] }),
+  index("agent_session_workspaces_ws_idx").on(table.workspaceId),
+]);
+
+export const agentSessions = mysqlTable("agent_sessions", {
+  ownerUserId: id("owner_user_id").notNull(),
+  workspaceId: id("workspace_id").notNull(),
+  id: id("id").notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  messageCount: int("message_count").notNull().default(0),
+  hasCosBody: boolean("has_cos_body").notNull().default(false),
+  sortOrder: int("sort_order").notNull().default(0),
+  createdAt: ts("created_at").notNull(),
+  updatedAt: ts("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "agent_sessions_pk", columns: [table.ownerUserId, table.workspaceId, table.id] }),
+  index("agent_sessions_owner_ws_order_idx").on(table.ownerUserId, table.workspaceId, table.sortOrder, table.createdAt),
+  index("agent_sessions_owner_id_idx").on(table.ownerUserId, table.id),
+  index("agent_sessions_ws_idx").on(table.workspaceId),
+]);
+
 // Billing is isolated from provider credentials and cloud resource settings.
 export const billingAccounts = mysqlTable("billing_accounts", {
   userId: id("user_id").primaryKey().references(() => users.id),
-  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull().default(0),
-  reservedCredits: bigint("reserved_credits", { mode: "number" }).notNull().default(0),
+  balanceCredits: credit("balance_credits").notNull().default(0),
+  reservedCredits: credit("reserved_credits").notNull().default(0),
+  /** Set while an administrator has suspended the account: nothing may be consumed, whatever the balance. */
+  suspendedAt: ts("suspended_at"),
+  suspendedReason: varchar("suspended_reason", { length: 200 }),
   updatedAt: ts("updated_at").notNull().default(NOW_UTC),
 });
 
@@ -770,8 +852,8 @@ export const billingLedger = mysqlTable("billing_ledger", {
   userId: id("user_id").notNull().references(() => users.id),
   idempotencyKey: id("idempotency_key").notNull(),
   kind: varchar("kind", { length: 40 }).notNull(),
-  deltaCredits: bigint("delta_credits", { mode: "number" }).notNull(),
-  balanceCredits: bigint("balance_credits", { mode: "number" }).notNull(),
+  deltaCredits: credit("delta_credits").notNull(),
+  balanceCredits: credit("balance_credits").notNull(),
   tokens: bigint("tokens", { mode: "number" }),
   actorUserId: id("actor_user_id").references(() => users.id),
   reason: longtext("reason"),
@@ -786,14 +868,14 @@ export const billingPeriodGrants = mysqlTable("billing_period_grants", {
   userId: id("user_id").notNull().references(() => users.id),
   periodId: varchar("period_id", { length: 7 }).notNull(),
   grantType: varchar("grant_type", { length: 40 }).notNull(),
-  credits: bigint("credits", { mode: "number" }).notNull(),
+  credits: credit("credits").notNull(),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
 }, (table) => [uniqueIndex("billing_period_grants_unique_idx").on(table.userId, table.periodId, table.grantType)]);
 
 export const billingReservations = mysqlTable("billing_reservations", {
   id: id("id").primaryKey(),
   userId: id("user_id").notNull().references(() => users.id),
-  credits: bigint("credits", { mode: "number" }).notNull(),
+  credits: credit("credits").notNull(),
   status: varchar("status", { length: 24, enum: ["reserved", "committed", "refunded", "unverified"] }).notNull(),
   tokens: bigint("tokens", { mode: "number" }),
   createdAt: ts("created_at").notNull().default(NOW_UTC),
