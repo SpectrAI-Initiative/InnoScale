@@ -831,7 +831,7 @@ describe("SandboxBroker.release and pause", () => {
     await broker.ensure(req("u1", "s1"));
 
     await expect(broker.release({ sessionId: "s1", reason: "user" })).resolves.toMatchObject({ status: "terminated" });
-    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user");
+    expect(onBeforeRelease).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }), "user", { terminal: true });
   });
 
   it("pauses without taking a provider snapshot", async () => {

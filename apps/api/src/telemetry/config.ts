@@ -32,6 +32,9 @@ const bool = z.preprocess(
     .transform((v) => v === "true" || v === "1"),
 );
 
+const isTelemetryEnv = (value: string): value is TelemetryEnv =>
+  /^(?:daily|prod|pre(?:[1-9]\d*)?)$/.test(value);
+
 const envSchema = z
   .object({
     TELEMETRY_MODE: z.preprocess(
@@ -40,7 +43,11 @@ const envSchema = z
     ),
     TELEMETRY_ENV: z.preprocess(
       emptyToUndefined,
-      z.enum(["daily", "prod"]).optional().default("daily"),
+      z
+        .string()
+        .refine(isTelemetryEnv, { message: "expected daily, prod, pre or pre<N>" })
+        .optional()
+        .default("daily"),
     ),
     TELEMETRY_LOG_DIR: z.preprocess(
       emptyToUndefined,

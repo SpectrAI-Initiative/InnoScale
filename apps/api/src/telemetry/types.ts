@@ -1,5 +1,6 @@
 export type TelemetryMode = "off" | "local" | "cls";
-export type TelemetryEnv = "daily" | "prod";
+/** `pre`, `pre2`, `pre3`… match `CONTROL_PLANE_ENV` of each pre stack. */
+export type TelemetryEnv = "daily" | "prod" | "pre" | `pre${number}`;
 
 export type TelemetryEventType =
   | "agent.prompt.submitted"
@@ -58,8 +59,15 @@ export interface OpenCodeProjectedMessage {
 }
 
 export interface TurnCorrelatorState {
-  /** Deterministic eventIds already emitted for this opencodeSessionId (capped at 5000). */
+  /**
+   * Deterministic eventIds already emitted for messages after `settled`. Never
+   * truncated: dropping an id whose message is still read re-sends its event.
+   */
   emittedEventIds: string[];
+  /** Everything up to and including this idle message is exported and skipped from now on. */
+  settled?: { messageId: string; atMs: number };
+  /** Subagent sessions whose telemetry is not completely exported yet. */
+  pendingChildSessionIds?: string[];
   /** Monotonic per-session sequence counter assigned to emitted telemetry events. */
   nextSeq: number;
 }
@@ -72,6 +80,8 @@ export interface SessionTelemetryContext {
   opencodeSessionId: string;
   sandboxId: string;
   runtimePin: string;
+  /** Set for a subagent session: the OpenCode session that started it. */
+  parentOpencodeSessionId?: string;
 }
 
 export interface TelemetryCursorRecord {

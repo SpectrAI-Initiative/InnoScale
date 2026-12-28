@@ -38,6 +38,14 @@ describe("readTelemetryConfig", () => {
     });
   });
 
+  it.each(["pre", "pre2", "pre3"])("accepts the pre stack %s as TELEMETRY_ENV", (env) => {
+    expect(readTelemetryConfig({ TELEMETRY_ENV: env }).env).toBe(env);
+  });
+
+  it.each(["staging", "pre0", "pre-2", "prod2"])("rejects unknown TELEMETRY_ENV %s", (env) => {
+    expect(() => readTelemetryConfig({ TELEMETRY_ENV: env })).toThrow(/TELEMETRY_ENV/);
+  });
+
   it("builds external and internal CLS hosts from CLS_REGION", () => {
     const ext = readTelemetryConfig({
       TELEMETRY_MODE: "cls",

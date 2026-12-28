@@ -367,6 +367,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       record: SandboxRecord,
       extraHeaders: Record<string, string>,
       password: string,
+      closeOpenTurn?: string,
     ) => Promise<void> = async () => undefined;
 
     if (telemetryConfig.mode !== "off") {
@@ -375,7 +376,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         import("./telemetry/sync"),
       ]);
       const cursorStore = new MysqlTelemetryCursorStore(pool);
-      exportTelemetry = async (record, extraHeaders, password) => {
+      exportTelemetry = async (record, extraHeaders, password, closeOpenTurn) => {
         await syncSessionTelemetry({
           record,
           env: telemetryConfig.env,
@@ -385,12 +386,16 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
           clsUploader,
           password,
           extraHeaders,
+          closeOpenTurn,
           log: telemetryLog,
         });
       };
     }
 
-    const exportTranscriptOnce = async (record: SandboxRecord, withTelemetry: boolean) => {
+    const exportTranscriptOnce = async (
+      record: SandboxRecord,
+      telemetry: boolean | { closeOpenTurn: string },
+    ) => {
       let extraHeaders: Record<string, string> = {};
       let password = ownPassword(record);
       if (sandboxBroker) {
@@ -413,7 +418,10 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
         });
       } finally {
         // Never throws: a CLS outage must not hold back the release.
-        if (withTelemetry) await exportTelemetry(record, extraHeaders, password);
+        if (telemetry) {
+          const closeOpenTurn = typeof telemetry === "object" ? telemetry.closeOpenTurn : undefined;
+          await exportTelemetry(record, extraHeaders, password, closeOpenTurn);
+        }
       }
     };
     // A sandbox is paused for quota only when it is idle, and the broker cannot
@@ -441,7 +449,7 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       record: SandboxRecord,
       // Telemetry closes a turn at the idle boundary, so only the idle and
       // release hooks export it, never the mid-turn progress sync.
-      options?: { clearCursorAfter?: boolean; telemetry?: boolean },
+      options?: { clearCursorAfter?: boolean; telemetry?: boolean | { closeOpenTurn: string } },
     ) => {
       const prev = l1SyncQueues.get(record.sessionId) ?? Promise.resolve();
       const run = prev.then(
@@ -471,7 +479,12 @@ export async function createProductionDeps(config: Config): Promise<AppDeps> {
       uploadWorkspaceCsv = createAgsCsvWriter(brokerConfig.ags);
     }
     sandboxBroker = createBrokerFromEnv(pool, {
-      onBeforeRelease: (record) => exportTranscript(record, { clearCursorAfter: true, telemetry: true }),
+      onBeforeRelease: (record, reason, options) =>
+        exportTranscript(record, {
+          clearCursorAfter: true,
+          // A paused sandbox resumes with its turn; a destroyed one never ends it.
+          telemetry: options?.terminal ? { closeOpenTurn: `sandbox_released:${reason}` } : true,
+        }),
       onIdle: (record) => exportTranscript(record, { telemetry: true }),
       credentials,
       isTurnRunning,

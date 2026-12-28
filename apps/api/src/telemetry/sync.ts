@@ -1,9 +1,9 @@
 import type { RuntimeSessionStore } from "../runtime-sessions";
 import type { ClsUploader } from "./cls-client";
-import { createEmptyCorrelatorState, extractTelemetryFromMessages } from "./correlator";
+import { correlateMessages, createEmptyCorrelatorState } from "./correlator";
 import type { LocalTelemetryLog } from "./local-log";
 import { readSessionMessages } from "./message-reader";
-import type { SessionTelemetryContext, TelemetryCursorStore, TelemetryEnv } from "./types";
+import type { SessionTelemetryContext, TelemetryCursorStore, TelemetryEnv, TelemetryEvent } from "./types";
 
 export interface SyncSessionTelemetryLogger {
   warn(message: string, detail?: Record<string, unknown>): void;
@@ -28,6 +28,8 @@ export interface SyncSessionTelemetryInput {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   budgetMs?: number;
+  /** Set when the sandbox is about to be destroyed; see `CorrelateOptions.closeOpenTurn`. */
+  closeOpenTurn?: string;
   maxPagesPerSession?: number;
   pageLimit?: number;
 }
@@ -36,7 +38,8 @@ export interface SyncSessionTelemetryInput {
  * Exports incremental P0 + P1 telemetry from OpenCode's projected messages
  * (`GET /api/session/:id/message`) on `onIdle` / `onBeforeRelease`, writes
  * best-effort local daily JSONL logs, and uploads to Tencent Cloud CLS when
- * configured. Never throws so sandbox reclaim is never blocked.
+ * configured. Subagent sessions are followed from the calls that started them.
+ * Never throws so sandbox reclaim is never blocked.
  */
 export async function syncSessionTelemetry(input: SyncSessionTelemetryInput): Promise<void> {
   try {
@@ -51,14 +54,48 @@ export async function syncSessionTelemetry(input: SyncSessionTelemetryInput): Pr
     const deadline = now().getTime() + budgetMs;
 
     const lockResult = await input.cursorStore.withSessionLock(binding.productSessionId, async () => {
-      for (const opencodeSessionId of binding.opencodeSessionIds) {
+      const visited = new Set<string>();
+
+      const upload = async (events: TelemetryEvent[], opencodeSessionId: string): Promise<boolean> => {
+        const detail = {
+          productSessionId: binding.productSessionId,
+          opencodeSessionId,
+          eventCount: events.length,
+        };
+        if (input.localLog) {
+          try {
+            await input.localLog.append(events);
+          } catch (error) {
+            input.log?.warn("failed to write local telemetry log", {
+              ...detail,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        if (input.clsUploader) {
+          try {
+            await input.clsUploader.uploadEvents(events);
+          } catch (error) {
+            input.log?.warn("CLS upload failed; skipping cursor advance", {
+              ...detail,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return false;
+          }
+        }
+        return true;
+      };
+
+      /** Returns whether the session and its subagents are completely exported. */
+      const syncOne = async (opencodeSessionId: string, parentId?: string): Promise<boolean> => {
+        visited.add(opencodeSessionId);
         const remainingMs = deadline - now().getTime();
         if (remainingMs <= 0) {
           input.log?.warn("telemetry sync budget exhausted", {
             productSessionId: binding.productSessionId,
             opencodeSessionId,
           });
-          break;
+          return false;
         }
 
         const existing = await input.cursorStore.get(binding.productSessionId, opencodeSessionId);
@@ -84,7 +121,7 @@ export async function syncSessionTelemetry(input: SyncSessionTelemetryInput): Pr
             opencodeSessionId,
             error: error instanceof Error ? error.message : String(error),
           });
-          continue;
+          return false;
         }
 
         const ctx: SessionTelemetryContext = {
@@ -95,48 +132,49 @@ export async function syncSessionTelemetry(input: SyncSessionTelemetryInput): Pr
           opencodeSessionId,
           sandboxId: input.record.id,
           runtimePin: input.record.runtimePin ?? binding.runtimePin,
+          ...(parentId ? { parentOpencodeSessionId: parentId } : {}),
         };
 
-        const events = extractTelemetryFromMessages(ctx, state, msgResult.messages, now().getTime());
-        if (events.length === 0) continue;
-
-        if (input.localLog) {
-          try {
-            await input.localLog.append(events);
-          } catch (error) {
-            input.log?.warn("failed to write local telemetry log", {
-              productSessionId: binding.productSessionId,
-              opencodeSessionId,
-              eventCount: events.length,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-
-        if (input.clsUploader) {
-          try {
-            await input.clsUploader.uploadEvents(events);
-          } catch (error) {
-            input.log?.warn("CLS upload failed; skipping cursor advance", {
-              productSessionId: binding.productSessionId,
-              opencodeSessionId,
-              eventCount: events.length,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            continue;
-          }
-        }
-
-        await input.cursorStore.upsert({
-          productSessionId: binding.productSessionId,
-          opencodeSessionId,
-          workspaceId: binding.workspaceId,
-          ownerUserId: binding.ownerUserId,
-          sandboxId: input.record.id,
-          lastSeq: state.nextSeq,
+        const { events, openTurn, childSessionIds } = correlateMessages(
+          ctx,
           state,
-          lastSyncedAt: now().toISOString(),
-        });
+          msgResult.messages,
+          now().getTime(),
+          { closeOpenTurn: input.closeOpenTurn },
+        );
+        const children = [...new Set([...(state.pendingChildSessionIds ?? []), ...childSessionIds])];
+        if (events.length === 0 && children.length === 0) return !openTurn;
+        if (events.length > 0 && !(await upload(events, opencodeSessionId))) return false;
+
+        const save = (pending: string[]) => {
+          state.pendingChildSessionIds = pending.length > 0 ? pending : undefined;
+          return input.cursorStore.upsert({
+            productSessionId: binding.productSessionId,
+            opencodeSessionId,
+            workspaceId: binding.workspaceId,
+            ownerUserId: binding.ownerUserId,
+            sandboxId: input.record.id,
+            lastSeq: state.nextSeq,
+            state,
+            lastSyncedAt: now().toISOString(),
+          });
+        };
+        // Saved before the subagents are read: their messages may no longer be
+        // referenced next time, so an interrupted pass must leave them pending.
+        await save(children);
+        if (children.length === 0) return !openTurn;
+
+        const pending: string[] = [];
+        for (const childId of children) {
+          if (visited.has(childId)) continue;
+          if (!(await syncOne(childId, opencodeSessionId))) pending.push(childId);
+        }
+        if (pending.length !== children.length) await save(pending);
+        return !openTurn && pending.length === 0;
+      };
+
+      for (const opencodeSessionId of binding.opencodeSessionIds) {
+        if (!visited.has(opencodeSessionId)) await syncOne(opencodeSessionId);
       }
     });
 

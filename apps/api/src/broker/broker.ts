@@ -68,7 +68,12 @@ export interface BrokerDeps {
    * (release or pause). The control plane copies the OpenCode transcript into
    * COS here. Failures are logged and never block reclaim.
    */
-  onBeforeRelease?: (record: SandboxRecord, reason: ReleaseReason) => Promise<void>;
+  onBeforeRelease?: (
+    record: SandboxRecord,
+    reason: ReleaseReason,
+    /** Present when the instance is destroyed; absent when it is only paused. */
+    options?: { terminal: true },
+  ) => Promise<void>;
   /**
    * Runs when a turn goes idle (`markIdle`) while the sandbox is still up.
    * Same best-effort rule as `onBeforeRelease`.
@@ -1314,7 +1319,7 @@ export class SandboxBroker {
         await markReleasing();
       }
       if (input.reason !== "session_closed") {
-        await this.runBeforeRelease(record, input.reason);
+        await this.runBeforeRelease(record, input.reason, { terminal: true });
       }
 
       if (record.status === "creating") {
@@ -1737,10 +1742,14 @@ export class SandboxBroker {
     }
   }
 
-  private async runBeforeRelease(record: SandboxRecord, reason: ReleaseReason): Promise<void> {
+  private async runBeforeRelease(
+    record: SandboxRecord,
+    reason: ReleaseReason,
+    options?: { terminal: true },
+  ): Promise<void> {
     if (!this.onBeforeRelease) return;
     try {
-      await this.onBeforeRelease(record, reason);
+      await (options ? this.onBeforeRelease(record, reason, options) : this.onBeforeRelease(record, reason));
     } catch (error) {
       this.log.warn("before-release hook failed", {
         sandboxId: record.id,

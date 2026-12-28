@@ -346,4 +346,107 @@ describe("syncSessionTelemetry", () => {
       { productSessionId: "prod_ses_1" },
     );
   });
+
+  describe("subagent sessions", () => {
+    const idle = (id: string, created: number) => ({ id, type: "idle", outcome: "succeeded", time: { created } });
+    const step = (id: string, created: number, content: unknown[] = []) => ({
+      id, type: "assistant", finish: "stop", time: { created, completed: created + 1 },
+      tokens: { input: 7, output: 1 }, content,
+    });
+    const spawn = (childId: string) => ({
+      type: "tool", id: `call_${childId}`, name: "subagent",
+      state: { status: "completed", input: {}, metadata: { sessionID: childId, status: "running" } },
+    });
+    const report = (childId: string, created: number) => ({
+      id: `syn_${childId}_${created}`, type: "synthetic", time: { created }, metadata: { source: "subagent", childID: childId },
+    });
+
+    function harness(messages: Record<string, unknown[]>) {
+      const batches: TelemetryEvent[][] = [];
+      const reads: string[] = [];
+      const failFor = new Set<string>();
+      const cursorStore = new MemoryTelemetryCursorStore();
+      const run = (closeOpenTurn?: string) =>
+        syncSessionTelemetry({
+          record: { id: "sbx_1", sessionId: "prod_ses_1", endpoint: "http://oc" },
+          env: "daily",
+          sessions: { findByProductSessionId: async () => makeBinding() },
+          cursorStore,
+          closeOpenTurn,
+          clsUploader: {
+            uploadEvents: async (events) => {
+              if (failFor.has(events[0].opencodeSessionId)) throw new Error("cls down");
+              batches.push(events);
+            },
+          },
+          fetchImpl: (async (url: string) => {
+            const id = new URL(url).pathname.split("/")[3];
+            reads.push(id);
+            return Response.json({ data: messages[id] ?? [], cursor: {} });
+          }) as unknown as typeof fetch,
+        });
+      const take = () => batches.splice(0).flat();
+      return { run, take, reads, failFor, cursorStore };
+    }
+
+    it("exports nested subagents once, marked with their parent and without a user prompt", async () => {
+      const h = harness({
+        ses_oc_1: [{ id: "u1", type: "user", text: "go", time: { created: 1 } }, step("a1", 2, [spawn("child")]), idle("i1", 4)],
+        child: [{ id: "cu", type: "user", text: "sub", time: { created: 2 } }, step("ca", 3, [spawn("grand")]), idle("ci", 4)],
+        grand: [{ id: "gu", type: "user", text: "sub2", time: { created: 3 } }, step("ga", 3), idle("gi", 4)],
+      });
+      await h.run();
+      const events = h.take();
+      expect(events.filter((e) => e.eventType === "agent.prompt.submitted").map((e) => e.opencodeSessionId)).toEqual(["ses_oc_1"]);
+      const steps = events.filter((e) => e.eventType === "agent.step.completed");
+      expect(steps.map((e) => [e.opencodeSessionId, e.fields.agent_scope, e.fields.parent_opencode_session_id, e.fields.tokens_input])).toEqual([
+        ["ses_oc_1", "main", undefined, "7"],
+        ["child", "subagent", "ses_oc_1", "7"],
+        ["grand", "subagent", "child", "7"],
+      ]);
+
+      h.reads.length = 0;
+      await h.run();
+      expect(h.take()).toEqual([]);
+      expect(h.reads).toEqual(["ses_oc_1"]);
+    });
+
+    it("comes back to a subagent that was still running, failed to upload, or worked again", async () => {
+      const messages: Record<string, unknown[]> = {
+        ses_oc_1: [{ id: "u1", type: "user", text: "go", time: { created: 1 } }, step("a1", 2, [spawn("child")]), idle("i1", 4)],
+        child: [{ id: "cu", type: "user", time: { created: 2 } }, step("ca", 3)],
+      };
+      const h = harness(messages);
+      await h.run();
+      h.take();
+      expect((await h.cursorStore.get("prod_ses_1", "ses_oc_1"))?.state.pendingChildSessionIds).toEqual(["child"]);
+
+      messages.child.push(idle("ci", 9));
+      h.failFor.add("child");
+      await h.run();
+      expect(h.take()).toEqual([]);
+      h.failFor.clear();
+      await h.run();
+      expect(h.take().map((e) => e.eventType)).toEqual(["agent.execution.completed"]);
+      expect((await h.cursorStore.get("prod_ses_1", "ses_oc_1"))?.state.pendingChildSessionIds).toBeUndefined();
+
+      messages.ses_oc_1.push(report("child", 20), step("a2", 21), idle("i2", 23));
+      messages.child.push(step("cb", 18), idle("cj", 19));
+      await h.run();
+      expect(h.take().filter((e) => e.opencodeSessionId === "child" && e.eventType === "agent.step.completed").map((e) => e.opencodeEventId)).toEqual(["cb"]);
+    });
+
+    it("closes the running turns of the session and its subagents on release", async () => {
+      const h = harness({
+        ses_oc_1: [{ id: "u1", type: "user", text: "go", time: { created: 1 } }, step("a1", 2, [spawn("child")])],
+        child: [{ id: "cu", type: "user", time: { created: 2 } }, step("ca", 3)],
+      });
+      await h.run("sandbox_released:user");
+      const ends = h.take().filter((e) => e.eventType === "agent.execution.completed");
+      expect(ends.map((e) => [e.opencodeSessionId, e.fields.status, e.fields.interrupt_reason])).toEqual([
+        ["ses_oc_1", "interrupted", "sandbox_released:user"],
+        ["child", "interrupted", "sandbox_released:user"],
+      ]);
+    });
+  });
 });

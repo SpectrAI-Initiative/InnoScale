@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  correlateMessages,
   createEmptyCorrelatorState,
   extractTelemetryFromMessages,
-  MAX_EMITTED_EVENT_IDS,
   MAX_ERROR_MESSAGE_BYTES,
   MAX_PROMPT_BYTES,
   MAX_SHELL_COMMAND_BYTES,
@@ -357,23 +357,88 @@ describe("extractTelemetryFromMessages", () => {
     expect(Buffer.byteLength(String(shell.payload.command), "utf8")).toBeLessThanOrEqual(MAX_SHELL_COMMAND_BYTES);
   });
 
-  it("caps emittedEventIds and safely parses broken state JSON", () => {
-    const state = createEmptyCorrelatorState();
-    const msgs: OpenCodeProjectedMessage[] = Array.from(
-      { length: MAX_EMITTED_EVENT_IDS + 20 },
-      (_, i) => ({
-        id: `u_${i}`,
-        type: "user",
-        text: "hi",
-        time: { created: 1000 + i },
-      }),
-    );
-    extractTelemetryFromMessages(CTX, state, msgs);
-    expect(state.emittedEventIds).toHaveLength(MAX_EMITTED_EVENT_IDS);
-
-    const parsed = parseCorrelatorState(JSON.stringify(state));
-    expect(parsed.emittedEventIds).toHaveLength(MAX_EMITTED_EVENT_IDS);
-    expect(parsed.nextSeq).toBe(MAX_EMITTED_EVENT_IDS + 20);
+  it("safely parses broken state JSON and keeps every id of an unfinished turn", () => {
     expect(parseCorrelatorState("{broken-json")).toEqual(createEmptyCorrelatorState());
+    const ids = Array.from({ length: 6_000 }, (_, i) => `id_${i}`);
+    expect(parseCorrelatorState(JSON.stringify({ emittedEventIds: ids, nextSeq: 6_000 })).emittedEventIds).toHaveLength(6_000);
+  });
+
+  const turn = (i: number): OpenCodeProjectedMessage[] => [
+    { id: `u${i}`, type: "user", text: "q", time: { created: i * 10 + 1 } },
+    { id: `a${i}`, type: "assistant", finish: "stop", time: { created: i * 10 + 2, completed: i * 10 + 3 } },
+    { id: `i${i}`, type: "idle", outcome: "succeeded", time: { created: i * 10 + 4 } },
+  ];
+  const reload = (state: ReturnType<typeof createEmptyCorrelatorState>) =>
+    parseCorrelatorState(JSON.stringify(state));
+
+  it("never re-emits a long session and keeps its state small", () => {
+    const history = Array.from({ length: 1_500 }, (_, i) => turn(i)).flat();
+    let state = createEmptyCorrelatorState();
+    expect(extractTelemetryFromMessages(CTX, state, history)).toHaveLength(7_500);
+    expect(state).toEqual({ emittedEventIds: [], nextSeq: 7_500, settled: { messageId: "i1499", atMs: 14_994 } });
+
+    state = reload(state);
+    expect(extractTelemetryFromMessages(CTX, state, history)).toEqual([]);
+    const next = extractTelemetryFromMessages(CTX, state, [...history, ...turn(1_500)]);
+    expect(next).toHaveLength(5);
+    expect(next[0].opencodeSeq).toBe(7_501);
+  });
+
+  it("does not re-emit history when a restored sandbox lacks the settled message", () => {
+    const state = createEmptyCorrelatorState();
+    extractTelemetryFromMessages(CTX, state, [...turn(1), ...turn(2)]);
+    const events = extractTelemetryFromMessages(CTX, reload(state), [...turn(1), ...turn(3)]);
+    expect(new Set(events.map((e) => e.turnId))).toEqual(new Set(["u3"]));
+  });
+
+  it("still reports a shell that ends after the idle of its turn", () => {
+    const shell = (status: string): OpenCodeProjectedMessage =>
+      ({ id: "s1", type: "shell", status, command: "sleep 9", exit: 0, time: { created: 5 } });
+    let state = createEmptyCorrelatorState();
+    extractTelemetryFromMessages(CTX, state, [shell("running"), ...turn(1)]);
+    state = reload(state);
+    const later = [shell("exited"), ...turn(1)];
+    expect(extractTelemetryFromMessages(CTX, state, later).map((e) => e.eventType)).toEqual(["agent.shell.ended"]);
+    expect(extractTelemetryFromMessages(CTX, reload(state), later)).toEqual([]);
+  });
+
+  it.each([
+    ["shell", { status: "completed", exit: 3 }, { tool_status: "failed", error_type: "shell.exit", shell_exit_code: "3" }],
+    ["shell", { status: "completed", timeout: true }, { tool_status: "failed", error_type: "shell.timeout" }],
+    ["shell", { status: "completed", exit: 0 }, { tool_status: "success", shell_exit_code: "0" }],
+    ["read", { exit: 3 }, { tool_status: "success" }],
+  ])("derives the %s outcome from %o", (name, metadata, expected) => {
+    const [done] = extractTelemetryFromMessages(CTX, createEmptyCorrelatorState(), [
+      { id: "a1", type: "assistant", time: { created: 1 }, content: [{ type: "tool", id: "c1", name, state: { status: "completed", metadata } }] },
+    ]).filter((e) => e.eventType === "agent.tool.completed");
+    const { tool_status, error_type, shell_exit_code } = done.fields;
+    expect(JSON.parse(JSON.stringify({ tool_status, error_type, shell_exit_code }))).toEqual(expected);
+  });
+
+  it("closes a running turn once when the sandbox is destroyed", () => {
+    const running = turn(1).slice(0, 1).concat({ id: "a1", type: "assistant", time: { created: 12 } });
+    let state = createEmptyCorrelatorState();
+    const open = correlateMessages(CTX, state, running, 100);
+    expect(open.openTurn).toBe(true);
+    expect(open.events.some((e) => e.eventType === "agent.execution.completed")).toBe(false);
+
+    const closed = correlateMessages(CTX, state, running, 111, { closeOpenTurn: "sandbox_released:user" });
+    expect(closed.openTurn).toBe(false);
+    expect(closed.events).toHaveLength(1);
+    expect(closed.events[0]).toMatchObject({
+      eventType: "agent.execution.completed",
+      turnId: "u1",
+      fields: { status: "interrupted", interrupt_reason: "sandbox_released:user", duration_ms: "100" },
+    });
+
+    state = reload(state);
+    // A late idle for the same turn must not end it twice; the next turn is unaffected.
+    const events = extractTelemetryFromMessages(CTX, state, [...running, turn(1)[2], ...turn(2)]);
+    expect(events.filter((e) => e.eventType === "agent.execution.completed").map((e) => e.turnId)).toEqual(["u2"]);
+  });
+
+  it("does not close anything when no turn is running", () => {
+    const { events } = correlateMessages(CTX, createEmptyCorrelatorState(), turn(1), 100, { closeOpenTurn: "x" });
+    expect(events.filter((e) => e.eventType === "agent.execution.completed")).toHaveLength(1);
   });
 });

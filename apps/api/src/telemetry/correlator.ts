@@ -10,7 +10,6 @@ export const MAX_PROMPT_BYTES = 16 * 1024;
 export const MAX_TOOL_INPUT_BYTES = 16 * 1024;
 export const MAX_ERROR_MESSAGE_BYTES = 4 * 1024;
 export const MAX_SHELL_COMMAND_BYTES = 4 * 1024;
-export const MAX_EMITTED_EVENT_IDS = 5_000;
 
 export function createEmptyCorrelatorState(): TurnCorrelatorState {
   return {
@@ -29,13 +28,24 @@ export function parseCorrelatorState(raw: string | null | undefined): TurnCorrel
     const emittedEventIds = Array.isArray(parsed.emittedEventIds)
       ? parsed.emittedEventIds
           .filter((id): id is string => typeof id === "string" && id.length > 0)
-          .slice(-MAX_EMITTED_EVENT_IDS)
       : [];
     const nextSeq =
       typeof parsed.nextSeq === "number" && Number.isFinite(parsed.nextSeq) && parsed.nextSeq >= 0
         ? Math.trunc(parsed.nextSeq)
         : 0;
-    return { emittedEventIds, nextSeq };
+    const settledId = isRecord(parsed.settled) ? asString(parsed.settled.messageId) : undefined;
+    const settledAtMs = isRecord(parsed.settled) ? asNumber(parsed.settled.atMs) : undefined;
+    const pending = Array.isArray(parsed.pendingChildSessionIds)
+      ? parsed.pendingChildSessionIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : [];
+    return {
+      emittedEventIds,
+      nextSeq,
+      ...(settledId && settledAtMs !== undefined
+        ? { settled: { messageId: settledId, atMs: settledAtMs } }
+        : {}),
+      ...(pending.length > 0 ? { pendingChildSessionIds: pending } : {}),
+    };
   } catch {
     return createEmptyCorrelatorState();
   }
@@ -185,19 +195,84 @@ function summarizeToolContent(raw: unknown): { outputBytes: number; outputItems:
   return { outputBytes: 0, outputItems: 0 };
 }
 
-/**
- * Extracts normalized P0 + P1 telemetry events from OpenCode's projected message
- * timeline (`GET /api/session/:id/message`), assigning turn boundaries and
- * deduplicating against `state.emittedEventIds`.
- */
+/** The messages after the settled boundary, in timeline order. */
+function unsettledMessages(
+  state: TurnCorrelatorState,
+  messages: OpenCodeProjectedMessage[],
+): OpenCodeProjectedMessage[] {
+  const settled = state.settled;
+  if (!settled) return messages;
+  const index = messages.findIndex((msg) => msg.id === settled.messageId);
+  if (index >= 0) return messages.slice(index + 1);
+  // A sandbox restored from an older checkpoint may lack the boundary message.
+  return messages.filter((msg) => {
+    const created = parseOptionalTimeMs(isRecord(msg.time) ? msg.time.created : undefined);
+    return created === undefined || created > settled.atMs;
+  });
+}
+
+/** Why a shell tool call that OpenCode reports as `completed` still failed. */
+function shellFailure(
+  toolName: string | undefined,
+  metadata: Record<string, unknown>,
+): { exitCode?: number; errorType?: string } {
+  if (toolName !== "shell" && toolName !== "bash") return {};
+  const exitCode = asNumber(metadata.exit);
+  if (metadata.timeout === true) return { exitCode, errorType: "shell.timeout" };
+  return { exitCode, ...(exitCode !== undefined && exitCode !== 0 ? { errorType: "shell.exit" } : {}) };
+}
+
+export interface CorrelateOptions {
+  /**
+   * The runtime is about to be destroyed, so a turn still running never gets
+   * its own idle message: close it with this reason.
+   */
+  closeOpenTurn?: string;
+}
+
+export interface CorrelateResult {
+  events: TelemetryEvent[];
+  /** A turn started and has neither reached idle nor been closed. */
+  openTurn: boolean;
+  /** Subagent sessions the newly read messages refer to. */
+  childSessionIds: string[];
+}
+
+/** `correlateMessages` for callers that only need the events. */
 export function extractTelemetryFromMessages(
   ctx: SessionTelemetryContext,
   state: TurnCorrelatorState,
   messages: OpenCodeProjectedMessage[],
   nowMs: number = Date.now(),
 ): TelemetryEvent[] {
+  return correlateMessages(ctx, state, messages, nowMs).events;
+}
+
+/**
+ * Extracts normalized P0 + P1 telemetry events from OpenCode's projected message
+ * timeline (`GET /api/session/:id/message`), assigning turn boundaries,
+ * skipping everything before `state.settled` and deduplicating the rest
+ * against `state.emittedEventIds`.
+ */
+export function correlateMessages(
+  ctx: SessionTelemetryContext,
+  state: TurnCorrelatorState,
+  messages: OpenCodeProjectedMessage[],
+  nowMs: number = Date.now(),
+  options: CorrelateOptions = {},
+): CorrelateResult {
   const seen = new Set(state.emittedEventIds);
   const out: TelemetryEvent[] = [];
+  const childSessionIds = new Set<string>();
+  // Ids of the messages walked since the last boundary; dropped once it moves.
+  let walkedIds: string[] = [];
+  let settled = state.settled;
+  // A running shell or compaction reports its end by updating its own message,
+  // possibly after an idle, so the boundary must not pass it.
+  let boundaryBlocked = false;
+  const scopeFields: Record<string, string> = ctx.parentOpencodeSessionId
+    ? { agent_scope: "subagent", parent_opencode_session_id: ctx.parentOpencodeSessionId }
+    : { agent_scope: "main" };
 
   const emit = (input: {
     eventId: string;
@@ -208,17 +283,10 @@ export function extractTelemetryFromMessages(
     fields: Record<string, string>;
     payload: Record<string, unknown>;
   }) => {
+    walkedIds.push(input.eventId);
     if (seen.has(input.eventId)) return;
     state.nextSeq += 1;
     seen.add(input.eventId);
-    state.emittedEventIds.push(input.eventId);
-    if (state.emittedEventIds.length > MAX_EMITTED_EVENT_IDS) {
-      const removed = state.emittedEventIds.splice(
-        0,
-        state.emittedEventIds.length - MAX_EMITTED_EVENT_IDS,
-      );
-      for (const id of removed) seen.delete(id);
-    }
 
     out.push({
       eventId: input.eventId,
@@ -236,16 +304,18 @@ export function extractTelemetryFromMessages(
       turnId: input.turnId,
       opencodeSeq: state.nextSeq,
       opencodeEventId: input.opencodeMessageId,
-      fields: input.fields,
+      fields: { ...input.fields, ...scopeFields },
       payload: input.payload,
     });
   };
+  const closedEventId = (turnId: string) =>
+    `${ctx.opencodeSessionId}:${turnId}:closed:agent.execution.completed`;
 
   let currentTurnId: string | null = null;
   let turnStartMs: number | null = null;
   let turnExecStartedEmitted = false;
 
-  for (const msg of messages) {
+  for (const msg of unsettledMessages(state, messages)) {
     const timeObj = isRecord(msg.time) ? msg.time : {};
     const msgCreatedMs = parseTimeMs(timeObj.created, nowMs);
 
@@ -254,6 +324,9 @@ export function extractTelemetryFromMessages(
         currentTurnId = msg.id;
         turnStartMs = msgCreatedMs;
         turnExecStartedEmitted = false;
+        // A subagent's prompt was written by the parent agent, not submitted by
+        // the user; the parent's agent.tool.called already carries it.
+        if (ctx.parentOpencodeSessionId) break;
 
         const promptRaw = typeof msg.text === "string" ? msg.text : "";
         const prompt = truncateUtf8(promptRaw, MAX_PROMPT_BYTES);
@@ -358,6 +431,11 @@ export function extractTelemetryFromMessages(
           const toolName = asString(rawPart.name);
           const toolState = isRecord(rawPart.state) ? rawPart.state : {};
           const toolStatus = asString(toolState.status);
+          const toolMetadata = isRecord(toolState.metadata) ? toolState.metadata : {};
+          if (toolName === "subagent") {
+            const childId = asString(toolMetadata.sessionID);
+            if (childId) childSessionIds.add(childId);
+          }
           if (!toolCallId || !toolStatus || toolStatus === "streaming") continue;
 
           const toolTime = isRecord(rawPart.time) ? rawPart.time : {};
@@ -395,9 +473,10 @@ export function extractTelemetryFromMessages(
             const startRef = toolRanMs ?? toolCreatedMs;
             const durationMs = startRef !== undefined ? Math.max(0, finishMs - startRef) : undefined;
             const { outputBytes, outputItems } = summarizeToolContent(toolState.content);
-            const metadataKeys = isRecord(toolState.metadata) ? Object.keys(toolState.metadata) : [];
+            const metadataKeys = Object.keys(toolMetadata);
 
             if (toolStatus === "completed") {
+              const shell = shellFailure(toolName, toolMetadata);
               emit({
                 eventId: `${ctx.opencodeSessionId}:${msg.id}:${toolCallId}:agent.tool.completed`,
                 eventType: "agent.tool.completed",
@@ -408,7 +487,9 @@ export function extractTelemetryFromMessages(
                   ...(toolName ? { tool_name: toolName } : {}),
                   tool_call_id: toolCallId,
                   assistant_message_id: msg.id,
-                  tool_status: "success",
+                  tool_status: shell.errorType ? "failed" : "success",
+                  ...(shell.errorType ? { error_type: shell.errorType } : {}),
+                  ...(shell.exitCode !== undefined ? { shell_exit_code: String(shell.exitCode) } : {}),
                   ...(durationMs !== undefined ? { duration_ms: String(durationMs) } : {}),
                   output_bytes: String(outputBytes),
                   output_items: String(outputItems),
@@ -541,7 +622,10 @@ export function extractTelemetryFromMessages(
 
       case "compaction": {
         const status = asString(msg.status);
-        if (status !== "completed" && status !== "failed") break;
+        if (status !== "completed" && status !== "failed") {
+          boundaryBlocked = true;
+          break;
+        }
         const reason = asString(msg.reason) ?? "auto";
         const { modelProvider, modelId } = extractModel(msg.model);
         const costUsd = asNumber(msg.cost);
@@ -598,7 +682,10 @@ export function extractTelemetryFromMessages(
 
       case "shell": {
         const shellStatus = asString(msg.status);
-        if (!shellStatus || shellStatus === "running") break;
+        if (!shellStatus || shellStatus === "running") {
+          boundaryBlocked = true;
+          break;
+        }
         const completedMs = parseOptionalTimeMs(timeObj.completed) ?? msgCreatedMs;
         const durationMs = Math.max(0, completedMs - msgCreatedMs);
         const cmdRaw = typeof msg.command === "string" ? msg.command : "";
@@ -632,13 +719,24 @@ export function extractTelemetryFromMessages(
         break;
       }
 
+      case "synthetic": {
+        // A background subagent reporting back; it may have worked again since
+        // the tool call that started it.
+        const metadata = isRecord(msg.metadata) ? msg.metadata : {};
+        const childId = metadata.source === "subagent" ? asString(metadata.childID) : undefined;
+        if (childId) childSessionIds.add(childId);
+        break;
+      }
+
       case "idle": {
         const outcome = asString(msg.outcome) ?? "succeeded";
         const durationMs =
           turnStartMs !== null ? Math.max(0, msgCreatedMs - turnStartMs) : undefined;
         const err = isRecord(msg.error) ? extractErrorDetails(msg.error) : null;
 
-        emit({
+        // Already closed when an earlier sandbox was released mid-turn.
+        const closed = currentTurnId !== null && seen.has(closedEventId(currentTurnId));
+        if (!closed) emit({
           eventId: `${ctx.opencodeSessionId}:${msg.id}:agent.execution.completed`,
           eventType: "agent.execution.completed",
           timeMs: msgCreatedMs,
@@ -662,6 +760,11 @@ export function extractTelemetryFromMessages(
         currentTurnId = null;
         turnStartMs = null;
         turnExecStartedEmitted = false;
+        if (!boundaryBlocked) {
+          for (const id of walkedIds) seen.delete(id);
+          walkedIds = [];
+          settled = { messageId: msg.id, atMs: msgCreatedMs };
+        }
         break;
       }
 
@@ -670,5 +773,28 @@ export function extractTelemetryFromMessages(
     }
   }
 
-  return out;
+  let openTurn = currentTurnId !== null;
+  if (currentTurnId !== null && turnExecStartedEmitted) {
+    const eventId = closedEventId(currentTurnId);
+    if (options.closeOpenTurn) {
+      emit({
+        eventId,
+        eventType: "agent.execution.completed",
+        timeMs: nowMs,
+        turnId: currentTurnId,
+        opencodeMessageId: currentTurnId,
+        fields: {
+          status: "interrupted",
+          interrupt_reason: options.closeOpenTurn,
+          ...(turnStartMs !== null ? { duration_ms: String(Math.max(0, nowMs - turnStartMs)) } : {}),
+        },
+        payload: {},
+      });
+    }
+    openTurn = !seen.has(eventId);
+  }
+
+  state.emittedEventIds = [...seen];
+  if (settled) state.settled = settled;
+  return { events: out, openTurn, childSessionIds: [...childSessionIds] };
 }
