@@ -1,0 +1,1 @@
+get-available-resources=06ce43d05936
