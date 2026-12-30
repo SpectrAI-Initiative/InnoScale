@@ -1,0 +1,55 @@
+# innoscale-opencode-runtime:v2.4.3-bio23-skills402
+#
+# One layer on bio23. The only thing it changes is the baked skill library.
+#
+# bio23 carries 182 skills, of which only 5 ship the references/ and scripts/
+# their SKILL.md tells the model to read or run. This replaces that tree with
+# this branch's 402, of which 173 carry those bundled files. After the layer's
+# own prune step the image holds 355 skills, 173 with references/ and 121 with
+# scripts/ (measured 2026-12-30).
+#
+# Two things have to happen after the replace, in this order:
+#   1. The bio16 overlay is re-applied. Its two rewritten ADMET skills
+#      (admet_druglikeness_report, drugsda-admet) run ADMET-AI locally instead
+#      of calling the Hub, and that rewrite exists only in the image -- the
+#      repository's copies of those two are the upstream originals.
+#   2. update_skills.py runs. Besides adding the per-server unavailable notice
+#      it PRUNES every skill all of whose SCP Hub servers are unreachable,
+#      which is why 402 going in gives 355 coming out. All 47 pruned are
+#      skills main already carried; none come from this branch's 180.
+#
+# Build from the repository root:
+#   DOCKER_BUILDKIT=1 docker build --provenance=false --sbom=false \
+#     -f deploy/opencode-bio/Dockerfile.bio23-skills402 \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio23-skills402 \
+#     .
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio23
+FROM ${BASE_IMAGE}
+USER root
+
+RUN rm -rf /opt/innoscale/skills
+COPY --chown=root:root skills/ /opt/innoscale/skills/
+COPY --chown=root:root deploy/opencode-bio/bio16-overlay/skills/ /opt/innoscale/skills/
+COPY --chmod=0644 deploy/opencode-bio/bio16-overlay/update_skills.py /tmp/update_skills.py
+
+# Directories need the search bit or uid 1000 cannot open the skills inside
+# them; the count and the ADMET markers are the evidence the two steps above
+# both ran; the grep guards are the same ones bio18..bio23 assert.
+RUN set -eu; \
+    find /opt/innoscale/skills -type d -exec chmod 0755 {} + ; \
+    find /opt/innoscale/skills -type f -exec chmod 0644 {} + ; \
+    find /opt/innoscale/skills -type f -name '*.sh' -exec chmod 0755 {} + ; \
+    python3 /tmp/update_skills.py /opt/innoscale/skills; \
+    rm -f /tmp/update_skills.py; \
+    test "$(ls -1 /opt/innoscale/skills | wc -l)" = "355"; \
+    test "$(find /opt/innoscale/skills -mindepth 2 -maxdepth 2 -type d -name references | wc -l)" = "173"; \
+    grep -q "ADMETModel" /opt/innoscale/skills/admet_druglikeness_report/SKILL.md; \
+    grep -q "ADMET-AI" /opt/innoscale/skills/drugsda-admet/SKILL.md; \
+    ! grep -rqE "scp\.intern-ai\.org\.cn|SCP-HUB-API-KEY|SCP_HUB_API_KEY" /opt/innoscale/skills/*/SKILL.md; \
+    ! grep -rlE "sk-[0-9a-f]{8}" /opt/innoscale/skills/drugsda-admet /opt/innoscale/skills/admet_druglikeness_report; \
+    test "$(jq -r '.skills[0]' /opt/innoscale/bio-harness/harness-config.json)" = "/opt/innoscale/skills"; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/skills/biopython/SKILL.md'; \
+    su -s /bin/sh opencode -c 'test -r /opt/innoscale/skills/biopython/references/blast.md'
+
+LABEL ai.innoscale.opencode.skills-count="355" \
+      ai.innoscale.opencode.skills-source="jiabei/add-skills-1230"
