@@ -1,0 +1,109 @@
+# innoscale-opencode-runtime:v2.4.3-bio23-skills402-deps
+#
+# Step 2 of 2 on top of Dockerfile.bio23-skills402, which bakes the 402-skill
+# library (355 after its prune step). That image makes the skills *present*;
+# this one makes their bundled scripts *runnable*.
+#
+# Why a second layer rather than more lines in the first: the skill content does
+# not change here, only the Python environment around it, and the repository
+# already layers this way (bio15 bakes the library, bio16-overlay rewrites parts
+# of it). Keeping them apart means a dependency change does not re-copy and
+# re-prune 2607 skill files.
+#
+# The problem. A sandbox cannot reach PyPI -- squid's allowlist is 51 literature
+# and bioinformatics domains and pypi.org is deliberately absent -- so a script
+# importing a package the image lacks can never be repaired from inside a
+# session. Measured on skills402: 123 of the 355 skills ship Python scripts and
+# 66 of those had at least one script whose imports could not be satisfied.
+#
+# Two things this deliberately does NOT do:
+#
+#   It does not delete anything. Each skill left blocked carries a references/
+#   directory and a median 1478 words of domain guidance, and 21 of them still
+#   have working scripts, so the gap costs them a tool rather than their
+#   substance. They are annotated instead; the argument is in
+#   skills402-overlay/annotate_scripts.py.
+#
+#   It does not let a new package disturb the existing environment. The base
+#   image's own pip freeze becomes a constraints file, so anything that wants to
+#   move scikit-learn, numpy, pandas or rdkit fails instead of succeeding
+#   quietly. Three packages do fail for exactly that reason and are left out of
+#   requirements.txt; see its header.
+#
+# Measured outcome (2026-12-31): blocked skills 66 -> 30, site-packages
+# +488 MB, zero existing packages changed.
+#
+# Build from the repository root:
+#   DOCKER_BUILDKIT=1 docker build --provenance=false --sbom=false \
+#     -f deploy/opencode-bio/Dockerfile.bio23-skills402-deps \
+#     -t ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio23-skills402-deps \
+#     .
+ARG BASE_IMAGE=ccr.ccs.tencentyun.com/innoscale/innoscale-opencode-runtime:v2.4.3-bio23-skills402
+FROM ${BASE_IMAGE}
+USER root
+
+# pypi.org is effectively unreachable from the Shanghai build hosts: it did not
+# answer within 15s while this mirror answered in 0.57s. Override the ARG to
+# build somewhere else.
+ARG PIP_INDEX=https://mirrors.cloud.tencent.com/pypi/simple
+ARG PIP_TRUSTED_HOST=mirrors.cloud.tencent.com
+
+COPY --chmod=0644 deploy/opencode-bio/skills402-overlay/requirements.txt /tmp/skills-requirements.txt
+COPY --chmod=0644 deploy/opencode-bio/skills402-overlay/annotate_scripts.py /tmp/annotate_scripts.py
+COPY --chmod=0644 deploy/opencode-bio/skills402-overlay/verify_base_intact.py /tmp/verify_base_intact.py
+
+# The skills run under the bio venv at /opt/innoscale/bio-python/venv, which is
+# what python3 resolves to here, so a plain pip install lands where the skills
+# look for it.
+#
+# --only-binary :all: because a runtime image carries no compiler, so a source
+# build would fail anyway -- and when it fails inside `pip install -r`, it takes
+# every other package in the file down with it. Better to refuse the wheel-less
+# package outright.
+RUN set -eu; \
+    python3 -m pip freeze | grep '==' > /tmp/base-constraints.txt; \
+    cp /tmp/base-constraints.txt /opt/innoscale/skills-deps-base-freeze.txt; \
+    python3 -m pip install --no-cache-dir --root-user-action=ignore \
+        --only-binary :all: --timeout 60 \
+        -i "${PIP_INDEX}" --trusted-host "${PIP_TRUSTED_HOST}" \
+        -c /tmp/base-constraints.txt \
+        -r /tmp/skills-requirements.txt; \
+    rm -f /tmp/skills-requirements.txt
+
+# The constraints file is a request, not a guarantee -- prove nothing moved.
+RUN set -eu; \
+    python3 /tmp/verify_base_intact.py /opt/innoscale/skills-deps-base-freeze.txt
+
+# Annotation runs after the install so that "missing" is measured against what
+# this image actually carries rather than a hand-kept list.
+RUN set -eu; \
+    python3 /tmp/annotate_scripts.py /opt/innoscale/skills \
+        --json /opt/innoscale/skills-deps-report.json; \
+    rm -f /tmp/annotate_scripts.py /tmp/verify_base_intact.py; \
+    find /opt/innoscale/skills -type f -name 'SKILL.md' -exec chmod 0644 {} + ; \
+    chmod 0644 /opt/innoscale/skills-deps-report.json /opt/innoscale/skills-deps-base-freeze.txt
+
+# Evidence both steps ran: the library is the same size, a representative set of
+# the new packages imports, two scripts that used to refuse now answer, the
+# notice is on a skill that is still blocked and absent from one that is not,
+# and the report is readable by the user the skills run as.
+#
+# setpriv rather than su: the bio venv is on PATH through the image's own ENV,
+# and `su` replaces PATH from login.defs for a non-root target, so a script run
+# that way gets /usr/bin/python3 and cannot even import numpy. setpriv changes
+# the uid and leaves the environment alone, which is what the sandbox does.
+RUN set -eu; \
+    AS_OPENCODE="setpriv --reuid=1000 --regid=1000 --clear-groups"; \
+    test "$(ls -1 /opt/innoscale/skills | wc -l)" = "355"; \
+    python3 -c "import statsmodels, h5py, tifffile, pypdf, pydicom, pysam, gseapy, anndata, pynwb, qutip"; \
+    $AS_OPENCODE sh -c 'command -v python3 | grep -q bio-python/venv'; \
+    $AS_OPENCODE sh -c 'cd /opt/innoscale/skills && python3 pathway-enrichment/scripts/run_enrichment.py --help' >/dev/null; \
+    $AS_OPENCODE sh -c 'cd /opt/innoscale/skills && python3 statistical-power/scripts/power.py' >/dev/null; \
+    ! grep -q 'innoscale: script-deps-unavailable' /opt/innoscale/skills/statistical-power/SKILL.md; \
+    grep -q 'innoscale: script-deps-unavailable' /opt/innoscale/skills/pymatgen/SKILL.md; \
+    test "$(python3 -c "import json;print(len(json.load(open('/opt/innoscale/skills-deps-report.json'))))")" = "30"; \
+    $AS_OPENCODE sh -c 'test -r /opt/innoscale/skills-deps-report.json'
+
+LABEL ai.innoscale.opencode.skills-count="355" \
+      ai.innoscale.opencode.skills-source="jiabei/add-skills-1230" \
+      ai.innoscale.opencode.skills-deps="36-unblocked"
