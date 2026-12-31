@@ -1159,6 +1159,7 @@ html.dark .app .rail-search {
   margin-top: 4px !important;
   max-height: min(52vh, 420px) !important;
   overflow-y: auto !important;
+  overflow-x: hidden !important;
 }
 .app .rail-section-dr .rail-section-list {
   max-height: min(26vh, 220px) !important;

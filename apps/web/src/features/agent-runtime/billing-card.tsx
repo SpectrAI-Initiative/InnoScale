@@ -56,9 +56,9 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry, onDism
   if (recharge && recharge !== settingsHref) {
     actions.push(recharge.startsWith("/") ? { label: t("billingRecharge"), linkTo: recharge } : { label: t("billingRecharge"), href: recharge });
   }
+  if (onDismiss) actions.push({ label: "查看历史", onClick: onDismiss });
   if (!recharge || recharge === settingsHref) actions.push({ label: t("billingAction"), linkTo: settingsHref });
   actions.push({ label: suspended || interrupted ? t("billingSettled") : t("retry"), onClick: onRetry });
-  if (onDismiss) actions.push({ label: "查看历史", onClick: onDismiss });
 
   const date = (value: string) => format.dateTime(new Date(value), { dateStyle: "medium", timeStyle: "short" });
 
@@ -70,8 +70,8 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry, onDism
         title={t("billingAccountSuspendedTitle")}
         body={t("billingAccountSuspendedBody")}
         actions={[
-          { label: t("retry"), onClick: onRetry },
           ...(onDismiss ? [{ label: "查看历史", onClick: onDismiss }] : []),
+          { label: t("retry"), onClick: onRetry },
         ]}
       >
         {billing?.since && <NoticeRow label={t("billingAccountSuspendedSince")}>{date(billing.since)}</NoticeRow>}

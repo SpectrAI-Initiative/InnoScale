@@ -194,6 +194,16 @@ function promptRefusalText(status: number, raw: string, zh: boolean): string {
   if (code === "sandbox_starting") {
     return zh ? "主机还在启动，请稍后再发送。" : "The host is still starting; try again in a moment.";
   }
+  if (status === 413) {
+    return zh
+      ? "输入内容过大，超出单次发送上限，请精简内容或转为文本附件发送，原内容已保留在输入框。"
+      : "Input is too large for a single request. Shorten it or convert it to a text attachment; your text has been kept.";
+  }
+  if (status === 402) {
+    return zh
+      ? "算力余额不足，无法发送消息，原内容已保留在输入框。"
+      : "Insufficient compute balance; your message is kept in the input box.";
+  }
   if (status === 502 || status === 503) {
     return zh ? "主机暂时无法连接，正在刷新状态，消息已退回输入框。" : "The host cannot be reached right now; your message is back in the box.";
   }
@@ -1285,9 +1295,16 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
         <div className="oc-chat-ask">
           {message.attachments && message.attachments.length > 0 && (
             <div className="oc-chat-ask-images">
-              {message.attachments.map((att, i) => (
-                <img key={i} src={att.uri} alt={att.name} className="oc-chat-ask-image" />
-              ))}
+              {message.attachments.map((att, i) =>
+                att.mime.startsWith("image/") ? (
+                  <img key={i} src={att.uri} alt={att.name} className="oc-chat-ask-image" />
+                ) : (
+                  <span key={i} className="oc-chat-ask-file" data-testid="oc-message-file">
+                    <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{att.name}</span>
+                  </span>
+                ),
+              )}
             </div>
           )}
           {message.blocks
@@ -1550,22 +1567,21 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // even though OpenCode never emitted a terminal `finish:"stop"`.
   const [interruptedTurn, setInterruptedTurn] = useState(0);
   const [input, setInput] = useState(() => readSessionDraft(scope, workspaceId, productSessionId));
-  const hydratedDraftScopeRef = useRef<string | null>(scope);
-  // Transactional draft guard: while POST /prompt is in flight, keep the draft
-  // persisted in storage so a mid-send 401 redirect or 402 BillingCard unmount
-  // never permanently destroys the user's unsent text.
+  const [hydratedScope, setHydratedScope] = useState<string>(scope);
+  // Transactional draft guard: while POST /prompt is starting, avoid race writes
+  // until the scope is hydrated so auth resolution never wipes saved drafts (U51).
   const sendingDraftRef = useRef(false);
   useEffect(() => {
-    if (!scope || hydratedDraftScopeRef.current === scope) return;
-    hydratedDraftScopeRef.current = scope;
+    if (hydratedScope === scope) return;
     const saved = readSessionDraft(scope, workspaceId, productSessionId);
     if (saved) setInput((current) => current || saved);
-  }, [scope, workspaceId, productSessionId]);
+    setHydratedScope(scope);
+  }, [scope, hydratedScope, workspaceId, productSessionId]);
   useEffect(() => {
-    if (sendingDraftRef.current) return;
+    if (sendingDraftRef.current || hydratedScope !== scope) return;
     if (!scope && !input) return;
     writeSessionDraft(scope, workspaceId, productSessionId, input);
-  }, [scope, workspaceId, productSessionId, input]);
+  }, [scope, hydratedScope, workspaceId, productSessionId, input]);
   // Cross-tab draft sync (U51): keep two tabs on the same session in step.
   useEffect(() => {
     if (!workspaceId || !productSessionId) return;
@@ -1676,6 +1692,16 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const retryAfter = useRef(0);
   const retryDelay = useRef(POLL_MS);
   const historyMounted = useRef(false);
+  const unloadingRef = useRef(false);
+  useEffect(() => {
+    const markUnloading = () => { unloadingRef.current = true; };
+    window.addEventListener("beforeunload", markUnloading);
+    window.addEventListener("pagehide", markUnloading);
+    return () => {
+      window.removeEventListener("beforeunload", markUnloading);
+      window.removeEventListener("pagehide", markUnloading);
+    };
+  }, []);
   const firstPollTimer = useRef<number | null>(null);
   const baseRef = useRef("");
   const liveAbortRef = useRef<AbortController | null>(null);
@@ -2284,12 +2310,20 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       sendingDraftRef.current = true;
       setInput("");
       setAttachments([]);
+      // Clear persisted draft immediately on submit so refreshing mid-generation
+      // (while OpenCode's streaming /prompt request is still open) never puts the
+      // just-sent prompt back into the composer and hides the Stop button (U31).
+      // Any refusal or network error restores the draft via restoreComposer().
+      clearSessionDraft(scope, workspaceId, productSessionId);
     }
     setHistoryError(false);
     setNotice(null);
     // A refused post gives the text back instead of losing it.
     const restoreComposer = () => {
-      if (value) setInput((current) => current || value);
+      if (value) {
+        setInput((current) => current || value);
+        writeSessionDraft(scope, workspaceId, productSessionId, value);
+      }
       if (hasImages) setAttachments((current) => (current.length > 0 ? current : sentAttachments));
     };
     const posting = !busy;
@@ -2319,7 +2353,12 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     turnActiveRef.current = true;
     setTurnActive(true);
 
-    const body: Record<string, unknown> = { text: value || (zh ? "请分析这张图片" : "Please analyze this image") };
+    const hasTextAttachment = sentAttachments.some((a) => !a.mime.startsWith("image/"));
+    const body: Record<string, unknown> = {
+      text: value || (hasTextAttachment
+        ? (zh ? "请查看并分析附件中的文本内容" : "Please review and analyze the attached text file")
+        : (zh ? "请分析这张图片" : "Please analyze this image")),
+    };
     if (hasImages) {
       // Verified against opencode v2.1.4: files[].uri accepts a data URL and the
       // relay decodes it. Raw base64 is also accepted; data URL renders inline.
@@ -2346,6 +2385,11 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         setTurnActive(false);
         restoreComposer();
         try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
+        // Mid-session balance exhaustion (402): trigger runtime re-check so
+        // OpenCodeRuntime transitions to BillingCard with read-only history (U47).
+        if (response.status === 402) {
+          onHistoryFallback?.();
+        }
       } else {
         sendingDraftRef.current = false;
         if (fromComposer) clearSessionDraft(scope, workspaceId, productSessionId);
@@ -2365,6 +2409,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       }
     } catch (error) {
       sendingDraftRef.current = false;
+      // Page refresh / navigation aborts the open streaming /prompt fetch;
+      // never restore the already-submitted prompt into localStorage during
+      // unload or it will reappear after reload and hide the Stop button (U31).
+      if (unloadingRef.current || !historyMounted.current) return;
       setNotice(error instanceof Error ? error.message : String(error));
       setMessages((current) => current.filter((m) => m.id !== placeholder.id));
       lastSentRef.current = 0;
@@ -2375,7 +2423,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     } finally {
       if (posting) setBusy(false);
     }
-  }, [input, attachments, streaming, busy, zh, scope, workspaceId, sessionId, productSessionId, refresh, onFirstPrompt]);
+  }, [input, attachments, streaming, busy, zh, scope, workspaceId, sessionId, productSessionId, refresh, onFirstPrompt, onHistoryFallback]);
 
   // A message carried over from the cold view (typed while the host was
   // asleep or off) goes out once, as soon as the transcript is loaded.
@@ -2592,7 +2640,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         </div>
       </div>
 
-      {!awaitingHistory && <div className="oc-chat-composer">
+      <div className="oc-chat-composer">
         {queued.length > 0 && (
           <div className="oc-chat-queue" data-testid="oc-queue">
             {queued.map((text, index) => (
@@ -2718,15 +2766,63 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
               )}
             </div>
           )}
+          {input.length >= 20_000 && (
+            <div
+              className="oc-chat-notice"
+              data-testid="oc-length-hint"
+              data-over-limit={input.length > 100_000 ? "true" : "false"}
+              role="status"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {input.length > 100_000
+                  ? (zh
+                      ? `当前输入约 ${Math.round(input.length / 1000)}k 字，已超出单次发送上限，建议转为文本附件发送`
+                      : `Input is ~${Math.round(input.length / 1000)}k chars (over limit); convert to a text attachment`)
+                  : (zh
+                      ? `当前输入约 ${Math.round(input.length / 1000)}k 字，内容较长，可一键转为文本附件发送`
+                      : `Input is ~${Math.round(input.length / 1000)}k chars; you can convert it to a text attachment`)}
+              </span>
+              <button
+                type="button"
+                className="oc-chat-steer-btn ghost"
+                data-testid="oc-convert-attachment-btn"
+                onClick={() => {
+                  const encoded = btoa(unescape(encodeURIComponent(input)));
+                  const fileName = `pasted-${Math.max(1, Math.round(input.length / 1000))}k.txt`;
+                  const textAttachment: ChatAttachment = {
+                    name: fileName,
+                    mime: "text/plain",
+                    uri: `data:text/plain;base64,${encoded}`,
+                  };
+                  setAttachments((current) => [...current, textAttachment].slice(0, 5));
+                  setInput("");
+                }}
+              >
+                {zh ? "转为文本附件" : "Convert to attachment"}
+              </button>
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="oc-chat-previews">
               {attachments.map((att, i) => (
-                <div className="oc-chat-preview" key={i}>
-                  <img src={att.uri} alt={att.name} />
+                <div
+                  className={att.mime.startsWith("image/") ? "oc-chat-preview" : "oc-chat-preview oc-chat-preview-text"}
+                  data-testid={att.mime.startsWith("image/") ? undefined : "oc-text-attachment"}
+                  key={i}
+                >
+                  {att.mime.startsWith("image/") ? (
+                    <img src={att.uri} alt={att.name} />
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 text-xs">
+                      <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="max-w-[140px] truncate">{att.name}</span>
+                    </span>
+                  )}
                   <button
                     type="button"
                     className="oc-chat-preview-remove"
-                    aria-label={zh ? "移除图片" : "Remove image"}
+                    aria-label={zh ? "移除附件" : "Remove attachment"}
                     onClick={() => setAttachments((current) => current.filter((_, j) => j !== i))}
                   >
                     ×
@@ -2925,7 +3021,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
             onSubmit={(values) => insertSkill(paramSkill, values)}
           />
         )}
-      </div>}
+      </div>
     </div>
   );
 }
@@ -3017,17 +3113,18 @@ export function ColdHistoryView({
   const [skillIndex, setSkillIndex] = useState(0);
   const [paramSkill, setParamSkill] = useState<Skill | null>(null);
   const { skills } = useSkills(workspaceId || null);
-  const hydratedDraftScopeRef = useRef<string | null>(scope);
+  const [hydratedScope, setHydratedScope] = useState<string>(scope);
   useEffect(() => {
-    if (!scope || hydratedDraftScopeRef.current === scope) return;
-    hydratedDraftScopeRef.current = scope;
+    if (hydratedScope === scope) return;
     const saved = readSessionDraft(scope, workspaceId, sessionId);
     if (saved) setText((current) => current || saved);
-  }, [scope, workspaceId, sessionId]);
+    setHydratedScope(scope);
+  }, [scope, hydratedScope, workspaceId, sessionId]);
   useEffect(() => {
+    if (hydratedScope !== scope) return;
     if (!scope && !text) return;
     writeSessionDraft(scope, workspaceId, sessionId, text);
-  }, [scope, workspaceId, sessionId, text]);
+  }, [scope, hydratedScope, workspaceId, sessionId, text]);
   useEffect(() => {
     if (!workspaceId || !sessionId) return;
     const targetKey = draftStorageKey(scope || "anonymous", workspaceId, sessionId);
