@@ -2,7 +2,7 @@ import { scopeKey } from "@/lib/hooks/use-storage-scope";
 
 const MAX_DRAFTS = 50;
 
-function draftStorageKey(scope: string, workspaceId: string, sessionId: string): string {
+export function draftStorageKey(scope: string, workspaceId: string, sessionId: string): string {
   return scopeKey(scope || "anonymous", `agent-draft:${workspaceId}:${sessionId}`);
 }
 

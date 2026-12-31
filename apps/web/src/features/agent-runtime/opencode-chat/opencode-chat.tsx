@@ -47,7 +47,7 @@ import { useLocale, useTranslations } from "@/i18n";
 import { fetchAgentSessionDetail } from "@/lib/agent/agent-history-client";
 import { isDefaultSessionName } from "@/lib/agent/session-title";
 import { acknowledgeBootedPrompt, getBootedPrompt, QUEUE_CANCELLED, QUEUE_UPDATE_UNCONFIRMED } from "../background-launches";
-import { clearSessionDraft, readSessionDraft, writeSessionDraft } from "../session-drafts";
+import { clearSessionDraft, draftStorageKey, readSessionDraft, writeSessionDraft } from "../session-drafts";
 import { useHostOverview } from "../host-overview-context";
 import type { DisplayHostState } from "../host-copy";
 import { useSkills } from "@/lib/hooks/use-skills";
@@ -1316,12 +1316,12 @@ function MessageBubble({ message, streaming, zh, onPrompt, onOpenPreview, forceS
   // ONLY a terminal finish (or an explicit user stop / restored history with a
   // visible conclusion while not streaming) may reveal the action bar + usage.
   // `message.completed` is NOT terminal: every intermediate tool step carries a
-  // completion timestamp. Using it here was what showed compute before the
-  // answer existed.
+  // completion timestamp, and `finish:"tool-calls"` is explicitly non-terminal.
+  const isNonTerminalToolStep = Boolean(message.finish && !isTerminalFinish(message.finish));
   const settled =
     isTerminalFinish(message.finish)
     || isInterrupted
-    || (!streaming && hasConclusion);
+    || (!streaming && !isNonTerminalToolStep && hasConclusion);
   const finished = settled && !streaming;
   // While the turn is live, show the thinking indicator throughout — even if a
   // partial answer has begun streaming. It disappears only when fully settled.
@@ -1551,6 +1551,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const [interruptedTurn, setInterruptedTurn] = useState(0);
   const [input, setInput] = useState(() => readSessionDraft(scope, workspaceId, productSessionId));
   const hydratedDraftScopeRef = useRef<string | null>(scope);
+  // Transactional draft guard: while POST /prompt is in flight, keep the draft
+  // persisted in storage so a mid-send 401 redirect or 402 BillingCard unmount
+  // never permanently destroys the user's unsent text.
+  const sendingDraftRef = useRef(false);
   useEffect(() => {
     if (!scope || hydratedDraftScopeRef.current === scope) return;
     hydratedDraftScopeRef.current = scope;
@@ -1558,9 +1562,21 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     if (saved) setInput((current) => current || saved);
   }, [scope, workspaceId, productSessionId]);
   useEffect(() => {
+    if (sendingDraftRef.current) return;
     if (!scope && !input) return;
     writeSessionDraft(scope, workspaceId, productSessionId, input);
   }, [scope, workspaceId, productSessionId, input]);
+  // Cross-tab draft sync (U51): keep two tabs on the same session in step.
+  useEffect(() => {
+    if (!workspaceId || !productSessionId) return;
+    const targetKey = draftStorageKey(scope || "anonymous", workspaceId, productSessionId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== targetKey) return;
+      setInput(event.newValue ?? "");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [scope, workspaceId, productSessionId]);
   // Keep local draft synced if a background cold-boot prompt failed while mounted.
   const lastRestoredDraftId = useRef<number | null>(null);
   useEffect(() => {
@@ -1602,16 +1618,41 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const [settledUsageBySession, setSettledUsageBySession] = useState<SettledBySession>({});
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
-  // Display choices. The local relay posts with a fixed model; these mirror the
-  // online workspace and are carried as labels only (no runtime call changes).
-  const [model, setModel] = useState("SciReasoner Medium");
-  const [mode, setMode] = useState("智能体");
+  // Persisted per-session model & agent mode choices (U52): survive reload,
+  // session switch, and sandbox recycle.
+  const modelKey = `ib:${scope || "anonymous"}:agent-model:${workspaceId}:${productSessionId}`;
+  const modeKey = `ib:${scope || "anonymous"}:agent-mode:${workspaceId}:${productSessionId}`;
+  const queuedKey = `innoscale:queued-followups:${productSessionId}`;
+  const [model, setModel] = useState(() => {
+    try { return window.localStorage.getItem(modelKey) || "SciReasoner Medium"; } catch { return "SciReasoner Medium"; }
+  });
+  const [mode, setMode] = useState(() => {
+    try { return window.localStorage.getItem(modeKey) || "智能体"; } catch { return "智能体"; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem(modelKey, model); } catch { /* ignore */ }
+  }, [modelKey, model]);
+  useEffect(() => {
+    try { window.localStorage.setItem(modeKey, mode); } catch { /* ignore */ }
+  }, [modeKey, mode]);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [steerConfirm, setSteerConfirm] = useState(false);
   // Follow-ups typed while a turn runs and chosen to "排队" instead of being
-  // injected now. They go out one by one as each turn settles. A user Stop
-  // holds the queue so it does not fire into a direction they just abandoned.
-  const [queued, setQueued] = useState<string[]>([]);
+  // injected now. Persisted in sessionStorage so switching sessions or refreshing
+  // does not silently evaporate queued follow-ups (U69).
+  const [queued, setQueued] = useState<string[]>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(queuedKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string" && v.length > 0) : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    try {
+      if (queued.length > 0) window.sessionStorage.setItem(queuedKey, JSON.stringify(queued));
+      else window.sessionStorage.removeItem(queuedKey);
+    } catch { /* ignore */ }
+  }, [queuedKey, queued]);
   const [queueHeld, setQueueHeld] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const [paramSkill, setParamSkill] = useState<Skill | null>(null);
@@ -1621,6 +1662,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   // 只缓存最近 40 个会话，防止长时间使用无限增长。
   const transcriptCacheRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const agentMenuRef = useRef<HTMLDivElement>(null);
@@ -1651,7 +1693,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   useEffect(() => {
     messagesRef.current = messages;
     const element = scrollRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    if (element && pinnedToBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
   }, [messages, live]);
 
   // Grow the composer with its content, capped so the transcript keeps room.
@@ -1859,8 +1903,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setInterruptedTurn(0);
     settledTurnRef.current = 0;
     stoppedStream.current = false;
+    pinnedToBottomRef.current = true;
     const element = scrollRef.current;
-    if (element) element.scrollTop = 0;
+    if (element && initial.length === 0) element.scrollTop = 0;
     historyMounted.current = true;
     retryDelay.current = POLL_MS;
     retryAfter.current = 0;
@@ -2105,7 +2150,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
   const assistantInFlight =
     !!lastMessage &&
     lastMessage.role === "assistant" &&
-    !lastMessage.completed &&
+    (!lastMessage.completed || lastMessage.finish === "tool-calls") &&
     !isTerminalFinish(lastMessage.finish) &&
     !lastMessage.error &&
     !lastMessage.interrupted &&
@@ -2182,9 +2227,30 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       time: live.time,
     };
     if (last?.id === live.messageID && (last.interrupted || isTerminalFinish(last.finish))) return messages;
-    if (last && last.role === "assistant" && !last.completed && !isTerminalFinish(last.finish)) {
-      // Reconnecting midway through a stream only yields the suffix. Never
-      // replace a longer polled answer or hide an earlier tool with that suffix.
+    if (last && last.role === "assistant" && !last.interrupted && !last.error && !isTerminalFinish(last.finish)) {
+      // Multi-step OpenCode turns emit intermediate `finish:"tool-calls"` rows
+      // that already carry `completed > 0`, followed by a new live messageID.
+      // Always fold the live stream into that same open assistant turn instead
+      // of splitting into two bot bubbles or prematurely settling the first one.
+      if (last.id !== live.messageID) {
+        const mergedBlocks = [...last.blocks];
+        const byId = new Map<string, number>();
+        mergedBlocks.forEach((b, idx) => byId.set(b.id, idx));
+        for (const block of live.blocks) {
+          const existingIdx = byId.get(block.id);
+          if (existingIdx !== undefined) mergedBlocks[existingIdx] = block;
+          else {
+            byId.set(block.id, mergedBlocks.length);
+            mergedBlocks.push(block);
+          }
+        }
+        return [
+          ...messages.slice(0, -1),
+          { ...last, blocks: mergedBlocks, completed: undefined, finish: undefined },
+        ];
+      }
+      // Same messageID: reconnecting midway through a stream only yields the
+      // suffix. Never replace a longer polled answer or hide an earlier tool.
       const priorText = last.blocks.filter(b => b.type === "text").map(b => b.text).join("");
       const incoming = live.blocks.filter(b => b.type === "text").map(b => b.text).join("");
       if (priorText && !incoming.startsWith(priorText)) return messages;
@@ -2215,8 +2281,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     setSteerConfirm(false);
     setQueueHeld(false);
     if (fromComposer) {
+      sendingDraftRef.current = true;
       setInput("");
-      clearSessionDraft(scope, workspaceId, productSessionId);
       setAttachments([]);
     }
     setHistoryError(false);
@@ -2239,6 +2305,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
       attachments: hasImages ? sentAttachments : undefined,
     };
     setMessages((current) => appendLocal(current, placeholder));
+    pinnedToBottomRef.current = true;
     // Open the thinking state NOW, before the POST round-trip, so the reply
     // slot appears immediately and stays visible through the whole turn.
     turnStartRef.current = stamp;
@@ -2270,6 +2337,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         body: JSON.stringify(body),
       });
       if (!response.ok) {
+        sendingDraftRef.current = false;
         const errText = await response.text().catch(() => "");
         setNotice(promptRefusalText(response.status, errText, zh));
         setMessages((current) => current.filter((m) => m.id !== placeholder.id));
@@ -2279,6 +2347,8 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         restoreComposer();
         try { sessionStorage.removeItem(activeTurnKey(sessionId)); } catch { /* ignore */ }
       } else {
+        sendingDraftRef.current = false;
+        if (fromComposer) clearSessionDraft(scope, workspaceId, productSessionId);
         // Keep the optimistic user bubble on screen until the poll's real
         // message arrives — orderFromApi retires it by matching text. This
         // removes the ~1s gap where the just-sent question vanished.
@@ -2294,8 +2364,10 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
         }
       }
     } catch (error) {
+      sendingDraftRef.current = false;
       setNotice(error instanceof Error ? error.message : String(error));
       setMessages((current) => current.filter((m) => m.id !== placeholder.id));
+      lastSentRef.current = 0;
       turnActiveRef.current = false;
       setTurnActive(false);
       restoreComposer();
@@ -2303,7 +2375,7 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
     } finally {
       if (posting) setBusy(false);
     }
-  }, [input, attachments, streaming, busy, zh, sessionId, productSessionId, refresh, onFirstPrompt]);
+  }, [input, attachments, streaming, busy, zh, scope, workspaceId, sessionId, productSessionId, refresh, onFirstPrompt]);
 
   // A message carried over from the cold view (typed while the host was
   // asleep or off) goes out once, as soon as the transcript is loaded.
@@ -2458,7 +2530,14 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
 
   return (
     <div className={`oc-chat${isEmptyHero ? " oc-chat--empty" : ""}`} data-testid="opencode-chat">
-      <div className="oc-chat-scroll" ref={scrollRef}>
+      <div
+        className="oc-chat-scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
         <div className="oc-chat-inner">
           {awaitingHistory && historyPreview && (
             <div className="oc-chat-row oc-chat-row-user" data-testid="attaching-prompt">
@@ -2699,15 +2778,9 @@ export function OpencodeChat({ serverUrl, sessionId, productSessionId, workspace
                   const valid = loaded.filter((a): a is ChatAttachment => a !== null);
                   if (valid.length) setAttachments((current) => [...current, ...valid].slice(0, 5));
                 });
-                return;
               }
-              // Plain text paste with caret insertion.
-              event.preventDefault();
-              const pasted = event.clipboardData.getData("text/plain");
-              const el = event.currentTarget;
-              const start = el.selectionStart ?? input.length;
-              const end = el.selectionEnd ?? input.length;
-              setInput(`${input.slice(0, start)}${pasted}${input.slice(end)}`);
+              // Let plain-text paste use the browser's native insertion so Ctrl+Z
+              // undo history and caret position stay intact (U50).
             }}
             placeholder={zh ? "输入问题或任务，/ 选择技能" : "Ask a question or task, / to pick a skill"}
             rows={1}
@@ -2941,6 +3014,7 @@ export function ColdHistoryView({
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -3019,7 +3093,7 @@ export function ColdHistoryView({
   const waitingInitialLoad = !resolved && !queuedPrompt;
   const isTitledEmpty = Boolean(sessionName && !isDefaultSessionName(sessionName));
   const showEmptyHero = !waitingInitialLoad && !hasVisibleThread && !historyError && !isTitledEmpty;
-  const hideComposer = attaching || (waitingInitialLoad && !footer);
+  const hideComposer = attaching;
   const submit = () => {
     const value = text.trim();
     if (!value) return;
@@ -3030,7 +3104,14 @@ export function ColdHistoryView({
 
   return (
     <div className={`oc-chat${showEmptyHero ? " oc-chat--empty" : ""}`} data-testid="cold-history" data-host-state={hostState}>
-      <div className="oc-chat-scroll" ref={scrollRef}>
+      <div
+        className="oc-chat-scroll"
+        ref={scrollRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
         <div className="oc-chat-inner">
           {waitingInitialLoad ? (
             <div className="oc-chat-history-wait" role="status" aria-live="polite" data-testid="chat-loading-ellipsis">

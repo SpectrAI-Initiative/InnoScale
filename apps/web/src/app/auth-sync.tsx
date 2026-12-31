@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { useSWRConfig } from "swr";
 import { toast } from "sonner";
 import { useTranslations } from "@/i18n";
+import { clearAllBackgroundLaunches } from "@/features/agent-runtime/background-launches";
 import { subscribeAuthBroadcast, broadcastAuth } from "@/lib/auth/auth-broadcast";
 import { SIGNED_OUT_OIDC_STATE } from "@/lib/auth/constants";
 import { markReauthentication, takeReauthenticationMark } from "@/lib/auth/reauth";
@@ -24,19 +26,27 @@ const PUBLIC_PATHS = new Set(["/", "/login", "/register"]);
  */
 export function AuthSync() {
   const { user, expired, isLoading, isAuthDisabled, mutate } = useAuthUser();
+  const { mutate: mutateGlobal } = useSWRConfig();
   const location = useLocation();
   const navigate = useNavigate();
   const t = useTranslations("agentRuntime");
   const announcedExpiry = useRef(false);
   /** Whether this tab showed a signed-in page, and whether the user ended that in another tab. */
   const hadUser = useRef(false);
+  const lastUserIdRef = useRef<string | null>(null);
   const signedOutElsewhere = useRef(false);
 
   useEffect(() => {
     if (!user) return;
+    if (lastUserIdRef.current && lastUserIdRef.current !== user.id) {
+      // Account switched in the same SPA session: purge module-level launches & cached data.
+      clearAllBackgroundLaunches();
+      void mutateGlobal(() => true, undefined, { revalidate: false });
+    }
+    lastUserIdRef.current = user.id;
     hadUser.current = true;
     signedOutElsewhere.current = false;
-  }, [user]);
+  }, [user, mutateGlobal]);
 
   // The sign-in trip reloaded the page; the mark survives it, sessionStorage does not collide across tabs.
   useEffect(() => {
@@ -61,8 +71,11 @@ export function AuthSync() {
     return subscribeAuthBroadcast((message) => {
       if (message.type === "logout") {
         signedOutElsewhere.current = true;
-        // The cookie is gone for every tab: drop the cached user instead of waiting for a refresh.
+        lastUserIdRef.current = null;
+        clearAllBackgroundLaunches();
+        // The cookie is gone for every tab: drop the cached user and SWR caches instead of waiting for a refresh.
         void mutate(undefined, { revalidate: false });
+        void mutateGlobal(() => true, undefined, { revalidate: false });
         // Avoid RequireAuth → /login → oidc/start while Keycloak SSO logout is still in flight.
         if (!PUBLIC_PATHS.has(location.pathname)) {
           navigate(`/?signed_out=1&state=${SIGNED_OUT_OIDC_STATE}`, { replace: true });
@@ -72,7 +85,7 @@ export function AuthSync() {
       // The session ended elsewhere; this tab shares the cookie, so ask again now.
       void mutate();
     });
-  }, [location.pathname, mutate, navigate]);
+  }, [location.pathname, mutate, mutateGlobal, navigate]);
 
   return null;
 }

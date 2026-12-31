@@ -485,9 +485,16 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
       : null;
 
   return (
-    <div className="flex h-full min-w-0 flex-col overflow-hidden font-sans" data-testid="agent-runtime" data-agent-status={runtime.status}>
+    <div
+      className="flex h-full min-w-0 flex-col overflow-hidden font-sans"
+      data-testid="agent-runtime"
+      data-session-id={sessionId}
+      data-agent-status={runtime.status}
+    >
       {banner && <ConnectionBanner reason={banner} />}
-      {runtime.status === "ready" && runtime.info?.restoreNotice && <RestoreNoticeBanner notice={runtime.info.restoreNotice} />}
+      {runtime.status === "ready" && (runtime.info?.restoreNotice || runtime.info?.degraded) && (
+        <RestoreNoticeBanner notice={runtime.info?.restoreNotice ?? null} />
+      )}
       {content}
       {runtime.mounted && runtime.gatewayFailures >= GATEWAY_FAILURE_THRESHOLD && (
         <GatewayUnavailable

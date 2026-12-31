@@ -67,6 +67,7 @@ export function WorkspaceRail({
   const [switchSubOpen, setSwitchSubOpen] = useState(false);
   const [scope, setScope] = useState<"personal" | "team">("personal");
   const [logoutPending, setLogoutPending] = useState(false);
+  const railRef = useRef<HTMLElement | null>(null);
   const acctRef = useRef<HTMLDivElement | null>(null);
   const scopeRef = useRef<HTMLDivElement | null>(null);
 
@@ -98,10 +99,24 @@ export function WorkspaceRail({
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
+    // Only close the context menu when scrolling inside the rail itself;
+    // chat streaming auto-scroll in the main pane must never dismiss it (U75).
+    const onScroll = (event: Event) => {
+      if (railRef.current?.contains(event.target as Node)) setMenu(null);
+    };
     window.addEventListener("click", close);
-    window.addEventListener("scroll", close, true);
-    return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", close, true); };
+    window.addEventListener("scroll", onScroll, true);
+    return () => { window.removeEventListener("click", close); window.removeEventListener("scroll", onScroll, true); };
   }, [menu]);
+
+  // Keep the active session visible when a new session is appended to a long list.
+  useEffect(() => {
+    if (!activeSessionId || researchActive) return;
+    const cur = railRef.current?.querySelector<HTMLElement>(".rail-section:not(.rail-section-dr) .p21-t.cur");
+    if (cur && typeof cur.scrollIntoView === "function") {
+      cur.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeSessionId, researchActive, sessions.length]);
 
   useEffect(() => {
     if (!acctOpen) return;
@@ -131,7 +146,7 @@ export function WorkspaceRail({
   };
 
   return (
-    <aside className="rail">
+    <aside className="rail" ref={railRef}>
       <button type="button" onClick={onBrand} className="brand" aria-label="返回对话">
         <span className="mk" aria-hidden="true" />
         <span className="nm">InnoScale</span>

@@ -93,6 +93,8 @@ export interface AgentRuntimeInfo {
    * restored). Shown beside a ready session; null otherwise.
    */
   restoreNotice: string | null;
+  /** True when the sandbox fell back to a cold/rebuilt container without its last snapshot. */
+  degraded?: boolean;
   /** Billing state of the account, when the control plane reports it. */
   billing: AgentBillingInfo | null;
   /** Host state, when the control plane has a broker. A cold answer with `sleeping` means "send to wake". */
@@ -258,6 +260,7 @@ export function parseAgentRuntimeInfo(value: unknown, path: string): AgentRuntim
     progress: text(entry.progress),
     error: text(entry.error),
     restoreNotice: text(entry.restoreNotice),
+    ...(entry.degraded === true ? { degraded: true } : {}),
     billing: parseAgentBillingInfo(entry.billing),
     ...(host ? { host } : {}),
     ...(runtimeStatus ? { runtimeStatus } : {}),
@@ -272,6 +275,9 @@ export function classifyRuntimeError(error: unknown): AgentRuntimeErrorCode {
   if (error instanceof ApiError) {
     if (error.code === "sandbox_capacity" || error.code === "sandbox_quota_exceeded" || error.code === "sandbox_queue_ahead") {
       return "quota_exceeded";
+    }
+    if (error.code === "sandbox_timeout" || error.status === 504) {
+      return "timeout";
     }
     const code = KNOWN_CODES.find((candidate) => candidate === error.code);
     if (code) return code;

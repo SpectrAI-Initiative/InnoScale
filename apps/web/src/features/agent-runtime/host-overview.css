@@ -121,6 +121,7 @@
 
 /* Low-profile quota / starting footer under the composer. */
 .quota-footer {
+  width: 100%;
   max-width: 900px;
   margin: 8px auto 0;
   color: var(--oc-muted, #71717a);

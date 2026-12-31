@@ -25,6 +25,7 @@ import {
 import { readSessionDraft } from "@/features/agent-runtime/session-drafts";
 import type { DisplayHostState } from "@/features/agent-runtime/host-copy";
 import { FilePreviewPanel } from "@/components/preview/file-preview-panel";
+import { ApiError } from "@/api/http";
 import { useWorkspaces } from "@/lib/hooks/use-workspaces";
 import { useAgentSessions } from "@/lib/hooks/use-agent-sessions";
 import { useDeepResearchSessions } from "@/lib/hooks/use-deep-research";
@@ -500,8 +501,18 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
               void hosts.refresh();
               go(closePreview({ ...surface, view: "agent" }));
               toast.success(t("deleted"));
-            } catch {
-              toast.error(t("deleteFailed"));
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 409) {
+                if (err.code === "sandbox_snapshot_quota_exceeded") {
+                  toast.error("云端快照配额已满，无法保存检查点，已保留该会话。请清理旧快照或强制释放后再试。");
+                } else if (err.code === "sandbox_checkpoint_failed") {
+                  toast.error("云端快照保存失败，已保留该会话以防丢失状态，请稍后重试。");
+                } else {
+                  toast.error(err.message || t("deleteFailed"));
+                }
+              } else {
+                toast.error(t("deleteFailed"));
+              }
             }
           })();
         }}
@@ -577,7 +588,20 @@ function WorkspaceScreenInner({ workspace, workspaceRoots }: WorkspaceScreenProp
               <span className="oc-chat-typing" aria-label="…"><span /><span /><span /></span>
             </div>
           )}
-          {surface.view === "agent" && hydrated && !creatingSession && !activeSession && (
+          {surface.view === "agent" && hydrated && !creatingSession && !activeSession && sessionsError && (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground" role="alert" data-testid="sessions-load-error">
+              <p>{t("sessionListLoadFailed")}</p>
+              <button
+                type="button"
+                className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+                data-testid="sessions-load-retry"
+                onClick={() => retrySessions()}
+              >
+                {t("retry")}
+              </button>
+            </div>
+          )}
+          {surface.view === "agent" && hydrated && !creatingSession && !activeSession && !sessionsError && (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">{t("noSessions")}</div>
           )}
           {surface.view === "agent" && hydrated && !creatingSession && activeSession && (

@@ -1,3 +1,4 @@
+import { clearAllBackgroundLaunches } from "@/features/agent-runtime/background-launches";
 import { broadcastAuth } from "./auth-broadcast";
 
 /** Theme auto-confirms Keycloak logout only when this mark is fresh (<30s). */
@@ -13,6 +14,7 @@ export async function logoutThroughIdentityProvider(fetchImpl: typeof fetch = fe
   if (!res.ok) {
     throw new Error(data.error || "Logout failed");
   }
+  clearAllBackgroundLaunches();
   broadcastAuth({ type: "logout" });
   if (typeof data.logoutUrl === "string" && data.logoutUrl) {
     const target = new URL(data.logoutUrl, window.location.href);

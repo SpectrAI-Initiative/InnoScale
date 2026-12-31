@@ -187,6 +187,35 @@ export function useAgentSessions(workspaceId: string) {
     };
   }, []);
 
+  // Cross-tab session list sync (U38 / U72): when another tab creates, renames,
+  // or deletes a session in this workspace, update the rail immediately and
+  // leave a deleted session smoothly instead of stranding this tab on 403.
+  useEffect(() => {
+    if (!ready || !scope) return;
+    const key = sessionsKey(scope, workspaceId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== key || !event.newValue) return;
+      try {
+        const parsed = JSON.parse(event.newValue) as AgentSession[];
+        if (!Array.isArray(parsed)) return;
+        setSnapshot((prev) => {
+          if (prev.workspaceId !== workspaceId) return prev;
+          const stillExists = parsed.some((s) => s.id === prev.activeSessionId);
+          return {
+            workspaceId,
+            sessions: parsed,
+            activeSessionId: stillExists ? prev.activeSessionId : (parsed[0]?.id ?? ""),
+            hydrated: prev.hydrated,
+          };
+        });
+      } catch {
+        // ignore malformed storage payload
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [ready, scope, workspaceId]);
+
   const applyForWorkspace = useCallback(
     (
       targetWorkspaceId: string,
