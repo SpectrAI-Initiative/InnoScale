@@ -1083,11 +1083,89 @@ html.dark .app .railft .racct-mi.racct-out svg { color: #e0837c; }
 .guest-app .rail-section-add:hover {background: rgba(255, 255, 255, 0.9) !important; color: var(--is-ink) !important;}
 .app .rail-section-add svg,
 .guest-app .rail-section-add svg {width: 14px !important; height: 14px !important;}
+.app .rail-section-actions {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+}
+.app .rail-search {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  margin: 4px 8px 2px 16px !important;
+  height: 26px !important;
+  border-radius: 7px !important;
+  border: 1px solid var(--is-line, rgba(0, 0, 0, 0.08)) !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  padding: 0 6px !important;
+  gap: 5px !important;
+}
+html.dark .app .rail-search {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+.app .rail-search-ico {
+  width: 12px !important;
+  height: 12px !important;
+  flex: 0 0 auto !important;
+  color: var(--is-faint) !important;
+}
+.app .rail-search-input {
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: 11.5px !important;
+  color: var(--is-ink) !important;
+  outline: none !important;
+}
+.app .rail-search-input::placeholder {
+  color: var(--is-faint) !important;
+}
+.app .rail-search-clear {
+  display: grid !important;
+  place-items: center !important;
+  width: 16px !important;
+  height: 16px !important;
+  border: 0 !important;
+  border-radius: 4px !important;
+  background: transparent !important;
+  color: var(--is-muted) !important;
+  cursor: pointer !important;
+  padding: 0 !important;
+}
+.app .rail-search-clear:hover {
+  background: rgba(0, 0, 0, 0.06) !important;
+  color: var(--is-ink) !important;
+}
+.app .rail-search-empty {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  color: var(--is-faint) !important;
+}
+.app .rail-search-empty button {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--is-accent, #5b63c9) !important;
+  font-size: 11.5px !important;
+  cursor: pointer !important;
+  padding: 0 !important;
+}
 .app .rail-section-list,
 .guest-app .rail-section-list {
   margin-top: 4px !important;
-  max-height: none !important;
-  overflow-y: visible !important;
+  max-height: min(52vh, 420px) !important;
+  overflow-y: auto !important;
+}
+.app .rail-section-dr .rail-section-list {
+  max-height: min(26vh, 220px) !important;
+}
+.app .rail-section-list .p21-t {
+  content-visibility: auto;
+  contain-intrinsic-size: 26px;
 }
 .guest-app .rail-section-list.guest-rail-list {padding: 8px 4px !important;}
 

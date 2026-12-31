@@ -13,12 +13,19 @@ import { enqueueSandboxQueue, queueReasonFor, slotAvailableFor, updateSandboxQue
  * it keeps waiting here across session switches and automatically starts as
  * soon as a host slot frees up.
  */
+export interface ColdPromptAttachment {
+  name: string;
+  mime: string;
+  uri: string;
+}
+
 export interface BackgroundLaunch {
   key: string;
   workspaceId: string;
   sessionId: string;
   runtimeApi: AgentRuntimeApi;
   prompt: string | null;
+  attachments?: ColdPromptAttachment[];
   status: "starting" | "queued" | "rejected";
   startedAt: number;
   queuedAt: number | null;
@@ -35,10 +42,11 @@ export type BackgroundLaunchEvent =
   | { type: "progress"; info: AgentRuntimeInfo }
   | { type: "settled"; info: AgentRuntimeInfo }
   | { type: "rejected"; error: unknown }
-  | { type: "prompt_failed"; prompt: string; status: number | null; message: string };
+  | { type: "prompt_failed"; prompt: string; attachments?: ColdPromptAttachment[]; status: number | null; message: string };
 
 export interface FailedPromptRecord {
   prompt: string;
+  attachments?: ColdPromptAttachment[];
   status: number | null;
   message: string;
   time: number;
@@ -426,6 +434,7 @@ export function advanceQueuedLaunches(
     workspaceId: head.workspaceId,
     sessionId: head.sessionId,
     prompt: head.prompt,
+    attachments: head.attachments,
     runtimeApi: head.runtimeApi,
     onHostChanged: head.onHostChanged,
     onFirstPrompt: head.onFirstPrompt,
@@ -463,6 +472,16 @@ export function clearBackgroundLaunch(workspaceId: string, sessionId: string): v
   if (launches.delete(key) || clearedFailed) notifyStore();
 }
 
+/** Clear a sticky rejected launch so the user can return to read-only cold history (U66). */
+export function clearRejectedBackgroundLaunch(workspaceId: string, sessionId: string): boolean {
+  const key = launchKey(workspaceId, sessionId);
+  const entry = launches.get(key);
+  if (!entry || entry.status !== "rejected") return false;
+  launches.delete(key);
+  notifyStore();
+  return true;
+}
+
 export function clearAllBackgroundLaunches(): void {
   for (const active of activePromptDispatches.values()) {
     active.controller.abort();
@@ -482,6 +501,7 @@ interface StartLaunchInput {
   workspaceId: string;
   sessionId: string;
   prompt: string | null;
+  attachments?: ColdPromptAttachment[];
   runtimeApi: AgentRuntimeApi;
   serverQueueEnabled?: boolean;
   getOverview?: () => HostOverview | null;
@@ -518,6 +538,7 @@ function dispatchPromptAfterBoot(
   prompt: string,
   runtimeApi: AgentRuntimeApi,
   callbacks: { onHostChanged?: () => void; onFirstPrompt?: (text: string, productSessionId: string) => void },
+  attachments?: ColdPromptAttachment[],
 ): void {
   const initialOpencodeSessionId = info.opencodeSessionId;
   if (!initialOpencodeSessionId) return;
@@ -561,6 +582,10 @@ function dispatchPromptAfterBoot(
   > => {
     const gatewayBase = `${targetGatewayBaseUrl.replace(/\/+$/, "")}/api`;
     try {
+      const payload: Record<string, unknown> = { text: prompt };
+      if (attachments && attachments.length > 0) {
+        payload.files = attachments.map((a) => ({ uri: a.uri, mime: a.mime, name: a.name }));
+      }
       const response = await fetch(`${gatewayBase}/session/${encodeURIComponent(targetOpencodeSessionId)}/prompt`, {
         method: "POST",
         headers: {
@@ -570,7 +595,7 @@ function dispatchPromptAfterBoot(
         },
         credentials: "same-origin",
         signal: controller.signal,
-        body: JSON.stringify({ text: prompt }),
+        body: JSON.stringify(payload),
       });
       if (response.ok) return { ok: true };
       const rawBody = await response.text().catch(() => "");
@@ -662,6 +687,7 @@ function dispatchPromptAfterBoot(
       clearHandingOff(productSessionId);
       failedPrompts.set(key, {
         prompt,
+        attachments,
         status: outcome.status,
         message: outcome.message,
         time: Date.now(),
@@ -670,6 +696,7 @@ function dispatchPromptAfterBoot(
       notifySession(key, {
         type: "prompt_failed",
         prompt,
+        attachments,
         status: outcome.status,
         message: outcome.message,
       });
@@ -698,6 +725,7 @@ export function startBackgroundLaunch({
   workspaceId,
   sessionId,
   prompt,
+  attachments,
   runtimeApi,
   serverQueueEnabled = false,
   getOverview,
@@ -709,6 +737,9 @@ export function startBackgroundLaunch({
   const existing = launches.get(key);
   if (existing && existing.runtimeApi === runtimeApi && existing.status === "starting") {
     if (prompt && !existing.prompt) existing.prompt = prompt;
+    if (attachments?.length) {
+      existing.attachments = [...(existing.attachments ?? []), ...attachments].slice(0, 5);
+    }
     if (onHostChanged) existing.onHostChanged = onHostChanged;
     if (onFirstPrompt) existing.onFirstPrompt = onFirstPrompt;
     return existing;
@@ -716,6 +747,11 @@ export function startBackgroundLaunch({
 
   clearHandingOff(sessionId);
   const resolvedPrompt = prompt ?? (existing && existing.runtimeApi === runtimeApi ? existing.prompt : null);
+  const resolvedAttachments = attachments?.length
+    ? attachments
+    : existing && existing.runtimeApi === runtimeApi
+      ? existing.attachments
+      : undefined;
   const preservedSeq = existing && existing.runtimeApi === runtimeApi ? existing.queueSeq : null;
   const hostChangedCb = onHostChanged ?? existing?.onHostChanged;
   const firstPromptCb = onFirstPrompt ?? existing?.onFirstPrompt;
@@ -726,6 +762,7 @@ export function startBackgroundLaunch({
     sessionId,
     runtimeApi,
     prompt: resolvedPrompt,
+    attachments: resolvedAttachments,
     status: "starting",
     startedAt: Date.now(),
     queuedAt: null,
@@ -753,13 +790,23 @@ export function startBackgroundLaunch({
       (info) => {
         if (launches.get(key) !== entry) return;
         const pending = entry.prompt?.trim();
+        const pendingAttachments = entry.attachments;
         launches.delete(key);
-        const dispatching = Boolean(pending && info.state === "ready" && info.opencodeSessionId);
+        const hasPayload = Boolean(pending || (pendingAttachments && pendingAttachments.length > 0));
+        const dispatching = Boolean(hasPayload && info.state === "ready" && info.opencodeSessionId);
         if (dispatching) {
-          dispatchPromptAfterBoot(workspaceId, info, sessionId, pending!, runtimeApi, {
-            onHostChanged: entry.onHostChanged,
-            onFirstPrompt: entry.onFirstPrompt,
-          });
+          dispatchPromptAfterBoot(
+            workspaceId,
+            info,
+            sessionId,
+            pending || "请分析这张图片",
+            runtimeApi,
+            {
+              onHostChanged: entry.onHostChanged,
+              onFirstPrompt: entry.onFirstPrompt,
+            },
+            pendingAttachments,
+          );
         }
         notifyStore();
         notifySession(key, { type: "settled", info });

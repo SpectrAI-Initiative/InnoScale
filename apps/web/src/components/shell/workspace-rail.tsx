@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router";
 import { useTranslations } from "@/i18n";
 import { toast } from "sonner";
 import {
   ArrowLeftRight, ChevronDown, ChevronRight, ChevronUp, Folder, Plus, Sun,
   MoreHorizontal, Pencil, Trash2, LogOut, UserRound, UsersRound, Check, Shield,
-  MessagesSquare, FlaskConical, MessageSquareText, FileText,
+  MessagesSquare, FlaskConical, MessageSquareText, FileText, Search, X,
 } from "lucide-react";
 import type { AgentSession } from "@/lib/hooks/use-agent-sessions";
 import type { DeepResearchSession } from "@/lib/deep-research/types";
@@ -67,9 +67,27 @@ export function WorkspaceRail({
   const [switchSubOpen, setSwitchSubOpen] = useState(false);
   const [scope, setScope] = useState<"personal" | "team">("personal");
   const [logoutPending, setLogoutPending] = useState(false);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const deferredQuery = useDeferredValue(sessionQuery);
   const railRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const acctRef = useRef<HTMLDivElement | null>(null);
   const scopeRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSessionQuery("");
+    setSearchOpen(false);
+  }, [current.id]);
+
+  const showSearchBox = searchOpen || sessions.length >= 8 || sessionQuery.length > 0;
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const filteredSessions = useMemo(
+    () => (normalizedQuery
+      ? sessions.filter((s) => s.name.toLowerCase().includes(normalizedQuery))
+      : sessions),
+    [sessions, normalizedQuery],
+  );
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -278,12 +296,68 @@ export function WorkspaceRail({
             <div className="rail-section">
               <div className="rail-section-hd">
                 <span className="rail-section-title"><MessagesSquare />Agent</span>
-                <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" disabled={!sessionsHydrated || creatingSession} onClick={onCreateSession}>
-                  <Plus />
-                </button>
+                <span className="rail-section-actions">
+                  {!showSearchBox && sessions.length > 0 && (
+                    <button
+                      type="button"
+                      className="rail-section-add"
+                      title="搜索对话任务"
+                      aria-label="搜索对话任务"
+                      onClick={() => {
+                        setSearchOpen(true);
+                        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+                      }}
+                    >
+                      <Search />
+                    </button>
+                  )}
+                  <button type="button" className="rail-section-add" title="新建对话任务" aria-label="新建对话任务" disabled={!sessionsHydrated || creatingSession} onClick={onCreateSession}>
+                    <Plus />
+                  </button>
+                </span>
               </div>
+              {showSearchBox && (
+                <div className="rail-search" data-testid="rail-session-search-wrap">
+                  <Search className="rail-search-ico" aria-hidden="true" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    className="rail-search-input"
+                    data-testid="rail-session-search"
+                    value={sessionQuery}
+                    onChange={(event) => setSessionQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        setSessionQuery("");
+                        if (sessions.length < 8) setSearchOpen(false);
+                      }
+                    }}
+                    placeholder={`搜索对话 (${sessions.length})`}
+                    aria-label="搜索对话任务"
+                  />
+                  {sessionQuery && (
+                    <button
+                      type="button"
+                      className="rail-search-clear"
+                      data-testid="rail-session-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => {
+                        setSessionQuery("");
+                        searchInputRef.current?.focus();
+                      }}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="pspace-list rail-section-list">
-                {sessions.map((session) => {
+                {normalizedQuery && filteredSessions.length === 0 ? (
+                  <div className="rail-search-empty" data-testid="rail-search-empty">
+                    <span>未找到匹配对话</span>
+                    <button type="button" onClick={() => setSessionQuery("")}>清空</button>
+                  </div>
+                ) : filteredSessions.map((session) => {
                   const selected = !researchActive && session.id === activeSessionId;
                   return (
                     <div key={session.id} className={`p21-t${selected ? " cur" : ""}`} role="button" tabIndex={0}

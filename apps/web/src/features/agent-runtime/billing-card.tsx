@@ -14,6 +14,10 @@ interface BillingCardProps {
   workspaceId: string;
   /** Asks the control plane to ensure the sandbox again, for after Billing was settled. */
   onRetry: () => void;
+  /** Dismisses the refusal card to return to the read-only cold view (U66). */
+  onDismiss?: () => void;
+  /** `inline` renders as a compact footer card beneath read-only history (U66). */
+  variant?: "full" | "inline";
 }
 
 function useMinuteClock(): number {
@@ -30,7 +34,7 @@ function useMinuteClock(): number {
  * since when the account is in arrears and what is at stake; without them it
  * still says what to do.
  */
-export function BillingCard({ billing, interrupted, workspaceId, onRetry }: BillingCardProps) {
+export function BillingCard({ billing, interrupted, workspaceId, onRetry, onDismiss, variant = "full" }: BillingCardProps) {
   const t = useTranslations("agentRuntime");
   const format = useFormatter();
   const now = useMinuteClock();
@@ -54,6 +58,7 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
   }
   if (!recharge || recharge === settingsHref) actions.push({ label: t("billingAction"), linkTo: settingsHref });
   actions.push({ label: suspended || interrupted ? t("billingSettled") : t("retry"), onClick: onRetry });
+  if (onDismiss) actions.push({ label: "查看历史", onClick: onDismiss });
 
   const date = (value: string) => format.dateTime(new Date(value), { dateStyle: "medium", timeStyle: "short" });
 
@@ -61,9 +66,13 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
     return (
       <RuntimeNoticeCard
         kind="billing"
+        variant={variant}
         title={t("billingAccountSuspendedTitle")}
         body={t("billingAccountSuspendedBody")}
-        actions={[{ label: t("retry"), onClick: onRetry }]}
+        actions={[
+          { label: t("retry"), onClick: onRetry },
+          ...(onDismiss ? [{ label: "查看历史", onClick: onDismiss }] : []),
+        ]}
       >
         {billing?.since && <NoticeRow label={t("billingAccountSuspendedSince")}>{date(billing.since)}</NoticeRow>}
       </RuntimeNoticeCard>
@@ -73,6 +82,7 @@ export function BillingCard({ billing, interrupted, workspaceId, onRetry }: Bill
   return (
     <RuntimeNoticeCard
       kind="billing"
+      variant={variant}
       title={suspended ? t("billingSuspendedTitle") : t("billingTitle")}
       lead={suspended && duration ? t("billingArrearsFor", { duration }) : undefined}
       body={interrupted ? t("billingInterruptedBody") : t("billingBody")}

@@ -20,6 +20,7 @@ import type { GatewaySignal } from "./gateway-watch";
 import { useHostOverview } from "./host-overview-context";
 import {
   clearBackgroundLaunch,
+  clearRejectedBackgroundLaunch,
   enqueueBehindExistingQueue,
   getBackgroundLaunch,
   getBackgroundLaunchEpoch,
@@ -34,6 +35,7 @@ import {
   subscribeSessionLaunch,
   takeFailedPrompt,
   updateBackgroundLaunchPrompt,
+  type ColdPromptAttachment,
 } from "./background-launches";
 import type { OpenCodeAppLoader } from "./opencode/load-opencode-app";
 import { OpenCodeAppError } from "./opencode/manifest";
@@ -341,7 +343,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
   }, [workspaceId, sessionId, check]);
 
   const launch = useCallback(
-    (prompt: string | null) => {
+    (prompt: string | null, attachments?: ColdPromptAttachment[]) => {
       checkController.current?.abort();
       setRestoredDraft(null);
       setWaitPaused(false);
@@ -351,6 +353,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
         workspaceId,
         sessionId,
         prompt,
+        attachments,
         runtimeApi,
         serverQueueEnabled: serverQueueModeRef.current,
         getOverview: () => hostsOverviewRef.current,
@@ -408,15 +411,17 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     launch(pendingPromptRef.current);
   }, [enqueueServerSession, hosts, launch, sessionId]);
 
-  const sendFromCold = useCallback((text: string) => {
+  const sendFromCold = useCallback((text: string, attachments?: ColdPromptAttachment[]) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    const hasImages = Boolean(attachments && attachments.length > 0);
+    if (!trimmed && !hasImages) return;
+    const effectiveText = trimmed || "请分析这张图片";
     // While the 429 handoff is active, even a visible queue row may still
     // contain only the first prompt. Keep a single writer for follow-ups.
     if (hasPendingServerEnqueue(sessionId)) {
       const entry = getBackgroundLaunch(workspaceId, sessionId, runtimeApi);
       if (entry?.status === "queued" && !entry.waitPaused) {
-        const next = entry.prompt ? `${entry.prompt}\n${trimmed}` : trimmed;
+        const next = entry.prompt ? `${entry.prompt}\n${effectiveText}` : effectiveText;
         setColdDraft(null);
         setPendingPrompt(next);
         updateBackgroundLaunchPrompt(workspaceId, sessionId, next);
@@ -426,16 +431,16 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     if (serverQueueModeRef.current && queuedItemRef.current) {
       const currentQueue = queuedItemRef.current;
       if (currentQueue.status === "dispatching") {
-        setColdDraft(trimmed);
+        setColdDraft(effectiveText);
         return;
       }
-      const nextPrompt = currentQueue.prompt ? `${currentQueue.prompt}\n\n${trimmed}` : trimmed;
+      const nextPrompt = currentQueue.prompt ? `${currentQueue.prompt}\n\n${effectiveText}` : effectiveText;
       setColdDraft(null);
       setPendingPrompt(null);
       void updateSandboxQueuePrompt(sessionId, nextPrompt).then(
         () => hostsRefreshRef.current(),
         () => {
-          setColdDraft(trimmed);
+          setColdDraft(effectiveText);
           void hostsRefreshRef.current();
         },
       );
@@ -448,22 +453,22 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     ) {
       setColdDraft(null);
       setPendingPrompt(null);
-      enqueueServerSession(trimmed);
+      enqueueServerSession(effectiveText);
       return;
     }
     if (stateRef.current.status === "starting" || stateRef.current.status === "restoring") {
-      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${effectiveText}` : effectiveText;
       setColdDraft(null);
       setPendingPrompt(nextPrompt);
       updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
       return;
     }
     if (stateRef.current.status === "quota_exceeded") {
-      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${trimmed}` : trimmed;
+      const nextPrompt = pendingPromptRef.current ? `${pendingPromptRef.current}\n${effectiveText}` : effectiveText;
       setColdDraft(null);
       setPendingPrompt(nextPrompt);
       if (waitPausedRef.current || !getBackgroundLaunch(workspaceId, sessionId, runtimeApi)) {
-        launch(nextPrompt);
+        launch(nextPrompt, attachments);
       } else {
         updateBackgroundLaunchPrompt(workspaceId, sessionId, nextPrompt);
         void hostsRefreshRef.current();
@@ -474,7 +479,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       const queuedError = enqueueBehindExistingQueue({
         workspaceId,
         sessionId,
-        prompt: trimmed,
+        prompt: effectiveText,
         runtimeApi,
         onHostChanged: () => void hostsRefreshRef.current(),
         onFirstPrompt: (promptText, productSessionId) => onFirstPromptRef.current?.(promptText, productSessionId),
@@ -483,7 +488,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
         checkController.current?.abort();
         setWaitPaused(false);
         setColdDraft(null);
-        setPendingPrompt(trimmed);
+        setPendingPrompt(effectiveText);
         waitFromVersion.current = hostsVersionRef.current;
         dispatch({ type: "rejected", error: queuedError });
         void hostsRefreshRef.current();
@@ -491,8 +496,8 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
       }
     }
     setColdDraft(null);
-    setPendingPrompt(trimmed);
-    launch(trimmed);
+    setPendingPrompt(effectiveText);
+    launch(effectiveText, attachments);
   }, [enqueueServerSession, hosts, launch, runtimeApi, sessionId, workspaceId]);
   /** The chat posted the carried-over message; it must not be sent twice. */
   const consumePendingPrompt = useCallback(() => setPendingPrompt(null), []);
@@ -721,6 +726,12 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     }
   }, []);
 
+  /** Dismiss a sticky launch rejection (402/503/504) and return to read-only cold history (U66). */
+  const dismissRejection = useCallback(() => {
+    clearRejectedBackgroundLaunch(workspaceId, sessionId);
+    void check();
+  }, [check, sessionId, workspaceId]);
+
   const elapsedMs = busy && state.busySince !== null ? Math.max(0, now - state.busySince) : 0;
 
   const serverQuota = queuedItem ? quotaInfoFromQueue(queuedItem, hosts.overview) : state.quota;
@@ -735,6 +746,7 @@ export function useAgentRuntime({ workspaceId, sessionId, runtimeApi, appLoader,
     serverQuota,
     continueSession,
     sendFromCold,
+    dismissRejection,
     pendingPrompt,
     consumePendingPrompt,
     coldDraft,

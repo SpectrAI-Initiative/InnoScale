@@ -2946,14 +2946,16 @@ interface ColdHistoryViewProps {
   /** Whether this queued conversation is actively waiting for the next free host. */
   queuedWaiting?: boolean;
   attaching?: boolean;
+  /** When true (e.g. 402/503/504 refusal), keep L1 history readable and render only `footer` below it (U66). */
+  readOnly?: boolean;
   /** A message the user typed and that is waiting for the host (restored into the box). */
   draft?: string | null;
-  /** Start or wake the host and send `text` once it is ready. */
-  onSend: (text: string) => void;
+  /** Start or wake the host and send `text` (and optional image attachments) once it is ready. */
+  onSend: (text: string, attachments?: ChatAttachment[]) => void;
   /** Start or wake the host without sending anything. */
   onWake: () => void;
   onOpenPreview?: (path: string) => void;
-  /** Optional compact status strip rendered beneath the composer (e.g. quota queue note). */
+  /** Optional compact status strip rendered beneath the composer (e.g. quota queue note or 402/503/504 card). */
   footer?: ReactNode;
   /** Product conversation title, used to avoid showing first-time onboarding on titled empty sessions. */
   sessionName?: string;
@@ -2975,6 +2977,7 @@ export function ColdHistoryView({
   queuedPrompt,
   queuedWaiting = true,
   attaching = false,
+  readOnly = false,
   draft,
   onSend,
   onWake,
@@ -2994,6 +2997,26 @@ export function ColdHistoryView({
   const [retryNonce, setRetryNonce] = useState(0);
   const [settledUsageBySession, setSettledUsageBySession] = useState<SettledBySession>({});
   const [text, setText] = useState(() => recoverDraft(draft, readSessionDraft(scope, workspaceId, sessionId)));
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const modelKey = `ib:${scope || "anonymous"}:agent-model:${workspaceId}:${sessionId}`;
+  const modeKey = `ib:${scope || "anonymous"}:agent-mode:${workspaceId}:${sessionId}`;
+  const [model, setModel] = useState(() => {
+    try { return window.localStorage.getItem(modelKey) || "SciReasoner Medium"; } catch { return "SciReasoner Medium"; }
+  });
+  const [mode, setMode] = useState(() => {
+    try { return window.localStorage.getItem(modeKey) || "智能体"; } catch { return "智能体"; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem(modelKey, model); } catch { /* ignore */ }
+  }, [modelKey, model]);
+  useEffect(() => {
+    try { window.localStorage.setItem(modeKey, mode); } catch { /* ignore */ }
+  }, [modeKey, mode]);
+  const [skillIndex, setSkillIndex] = useState(0);
+  const [paramSkill, setParamSkill] = useState<Skill | null>(null);
+  const { skills } = useSkills(workspaceId || null);
   const hydratedDraftScopeRef = useRef<string | null>(scope);
   useEffect(() => {
     if (!scope || hydratedDraftScopeRef.current === scope) return;
@@ -3005,6 +3028,16 @@ export function ColdHistoryView({
     if (!scope && !text) return;
     writeSessionDraft(scope, workspaceId, sessionId, text);
   }, [scope, workspaceId, sessionId, text]);
+  useEffect(() => {
+    if (!workspaceId || !sessionId) return;
+    const targetKey = draftStorageKey(scope || "anonymous", workspaceId, sessionId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== targetKey) return;
+      setText(event.newValue ?? "");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [scope, workspaceId, sessionId]);
   // A message that could not be sent comes back into the box (adjusting state
   // while rendering, the React-recommended alternative to an effect).
   const [seenDraft, setSeenDraft] = useState(draft ?? null);
@@ -3015,6 +3048,51 @@ export function ColdHistoryView({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  const agentMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen && !agentMenuOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (modelMenuRef.current && !modelMenuRef.current.contains(target)) setModelMenuOpen(false);
+      if (agentMenuRef.current && !agentMenuRef.current.contains(target)) setAgentMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [modelMenuOpen, agentMenuOpen]);
+
+  const slashActive = text.startsWith("/") && !/\s/.test(text);
+  const slashQuery = slashActive ? text.slice(1).toLowerCase() : "";
+  const matchingSkills = useMemo(
+    () => skills.filter((skill) =>
+      skill.isEnabled &&
+      (!slashQuery || skill.slug.toLowerCase().includes(slashQuery) || skill.name.toLowerCase().includes(slashQuery))
+    ),
+    [skills, slashQuery],
+  );
+  const showSkillMenu = slashActive && !paramSkill;
+  useEffect(() => { setSkillIndex(0); }, [slashQuery]);
+
+  const insertSkill = useCallback((skill: Skill, values: Record<string, string> = {}) => {
+    const args = Object.entries(values)
+      .filter(([, value]) => value !== "")
+      .map(([key, value]) => `${key}="${value}"`)
+      .join(" ");
+    setText(`/${skill.slug}${args ? ` ${args}` : " "}`);
+    setParamSkill(null);
+    setSkillIndex(0);
+    window.setTimeout(() => textareaRef.current?.focus(), 0);
+  }, []);
+
+  const handleSkillSelect = useCallback((skill: Skill) => {
+    if (skill.parameters && skill.parameters.length > 0) {
+      setParamSkill(skill);
+      return;
+    }
+    insertSkill(skill);
+  }, [insertSkill]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3096,10 +3174,13 @@ export function ColdHistoryView({
   const hideComposer = attaching;
   const submit = () => {
     const value = text.trim();
-    if (!value) return;
+    const sentAttachments = attachments;
+    if (!value && sentAttachments.length === 0) return;
     setText("");
+    setAttachments([]);
     clearSessionDraft(scope, workspaceId, sessionId);
-    onSend(value);
+    if (sentAttachments.length > 0) onSend(value, sentAttachments);
+    else onSend(value);
   };
 
   return (
@@ -3200,7 +3281,7 @@ export function ColdHistoryView({
       </div>
       {!hideComposer && (
         <div className="oc-chat-composer">
-          {!starting && !queued && !footer && (
+          {!readOnly && !starting && !queued && !footer && (
             <div className="oc-chat-steer-confirm" data-testid="cold-host-banner">
               <span className="oc-chat-steer-icon"><Sparkles className="h-3.5 w-3.5" /></span>
               <span className="oc-chat-steer-text">
@@ -3213,55 +3294,254 @@ export function ColdHistoryView({
               )}
             </div>
           )}
-          <form
-            className="oc-chat-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              submit();
-            }}
-          >
-            <textarea
-              ref={textareaRef}
-              data-testid="cold-composer-input"
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  submit();
-                }
+          {!readOnly && (
+            <form
+              className="oc-chat-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                submit();
               }}
-              placeholder={
-                starting
-                  ? queuedPrompt
-                    ? (zh ? "正在准备对话，可补充内容或稍候片刻…" : "Preparing conversation; add more context or wait a moment…")
-                    : (zh ? "正在准备对话，输入问题后将在就绪时自动发送" : "Preparing conversation; type a message to send automatically once ready")
-                  : queued
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="oc-chat-file-input"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  void Promise.all(files.map(fileToAttachment)).then((loadedFiles) => {
+                    const valid = loadedFiles.filter((a): a is ChatAttachment => a !== null);
+                    if (valid.length) setAttachments((current) => [...current, ...valid].slice(0, 5));
+                  });
+                  event.target.value = "";
+                }}
+              />
+              {showSkillMenu && (
+                <div className="oc-skill-menu" role="listbox" aria-label={zh ? "技能列表" : "Skills"}>
+                  <div className="oc-skill-menu-head">
+                    <Zap className="h-3 w-3" />
+                    <span>{zh ? "选择技能" : "Choose a skill"}</span>
+                    <span className="oc-skill-menu-count">{matchingSkills.length}</span>
+                  </div>
+                  {matchingSkills.length === 0 ? (
+                    <div className="oc-skill-menu-empty">{zh ? "没有匹配的技能" : "No matching skills"}</div>
+                  ) : (
+                    <div className="oc-skill-menu-list">
+                      {matchingSkills.map((skill, index) => (
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={index === skillIndex}
+                          key={skill.id}
+                          className={`oc-skill-menu-item ${index === skillIndex ? "on" : ""}`}
+                          onMouseEnter={() => setSkillIndex(index)}
+                          onClick={() => handleSkillSelect(skill)}
+                        >
+                          <Zap className="oc-skill-menu-icon h-3 w-3" />
+                          <span className="oc-skill-menu-slug">/{skill.slug}</span>
+                          <span className="oc-skill-menu-name">{skill.name}</span>
+                          {skill.description && <span className="oc-skill-menu-desc">{skill.description}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {attachments.length > 0 && (
+                <div className="oc-chat-previews">
+                  {attachments.map((att, i) => (
+                    <div className="oc-chat-preview" key={i}>
+                      <img src={att.uri} alt={att.name} />
+                      <button
+                        type="button"
+                        className="oc-chat-preview-remove"
+                        aria-label={zh ? "移除图片" : "Remove image"}
+                        onClick={() => setAttachments((current) => current.filter((_, j) => j !== i))}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <textarea
+                ref={textareaRef}
+                data-testid="cold-composer-input"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (showSkillMenu && matchingSkills.length > 0) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setSkillIndex((current) => (current + 1) % matchingSkills.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setSkillIndex((current) => (current - 1 + matchingSkills.length) % matchingSkills.length);
+                      return;
+                    }
+                    if ((event.key === "Enter" || event.key === "Tab") && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      handleSkillSelect(matchingSkills[skillIndex] ?? matchingSkills[0]);
+                      return;
+                    }
+                  }
+                  if (showSkillMenu && event.key === "Escape") {
+                    event.preventDefault();
+                    setText("");
+                    return;
+                  }
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    submit();
+                  }
+                }}
+                onPaste={(event) => {
+                  const files = Array.from(event.clipboardData.items)
+                    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+                    .map((item) => item.getAsFile())
+                    .filter((f): f is File => f !== null);
+                  if (files.length) {
+                    event.preventDefault();
+                    void Promise.all(files.map(fileToAttachment)).then((loadedFiles) => {
+                      const valid = loadedFiles.filter((a): a is ChatAttachment => a !== null);
+                      if (valid.length) setAttachments((current) => [...current, ...valid].slice(0, 5));
+                    });
+                  }
+                }}
+                placeholder={
+                  starting
                     ? queuedPrompt
-                      ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
-                      : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
-                    : (zh ? "输入问题或任务，发送即启动主机" : "Ask a question; sending starts a host")
-              }
-              rows={1}
-              aria-label={zh ? "输入消息" : "Message"}
-            />
-            <div className="oc-chat-tools">
-              <CsvUpload workspaceId={workspaceId} zh={zh} />
-              <div className="oc-chat-tools-right">
+                      ? (zh ? "正在准备对话，可补充内容或稍候片刻…" : "Preparing conversation; add more context or wait a moment…")
+                      : (zh ? "正在准备对话，输入问题后将在就绪时自动发送" : "Preparing conversation; type a message to send automatically once ready")
+                    : queued
+                      ? queuedPrompt
+                        ? (zh ? "当前任务排队中，可补充内容或等待自动开始…" : "Queued; add more context or wait for auto-start…")
+                        : (zh ? "当前排队中，输入问题后将在空闲时自动发送" : "Queued; type a message to send automatically when a host frees up")
+                      : (zh ? "输入问题或任务，/ 选择技能" : "Ask a question or task, / to pick a skill")
+                }
+                rows={1}
+                aria-label={zh ? "输入消息" : "Message"}
+              />
+              <div className="oc-chat-tools">
                 <button
-                  type="submit"
-                  className="oc-chat-send"
-                  data-testid="cold-send-btn"
-                  disabled={!text.trim()}
-                  title={zh ? "发送" : "Send"}
-                  aria-label={zh ? "发送" : "Send"}
+                  type="button"
+                  className="oc-chat-tool"
+                  title={zh ? "上传文件或图片" : "Upload file or image"}
+                  aria-label={zh ? "上传文件或图片" : "Upload file or image"}
+                  onClick={() => fileInputRef.current?.click()}
                 >
-                  <ArrowUp className="h-4 w-4" />
+                  <Plus className="h-4 w-4" />
                 </button>
+                <CsvUpload workspaceId={workspaceId} zh={zh} />
+                <button
+                  type="button"
+                  className="oc-chat-tool"
+                  title={zh ? "选择技能" : "Choose a skill"}
+                  aria-label={zh ? "选择技能" : "Choose a skill"}
+                  onClick={() => { if (!text.startsWith("/")) setText("/"); textareaRef.current?.focus(); }}
+                >
+                  <Zap className="h-4 w-4" />
+                </button>
+
+                <div className="oc-chat-menu-anchor" ref={modelMenuRef}>
+                  <button
+                    type="button"
+                    className="oc-chat-model"
+                    onClick={() => { setModelMenuOpen((v) => !v); setAgentMenuOpen(false); }}
+                    aria-expanded={modelMenuOpen}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span className="truncate">{model}</span>
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                  {modelMenuOpen && (
+                    <div className="oc-chat-menu oc-chat-menu-up">
+                      <div className="oc-chat-menu-title">{zh ? "选择模型" : "Select model"}</div>
+                      {MODEL_OPTIONS.map((opt) => (
+                        <button
+                          type="button"
+                          key={opt.label}
+                          className={`oc-chat-option ${model === opt.label ? "active" : ""}`}
+                          onClick={() => { setModel(opt.label); setModelMenuOpen(false); }}
+                        >
+                          <span className="oc-chat-option-text">
+                            <span className="oc-chat-option-label">{opt.label}</span>
+                            <span className="oc-chat-option-desc">{opt.desc}</span>
+                          </span>
+                          {model === opt.label && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="oc-chat-menu-anchor" ref={agentMenuRef}>
+                  <button
+                    type="button"
+                    className="oc-chat-agent"
+                    onClick={() => { setAgentMenuOpen((v) => !v); setModelMenuOpen(false); }}
+                    aria-expanded={agentMenuOpen}
+                  >
+                    <span>{mode}</span>
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                  {agentMenuOpen && (
+                    <div className="oc-chat-menu oc-chat-menu-up">
+                      <div className="oc-chat-menu-title">{zh ? "选择模式" : "Select mode"}</div>
+                      {MODE_OPTIONS.map((opt) => (
+                        <button
+                          type="button"
+                          key={opt.label}
+                          className={`oc-chat-option ${mode === opt.label ? "active" : ""}`}
+                          onClick={() => { setMode(opt.label); setAgentMenuOpen(false); }}
+                        >
+                          <span className="oc-chat-option-text">
+                            <span className="oc-chat-option-label">{opt.label}</span>
+                            <span className="oc-chat-option-desc">{opt.desc}</span>
+                          </span>
+                          {mode === opt.label && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="oc-chat-tools-right">
+                  <button
+                    type="button"
+                    className="oc-chat-tool oc-chat-tool-quiet"
+                    title={zh ? "清空输入" : "Clear input"}
+                    aria-label={zh ? "清空输入" : "Clear input"}
+                    onClick={() => { setText(""); setAttachments([]); }}
+                  >
+                    <Eraser className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="submit"
+                    className="oc-chat-send"
+                    data-testid="cold-send-btn"
+                    disabled={!text.trim() && attachments.length === 0}
+                    title={zh ? "发送" : "Send"}
+                    aria-label={zh ? "发送" : "Send"}
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          )}
           {footer}
+          {!readOnly && paramSkill && (
+            <SkillParamDialog
+              skill={paramSkill}
+              zh={zh}
+              onCancel={() => setParamSkill(null)}
+              onSubmit={(values) => insertSkill(paramSkill, values)}
+            />
+          )}
         </div>
       )}
     </div>

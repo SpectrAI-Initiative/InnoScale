@@ -16,6 +16,8 @@ interface RuntimeNoticeCardProps {
   /** Technical reason, folded under a disclosure so users are not faced with a stack of text. */
   detail?: string | null;
   actions: RuntimePanelAction[];
+  /** `inline` renders a compact footer card beneath read-only L1 history (U66). */
+  variant?: "full" | "inline";
 }
 
 /**
@@ -23,14 +25,24 @@ interface RuntimeNoticeCardProps {
  * but with the facts a decision needs (Billing state, who holds the sandboxes).
  * Everything the Agent area shows while the official App is not mounted is one of the two.
  */
-export function RuntimeNoticeCard({ kind, title, lead, body, children, detail, actions }: RuntimeNoticeCardProps) {
+export function RuntimeNoticeCard({ kind, title, lead, body, children, detail, actions, variant = "full" }: RuntimeNoticeCardProps) {
   const t = useTranslations("agentRuntime");
   const Icon = kind === "error" ? AlertCircle : kind === "billing" ? Wallet : Info;
+  const inline = variant === "inline";
 
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6" data-testid="agent-runtime-card" data-kind={kind}>
+    <div
+      className={inline ? "w-full" : "flex min-h-0 flex-1 items-center justify-center overflow-auto p-6"}
+      data-testid="agent-runtime-card"
+      data-kind={kind}
+      data-variant={variant}
+    >
       <div
-        className="w-full max-w-md rounded-xl border border-border bg-card p-6 text-left text-card-foreground shadow-sm"
+        className={
+          inline
+            ? "w-full rounded-xl border border-border bg-card p-4 text-left text-card-foreground shadow-sm"
+            : "w-full max-w-md rounded-xl border border-border bg-card p-6 text-left text-card-foreground shadow-sm"
+        }
         role={kind === "notice" ? "status" : "alert"}
       >
         <div className="flex items-start gap-3">

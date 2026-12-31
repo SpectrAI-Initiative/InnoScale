@@ -390,7 +390,34 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         );
         break;
       case "billing_rejected":
-        content = <BillingCard billing={runtime.billing} interrupted={runtime.interrupted} workspaceId={workspaceId} onRetry={runtime.continueSession} />;
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState={coldHost}
+            readOnly
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={(
+              <BillingCard
+                variant="inline"
+                billing={runtime.billing}
+                interrupted={runtime.interrupted}
+                workspaceId={workspaceId}
+                onRetry={runtime.continueSession}
+                onDismiss={runtime.dismissRejection}
+              />
+            )}
+          />
+        ) : (
+          <BillingCard billing={runtime.billing} interrupted={runtime.interrupted} workspaceId={workspaceId} onRetry={runtime.continueSession} />
+        );
         break;
       case "forbidden":
         content = (
@@ -419,7 +446,33 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         );
         break;
       case "timeout":
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState={coldHost}
+            readOnly
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={(
+              <RuntimeStatePanel
+                kind="error"
+                variant="inline"
+                title={t("timeoutTitle")}
+                body={t("timeoutBody", { seconds: Math.round(AGENT_RUNTIME_TIMEOUT_MS / 1000) })}
+                detail={runtime.detail}
+                action={retryAction()}
+                secondaryAction={{ label: zh ? "查看历史" : "View history", onClick: runtime.dismissRejection }}
+              />
+            )}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="error"
             title={t("timeoutTitle")}
@@ -430,7 +483,33 @@ export function OpenCodeRuntime({ workspaceId, sessionId, sessionName, storageSc
         );
         break;
       case "failed":
-        content = (
+        content = useNativeChat ? (
+          <ColdHistoryView
+            key={`${workspaceId}:${sessionId}`}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            sessionName={sessionName}
+            storageScope={storageScope}
+            locale={locale}
+            hostState={coldHost}
+            readOnly
+            draft={runtime.coldDraft}
+            onSend={runtime.sendFromCold}
+            onWake={runtime.continueSession}
+            onOpenPreview={onOpenPreview}
+            footer={(
+              <RuntimeStatePanel
+                kind="error"
+                variant="inline"
+                title={t(runtime.interrupted ? "failedInterruptedTitle" : "failedTitle")}
+                body={runtime.interrupted ? t("failedInterruptedBody") : undefined}
+                detail={runtime.detail}
+                action={retryAction()}
+                secondaryAction={{ label: zh ? "查看历史" : "View history", onClick: runtime.dismissRejection }}
+              />
+            )}
+          />
+        ) : (
           <RuntimeStatePanel
             kind="error"
             title={t(runtime.interrupted ? "failedInterruptedTitle" : "failedTitle")}
