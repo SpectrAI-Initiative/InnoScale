@@ -1,6 +1,6 @@
 """Environment for dialogue-lifecycle Selenium acceptance against local Daily stack.
 
-Aligned with docs/acceptance/对话生命周期验收.md §3 and scripts/accept-opencode-*.mjs.
+Aligned with docs/对话生命周期验收.md §3 and scripts/accept-opencode-*.mjs.
 Missing auth env → scenarios SKIP (未执行), not functional failure.
 """
 
@@ -38,6 +38,7 @@ class AcceptConfig:
     skip_prompt: bool
     workspace_id: str
     force_release: bool
+    mock_mode: bool = False
     email2: str = ""
     password2: str = ""
     chrome_binary: str = ""
@@ -56,7 +57,7 @@ class AcceptConfig:
     @property
     def can_auth(self) -> bool:
         wait = _bool("ACCEPT_WAIT_LOGIN")
-        return self.has_password_login or self.has_cookie or wait
+        return self.mock_mode or self.has_password_login or self.has_cookie or wait
 
     @property
     def missing_auth(self) -> list[str]:
@@ -83,6 +84,7 @@ def load_config() -> AcceptConfig:
         skip_prompt=_bool("ACCEPT_SKIP_PROMPT"),
         workspace_id=_env("WORKSPACE_ID") or _env("ACCEPT_WORKSPACE_ID"),
         force_release=checkpoints not in {"", "off"},
+        mock_mode=_bool("ACCEPT_MOCK_MODE"),
         email2=_env("ACCEPT_EMAIL_2"),
         password2=_env("ACCEPT_PASSWORD_2"),
         chrome_binary=_env("ACCEPT_CHROME_BINARY"),

@@ -443,7 +443,7 @@ def main() -> int:
         # it hand-edited. The cases are whatever BIO_CASES_DIR holds a prompt for.
         if not CASES.is_dir():
             # The usual cause: a new image replaced the cases and the prompts were
-            # never extracted to BIO_CASES_DIR. See docs/ops/开发说明.md for the recipe.
+            # never extracted to BIO_CASES_DIR. See docs/开发说明.md for the recipe.
             print(f"no case directory at {CASES} (set BIO_CASES_DIR)", file=sys.stderr)
             return 2
         for case in sorted(d.name for d in CASES.iterdir() if (d / "input" / "prompt.txt").is_file()):

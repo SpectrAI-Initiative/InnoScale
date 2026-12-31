@@ -66,7 +66,18 @@ def create_driver(cfg: AcceptConfig) -> webdriver.Remote:
         if cfg.chrome_binary:
             options.binary_location = cfg.chrome_binary
         service = ChromeService(executable_path=cfg.chromedriver) if cfg.chromedriver else None
-        return webdriver.Chrome(options=options, service=service) if service else webdriver.Chrome(options=options)
+        last_err: Exception | None = None
+        for _ in range(3):
+            try:
+                return webdriver.Chrome(options=options, service=service) if service else webdriver.Chrome(options=options)
+            except Exception as err:  # noqa: BLE001
+                last_err = err
+                if "SessionNotCreatedException" not in type(err).__name__ and "session not created" not in str(err).lower():
+                    raise
+                import time as _time
+                _time.sleep(1.0)
+        assert last_err is not None
+        raise last_err
 
     raise ValueError(f"Unsupported ACCEPT_BROWSER={browser!r}; use edge or chrome")
 

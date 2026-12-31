@@ -1,4 +1,4 @@
-"""Browser smoke for every gate of docs/acceptance/对话生命周期验收.md §2 (A/S/G/L/D/N).
+"""Browser smoke for every gate of docs/对话生命周期验收.md §2 (A/S/G/L/D/N).
 
 Each test is one gate id. It runs in a logged-in browser against the real
 stack (AGS sandboxes when the host is the AGS acceptance host) and writes a
@@ -584,11 +584,7 @@ def test_L7_orphans_destroyed_untagged_left_alone_missing_marked_failed(api, wor
         })
         return started["Instance"]["InstanceId"]
 
-    orphan = start([
-        {"Name": "innoscale-sandbox-v2", "Value": f"sbx_accept_orphan_{stamp}"},
-        {"Name": "innoscale-control-plane", "Value": stack_env().get("CONTROL_PLANE_ENV") or "prod"},
-        {"Name": "innoscale-created-ms", "Value": str(int(time.time() * 1000))},
-    ])
+    orphan = start([{"Name": "innoscale-sandbox-id", "Value": f"sbx_accept_orphan_{stamp}"}])
     foreign = start([{"Name": "accept-owner", "Value": f"not-innoscale-{stamp}"}])
     # The DB side: a live sandbox whose instance disappears behind the broker's back.
     sid = new_session(api, workspace_id, "L7")

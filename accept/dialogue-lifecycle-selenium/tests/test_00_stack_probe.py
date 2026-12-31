@@ -27,6 +27,8 @@ def test_local_gateway_homepage_reachable():
 
 def test_auth_me_without_cookie_is_401():
     cfg = load_config()
+    if cfg.mock_mode:
+        pytest.skip("未执行（mock 模式默认已登录，本探针仅用于本地 Daily 网关 http://127.0.0.1:3000）")
     url = cfg.base_url + "/api/auth/me"
     try:
         urllib.request.urlopen(url, timeout=10)

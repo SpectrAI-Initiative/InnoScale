@@ -1,5 +1,5 @@
 ﻿# Dialogue lifecycle Selenium acceptance against local Daily stack.
-# Spec: docs/acceptance/对话生命周期验收.md §3
+# Spec: docs/对话生命周期验收.md §3
 #
 # Usage:
 #   cd accept/dialogue-lifecycle-selenium
